@@ -1,0 +1,119 @@
+/**
+ * Injection token of the configured {@link SandboxProvider}.
+ */
+export const SANDBOX_PROVIDER = Symbol('SANDBOX_PROVIDER');
+
+/**
+ * Everything a provider needs to create one sandbox.
+ *
+ * @remarks
+ * The server never execs into a sandbox: the runner inside it dials out using
+ * the values in `env`. Secrets in `env` (the runner token, agent credentials
+ * in M8) must only ever be passed here, at creation, never baked into images.
+ */
+export interface SandboxSpec {
+  /** Sandbox id (UUID); the provider derives resource names and labels from it. */
+  sandboxId: string;
+  /** Container image reference. */
+  image: string;
+  /** Environment variables of the sandbox's main process. */
+  env: Record<string, string>;
+  /** Resource limits. */
+  resources: SandboxResources;
+  /**
+   * Command override, for tests and debugging only. When absent the image's
+   * entrypoint (the runner) runs.
+   */
+  command?: string[];
+}
+
+/** Resource limits of a sandbox. */
+export interface SandboxResources {
+  /** CPU limit, in CPUs (fractions allowed). */
+  cpus: number;
+  /** Memory limit, in bytes. Swap is disabled (memory + swap = memory). */
+  memoryBytes: number;
+  /** Maximum number of processes. */
+  pidsLimit: number;
+}
+
+/** Provider resource names of a created sandbox. */
+export interface SandboxHandle {
+  /** Sandbox id. */
+  sandboxId: string;
+  /** Provider reference of the compute unit (Docker: container name `orch-sbx-…`). */
+  providerRef: string;
+  /** Provider reference of the persistent storage (Docker: volume name). */
+  volumeRef: string;
+}
+
+/**
+ * Observed state of a sandbox's compute unit.
+ *
+ * @remarks
+ * `missing` means the provider has no such sandbox (removed out of band).
+ */
+export interface SandboxState {
+  /** Coarse state. */
+  status: 'created' | 'running' | 'exited' | 'missing' | 'other';
+  /** Exit code when `exited`, otherwise null. */
+  exitCode: number | null;
+  /** True when the kernel OOM killer stopped the main process. */
+  oomKilled: boolean;
+  /** Provider error message, if any. */
+  error: string | null;
+  /** When the unit last started (ISO 8601), if known. */
+  startedAt: string | null;
+  /** When the unit last stopped (ISO 8601), if known. */
+  finishedAt: string | null;
+}
+
+/** A sandbox found by {@link SandboxProvider.list}. */
+export interface ListedSandbox {
+  /** Sandbox id read from the resource labels. */
+  sandboxId: string;
+  /** Provider reference of the compute unit. */
+  providerRef: string;
+  /** Observed state. */
+  state: SandboxState;
+}
+
+/**
+ * Creates and manages sandboxes: isolated environments where a runner and its
+ * agents execute.
+ *
+ * @remarks
+ * Implementations must be idempotent: every method may be retried after a
+ * crash of the server (jobs are retried by pg-boss). Every resource carries
+ * labels that identify the managing installation (`orch.instance`), so
+ * `list` and cleanup never touch resources of another installation.
+ * Implementations: `DockerSandboxProvider` (tonight), Kubernetes later.
+ */
+export interface SandboxProvider {
+  /** Provider name stored in `sandboxes.provider`, for example `docker`. */
+  readonly name: string;
+
+  /**
+   * Creates the sandbox's storage and compute unit without starting it.
+   * Returns the existing handle if it was already created.
+   */
+  create(spec: SandboxSpec): Promise<SandboxHandle>;
+
+  /** Starts the compute unit. No-op if already running. */
+  start(sandboxId: string): Promise<void>;
+
+  /** Stops the compute unit, waiting at most `timeoutSeconds` before killing it. No-op if absent. */
+  stop(sandboxId: string, timeoutSeconds: number): Promise<void>;
+
+  /** Returns the observed state; `missing` if the unit does not exist. */
+  inspect(sandboxId: string): Promise<SandboxState>;
+
+  /**
+   * Removes the compute unit (forcefully) and, when `removeVolume` is true, the
+   * storage. No-op for parts that do not exist.
+   */
+  remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void>;
+
+  /** Lists every sandbox of this installation, whatever its state. */
+  list(): Promise<ListedSandbox[]>;
+}

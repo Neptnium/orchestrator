@@ -1,5 +1,14 @@
 packages:
   - apps/*
   - packages/*
+
+# Dependency build scripts: pnpm 11 refuses unknown ones. dockerode pulls in
+# ssh2 (SSH transport, unused: we talk HTTP to the socket proxy) and its
+# optional native helpers; none of them is needed.
+allowBuilds:
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
+
 minimumReleaseAgeExclude:
   - '@types/node@24.19.5'
