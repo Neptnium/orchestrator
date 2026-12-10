@@ -86,3 +86,41 @@ USER agent
 WORKDIR /data/workspace
 
 ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
+
+# ---------------------------------------------------------------------------
+# agents: the runtime plus the real agent CLIs, pinned to exact versions.
+# Used for sessions whose driver is claude-code or codex
+# (ORCH_SANDBOX_AGENTS_IMAGE). Built with `--target agents`.
+#
+# - @agentclientprotocol/claude-agent-acp: Claude Code over ACP. It bundles
+#   the Claude Code binary through the Claude Agent SDK's platform package
+#   (no install script, no separate `claude` install needed).
+# - @openai/codex: the Codex CLI (`codex app-server`), native binary from its
+#   platform package (no install script).
+#
+# Credentials are never baked in: CLAUDE_CODE_OAUTH_TOKEN is passed as a
+# container environment variable at creation; Codex logs in with a device
+# code and keeps its credentials on the sandbox volume.
+# ---------------------------------------------------------------------------
+FROM runtime AS agents
+
+ARG CLAUDE_AGENT_ACP_VERSION=0.117.0
+ARG CODEX_VERSION=0.176.0
+
+USER root
+RUN npm install --global --no-fund --no-audit \
+      "@agentclientprotocol/claude-agent-acp@${CLAUDE_AGENT_ACP_VERSION}" \
+      "@openai/codex@${CODEX_VERSION}" \
+ && npm cache clean --force \
+ && command -v claude-agent-acp \
+ && codex --version
+
+# Unattended container: no auto-update, no non-essential traffic. The
+# onboarding flag only matters to the interactive CLI; it is harmless here.
+ENV DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+RUN printf '{"hasCompletedOnboarding": true}\n' > /home/agent/.claude.json \
+ && chown agent:agent /home/agent/.claude.json
+
+LABEL orch.role="sandbox-agents-image"
+USER agent

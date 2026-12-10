@@ -1,0 +1,224 @@
+import * as acp from '@agentclientprotocol/sdk';
+import { describe, expect, it } from 'vitest';
+import { createLogger } from '../log.js';
+import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
+import { ClaudeCodeDriver } from './claude-code-driver.js';
+
+/**
+ * A scripted ACP agent, in process, speaking the real protocol through the
+ * real SDK: it streams text, reports a read tool, asks permission for a
+ * command, and reports the command's outcome according to the answer.
+ */
+function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: boolean } = {}) {
+  const seen = { initialize: 0, cancels: 0, prompts: [] as string[], cwd: '' };
+  let cancelled: (() => void) | null = null;
+  const app = acp
+    .agent({ name: 'scripted' })
+    .onRequest(acp.methods.agent.initialize, () => {
+      seen.initialize += 1;
+      return { protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] };
+    })
+    .onRequest(acp.methods.agent.session.new, ({ params }) => {
+      if (options.failSessionNew === true) {
+        throw acp.RequestError.authRequired();
+      }
+      seen.cwd = params.cwd;
+      return { sessionId: 'acp-1' };
+    })
+    .onNotification(acp.methods.agent.session.cancel, () => {
+      seen.cancels += 1;
+      cancelled?.();
+    })
+    .onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
+      const text = params.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('');
+      seen.prompts.push(text);
+      const update = (u: acp.SessionUpdate) =>
+        client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: u,
+        });
+      if (options.waitForCancel === true) {
+        await update({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Working' },
+        });
+        await new Promise<void>((resolve) => {
+          cancelled = resolve;
+        });
+        return { stopReason: 'cancelled' as const };
+      }
+      await update({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Plan.' },
+      });
+      await update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Let me ' },
+      });
+      await update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'look.' },
+      });
+      await update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'read-1',
+        title: 'Read README.md',
+        kind: 'read',
+        status: 'in_progress',
+        rawInput: { file_path: 'README.md' },
+      });
+      await update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: '# demo' } }],
+      });
+      const permission = await client.request(acp.methods.client.session.requestPermission, {
+        sessionId: params.sessionId,
+        toolCall: {
+          toolCallId: 'bash-1',
+          title: 'Run `touch hello.txt`',
+          kind: 'execute',
+          rawInput: { command: 'touch hello.txt' },
+        },
+        options: [
+          { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      const allowed =
+        permission.outcome.outcome === 'selected' &&
+        permission.outcome.optionId.startsWith('allow');
+      await update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'bash-1',
+        status: allowed ? 'completed' : 'failed',
+        rawOutput: allowed ? 'done' : 'denied by user',
+      });
+      await update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: allowed ? 'Created it.' : 'Skipped.' },
+      });
+      return { stopReason: 'end_turn' as const };
+    });
+  return { app, seen };
+}
+
+async function runTurn(
+  agent: ReturnType<typeof scriptedAgent>,
+  answer: (request: PermissionRequest) => Promise<PermissionDecision>,
+  controller = new AbortController(),
+) {
+  const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+  const session = await driver.startSession({
+    sessionId: 's',
+    workdir: '/data/workspace',
+    log: createLogger('silent'),
+  });
+  const events: DriverEvent[] = [];
+  const requests: PermissionRequest[] = [];
+  const result = session.runTurn({
+    turnId: 't-1',
+    text: 'create hello.txt containing hello',
+    signal: controller.signal,
+    emit: (event) => events.push(event),
+    requestPermission: (request) => {
+      requests.push(request);
+      return answer(request);
+    },
+  });
+  return { result, events, requests, session };
+}
+
+describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
+  it('maps streaming, tool calls and an allowed permission to protocol events', async () => {
+    const agent = scriptedAgent();
+    const run = await runTurn(agent, (request) =>
+      Promise.resolve({ decision: 'allow', optionId: request.options[0]!.optionId }),
+    );
+    await expect(run.result).resolves.toEqual({ stopReason: 'end_turn', usage: null });
+    expect(agent.seen.initialize).toBe(1);
+    expect(agent.seen.cwd).toBe('/data/workspace');
+    expect(agent.seen.prompts).toEqual(['create hello.txt containing hello']);
+    expect(run.events.map((e) => e.type)).toEqual([
+      'reasoning.delta',
+      'assistant.delta',
+      'assistant.delta',
+      'tool.call',
+      'tool.result',
+      'tool.call',
+      'tool.result',
+      'assistant.delta',
+    ]);
+    const deltas = run.events.filter((e) => e.type === 'assistant.delta');
+    // Chunks before a tool share a message id; text after a tool is a new message.
+    expect(deltas[0]!.payload.messageId).toBe(deltas[1]!.payload.messageId);
+    expect(deltas[2]!.payload.messageId).not.toBe(deltas[0]!.payload.messageId);
+    expect(run.events[3]).toMatchObject({
+      type: 'tool.call',
+      payload: {
+        toolCallId: 'read-1',
+        kind: 'read',
+        title: 'Read README.md',
+        input: { file_path: 'README.md' },
+      },
+    });
+    expect(run.events[4]).toMatchObject({ payload: { status: 'completed', output: '# demo' } });
+    expect(run.requests).toEqual([
+      {
+        toolCallId: 'bash-1',
+        title: 'Run `touch hello.txt`',
+        description: JSON.stringify({ command: 'touch hello.txt' }, null, 2),
+        options: [
+          { optionId: 'allow-once', label: 'Allow', kind: 'allow_once' },
+          { optionId: 'allow-always', label: 'Always allow', kind: 'allow_always' },
+          { optionId: 'reject', label: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    ]);
+    expect(run.events[6]).toMatchObject({
+      payload: { toolCallId: 'bash-1', status: 'completed', output: 'done' },
+    });
+    await run.session.close();
+  });
+
+  it('maps a denied permission (without option id) to the first reject option', async () => {
+    const agent = scriptedAgent();
+    const run = await runTurn(agent, () => Promise.resolve({ decision: 'deny', optionId: null }));
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(
+      run.events.find((e) => e.type === 'tool.result' && e.payload.toolCallId === 'bash-1'),
+    ).toMatchObject({
+      payload: { status: 'failed', output: 'denied by user' },
+    });
+    expect(run.events.at(-1)).toMatchObject({ payload: { text: 'Skipped.' } });
+    await run.session.close();
+  });
+
+  it('sends session/cancel when the turn is aborted', async () => {
+    const agent = scriptedAgent({ waitForCancel: true });
+    const controller = new AbortController();
+    const run = await runTurn(agent, () => Promise.reject(new Error('unused')), controller);
+    await expect.poll(() => run.events.length).toBe(1);
+    controller.abort();
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(agent.seen.cancels).toBe(1);
+    await run.session.close();
+  });
+
+  it('fails to start when the agent requires authentication', async () => {
+    const agent = scriptedAgent({ failSessionNew: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    await expect(
+      driver.startSession({ sessionId: 's', workdir: '/w', log: createLogger('silent') }),
+    ).rejects.toThrow(/auth/i);
+  });
+
+  it('fails with the stderr tail when the adapter binary is missing', async () => {
+    const driver = new ClaudeCodeDriver({ env: { PATH: '/nonexistent' } });
+    await expect(
+      driver.startSession({ sessionId: 's', workdir: '/', log: createLogger('silent') }),
+    ).rejects.toThrow();
+  });
+});

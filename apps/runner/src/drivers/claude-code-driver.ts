@@ -1,0 +1,349 @@
+import * as acp from '@agentclientprotocol/sdk';
+import type { EventPayload } from '@app/protocol';
+import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
+import type {
+  AgentDriver,
+  AgentSession,
+  DriverSessionContext,
+  PermissionDecision,
+  StopReason,
+  TurnContext,
+  TurnResult,
+} from './agent-driver.js';
+import { RUNNER_VERSION } from '../version.js';
+
+/** Executable of the Claude Code ACP adapter installed in the agents image. */
+export const CLAUDE_ACP_COMMAND = 'claude-agent-acp';
+
+/**
+ * Environment that keeps Claude Code quiet and stable in an unattended
+ * container (documented Claude Code variables).
+ */
+export const CLAUDE_CONTAINER_ENV: Readonly<Record<string, string>> = {
+  DISABLE_AUTOUPDATER: '1',
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+};
+
+/** Where the ACP connection of a session comes from. */
+export type AcpTarget = acp.Stream | acp.AgentApp;
+
+/** Options of {@link ClaudeCodeDriver}. */
+export interface ClaudeCodeDriverOptions {
+  /**
+   * Opens the ACP connection for a session. Defaults to spawning
+   * {@link CLAUDE_ACP_COMMAND} in the workdir. Tests pass an in-process agent.
+   */
+  connect?: (workdir: string) => { target: AcpTarget; process: AgentProcess | null };
+  /** Environment the agent process inherits (default `process.env`). */
+  env?: NodeJS.ProcessEnv;
+}
+
+type ToolKind = EventPayload<'tool.call'>['kind'];
+
+/**
+ * {@link AgentDriver} for Claude Code, driven over the Agent Client Protocol
+ * through the `claude-agent-acp` adapter.
+ *
+ * @remarks
+ * Authentication: the adapter's bundled Claude Code reads
+ * `CLAUDE_CODE_OAUTH_TOKEN` (a subscription token from `claude setup-token`)
+ * from the environment, which the server passes to the sandbox at creation.
+ * The runner advertises no file-system or terminal capability: Claude Code
+ * reads, writes and runs commands itself inside the sandbox, and asks for
+ * permission through `session/request_permission`, which maps one to one onto
+ * the protocol's permission events.
+ */
+export class ClaudeCodeDriver implements AgentDriver {
+  readonly id = 'claude-code' as const;
+
+  /**
+   * Creates the driver.
+   *
+   * @param options - Connection override (tests) and environment.
+   */
+  constructor(private readonly options: ClaudeCodeDriverOptions = {}) {}
+
+  /**
+   * Starts the adapter, initializes ACP and opens an ACP session in the workdir.
+   *
+   * @param ctx - Session context.
+   * @returns The session.
+   * @throws Error when the adapter cannot start or the handshake fails (for
+   *   example missing credentials: ACP error -32000).
+   */
+  async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
+    const { target, process } = this.options.connect?.(ctx.workdir) ?? this.spawn(ctx.workdir);
+    const session = new ClaudeCodeSession(ctx, process);
+    try {
+      await session.open(target);
+    } catch (error) {
+      await session.close();
+      throw agentFailure('claude-code', error, process);
+    }
+    return session;
+  }
+
+  private spawn(workdir: string): { target: AcpTarget; process: AgentProcess } {
+    const process = new AgentProcess(
+      CLAUDE_ACP_COMMAND,
+      [],
+      workdir,
+      agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }),
+    );
+    const { input, output } = process.streams();
+    return { target: acp.ndJsonStream(input, output), process };
+  }
+}
+
+/** One ACP session; at most one turn runs at a time (the runner queues prompts). */
+class ClaudeCodeSession implements AgentSession {
+  private connection: acp.ClientConnection | null = null;
+  private acpSessionId: string | null = null;
+  private turn: TurnState | null = null;
+
+  constructor(
+    private readonly ctx: DriverSessionContext,
+    private readonly process: AgentProcess | null,
+  ) {}
+
+  async open(target: AcpTarget): Promise<void> {
+    const app = acp
+      .client({ name: 'orch-runner' })
+      .onNotification(acp.methods.client.session.update, ({ params }) => {
+        this.turn?.onUpdate(params.update);
+      })
+      .onRequest(acp.methods.client.session.requestPermission, ({ params }) =>
+        this.onPermission(params),
+      );
+    const connection = 'writable' in target ? app.connect(target) : app.connect(target);
+    this.connection = connection;
+    await connection.agent.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'orch-runner', version: RUNNER_VERSION },
+    });
+    const created = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: this.ctx.workdir,
+      mcpServers: [],
+    });
+    this.acpSessionId = created.sessionId;
+    this.ctx.log.info('claude code session started', { sessionId: this.ctx.sessionId });
+  }
+
+  async runTurn(turn: TurnContext): Promise<TurnResult> {
+    const connection = this.connection;
+    const sessionId = this.acpSessionId;
+    if (connection === null || sessionId === null)
+      throw new Error('Claude Code session is not open');
+    const state = new TurnState(turn);
+    this.turn = state;
+    const onAbort = (): void => {
+      void connection.agent.notify(acp.methods.agent.session.cancel, { sessionId });
+    };
+    turn.signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const response = await connection.agent.request(acp.methods.agent.session.prompt, {
+        sessionId,
+        prompt: [{ type: 'text', text: turn.text }],
+      });
+      state.finishOpenTools('completed');
+      return { stopReason: mapStopReason(response.stopReason), usage: null };
+    } catch (error) {
+      state.finishOpenTools('failed');
+      throw agentFailure('claude-code', error, this.process);
+    } finally {
+      turn.signal.removeEventListener('abort', onAbort);
+      this.turn = null;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.connection?.close();
+    this.connection = null;
+    await this.process?.stop();
+  }
+
+  private async onPermission(
+    params: acp.RequestPermissionRequest,
+  ): Promise<acp.RequestPermissionResponse> {
+    const state = this.turn;
+    if (state === null || state.turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
+    const toolCallId = state.ensureToolCall(params.toolCall);
+    let answer: PermissionDecision;
+    try {
+      answer = await state.turn.requestPermission({
+        toolCallId,
+        title: params.toolCall.title ?? 'The agent asks for permission',
+        description: describeInput(params.toolCall.rawInput),
+        options: params.options.map((option) => ({
+          optionId: option.optionId,
+          label: option.name,
+          kind: option.kind,
+        })),
+      });
+    } catch {
+      return { outcome: { outcome: 'cancelled' } };
+    }
+    const optionId =
+      answer.optionId ??
+      params.options.find((o) =>
+        o.kind.startsWith(answer.decision === 'allow' ? 'allow' : 'reject'),
+      )?.optionId;
+    if (optionId === undefined) return { outcome: { outcome: 'cancelled' } };
+    return { outcome: { outcome: 'selected', optionId } };
+  }
+}
+
+/** Translates ACP updates of one turn into protocol events. */
+class TurnState {
+  private messageIndex = 0;
+  private currentMessage: string | null = null;
+  private currentThought: string | null = null;
+  private readonly openTools = new Map<string, string>();
+  private readonly announcedTools = new Set<string>();
+
+  constructor(readonly turn: TurnContext) {}
+
+  onUpdate(update: acp.SessionUpdate): void {
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const text = textOf(update.content);
+        if (text === '') return;
+        const messageId = update.messageId ?? (this.currentMessage ??= this.nextId('m'));
+        this.turn.emit({
+          type: 'assistant.delta',
+          payload: { turnId: this.turn.turnId, messageId, text },
+        });
+        return;
+      }
+      case 'agent_thought_chunk': {
+        const text = textOf(update.content);
+        if (text === '') return;
+        const messageId = update.messageId ?? (this.currentThought ??= this.nextId('r'));
+        this.turn.emit({
+          type: 'reasoning.delta',
+          payload: { turnId: this.turn.turnId, messageId, text },
+        });
+        return;
+      }
+      case 'tool_call':
+        this.ensureToolCall(update);
+        this.maybeFinish(update);
+        return;
+      case 'tool_call_update':
+        this.ensureToolCall(update);
+        this.maybeFinish(update);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /**
+   * Emits `tool.call` the first time a tool call id is seen, and starts a new
+   * assistant message afterwards (text after a tool is a new message).
+   *
+   * @param call - ACP tool call or tool call update.
+   * @returns The tool call id.
+   */
+  ensureToolCall(call: acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string })): string {
+    const id = call.toolCallId;
+    if (this.announcedTools.has(id)) return id;
+    this.announcedTools.add(id);
+    this.openTools.set(id, call.title ?? 'Tool call');
+    this.currentMessage = null;
+    this.currentThought = null;
+    this.turn.emit({
+      type: 'tool.call',
+      payload: {
+        turnId: this.turn.turnId,
+        toolCallId: id,
+        name: toolName(call),
+        title: call.title ?? 'Tool call',
+        kind: mapKind(call.kind),
+        input: call.rawInput ?? null,
+      },
+    });
+    return id;
+  }
+
+  /**
+   * Marks tools still open when the turn ends (no update arrived).
+   *
+   * @param status - Result status to record for them.
+   */
+  finishOpenTools(status: 'completed' | 'failed'): void {
+    for (const id of [...this.openTools.keys()]) {
+      this.emitResult(
+        id,
+        status,
+        status === 'failed' ? 'The turn ended before the tool finished' : '',
+      );
+    }
+  }
+
+  private maybeFinish(update: acp.ToolCallUpdate): void {
+    if (update.status !== 'completed' && update.status !== 'failed') return;
+    if (!this.openTools.has(update.toolCallId)) return;
+    this.emitResult(update.toolCallId, update.status, outputOf(update));
+  }
+
+  private emitResult(id: string, status: 'completed' | 'failed', output: string): void {
+    this.openTools.delete(id);
+    this.turn.emit({
+      type: 'tool.result',
+      payload: { turnId: this.turn.turnId, toolCallId: id, status, output },
+    });
+  }
+
+  private nextId(prefix: string): string {
+    this.messageIndex += 1;
+    return `${this.turn.turnId}-${prefix}${this.messageIndex.toString()}`;
+  }
+}
+
+function textOf(block: acp.ContentBlock): string {
+  return block.type === 'text' ? block.text : '';
+}
+
+function toolName(call: { kind?: acp.ToolKind | null; title?: string | null }): string {
+  return call.kind ?? 'tool';
+}
+
+function mapKind(kind: acp.ToolKind | null | undefined): ToolKind {
+  if (kind === undefined || kind === null || kind === 'switch_mode') return 'other';
+  return kind;
+}
+
+function outputOf(update: acp.ToolCallUpdate): string {
+  const parts: string[] = [];
+  for (const item of update.content ?? []) {
+    if (item.type === 'content') parts.push(textOf(item.content));
+    else if (item.type === 'diff') parts.push(`--- ${item.path}\n${item.newText}`);
+    else if (item.type === 'terminal') parts.push(`[terminal ${item.terminalId}]`);
+  }
+  const text = parts.filter((part) => part !== '').join('\n');
+  if (text !== '') return text;
+  if (update.rawOutput === undefined || update.rawOutput === null) return '';
+  return typeof update.rawOutput === 'string'
+    ? update.rawOutput
+    : JSON.stringify(update.rawOutput, null, 2);
+}
+
+function describeInput(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  const text = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+  return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+}
+
+function mapStopReason(reason: acp.StopReason): StopReason {
+  switch (reason) {
+    case 'end_turn':
+    case 'cancelled':
+    case 'refusal':
+    case 'max_tokens':
+      return reason;
+    case 'max_turn_requests':
+      return 'max_tokens';
+  }
+}

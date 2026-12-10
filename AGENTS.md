@@ -77,3 +77,5 @@ Run the stack: see README.md, "Quick start".
   runner test).
 - `scripts/e2e.sh` builds the images from the working tree: do not edit files
   while it runs, or it tests (or fails to build) a half-written state.
+- `docker compose config` prints the resolved environment, secrets included
+  (`.env.secrets` is loaded into the server). Never paste or log its output.

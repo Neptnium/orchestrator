@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
 import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
-import { createDriver, DriverUnavailableError } from './registry.js';
+import { ClaudeCodeDriver } from './claude-code-driver.js';
+import { CodexDriver } from './codex-driver.js';
+import { createDriver } from './registry.js';
 
 let workdir: string;
 
@@ -22,7 +24,7 @@ async function runFakeTurn(
   answer: (request: PermissionRequest) => Promise<PermissionDecision>,
   controller = new AbortController(),
 ) {
-  const driver = createDriver('fake', { fakeSpeed: 0.01 });
+  const driver = createDriver('fake', { fakeSpeed: 0.01, dataDir: workdir });
   const session = await driver.startSession({
     sessionId: 's',
     workdir,
@@ -102,8 +104,10 @@ describe('FakeAgentDriver', () => {
     await expect(run.result).rejects.toThrow();
   });
 
-  it('is the only driver available tonight', () => {
-    expect(() => createDriver('claude-code', { fakeSpeed: 1 })).toThrow(DriverUnavailableError);
-    expect(() => createDriver('codex', { fakeSpeed: 1 })).toThrow(/not available/);
+  it('registers the real drivers', () => {
+    expect(createDriver('claude-code', { fakeSpeed: 1, dataDir: workdir })).toBeInstanceOf(
+      ClaudeCodeDriver,
+    );
+    expect(createDriver('codex', { fakeSpeed: 1, dataDir: workdir })).toBeInstanceOf(CodexDriver);
   });
 });

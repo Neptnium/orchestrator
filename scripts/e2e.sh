@@ -30,6 +30,8 @@ ORCH_SANDBOX_IMAGE=orch-sandbox:local
 ORCH_SANDBOX_MEMORY_MB=1024
 ORCH_FAKE_SPEED=${E2E_FAKE_SPEED:-1}
 ORCH_LOG_LEVEL=info
+# The e2e stack never receives agent credentials.
+ORCH_SECRETS_FILE=/dev/null
 EOF
 
 compose() {

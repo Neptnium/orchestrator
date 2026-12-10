@@ -1,0 +1,314 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createLogger } from '../log.js';
+import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
+import { CodexDriver } from './codex-driver.js';
+
+type Message = {
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+};
+
+/**
+ * Scripted `codex app-server` speaking the v2 protocol over in-memory
+ * streams (no `jsonrpc` field, like the real one).
+ */
+class FakeAppServer {
+  readonly toClient = new PassThrough();
+  readonly fromClient = new PassThrough();
+  readonly received: Message[] = [];
+  loggedIn = true;
+  approvalDecision: unknown = null;
+  private nextServerId = 100;
+  private readonly waiting = new Map<number, (result: unknown) => void>();
+  private interrupted: (() => void) | null = null;
+
+  constructor(private readonly script: 'normal' | 'slow' = 'normal') {
+    createInterface({ input: this.fromClient }).on('line', (line) => {
+      void this.onMessage(JSON.parse(line) as Message);
+    });
+  }
+
+  send(message: object): void {
+    this.toClient.write(`${JSON.stringify(message)}\n`);
+  }
+
+  notify(method: string, params: object): void {
+    this.send({ method, params });
+  }
+
+  request(method: string, params: object): Promise<unknown> {
+    const id = this.nextServerId++;
+    this.send({ id, method, params });
+    return new Promise((resolve) => this.waiting.set(id, resolve));
+  }
+
+  private async onMessage(message: Message): Promise<void> {
+    this.received.push(message);
+    if (message.method === undefined && typeof message.id === 'number') {
+      this.waiting.get(message.id)?.(message.result);
+      return;
+    }
+    const reply = (result: unknown) => {
+      this.send({ id: message.id, result });
+    };
+    switch (message.method) {
+      case 'initialize':
+        reply({
+          userAgent: 'fake/1.0',
+          codexHome: '/tmp',
+          platformFamily: 'unix',
+          platformOs: 'linux',
+        });
+        return;
+      case 'account/read':
+        reply({
+          account: this.loggedIn ? { type: 'chatgpt', email: 'x@y' } : null,
+          requiresOpenaiAuth: true,
+        });
+        return;
+      case 'account/login/start':
+        reply({
+          type: 'chatgptDeviceCode',
+          loginId: 'login-1',
+          verificationUrl: 'https://example.test/device',
+          userCode: 'ABCD-1234',
+        });
+        setTimeout(() => {
+          this.loggedIn = true;
+          this.notify('account/login/completed', {
+            loginId: 'login-1',
+            success: true,
+            error: null,
+          });
+        }, 20);
+        return;
+      case 'thread/start':
+        reply({ thread: { id: 'thr-1' } });
+        return;
+      case 'turn/interrupt':
+        reply({});
+        this.interrupted?.();
+        return;
+      case 'turn/start':
+        reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+        await this.runTurn();
+        return;
+      default:
+        this.send({ id: message.id, error: { code: -32601, message: 'unknown method' } });
+    }
+  }
+
+  private async runTurn(): Promise<void> {
+    const base = { threadId: 'thr-1', turnId: 'turn-1' };
+    this.notify('turn/started', {
+      threadId: 'thr-1',
+      turn: { id: 'turn-1', status: 'inProgress' },
+    });
+    if (this.script === 'slow') {
+      this.notify('item/agentMessage/delta', { ...base, itemId: 'msg-0', delta: 'Thinking hard' });
+      await new Promise<void>((resolve) => {
+        this.interrupted = resolve;
+      });
+      this.notify('turn/completed', {
+        threadId: 'thr-1',
+        turn: { id: 'turn-1', status: 'interrupted' },
+      });
+      return;
+    }
+    this.notify('item/reasoning/summaryTextDelta', {
+      ...base,
+      itemId: 'rs-1',
+      delta: 'Plan',
+      summaryIndex: 0,
+    });
+    this.notify('item/agentMessage/delta', { ...base, itemId: 'msg-1', delta: 'I will ' });
+    this.notify('item/agentMessage/delta', { ...base, itemId: 'msg-1', delta: 'create the file.' });
+    const command = {
+      type: 'commandExecution',
+      id: 'cmd-1',
+      command: 'touch hello.txt',
+      cwd: '/w',
+      status: 'inProgress',
+    };
+    this.notify('item/started', { ...base, item: command });
+    const approval = (await this.request('item/commandExecution/requestApproval', {
+      ...base,
+      itemId: 'cmd-1',
+      command: 'touch hello.txt',
+      reason: 'Needs to write a file',
+    })) as { decision: string };
+    this.approvalDecision = approval.decision;
+    const accepted = approval.decision === 'accept' || approval.decision === 'acceptForSession';
+    this.notify('item/completed', {
+      ...base,
+      item: {
+        ...command,
+        status: accepted ? 'completed' : 'declined',
+        aggregatedOutput: accepted ? '' : null,
+        exitCode: accepted ? 0 : null,
+      },
+    });
+    // A final message delivered only as a completed item (no deltas).
+    this.notify('item/completed', {
+      ...base,
+      item: { type: 'agentMessage', id: 'msg-2', text: accepted ? 'Done.' : 'Skipped.' },
+    });
+    this.notify('turn/completed', {
+      threadId: 'thr-1',
+      turn: { id: 'turn-1', status: 'completed', error: null },
+    });
+  }
+}
+
+let dataDir: string;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'orch-codex-'));
+});
+
+afterEach(async () => {
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+async function runTurn(
+  server: FakeAppServer,
+  answer: (request: PermissionRequest) => Promise<PermissionDecision>,
+  controller = new AbortController(),
+) {
+  const driver = new CodexDriver(dataDir, {
+    connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+  });
+  const session = await driver.startSession({
+    sessionId: 's',
+    workdir: '/w',
+    log: createLogger('silent'),
+  });
+  const events: DriverEvent[] = [];
+  const requests: PermissionRequest[] = [];
+  const result = session.runTurn({
+    turnId: 't-1',
+    text: 'create hello.txt containing hello',
+    signal: controller.signal,
+    emit: (event) => events.push(event),
+    requestPermission: (request) => {
+      requests.push(request);
+      return answer(request);
+    },
+  });
+  return { result, events, requests, session };
+}
+
+describe('CodexDriver (app-server, scripted)', () => {
+  it('performs the handshake and opens a thread with the container-as-sandbox settings', async () => {
+    const server = new FakeAppServer();
+    const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));
+    await run.result;
+    const methods = server.received.map((m) => m.method).filter(Boolean);
+    expect(methods.slice(0, 4)).toEqual([
+      'initialize',
+      'initialized',
+      'account/read',
+      'thread/start',
+    ]);
+    expect(server.received.every((m) => !('jsonrpc' in m))).toBe(true);
+    expect(server.received.find((m) => m.method === 'thread/start')?.params).toMatchObject({
+      cwd: '/w',
+      sandbox: 'danger-full-access',
+      approvalPolicy: 'on-request',
+    });
+    expect(server.received.find((m) => m.method === 'turn/start')?.params).toEqual({
+      threadId: 'thr-1',
+      input: [{ type: 'text', text: 'create hello.txt containing hello' }],
+    });
+    await run.session.close();
+  });
+
+  it('maps streaming, a command, its approval and the final message', async () => {
+    const server = new FakeAppServer();
+    const run = await runTurn(server, () =>
+      Promise.resolve({ decision: 'allow', optionId: 'accept' }),
+    );
+    await expect(run.result).resolves.toEqual({ stopReason: 'end_turn', usage: null });
+    expect(run.events.map((e) => e.type)).toEqual([
+      'reasoning.delta',
+      'assistant.delta',
+      'assistant.delta',
+      'tool.call',
+      'tool.result',
+      'assistant.delta',
+    ]);
+    expect(run.events[3]).toMatchObject({
+      payload: {
+        toolCallId: 'cmd-1',
+        kind: 'execute',
+        title: 'Run `touch hello.txt`',
+        input: { command: 'touch hello.txt' },
+      },
+    });
+    expect(run.requests[0]).toMatchObject({
+      toolCallId: 'cmd-1',
+      description: 'Needs to write a file',
+      options: [{ optionId: 'accept' }, { optionId: 'acceptForSession' }, { optionId: 'decline' }],
+    });
+    expect(server.approvalDecision).toBe('accept');
+    expect(run.events[4]).toMatchObject({ payload: { status: 'completed' } });
+    expect(run.events[5]).toMatchObject({ payload: { messageId: 'msg-2', text: 'Done.' } });
+    await run.session.close();
+  });
+
+  it('declines when the user denies', async () => {
+    const server = new FakeAppServer();
+    const run = await runTurn(server, () => Promise.resolve({ decision: 'deny', optionId: null }));
+    await run.result;
+    expect(server.approvalDecision).toBe('decline');
+    expect(run.events.find((e) => e.type === 'tool.result')).toMatchObject({
+      payload: { status: 'failed', output: 'Declined' },
+    });
+    await run.session.close();
+  });
+
+  it('interrupts the turn on cancel', async () => {
+    const server = new FakeAppServer('slow');
+    const controller = new AbortController();
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')), controller);
+    await expect.poll(() => run.events.length).toBe(1);
+    controller.abort();
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(server.received.find((m) => m.method === 'turn/interrupt')?.params).toEqual({
+      threadId: 'thr-1',
+      turnId: 'turn-1',
+    });
+    await run.session.close();
+  });
+
+  it('runs a device-code login first when Codex is not logged in', async () => {
+    const server = new FakeAppServer();
+    server.loggedIn = false;
+    const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(server.received.find((m) => m.method === 'account/login/start')?.params).toEqual({
+      type: 'chatgptDeviceCode',
+    });
+    const first = run.events[0];
+    expect(first?.type).toBe('assistant.delta');
+    expect(first?.type === 'assistant.delta' && first.payload.text).toContain('ABCD-1234');
+    await run.session.close();
+  });
+
+  it('reports a missing codex binary as driver unavailable and prepares CODEX_HOME', async () => {
+    const driver = new CodexDriver(dataDir, { env: { PATH: '/nonexistent' } });
+    await expect(
+      driver.startSession({ sessionId: 's', workdir: dataDir, log: createLogger('silent') }),
+    ).rejects.toThrow(/not available in this sandbox/);
+    expect(await readFile(join(dataDir, 'codex-home', 'config.toml'), 'utf8')).toContain(
+      'cli_auth_credentials_store = "file"',
+    );
+  });
+});

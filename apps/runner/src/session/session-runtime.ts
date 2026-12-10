@@ -13,11 +13,8 @@ import {
   type TokenUsage,
   type TurnContext,
 } from '../drivers/agent-driver.js';
-import {
-  DriverUnavailableError,
-  type DriverFactory,
-  type DriverOptions,
-} from '../drivers/registry.js';
+import { DriverUnavailableError } from '../drivers/agent-process.js';
+import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
 import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';

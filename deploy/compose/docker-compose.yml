@@ -78,6 +78,22 @@ services:
     labels:
       orch.role: sandbox-image-build
 
+  # Image with the real agent CLIs (Claude Code over ACP, Codex), for sessions
+  # using the claude-code or codex driver. Opt-in because it is large:
+  #   docker compose -f deploy/compose/docker-compose.yml --profile agents up --build
+  sandbox-agents-image:
+    profiles: [agents]
+    build:
+      context: ../..
+      dockerfile: images/sandbox/Dockerfile
+      target: agents
+    image: ${ORCH_SANDBOX_AGENTS_IMAGE:-orch-sandbox-agents:local}
+    entrypoint: ['true']
+    restart: 'no'
+    network_mode: none
+    labels:
+      orch.role: sandbox-image-build
+
   server:
     build:
       context: ../..
@@ -103,6 +119,7 @@ services:
       ORCH_DOCKER_HOST: tcp://socket-proxy:2375
       ORCH_SANDBOX_NETWORK: ${ORCH_SANDBOX_NETWORK:-orchestrator-sandboxes}
       ORCH_SANDBOX_IMAGE: ${ORCH_SANDBOX_IMAGE:-orch-sandbox:local}
+      ORCH_SANDBOX_AGENTS_IMAGE: ${ORCH_SANDBOX_AGENTS_IMAGE:-orch-sandbox-agents:local}
       ORCH_SANDBOX_CPUS: ${ORCH_SANDBOX_CPUS:-2}
       ORCH_SANDBOX_MEMORY_MB: ${ORCH_SANDBOX_MEMORY_MB:-2048}
       ORCH_SANDBOX_PIDS_LIMIT: ${ORCH_SANDBOX_PIDS_LIMIT:-512}
@@ -110,6 +127,12 @@ services:
       ORCH_FAKE_SPEED: ${ORCH_FAKE_SPEED:-1}
       # How runners in sandboxes reach this server (alias on the sandbox network).
       ORCH_RUNNER_SERVER_URL: ws://server:3000
+    # Agent credentials (CLAUDE_CODE_OAUTH_TOKEN), passed by the server to
+    # claude-code sandboxes only, at creation. Optional: without the file the
+    # claude-code driver is reported as not configured. See docs/real-agents.md.
+    env_file:
+      - path: ${ORCH_SECRETS_FILE:-../../.env.secrets}
+        required: false
     volumes:
       - blobs:/var/lib/orch/blobs
     networks:

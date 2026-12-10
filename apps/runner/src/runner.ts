@@ -153,7 +153,10 @@ export class Runner {
       store,
       dataDir: this.options.config.dataDir,
       driverFactory: this.driverFactory,
-      driverOptions: { fakeSpeed: this.options.config.fakeSpeed },
+      driverOptions: {
+        fakeSpeed: this.options.config.fakeSpeed,
+        dataDir: this.options.config.dataDir,
+      },
       log: this.log.child({ sessionId: store.sessionId }),
       onEvent: (sessionId) => {
         this.flush(sessionId);

@@ -12,3 +12,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@types/node@24.19.5'
+  - '@agentclientprotocol/sdk@2.14.0'
