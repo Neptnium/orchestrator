@@ -33,6 +33,10 @@
   scripted runner: restart without loss, resync on gap, stop, OOM crash,
   vanished container, provisioning failure. Runner, Docker provider and web
   app are being built in parallel worktrees.
+- 2026-12-10 M3 (parallel worktree, merged): runner with WebSocket client,
+  per-session on-disk buffer and state, resend after reconnect, idempotent
+  commands, workspace clone, AgentDriver interface and FakeAgentDriver,
+  esbuild bundle `apps/runner/dist/runner.mjs`.
 
 ## Known issues
 

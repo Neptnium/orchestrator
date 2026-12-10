@@ -223,3 +223,24 @@ is stored in full in the BlobStore under a key derived from (session, seq) and
 the event keeps a truncated copy with `truncated: true` and `blobKey`. The
 deterministic key keeps resends idempotent. `GET
 /api/sessions/:id/events/:seq/output` serves the full text.
+
+## 2026-12-10 — Runner choices (M3)
+
+- **esbuild-wasm** bundles the runner instead of native esbuild: native
+  esbuild's install script is refused by pnpm 11 unless allowed in
+  `pnpm-workspace.yaml`; the wasm build has the same API and no script. The
+  bundle (`apps/runner/bundle.mjs`) uses the `@app/source` condition, so the
+  protocol is bundled from source without a prior build.
+- **Turn ids are `turn-<commandId>`**, so a restarted runner recognises a
+  prompt whose turn already started. Accepted-but-not-started prompts are
+  persisted with the command id and run after a restart.
+- **Interrupted turn after a runner restart**: pending permission requests
+  get `permission.resolved` (deny, source `cancelled`), then `agent.error`
+  (`runner_restarted`) and `turn.completed` (`error`).
+- **`workspace.ready` is always emitted** (commit `null` without repository or
+  after a failed clone, which also emits `agent.error` `clone_failed`).
+- **The runner deletes `ORCH_RUNNER_TOKEN` from its environment** after reading
+  it, so git and agent processes never inherit it.
+- `agent.error` codes in use: `clone_failed`, `driver_unavailable`,
+  `driver_start_failed`, `driver_error`, `runner_restarted` (listed in
+  docs/protocol.md).
