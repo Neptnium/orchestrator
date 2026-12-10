@@ -21,6 +21,10 @@
   warnings), CI workflow, first drafts of the docs, pre-commit secret check
   (verified on fake values).
 
+- 2026-12-10 M1: protocol package: event types and payload schemas, session/sandbox
+  statuses with the status projection, runner commands and WebSocket messages,
+  REST DTOs, SSE names; docs/protocol.md with an example of every message.
+
 ## Known issues
 
 - None yet.

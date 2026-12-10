@@ -1,0 +1,67 @@
+import { z } from 'zod';
+
+/**
+ * Version of the runner ↔ server WebSocket protocol.
+ *
+ * @remarks
+ * Sent by the runner in `hello` and by the server in `welcome`. The server
+ * refuses a runner whose major protocol version differs, because the sandbox
+ * image and the server can be upgraded independently.
+ */
+export const PROTOCOL_VERSION = 1;
+
+/** Path of the runner WebSocket endpoint on the server. */
+export const RUNNER_WS_PATH = '/api/runner';
+
+/** Name of the label (Docker) or annotation prefix carried by every managed resource. */
+export const LABEL_PREFIX = 'orch.';
+
+/** Name prefix of every sandbox container, so proxy and cleanup rules can target them. */
+export const SANDBOX_CONTAINER_PREFIX = 'orch-sbx-';
+
+/** Maximum length of a prompt, in characters. */
+export const MAX_PROMPT_LENGTH = 20_000;
+
+/** Maximum length of a session name, in characters. */
+export const MAX_SESSION_NAME_LENGTH = 100;
+
+/**
+ * Identifiers of the agent drivers a session can use.
+ *
+ * @remarks
+ * `fake` is a scripted driver used for development and tests; it is the
+ * default. The others drive real agent CLIs inside the sandbox.
+ */
+export const AGENT_DRIVER_IDS = ['fake', 'claude-code', 'codex'] as const;
+
+/** Schema of an agent driver identifier. */
+export const AgentDriverIdSchema = z.enum(AGENT_DRIVER_IDS);
+
+/** Identifier of an agent driver, see {@link AGENT_DRIVER_IDS}. */
+export type AgentDriverId = z.infer<typeof AgentDriverIdSchema>;
+
+/** Schema of an entity identifier (UUID, any version). */
+export const IdSchema = z.uuid();
+
+/** Schema of an ISO 8601 timestamp with time zone, as produced by `Date.prototype.toISOString`. */
+export const TimestampSchema = z.iso.datetime({ offset: true });
+
+/** Schema of a per-session event sequence number (starts at 1). */
+export const SeqSchema = z.int().min(1);
+
+/**
+ * Schema of a git repository URL a session may clone.
+ *
+ * @remarks
+ * Only public `https` URLs without embedded credentials are accepted tonight:
+ * no secret is ever passed to a sandbox for git (see ARCHITECTURE.md, future
+ * work on short-lived repository tokens).
+ */
+export const RepoUrlSchema = z
+  .url({ protocol: /^https$/, hostname: z.regexes.domain })
+  .max(500)
+  .refine((value) => {
+    // Checks run even after a failed format check, so parse defensively.
+    const url = URL.parse(value);
+    return url !== null && url.username === '' && url.password === '';
+  }, 'Repository URL must not contain credentials');

@@ -4,7 +4,8 @@
     "rootDir": "src",
     "outDir": "dist",
     "customConditions": [],
-    "types": []
+    "types": [],
+    "lib": ["ES2023", "DOM"]
   },
   "include": ["src"],
   "exclude": ["src/**/*.test.ts"]
