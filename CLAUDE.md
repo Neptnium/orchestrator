@@ -23,13 +23,18 @@ Run the stack: see README.md, "Quick start".
 
 - `packages/protocol/src`: event, command and runner message schemas. Change
   the protocol here first, then `docs/protocol.md`.
-- `apps/server/src`: NestJS modules (`auth`, `sessions`, `sandboxes`,
-  `events`, `runner-gateway`, `jobs`, `db`). The four pluggable interfaces:
-  `sandbox/sandbox-provider.ts`, `bus/event-bus.ts`, `blob/blob-store.ts`, and
-  `apps/runner/src/drivers/agent-driver.ts`.
-- `apps/runner/src`: WebSocket client, on-disk buffer, drivers.
-- `apps/web/src`: routes, API client, components.
-- `deploy/compose`, `images/*`: deployment.
+- `apps/server/src`: see `apps/server/README.md` for the module map. The
+  four pluggable interfaces: `apps/server/src/sandbox/sandbox-provider.ts`,
+  `apps/server/src/bus/event-bus.ts`, `apps/server/src/blob/blob-store.ts`
+  and `apps/runner/src/drivers/agent-driver.ts`.
+- `apps/runner/src`: `runner.ts` (lifecycle), `connection/` (WebSocket
+  client), `store/` (on-disk buffer), `session/` (turn wrapper, workspace),
+  `drivers/` (AgentDriver, fake driver, registry).
+- `apps/web/src`: `routes/`, `components/`, `lib/` (API client, SSE hook,
+  timeline fold).
+- `deploy/compose`, `images/server`, `images/sandbox`: deployment.
+  `docs/docker.md`: the socket proxy allowlist.
+- `scripts/e2e.sh` + `scripts/e2e/scenario.mjs`: end-to-end test.
 
 ## Rules
 
@@ -66,3 +71,7 @@ Run the stack: see README.md, "Quick start".
 - Agent worktrees live in `.claude/worktrees/` (git-ignored). Never
   `git add -A` while one is outside `.gitignore`: it records them as
   embedded repositories.
+- A raw socket handed to an HTTP `upgrade` handler has no error listener. Add
+  one before any `await`: a client resetting the connection otherwise throws
+  an uncaught exception that kills the process (found in M7 through a flaky
+  runner test).

@@ -106,6 +106,14 @@ export class RunnerGateway {
     socket: Duplex,
     head: Buffer,
   ): Promise<void> {
+    // Until `ws` takes over, nobody listens for errors on the raw socket: a
+    // client resetting the connection (common after a 401) would otherwise be
+    // an uncaught exception that kills the process.
+    const onError = (error: Error): void => {
+      this.logger.debug('runner upgrade socket error', { error: error.message });
+      socket.destroy();
+    };
+    socket.on('error', onError);
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;
     if (path !== RUNNER_WS_PATH) {
       socket.destroy();
@@ -122,6 +130,7 @@ export class RunnerGateway {
       return;
     }
     this.wss.handleUpgrade(request, socket, head, (ws) => {
+      socket.off('error', onError);
       this.onConnection(ws, sandbox.id);
     });
   }

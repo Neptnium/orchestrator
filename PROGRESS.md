@@ -51,6 +51,13 @@
   duplicate, container removed on stop, volume removed on delete, killed
   sandbox reported as crashed. UI checked against the real stack: login,
   create, live stream, tool cards, permission Allow, reload with history.
+- 2026-12-10 M7: e2e three times in a row, all green, no flakiness found.
+  TypeDoc extended to server and runner. Web links truncated tool output to
+  the full text. Removed dead code, completed CONTRIBUTING (drivers,
+  providers, rename), README per app, agent docs. Found and fixed one
+  flaky failure: an unhandled ECONNRESET on a refused WebSocket upgrade
+  socket (runner test server and, more importantly, the real server gateway,
+  where it could kill the process); regression test added.
 
 ## Known issues
 

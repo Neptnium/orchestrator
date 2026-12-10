@@ -1,7 +1,55 @@
 # @app/server
 
-NestJS API server. Serves the REST API under `/api`, session event streams over
-SSE, the runner WebSocket endpoint, and the built web SPA. Talks to Postgres
-(source of truth, pg-boss jobs) and to Docker through the socket proxy.
+NestJS API server. It serves the REST API under `/api`, session event streams
+over SSE, the runner WebSocket endpoint (`/api/runner`) and the built web SPA.
+Postgres is its only state (Kysely + pg, pg-boss jobs); it reaches Docker only
+through the socket proxy.
 
-See the repository `ARCHITECTURE.md` for the big picture.
+## Layout
+
+| Path                    | Content                                                                 |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `src/main.ts`           | Process entry point: config, Docker provider, signals                   |
+| `src/server.ts`         | `startServer()`: migrations, admin seed, jobs, monitor, HTTP, WebSocket |
+| `src/app.module.ts`     | Nest module wiring; selects EventBus and BlobStore implementations      |
+| `src/config/`           | `ORCH_*` environment variables, validated with zod                      |
+| `src/db/`               | Kysely schema types, migrations, pg-boss transaction adapter            |
+| `src/auth/`             | `AuthService` (seeded admin, scrypt, cookie sessions), global guard     |
+| `src/sessions/`         | Sessions API, SSE stream, persisted runner commands                     |
+| `src/events/`           | Append-only event log, ingest, status projection                        |
+| `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
+| `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, command delivery           |
+| `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
+| `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
+| `test/`                 | Integration harness: test Postgres, stub provider, scripted runner      |
+
+## Commands
+
+```bash
+pnpm --filter @app/server build             # tsc into dist/
+pnpm --filter @app/server test              # unit tests
+pnpm --filter @app/server test:integration  # Postgres + Docker (needs Docker)
+```
+
+Integration tests start a labeled Postgres container (or use
+`ORCH_TEST_DATABASE_URL`). `ORCH_SKIP_DOCKER_TESTS=1` skips the Docker
+provider suite.
+
+## Running outside Docker
+
+```bash
+docker run -d --name orch-dev-pg --label orch.managed=dev -e POSTGRES_PASSWORD=orch -p 127.0.0.1:5432:5432 postgres:17.12-alpine3.25
+pnpm build
+ORCH_DATABASE_URL=postgres://postgres:orch@127.0.0.1:5432/postgres \
+ORCH_ADMIN_EMAIL=admin@example.com ORCH_ADMIN_PASSWORD=change-me-now \
+ORCH_DOCKER_HOST=unix:///var/run/docker.sock ORCH_SANDBOX_NETWORK=bridge \
+ORCH_RUNNER_SERVER_URL=ws://host.docker.internal:3000 ORCH_BLOB_DIR=.data/blobs \
+node apps/server/dist/main.js
+```
+
+With `unix://` the server talks to Docker directly, without the proxy's
+allowlist: development only. This recipe is not covered by the automated
+tests (compose is).
+
+See the repository `ARCHITECTURE.md` for the design and `docs/protocol.md`
+for the wire formats.

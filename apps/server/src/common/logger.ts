@@ -1,6 +1,7 @@
 import type { LoggerService } from '@nestjs/common';
 
-const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 } as const;
+/** Numeric weight of each log level; lines below the configured weight are dropped. */
+export const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 } as const;
 
 /** A log level, from most to least verbose. */
 export type LogLevel = keyof typeof LEVELS;

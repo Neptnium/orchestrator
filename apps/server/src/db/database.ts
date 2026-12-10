@@ -4,7 +4,7 @@ import pg from 'pg';
 import * as initial from './migrations/0001-initial.js';
 import type { Database } from './schema.js';
 
-/** Injection token of the shared {@link Kysely} instance. */
+/** Injection token of the shared Kysely instance. */
 export const DATABASE = Symbol('DATABASE');
 
 /** The Kysely instance type used across the server. */

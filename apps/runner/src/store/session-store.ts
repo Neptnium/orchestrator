@@ -21,7 +21,7 @@ export const EVENTS_FILE = 'events.jsonl';
 export const STATE_FILE = 'state.json';
 
 /** Schema of `state.json`. */
-const SessionStateSchema = z.object({
+export const SessionStateSchema = z.object({
   version: z.literal(1),
   sessionId: IdSchema,
   /** Next seq to assign. Can lag behind `events.jsonl`; see {@link SessionStore.load}. */

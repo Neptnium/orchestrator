@@ -19,12 +19,12 @@ const PRE_CLASSES =
  *
  * @remarks
  * Long outputs scroll inside their box, never the page. A truncated output
- * shows a note: the full text is in the server's blob store.
+ * links to its full text, served from the server's blob store.
  *
- * @param props - The tool call item.
+ * @param props - The session id (for the full-output link) and the tool call item.
  * @returns The card.
  */
-export function ToolCallCard({ item }: { item: ToolCallItem }) {
+export function ToolCallCard({ sessionId, item }: { sessionId: string; item: ToolCallItem }) {
   const status = STATUS_DISPLAY[item.status];
   const input = formatToolInput(item.input);
   const output = item.output ?? '';
@@ -49,10 +49,18 @@ export function ToolCallCard({ item }: { item: ToolCallItem }) {
           open={item.status === 'failed'}
         >
           <pre className={PRE_CLASSES}>{output}</pre>
-          {item.truncated && (
+          {item.truncated && item.resultSeq !== null && (
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Output truncated. The full output is stored on the server
-              {item.blobKey === null ? '' : ` (${item.blobKey})`}.
+              Output truncated.{' '}
+              <a
+                className="underline"
+                href={`/api/sessions/${sessionId}/events/${String(item.resultSeq)}/output`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open the full output
+              </a>
+              .
             </p>
           )}
         </Disclosure>

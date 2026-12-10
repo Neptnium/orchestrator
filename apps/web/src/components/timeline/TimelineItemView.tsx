@@ -139,7 +139,7 @@ export function TimelineItemView({ sessionId, item }: { sessionId: string; item:
     case 'reasoning':
       return <TextBlock item={item} />;
     case 'tool-call':
-      return <ToolCallCard item={item} />;
+      return <ToolCallCard sessionId={sessionId} item={item} />;
     case 'permission':
       return <PermissionCard sessionId={sessionId} item={item} />;
     case 'turn-end':

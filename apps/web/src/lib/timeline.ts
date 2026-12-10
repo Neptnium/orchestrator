@@ -61,6 +61,8 @@ export interface ToolCallItem extends ItemBase {
   output: string | null;
   truncated: boolean;
   blobKey: string | null;
+  /** Seq of the `tool.result` event, or null before the result. */
+  resultSeq: number | null;
 }
 
 /**
@@ -255,6 +257,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
         output: null,
         truncated: false,
         blobKey: null,
+        resultSeq: null,
       });
       return;
     }
@@ -262,7 +265,8 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       const { turnId, toolCallId, status, output, truncated, blobKey } = event.payload;
       const index = state.toolCalls.get(`${turnId}:${toolCallId}`);
       const item = index === undefined ? undefined : items[index];
-      if (item?.kind === 'tool-call') Object.assign(item, { status, output, truncated, blobKey });
+      if (item?.kind === 'tool-call')
+        Object.assign(item, { status, output, truncated, blobKey, resultSeq: event.seq });
       return;
     }
     case 'permission.requested':

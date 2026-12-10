@@ -1,14 +1,14 @@
-import type { ColumnType, Generated, Insertable, Selectable } from 'kysely';
+import type { ColumnType, Generated, Selectable } from 'kysely';
 import type { SandboxStatus, SessionStatus } from '@app/protocol';
 
 /** A `timestamptz` column: read as Date, written as Date or ISO string. */
-type Timestamp = ColumnType<Date, Date | string, Date | string>;
+export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
 /** A `timestamptz` column with a database default (optional on insert). */
-type GeneratedTimestamp = ColumnType<Date, Date | string | undefined, Date | string>;
+export type GeneratedTimestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 
 /** A nullable `timestamptz` column. */
-type NullableTimestamp = ColumnType<Date | null, Date | string | null, Date | string | null>;
+export type NullableTimestamp = ColumnType<Date | null, Date | string | null, Date | string | null>;
 
 /** Table `users`. */
 export interface UsersTable {
@@ -80,7 +80,7 @@ export interface RunnerCommandsTable {
   sandbox_id: string;
   session_id: string;
   kind: string;
-  /** The full {@link RunnerCommand} as JSON. */
+  /** The full `RunnerCommand` (from `@app/protocol`) as JSON. */
   command: ColumnType<unknown, string, never>;
   status: Generated<'pending' | 'acked' | 'rejected'>;
   error: string | null;
@@ -103,6 +103,3 @@ export type SessionRow = Selectable<SessionsTable>;
 
 /** A selected `sandboxes` row. */
 export type SandboxRow = Selectable<SandboxesTable>;
-
-/** A `sessions` row to insert. */
-export type NewSession = Insertable<SessionsTable>;

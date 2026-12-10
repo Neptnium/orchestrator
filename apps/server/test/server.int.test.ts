@@ -1,3 +1,4 @@
+import { connect } from 'node:net';
 import type { CommandAccepted, EventBody, Me, SessionDetail, SessionSummary } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
@@ -383,6 +384,27 @@ describe('stop, crash and delete', () => {
     } finally {
       provider.failCreateWith = null;
     }
+  });
+
+  it('survives a client resetting a refused runner upgrade', async () => {
+    const { port } = new URL(api.baseUrl);
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((resolve) => {
+        const socket = connect(Number(port), '127.0.0.1', () => {
+          socket.write(
+            'GET /api/runner HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
+              'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+              'Authorization: Bearer nope\r\n\r\n',
+          );
+          socket.resetAndDestroy();
+          resolve();
+        });
+      });
+    }
+    await waitFor(
+      async () => ((await fetch(`${api.baseUrl}/api/health`)).ok ? true : undefined),
+      'health',
+    );
   });
 
   it('rejects runners with an unknown token', async () => {

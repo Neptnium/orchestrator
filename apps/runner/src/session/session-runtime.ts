@@ -91,7 +91,7 @@ export function turnIdFor(commandId: string): string {
  * recovery after a runner restart.
  *
  * @remarks
- * Every event goes through {@link SessionRuntime.emit}, which appends it to
+ * Every event goes through the private `emit` method, which appends it to
  * the session's {@link SessionStore} (assigning `seq` and `ts`) before the
  * runner sends it. Turns run one at a time, in prompt order. Once halted
  * (runner stopping, session closed by the server) the runtime writes

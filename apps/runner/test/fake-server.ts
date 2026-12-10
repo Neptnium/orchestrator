@@ -141,6 +141,8 @@ export class FakeServer {
     const wss = new WebSocketServer({ noServer: true });
     const server = new FakeServer(options, http, wss);
     http.on('upgrade', (req, socket, head) => {
+      // A refused client may reset the connection: never leave the error unhandled.
+      socket.on('error', () => socket.destroy());
       if (req.url !== RUNNER_WS_PATH || req.headers.authorization !== `Bearer ${options.token}`) {
         server.unauthorized += 1;
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
