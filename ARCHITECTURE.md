@@ -1,0 +1,204 @@
+# Architecture
+
+This document describes how the system is built and why. It is the reference
+for people and coding agents changing the code. Wire formats are in
+[docs/protocol.md](docs/protocol.md); decisions and their alternatives are in
+[DECISIONS.md](DECISIONS.md).
+
+## Components
+
+```
+ browser / PWA ──HTTPS──▶ server (NestJS, single container)
+                          │  REST /api, SSE /api/sessions/:id/stream
+                          │  serves the built SPA
+                          │  WebSocket /api/runner  ◀──────────── runner (in each sandbox)
+                          │
+                          ├──▶ Postgres (only source of truth, pg-boss jobs)
+                          └──▶ socket proxy ──▶ Docker Engine ──▶ sandbox containers
+```
+
+| Component     | Path                | Role                                                                                                                  |
+| ------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| protocol      | `packages/protocol` | Types and zod schemas for events, commands, runner messages and REST DTOs. Every package depends on it.               |
+| server        | `apps/server`       | Auth, sessions and sandboxes API, event log, SSE, runner WebSocket, background jobs, sandbox monitor, serves the SPA. |
+| web           | `apps/web`          | React SPA / PWA: login, session list, live session view.                                                              |
+| runner        | `apps/runner`       | Main process of every sandbox container. Drives an AgentDriver, numbers and buffers events, dials out to the server.  |
+| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle and a sudo-capable `agent` user.                                   |
+| compose       | `deploy/compose`    | Server, Postgres, socket proxy, sandbox image build.                                                                  |
+
+## Domain model
+
+- **User**: tonight a single admin seeded from the environment.
+- **Sandbox**: an isolated execution environment (one container plus one named
+  volume tonight). Has its own id, status and lifecycle, and one runner
+  process. Status: `provisioning → starting → running → stopping → stopped`,
+  or `crashed` / `failed`.
+- **Session**: a conversation with an agent, owned by a user, attached to a
+  sandbox (`sessions.sandbox_id`). Status: `provisioning → ready ⇄ running ⇄
+waiting_permission → stopping → stopped`, or `crashed` / `failed`.
+
+Tonight creating a session creates one sandbox. Nothing in the schema, the
+protocol or the runner assumes one session per sandbox: every runner message
+carries a `sessionId`, the runner keeps per-session state, and the runner token
+belongs to the sandbox.
+
+## Data flow of a session
+
+1. **Create.** `POST /api/sessions {name, repoUrl?}` inserts a sandbox row
+   (`provisioning`) and a session row referencing it, writes the session's
+   first event `session.created` (seq 1), inserts an `attach` command for the
+   runner (carrying `nextSeq: 2`), and enqueues a pg-boss `sandbox.provision`
+   job. All in one transaction.
+2. **Provision.** The job generates a random runner token (only its SHA-256 is
+   stored), asks the `SandboxProvider` to create the volume and the container
+   (`orch-sbx-<id>`) with `ORCH_SERVER_URL`, `ORCH_SANDBOX_ID` and
+   `ORCH_RUNNER_TOKEN` in its environment, and starts it. Sandbox → `starting`.
+3. **Connect.** The runner dials `ws://server:3000/api/runner` with
+   `Authorization: Bearer <token>`, sends `hello` with the last seq it holds per
+   session, and receives `welcome` with the last seq the server stored per
+   session. Sandbox → `running`. The server then sends every pending command.
+4. **Attach.** On the `attach` command the runner prepares the workspace
+   (clones `repoUrl` into `/data/workspace` if given), starts the session's
+   `AgentDriver`, and emits `session.ready`.
+5. **Prompt.** `POST /api/sessions/:id/prompts` stores a `prompt` command and
+   publishes a "commands pending" signal on the EventBus. The instance holding
+   the runner socket sends it; the runner persists the command id, acks it,
+   emits `user.message`, and runs a turn: `turn.started`, `assistant.delta`…,
+   `tool.call`, `tool.result`, `permission.requested`, and so on.
+6. **Events.** The runner appends every event to its on-disk buffer, sends it,
+   and the server inserts it idempotently (`ON CONFLICT DO NOTHING`), updates
+   the session status projection in the same transaction, acks, and publishes
+   a "session events appended" signal. SSE streams read new rows from Postgres
+   on that signal.
+7. **Permission.** The UI posts `allow` or `deny` to
+   `/api/sessions/:id/permissions/:requestId`; it travels as a command; the
+   runner resolves the driver's pending request and emits
+   `permission.resolved`.
+8. **Stop.** `POST /api/sessions/:id/stop` marks the session `stopping`,
+   stores a `detach` command and enqueues `sandbox.stop`. The runner cancels
+   any turn, emits its final `session.detached` event, the job waits for it
+   (bounded), removes the container (the volume is kept until Delete), and
+   writes `session.stopped`.
+9. **Crash.** The sandbox monitor inspects running sandboxes every few seconds.
+   A container that exited or was OOM-killed marks the sandbox `crashed` and
+   writes `session.crashed {reason, exitCode, oomKilled}` to each of its
+   sessions.
+
+## The four interfaces
+
+Each interface lives with its implementations and is selected by configuration
+in the server's (or runner's) module wiring. Adding an implementation means:
+implement the interface, add a config value, add a branch in the factory,
+add tests that run the shared contract tests if they exist.
+
+| Interface         | Package | Tonight                 | Selected by                  | Later                                               |
+| ----------------- | ------- | ----------------------- | ---------------------------- | --------------------------------------------------- |
+| `AgentDriver`     | runner  | `FakeAgentDriver`       | per session (`driver` field) | Claude Code over ACP, Codex over `codex app-server` |
+| `SandboxProvider` | server  | `DockerSandboxProvider` | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                                          |
+| `EventBus`        | server  | `InMemoryEventBus`      | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY)                   |
+| `BlobStore`       | server  | `LocalDiskBlobStore`    | `ORCH_BLOB_STORE`            | S3                                                  |
+
+- **AgentDriver** is shaped around structured events (assistant chunks, tool
+  calls and results, permission requests with allow/deny, turn completed,
+  errors). A driver receives a context with `emit(event)` and
+  `requestPermission(request): Promise<decision>`, which maps directly onto
+  ACP's client `requestPermission` and Codex app-server approval requests.
+- **SandboxProvider** creates, starts, stops, inspects, lists and removes
+  sandboxes. The server never talks to agents through it: no exec, no attach.
+- **EventBus** carries small signals, never data: "events appended for session
+  X", "commands pending for sandbox Y". Receivers always re-read Postgres, so a
+  lost or duplicated signal costs latency, never correctness.
+- **BlobStore** stores opaque byte blobs by key. Tonight it stores large tool
+  outputs referenced from events (payloads above a size threshold).
+
+## Event log and resend protocol
+
+`session_events(session_id, seq, type, payload jsonb, created_at)`, primary key
+`(session_id, seq)`. Rows are never updated or deleted. Inserts use
+`ON CONFLICT DO NOTHING`, so a resent event is harmless.
+
+Who assigns `seq`:
+
+- The **runner** assigns `seq` for events it produces, per session, starting
+  at the `nextSeq` given in the `attach` command, and persists its counter.
+- The **server** writes events only while no runner owns the session: before
+  attach (`session.created`) and after a terminal state (`session.stopped`,
+  `session.crashed`, `session.failed`), using `max(seq) + 1`. After a terminal
+  state, runner events for that session are rejected. This keeps a single
+  total order per session without races.
+
+Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
+
+- `events.jsonl`: every event, appended (and flushed) before it is sent.
+- `state.json`: `nextSeq`, `ackedSeq`, processed command ids.
+
+On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
+server `welcome {acked: {sessionId: lastStoredSeq}}` → runner resends every
+buffered event with `seq > acked`, in order, then continues live. The server
+acks cumulatively (`ack {sessionId, upToSeq}`) after the insert commits. The
+runner reconnects with exponential backoff (capped) forever, so a server
+restart only delays events.
+
+Commands are rows in `runner_commands` (pending → delivered → acked). They are
+resent on every connection until acked; the runner ignores ids it already
+processed. SSE clients resume with `Last-Event-ID` (or `?after=`): the server
+replays rows with `seq > id`, then follows live.
+
+## Security model (tonight)
+
+- **Users**: one admin, password hashed with scrypt, opaque random session
+  token in an HTTP-only, `SameSite=Lax` cookie, stored hashed in
+  `auth_sessions`. Mutating requests require `Content-Type: application/json`
+  and a same-origin `Origin` when present. `AuthService` is the only place
+  that knows how users are authenticated (OIDC later).
+- **Runners**: one random token per sandbox, only its hash stored, presented
+  as a bearer token on the WebSocket upgrade. A runner can only write to
+  sessions attached to its sandbox.
+- **Docker**: the server never mounts the Docker socket. It talks to a
+  `wollomatic/socket-proxy` container that allows only the needed endpoints
+  (containers create/start/stop/inspect/list/delete, volumes, networks list,
+  images inspect, events) and **denies exec and attach entirely**. Sandbox
+  containers are named `orch-sbx-*` and labeled `orch.managed=true`,
+  `orch.instance=<instance id>`, `orch.sandbox.id=<id>`; volumes carry the same
+  labels.
+- **Sandboxes**: siblings of the server on a dedicated Docker network
+  (`ORCH_SANDBOX_NETWORK`), with CPU, memory and PID limits, internet egress,
+  a non-root `agent` user that has passwordless sudo (owner decision: agents
+  must be able to install what they need).
+- **Known risks, not solved tonight**:
+  - Container creation is allowed through the proxy, and a create call can
+    request host bind mounts or privileged mode. Anyone who compromises the
+    server can therefore escape to the host. Mitigations planned: a proxy that
+    validates create bodies, rootless Docker or user namespaces, or a
+    Kubernetes provider with admission policies.
+  - Sandboxes on the same network can reach each other.
+  - The runner token is visible to anyone who can inspect the container.
+  - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
+- **Agent credentials**: none stored by the server tonight. M8 passes a token
+  from `.env.secrets` to a sandbox as a container environment variable only.
+
+## Planned next (not built tonight)
+
+- First-run setup page that creates the first admin, protected by a one-time
+  token printed in the server logs; then invitations for other accounts.
+- "Agent accounts" settings page: paste a Claude token, start a Codex
+  device-code login; credentials encrypted at rest, one set per user.
+- Several sessions per sandbox, one session using several sandboxes, stopping
+  idle sandboxes with restart on demand.
+- Custom sandbox image per project.
+- Resource requests from agents: auto-approved under an admin-set ceiling,
+  sent to the user for approval above it.
+- Protect the agent process from the OOM killer so heavy commands die first;
+  restart a crashed sandbox on its volume to resume the session (the runner
+  buffer already survives on the volume).
+- Git credentials: never a long-lived secret in a sandbox; short-lived,
+  single-repository tokens issued by the server (GitHub App installation
+  tokens).
+- Optional mode where the agent runs in a separate host service and executes
+  tools in remote sandboxes.
+- Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,
+  and the trade-off between sudo and `no-new-privileges`.
+- Scheduled and event-triggered automations (pg-boss cron), session handoff,
+  browser and dev-server preview, team features (audit log, budgets,
+  policies), Redis EventBus for several server instances, S3 BlobStore,
+  Kubernetes SandboxProvider, web push notifications.

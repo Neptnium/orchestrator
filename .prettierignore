@@ -1,0 +1,6 @@
+pnpm-lock.yaml
+dist
+coverage
+docs/api
+**/routeTree.gen.ts
+.data

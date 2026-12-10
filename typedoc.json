@@ -1,0 +1,10 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Orchestrator API",
+  "entryPointStrategy": "packages",
+  "entryPoints": ["packages/protocol"],
+  "out": "docs/api",
+  "treatWarningsAsErrors": true,
+  "excludePrivate": true,
+  "excludeInternal": true
+}

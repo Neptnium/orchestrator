@@ -1,0 +1,34 @@
+{
+  "name": "@app/root",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24.5.0"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint . --max-warnings 0 && prettier --check . && cmp -s CLAUDE.md AGENTS.md",
+    "format": "prettier --write .",
+    "test": "pnpm -r --if-present test",
+    "test:integration": "pnpm -r --workspace-concurrency=1 --if-present test:integration",
+    "docs": "typedoc",
+    "e2e": "bash scripts/e2e.sh",
+    "hooks:install": "printf '#!/usr/bin/env bash\\nexec \"$(git rev-parse --show-toplevel)/scripts/check-staged-secrets.sh\"\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-plugin-jsdoc": "63.3.3",
+    "eslint-plugin-tsdoc": "0.5.4",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typedoc": "0.28.20",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

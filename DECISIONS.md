@@ -1,0 +1,182 @@
+# Decisions
+
+One entry per decision that the project brief did not fix. Newest last.
+Format: date, decision, alternatives considered, reason.
+
+## 2026-12-10 — Phase 1 answers from the project owner
+
+The owner accepted the nine proposed defaults, with changes. Recorded here so
+the work can be resumed without the original conversation.
+
+1. **HTTP port**: `8080` on the host, set by `ORCH_HTTP_PORT` in
+   `deploy/compose/.env`.
+2. **Sessions and sandboxes are separate entities** with their own ids, tables
+   and lifecycles. A session references a sandbox. Tonight creating a session
+   creates exactly one sandbox, but nothing in the schema, protocol or runner
+   assumes a 1:1 relation (several sessions per sandbox and stopping idle
+   sandboxes come next). Stop removes the container and keeps the volume; a
+   separate Delete removes the volume. A stopped session cannot be restarted
+   tonight.
+3. **Database layer**: Kysely (typed query builder) on `pg`, which pg-boss also
+   uses. Migrations are TypeScript modules holding SQL, run by Kysely's
+   `Migrator`.
+4. **Docker socket proxy**: `wollomatic/socket-proxy`, pinned to an exact
+   version, with a method + path regex allowlist limited to the container,
+   volume, network and image calls the server needs. **Container exec is
+   denied entirely.** Sandbox containers are named with the fixed prefix
+   `orch-sbx-` so rules can target them. Container creation with host mounts
+   remains a risk that is not solved tonight (documented in ARCHITECTURE.md).
+5. **Sandbox image**: minimal, from `node:24.24.0-bookworm-slim` (exact
+   version), git, bash, ca-certificates, the runner bundle, a non-root `agent`
+   user **with passwordless sudo** so an agent can install what it needs. No
+   agent CLIs in the default image. 2 CPUs / 2 GB per sandbox, internet egress
+   allowed, at most 5 concurrent sandboxes, all configurable. No isolation
+   between sandboxes on the shared network tonight (known limitation).
+6. **Admin login** by email. `.env.example` ships `admin@example.com`, a
+   placeholder password and a placeholder cookie secret; the server logs a loud
+   warning while placeholders are in use but still starts.
+7. **CI** runs on pushes to `main` and on pull requests: lint, typecheck, unit
+   tests, build, Postgres integration tests (service container), docs. Docker
+   tests and the e2e script stay local.
+8. **Parallelism**: no subagents before M1 is committed. After that, more than
+   two subagents are allowed when work is truly independent (runner, Docker
+   provider, web app); merge and re-run every check before the next milestone.
+   Finishing M6 matters more than speed.
+9. **FakeAgentDriver**: the same script for every prompt, about 15 s, streaming
+   chunks, one tool call with result, one permission request; on deny it says
+   it skipped the step and still completes the turn. Speed configurable by an
+   environment variable so the e2e script can restart the server mid-turn.
+
+Additional owner requirements from the same answer:
+
+- Pin the socket proxy image and the sandbox base image to exact versions.
+- If a sandbox container exits or is OOM-killed, the server detects it, records
+  a session event with the reason, and the UI shows the session as crashed.
+  This is tested.
+- A Claude Code subscription token is stored only in `./.env.secrets`
+  (git-ignored, mode 600) as `CLAUDE_CODE_OAUTH_TOKEN`. It is read only from
+  that file, never printed, logged or written elsewhere, passed to sandboxes
+  only as a container environment variable at start, never baked into an image,
+  never used on the host, and not used before M8. A pre-commit hook
+  (`scripts/check-staged-secrets.sh`) refuses any staged diff containing it.
+- New milestone **M8** after M7: ClaudeCodeDriver (ACP) and CodexDriver
+  (`codex app-server`), selectable per session, fake stays default; a second
+  sandbox image variant with both CLIs pinned; real Claude Code test inside a
+  sandbox only, at most ten real turns in total; Codex tested without a
+  credential; `docs/real-agents.md`; re-run `scripts/e2e.sh` afterwards.
+- Future work to record in ARCHITECTURE.md (not tonight): first-run setup page
+  with one-time token and invitations; "Agent accounts" settings page with
+  encrypted credentials per user; several sessions per sandbox and idle
+  sandbox stop/restart; custom sandbox image per project; agent resource
+  requests with an admin ceiling; OOM protection of the agent process and
+  restart of crashed sandboxes on their volume; short-lived single-repository
+  git tokens (GitHub App installation tokens); agent in a host service with
+  remote tool execution; sandbox hardening (rootless Docker or user
+  namespaces, dropped capabilities, sudo vs no-new-privileges).
+- Do not read any credential file other than `./.env.secrets`.
+
+## 2026-12-10 — TypeScript 5.9.3 rather than 7.x
+
+TypeScript 7.0 (the native compiler) is the latest release, but
+typescript-eslint 8.75 supports `<6.1` and TypeDoc 0.28 supports up to 6.0.
+5.9.3 is supported by every tool in the chain. Alternative 6.0.x was possible
+but brings no feature we need and has deprecations around decorators config.
+
+## 2026-12-10 — eslint-plugin-jsdoc 63.3.3 rather than 65.x
+
+65.x declares `node ^22.22.2 || >=24.15.0`; the development machine runs Node
+24.5. 63.3.3 accepts Node 24 and has every rule we use.
+
+## 2026-12-10 — Lint rule for TSDoc
+
+`eslint-plugin-jsdoc` `require-jsdoc` with `publicOnly` enforces a comment on
+every exported function, class, interface, type alias, enum and `export const`;
+`require-param`, `require-returns`, `require-throws` and
+`require-description` enforce content; `eslint-plugin-tsdoc` checks TSDoc
+syntax. Class methods are not enforced by the linter (the `publicOnly` check
+does not see methods of exported classes reliably); documenting public service
+methods is a convention in CONTRIBUTING.md. Alternative: Biome — rejected, it
+has no doc-comment rules.
+
+## 2026-12-10 — Workspace packages resolve to source with an export condition
+
+`@app/protocol` exports an `@app/source` condition pointing to `src/index.ts`,
+enabled through `customConditions` in `tsconfig.base.json` and Vitest aliases.
+Typecheck, lint and tests therefore need no prior build. Build configs reset
+`customConditions` so emitted code imports `dist/`. Alternative: TypeScript
+project references — more config, slower editor feedback.
+
+## 2026-12-10 — pnpm 11 and a project `.npmrc`
+
+`packageManager` pins pnpm 11.25.0 (the installed version). A project `.npmrc`
+pins `registry=https://registry.npmjs.org/` so the lockfile never refers to a
+private registry configured on a developer machine.
+
+## 2026-12-10 — Sequence numbers, commands and the runner token are per sandbox connection
+
+The brief says the runner authenticates "with a per-session token". Because
+sessions and sandboxes are now separate (Phase 1 answer 2), the token is **per
+sandbox**: one runner process per sandbox, which may host several sessions.
+Every runner message carries a `sessionId`; `seq` is assigned by the runner per
+session. See ARCHITECTURE.md, "Event log and resend protocol".
+
+## 2026-12-10 — Who writes a session's event log
+
+The runner assigns `seq` (brief rule 4), but the server must also record
+events (session created, sandbox crashed, session stopped). To keep a single
+seq space without races, the server writes to a session's log only while no
+runner owns it: before the session is attached (it tells the runner the next
+free `seq` in the attach command) and after the session reached a terminal
+state (stopped, crashed, failed), after which runner events for that session
+are rejected. A graceful stop waits (bounded) for the runner's final
+`session.detached` event before the server writes `session.stopped`.
+Connection status (runner connected or not) is not an event: it is a column,
+streamed to clients as a non-replayable SSE `status` message. Alternatives: a
+second seq space for server events (breaks the single `(session_id, seq)`
+order) or server-assigned seq for everything (contradicts the brief).
+
+## 2026-12-10 — Commands are persisted before delivery
+
+Commands to a runner (attach, prompt, permission answer, cancel, detach) are
+rows in `runner_commands`. The EventBus only carries a "commands pending for
+sandbox X" signal; the instance that holds the runner's WebSocket reads pending
+rows and sends them, the runner persists the command id before acting and acks
+it. A prompt sent while the runner is reconnecting is therefore delivered when
+it comes back. Alternative: commands only on the bus — lost if the runner is
+not connected at that instant, which violates "no important state in memory".
+
+## 2026-12-10 — Password hashing with node:crypto scrypt
+
+No native dependency (argon2/bcrypt need build scripts, which pnpm 11 blocks by
+default and complicate the Alpine/Debian images). Parameters N=2^15, r=8, p=1,
+64-byte key, stored as a self-describing string.
+
+## 2026-12-10 — Raw `ws` and raw SSE responses inside NestJS
+
+The runner WebSocket uses the `ws` library attached to Nest's HTTP server
+`upgrade` event, and SSE writes to the Express response directly. Nest's
+`@Sse()` and gateway abstractions hide the `Last-Event-ID` header handling and
+the upgrade authentication we need. Fewer dependencies, explicit behaviour.
+
+## 2026-12-10 — Explicit `@Inject()` tokens in NestJS
+
+Vitest transpiles with esbuild/oxc, which does not emit
+`emitDecoratorMetadata`. Every constructor parameter uses an explicit
+`@Inject(Token)`, so dependency injection works the same under `tsc` and under
+Vitest without an SWC plugin.
+
+## 2026-12-10 — Integration test database
+
+Tests use `ORCH_TEST_DATABASE_URL` when set (CI service container); otherwise a
+Vitest global setup starts a labeled `postgres:17.12-alpine3.25` container
+(`orch.managed=test`) and removes it afterwards. Each test file creates its own
+database. Alternative: testcontainers — adds a reaper container that does not
+carry this project's labels.
+
+## 2026-12-10 — `pnpm run docs`, not `pnpm docs`
+
+The brief asks for a `pnpm docs` script. The script is named `docs`, but pnpm
+11 has a built-in `pnpm docs <package>` command that takes precedence, so it
+must be invoked as `pnpm run docs`. Renaming the script (for example
+`docs:build`) was the alternative; keeping the requested name and documenting
+the invocation is less surprising.
