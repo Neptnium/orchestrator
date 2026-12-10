@@ -1,0 +1,74 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { SOCKET_PROXY_ALLOW_FLAGS, SOCKET_PROXY_BASE_FLAGS } from './socket-proxy-flags.js';
+
+const ID = '0b8f6c1e-5d2a-4c3b-9e7f-1a2b3c4d5e6f';
+const SBX = `orch-sbx-${ID}`;
+
+// Mirrors socket-proxy 1.14.0: patterns are anchored, matched on the path only.
+function allowed(method: string, path: string): boolean {
+  return SOCKET_PROXY_ALLOW_FLAGS.some((flag) => {
+    const match = /^-allow([A-Z]+)=(.*)$/.exec(flag);
+    if (match === null) throw new Error(`bad flag ${flag}`);
+    return match[1] === method && new RegExp(`^(?:${match[2]!})$`).test(path);
+  });
+}
+
+describe('socket proxy allowlist', () => {
+  it.each([
+    ['GET', '/_ping'],
+    ['HEAD', '/_ping'],
+    ['GET', '/version'],
+    ['GET', '/v1.47/version'],
+    ['GET', '/containers/json'],
+    ['GET', `/containers/${SBX}/json`],
+    ['GET', `/v1.51/containers/${SBX}/json`],
+    ['POST', '/containers/create'],
+    ['POST', `/containers/${SBX}/start`],
+    ['POST', `/containers/${SBX}/stop`],
+    ['DELETE', `/containers/${SBX}`],
+    ['POST', '/volumes/create'],
+    ['GET', `/volumes/${SBX}-data`],
+    ['DELETE', `/volumes/${SBX}-data`],
+  ])('allows %s %s', (method, path) => {
+    expect(allowed(method, path)).toBe(true);
+  });
+
+  it.each([
+    ['POST', `/containers/${SBX}/exec`],
+    ['POST', `/v1.47/containers/${SBX}/exec`],
+    ['POST', '/exec/abc/start'],
+    ['POST', `/containers/${SBX}/attach`],
+    ['GET', `/containers/${SBX}/attach/ws`],
+    ['GET', `/containers/${SBX}/logs`],
+    ['GET', `/containers/${SBX}/archive`],
+    ['PUT', `/containers/${SBX}/archive`],
+    ['POST', `/containers/${SBX}/kill`],
+    ['POST', `/containers/${SBX}/restart`],
+    ['POST', `/containers/${SBX}/start/../exec`],
+    ['GET', `/containers/${SBX}/../postgres/json`],
+    ['GET', '/containers/postgres/json'],
+    ['POST', '/containers/postgres/stop'],
+    ['DELETE', '/containers/postgres'],
+    ['DELETE', `/containers/${SBX}x`],
+    ['DELETE', '/volumes/postgres-data'],
+    ['DELETE', `/volumes/${SBX}`],
+    ['POST', '/images/create'],
+    ['POST', '/build'],
+    ['GET', '/events'],
+    ['GET', '/networks'],
+    ['GET', '/info'],
+    ['POST', '/containers/prune'],
+    ['GET', '/version/extra'],
+    ['GET', '/_pingx'],
+  ])('denies %s %s', (method, path) => {
+    expect(allowed(method, path)).toBe(false);
+  });
+
+  it('lists every flag verbatim in docs/docker.md', () => {
+    const doc = readFileSync(new URL('../../../../docs/docker.md', import.meta.url), 'utf8');
+    for (const flag of SOCKET_PROXY_BASE_FLAGS) {
+      expect(doc).toContain(`- '${flag}'`);
+    }
+  });
+});
