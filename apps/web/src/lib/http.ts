@@ -1,0 +1,159 @@
+/**
+ * Something that validates a decoded JSON body, such as a zod schema.
+ *
+ * @typeParam T - Validated type.
+ */
+export interface ResponseSchema<T> {
+  /** Returns the validated value or throws. */
+  parse(value: unknown): T;
+}
+
+/**
+ * Error thrown by {@link apiJson} and {@link apiVoid}.
+ *
+ * @remarks
+ * `status` is the HTTP status, or 0 when the server could not be reached or
+ * answered something that is not the expected body.
+ */
+export class ApiRequestError extends Error {
+  override readonly name = 'ApiRequestError';
+
+  /**
+   * Creates the error.
+   *
+   * @param message - Human-readable message, shown in the UI.
+   * @param status - HTTP status, 0 for network or contract errors.
+   */
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Tells whether an error means "not logged in".
+ *
+ * @param error - Any thrown value.
+ * @returns True for an {@link ApiRequestError} with status 401.
+ */
+export function isUnauthorized(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.status === 401;
+}
+
+/**
+ * Returns a message to show for any thrown value.
+ *
+ * @param error - Any thrown value.
+ * @returns The error message, or a generic one.
+ */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message !== '' ? error.message : 'Something went wrong';
+}
+
+/** HTTP methods the app uses. */
+export type HttpMethod = 'GET' | 'POST' | 'DELETE';
+
+/**
+ * Extracts the message of an API error body (`{statusCode, error, message}`).
+ *
+ * @param body - Decoded body, of any shape.
+ * @returns The message, or null when the body has none.
+ */
+function bodyMessage(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null || !('message' in body)) return null;
+  const { message } = body;
+  if (typeof message === 'string' && message !== '') return message;
+  // Some validation errors carry a list of messages.
+  if (Array.isArray(message) && message.every((m) => typeof m === 'string')) {
+    return message.join('; ');
+  }
+  return null;
+}
+
+/**
+ * Sends a request to the API with the cookie, and turns failures into
+ * {@link ApiRequestError}.
+ *
+ * @remarks
+ * Mutating requests always send `Content-Type: application/json` and a JSON
+ * body (`{}` when there is none): the server requires the header on them as a
+ * CSRF defense, and some servers ignore the header without a body.
+ *
+ * @param method - HTTP method.
+ * @param path - Path starting with `/api`.
+ * @param body - JSON body for mutating requests.
+ * @returns The successful response.
+ * @throws ApiRequestError when the request fails or the status is not 2xx.
+ */
+async function send(method: HttpMethod, path: string, body?: unknown): Promise<Response> {
+  const init: RequestInit = {
+    method,
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  };
+  if (method !== 'GET') {
+    init.headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(body ?? {});
+  }
+  let response: Response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    throw new ApiRequestError('Cannot reach the server. Check your connection.', 0);
+  }
+  if (response.ok) return response;
+  let decoded: unknown = null;
+  try {
+    decoded = await response.json();
+  } catch {
+    // Not JSON (proxy error page, empty body): fall back to the status text.
+  }
+  const fallback = `${response.status} ${response.statusText}`.trim();
+  throw new ApiRequestError(bodyMessage(decoded) ?? fallback, response.status);
+}
+
+/**
+ * Sends a request and validates its JSON response.
+ *
+ * @param method - HTTP method.
+ * @param path - Path starting with `/api`.
+ * @param schema - Validator of the response body.
+ * @param body - JSON body for mutating requests.
+ * @returns The validated body.
+ * @throws ApiRequestError when the request fails, the status is not 2xx, or
+ *   the body does not match the schema (status 0).
+ */
+export async function apiJson<T>(
+  method: HttpMethod,
+  path: string,
+  schema: ResponseSchema<T>,
+  body?: unknown,
+): Promise<T> {
+  const response = await send(method, path, body);
+  let decoded: unknown;
+  try {
+    decoded = await response.json();
+  } catch {
+    throw new ApiRequestError(`Invalid JSON from ${method} ${path}`, 0);
+  }
+  try {
+    return schema.parse(decoded);
+  } catch (error) {
+    console.error(`Response of ${method} ${path} does not match the protocol`, error);
+    throw new ApiRequestError(`Unexpected response from ${method} ${path}`, 0);
+  }
+}
+
+/**
+ * Sends a request whose response body is ignored (204 and similar).
+ *
+ * @param method - HTTP method.
+ * @param path - Path starting with `/api`.
+ * @param body - JSON body for mutating requests.
+ * @throws ApiRequestError when the request fails or the status is not 2xx.
+ */
+export async function apiVoid(method: HttpMethod, path: string, body?: unknown): Promise<void> {
+  await send(method, path, body);
+}
