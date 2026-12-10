@@ -40,6 +40,11 @@
 - 2026-12-10 M4 (parallel worktree, merged): DockerSandboxProvider through
   wollomatic/socket-proxy 1.14.0 (allowlist in docs/docker.md), sandbox image
   `images/sandbox/Dockerfile`, server entry point `apps/server/src/main.ts`.
+- 2026-12-10 M5 (parallel worktree, merged): React 19 + Vite 8 SPA with
+  TanStack Router/Query and Tailwind 4: login, session list and creation,
+  live session view (streamed text, tool cards, permission prompt, stop,
+  delete, cancel), SSE with Last-Event-ID, PWA manifest generated from the
+  naming constants, PNG icons.
 
 ## Known issues
 
