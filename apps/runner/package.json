@@ -1,0 +1,22 @@
+{
+  "name": "@app/runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Main process of every sandbox container: drives an agent, buffers events on disk, dials out to the server.",
+  "scripts": {
+    "build": "pnpm run bundle",
+    "bundle": "node bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@app/protocol": "workspace:*",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2",
+    "esbuild-wasm": "0.28.2"
+  }
+}

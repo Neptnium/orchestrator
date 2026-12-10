@@ -1,6 +1,142 @@
 # @app/runner
 
 The main process of every sandbox container. Dials out to the server over
-WebSocket with a per-sandbox token, drives an `AgentDriver`, numbers and
-buffers events on the sandbox volume, and resends unacknowledged events after
-a reconnect.
+WebSocket with a per-sandbox token, drives an `AgentDriver` per session,
+numbers and buffers events on the sandbox volume, and resends unacknowledged
+events after a reconnect or a restart. The server never execs into the
+sandbox: everything goes through this connection.
+
+See [ARCHITECTURE.md](../../ARCHITECTURE.md) ("Data flow of a session",
+"Event log and resend protocol") and [docs/protocol.md](../../docs/protocol.md)
+for the wire format.
+
+## What it does
+
+- **Connection.** Connects to `${ORCH_SERVER_URL}/api/runner` with
+  `Authorization: Bearer <token>`, sends `hello` (last seq held per session),
+  waits for `welcome`, drops the sessions listed in `closed`, resends every
+  buffered event after the server's `acked` seq (in order, at most 100 per
+  `events` frame), then sends live events. Reconnects forever with exponential
+  backoff (0.5 s doubling to 10 s, with jitter; reset on `welcome`). A
+  connection that delivers no frame and no ping for 45 s is terminated and
+  re-established (the server pings every 15 s). While disconnected, events
+  only go to disk.
+- **Events.** The runner assigns `seq` per session, starting at the `nextSeq`
+  of the `session.attach` command, contiguous, and stamps every event with
+  `ts`. Each event is appended and flushed to disk before it is sent.
+- **Commands** are handled one at a time and idempotently: the command id is
+  persisted in `state.json`, then `command.ack` is sent, then the runner acts.
+  An id already processed is only acked; a command for an unknown session is
+  rejected with `command.reject`.
+  - `session.attach`: prepares `${ORCH_DATA_DIR}/workspace` (shallow
+    `git clone` of `repoUrl` into `workspace/<repo name>`, 5 min timeout,
+    `GIT_TERMINAL_PROMPT=0`, no shell), emits `workspace.cloning` /
+    `workspace.ready`, starts the driver and emits `session.ready`. A failed
+    clone is a non-fatal `agent.error` (`clone_failed`); the session continues
+    with the empty workspace. An unavailable driver is a fatal `agent.error`
+    (`driver_unavailable`).
+  - `session.prompt`: emits `user.message` at once; turns run one at a time
+    per session, in order. Turn ids are `turn-<commandId>`.
+  - `session.permission`: resolves the pending permission request.
+  - `session.cancel`: aborts the running turn (`turn.completed` with
+    `cancelled`; a pending permission resolves as `deny` / `cancelled`).
+  - `session.detach`: drops queued prompts, cancels the turn, closes the
+    driver, emits `session.detached` last. Later prompts are rejected.
+- **`session.closed`** (or a session in `welcome.closed`): stops the
+  session's driver and turn, stops sending its events and deletes its buffer.
+- **Restart recovery.** On start, every session buffer is reloaded. A turn
+  that was running when the previous process died gets `agent.error`
+  ("runner restarted during the turn", code `runner_restarted`) and
+  `turn.completed` with `error` (pending permissions first get
+  `permission.resolved` / `cancelled`). Prompts that were accepted but not
+  started run again. The driver is restarted (or the attach procedure redone
+  if it had not finished).
+
+## Agent drivers
+
+`src/drivers/agent-driver.ts` defines the `AgentDriver` interface (one of the
+project's four pluggable interfaces) and documents how to write one. The
+runner owns seq, buffering, turn boundaries, the prompt queue and permission
+bookkeeping; a driver only implements `startSession` and `runTurn`, emitting
+`assistant.delta`, `reasoning.delta`, `tool.call`, `tool.result` and
+`agent.error` and calling `requestPermission`.
+
+| Driver        | Status                                                  |
+| ------------- | ------------------------------------------------------- |
+| `fake`        | `FakeAgentDriver`: scripted turn, about 15 s at speed 1 |
+| `claude-code` | not available yet (M8, ACP): fatal `driver_unavailable` |
+| `codex`       | not available yet (M8, `codex app-server`)              |
+
+The fake driver streams text, lists the workspace for real, asks permission
+to run `echo hello from the sandbox`, runs it if allowed (or reports
+"Permission denied by the user"), then streams a summary.
+
+## Configuration
+
+| Variable            | Default  | Meaning                                                                                    |
+| ------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `ORCH_SERVER_URL`   | required | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)                 |
+| `ORCH_SANDBOX_ID`   | required | Sandbox id (UUID)                                                                          |
+| `ORCH_RUNNER_TOKEN` | required | Bearer token of the sandbox. Never logged; removed from the environment of child processes |
+| `ORCH_DATA_DIR`     | `/data`  | Persistent volume (absolute path)                                                          |
+| `ORCH_FAKE_SPEED`   | `1`      | Multiplier of every fake driver delay (`0.02` in tests)                                    |
+| `ORCH_LOG_LEVEL`    | `info`   | `debug`, `info`, `warn`, `error` or `silent`                                               |
+
+A missing or invalid variable makes the process exit with code 1 and one JSON
+log line listing every problem (names only, never values). Logs are JSON
+lines on stdout. SIGTERM and SIGINT stop gracefully (state persisted, socket
+closed, exit code 0); a turn interrupted that way is closed as described in
+"Restart recovery" by the next process.
+
+## On-disk layout
+
+```
+${ORCH_DATA_DIR}/
+  workspace/                     agent working directory (shared by the sandbox's sessions)
+    <repo name>/                 shallow clone of repoUrl, if any
+  runner/sessions/<sessionId>/
+    events.jsonl                 every event, one JSON object per line, appended and flushed before sending
+    state.json                   nextSeq, ackedSeq, metadata (name, driver, repoUrl, workdir),
+                                 attached / detached, the last 1000 processed command ids,
+                                 accepted prompts whose turn has not started
+```
+
+`state.json` is replaced atomically (temporary file, fsync, rename). It is not
+rewritten on every append: on load, `nextSeq` is the maximum of the stored
+value and the last seq in `events.jsonl` + 1, and a partial last line (crash
+during an append) is truncated away.
+
+## Build and run
+
+```bash
+pnpm --filter @app/runner bundle   # dist/runner.mjs: one ESM file, every dependency inlined
+node apps/runner/dist/runner.mjs   # needs the ORCH_* variables above
+```
+
+The bundle is built with `esbuild-wasm` (same API as `esbuild`, no install
+script to approve under pnpm 11). `@app/protocol` is bundled from its
+TypeScript source, so it does not need to be built first. The sandbox image
+copies `dist/runner.mjs` to `/opt/runner/runner.mjs`.
+
+## Tests
+
+```bash
+pnpm --filter @app/runner test        # or `pnpm test` at the root
+pnpm --filter @app/runner typecheck
+```
+
+Tests run offline in a few seconds. `test/fake-server.ts` is an in-process
+fake of the server side (token check, `welcome` with what it stored,
+idempotent storage by `(sessionId, seq)` with duplicate and gap counters,
+cumulative acks, commands resent until acked) that can also misbehave on
+purpose (receive without committing, stay silent, forget acks, lose stored
+events). Scenarios: full turns (allow, deny, queue, driver errors), server
+outage and killed sockets mid-turn, events lost before commit, server holding
+fewer events than it acked, runner restart with unacked events and with a
+turn in progress, dead connection detection, wrong token, command
+idempotency across reconnects, cancel, detach, `session.closed`, clone and
+clone failure (local `file://` repository), plus unit tests of the buffer,
+the fake driver and the configuration.
+
+`TEST_FAKE_SPEED` (default `0.02`) changes the fake driver speed in tests and
+`TEST_LOG_LEVEL` (default `silent`) shows runner logs.

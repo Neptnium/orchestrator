@@ -1,0 +1,194 @@
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { EventBody } from '@app/protocol';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createLogger } from '../log.js';
+import {
+  EVENTS_FILE,
+  MAX_PROCESSED_COMMAND_IDS,
+  SessionStore,
+  sessionsRoot,
+  STATE_FILE,
+} from './session-store.js';
+
+const log = createLogger('silent');
+let dataDir: string;
+let root: string;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'orch-store-test-'));
+  root = sessionsRoot(dataDir);
+});
+
+afterEach(async () => {
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+const delta = (text: string): EventBody => ({
+  type: 'assistant.delta',
+  payload: { turnId: 't-1', messageId: 'm-1', text },
+});
+
+async function newStore(nextSeq = 2): Promise<SessionStore> {
+  return SessionStore.create(root, {
+    sessionId: randomUUID(),
+    nextSeq,
+    session: { name: 'demo', driver: 'fake', repoUrl: null, workdir: null },
+    commandId: randomUUID(),
+  });
+}
+
+describe('SessionStore', () => {
+  it('numbers events from nextSeq, appends them as JSON lines with a timestamp', async () => {
+    const store = await newStore(5);
+    const first = await store.append(delta('a'));
+    const second = await store.append(delta('b'));
+    expect([first.seq, second.seq]).toEqual([5, 6]);
+    expect(Number.isNaN(Date.parse(first.ts))).toBe(false);
+    expect(store.lastSeq).toBe(6);
+    await store.close();
+
+    const lines = (await readFile(join(store.dir, EVENTS_FILE), 'utf8')).trim().split('\n');
+    expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([5, 6]);
+  });
+
+  it('keeps unacked events in memory until a cumulative ack', async () => {
+    const store = await newStore();
+    for (const text of ['a', 'b', 'c']) await store.append(delta(text));
+    expect(store.eventsAfter(1).map((event) => event.seq)).toEqual([2, 3, 4]);
+    expect(store.ack(3)).toBe(true);
+    expect(store.ack(2)).toBe(false);
+    expect(store.eventsAfter(0).map((event) => event.seq)).toEqual([4]);
+    expect(store.ack(99)).toBe(true); // clamped to the last seq
+    expect(store.state.ackedSeq).toBe(4);
+    await store.close();
+  });
+
+  it('reloads nextSeq, ackedSeq and unacked events after a restart', async () => {
+    const store = await newStore();
+    for (const text of ['a', 'b', 'c']) await store.append(delta(text));
+    store.ack(2);
+    await store.close();
+
+    const [loaded] = await SessionStore.loadAll(root, log);
+    expect(loaded).toBeDefined();
+    expect(loaded!.lastSeq).toBe(4);
+    expect(loaded!.state.ackedSeq).toBe(2);
+    expect(loaded!.eventsAfter(0).map((event) => event.seq)).toEqual([3, 4]);
+    expect((await loaded!.append(delta('d'))).seq).toBe(5);
+    await loaded!.close();
+  });
+
+  it('trusts the event log over a stale state.json for nextSeq', async () => {
+    const store = await newStore();
+    await store.save();
+    for (const text of ['a', 'b']) await store.append(delta(text));
+    // Simulate a crash: state.json still says nextSeq 2, the log holds seq 2 and 3.
+    const stale = JSON.parse(await readFile(join(store.dir, STATE_FILE), 'utf8')) as {
+      nextSeq: number;
+    };
+    expect(stale.nextSeq).toBe(2);
+    const loaded = await SessionStore.load(store.dir, log);
+    expect(loaded.lastSeq).toBe(3);
+    await loaded.close();
+    await store.close();
+  });
+
+  it('truncates a partial last line left by a crash during an append', async () => {
+    const store = await newStore();
+    await store.append(delta('a'));
+    await store.close();
+    await appendFile(join(store.dir, EVENTS_FILE), '{"seq":3,"type":"assist');
+
+    const loaded = await SessionStore.load(store.dir, log);
+    expect(loaded.lastSeq).toBe(2);
+    expect((await loaded.append(delta('b'))).seq).toBe(3);
+    await loaded.close();
+    const again = await SessionStore.load(store.dir, log);
+    expect(again.eventsAfter(0).map((event) => event.seq)).toEqual([2, 3]);
+    await again.close();
+  });
+
+  it('remembers processed command ids, keeping the last 1000', async () => {
+    const store = await newStore();
+    const ids = Array.from({ length: MAX_PROCESSED_COMMAND_IDS + 5 }, () => randomUUID());
+    // Concurrent records share state writes.
+    await Promise.all(ids.map((id) => store.recordCommand(id)));
+    expect(store.hasCommand(ids[0]!)).toBe(false);
+    expect(store.hasCommand(ids.at(-1)!)).toBe(true);
+    await store.close();
+
+    const loaded = await SessionStore.load(store.dir, log);
+    expect(loaded.state.processedCommandIds).toHaveLength(MAX_PROCESSED_COMMAND_IDS);
+    expect(loaded.hasCommand(ids[5]!)).toBe(true);
+    expect(loaded.hasCommand(ids[4]!)).toBe(false);
+    await loaded.close();
+  });
+
+  it('writes state.json atomically, leaving no temporary file', async () => {
+    const store = await newStore();
+    store.state.queuedPrompts.push({ commandId: randomUUID(), text: 'hi' });
+    await Promise.all([store.save(), store.save(), store.recordCommand(randomUUID())]);
+    expect(await readdir(store.dir)).toEqual(expect.arrayContaining([EVENTS_FILE, STATE_FILE]));
+    expect((await readdir(store.dir)).some((name) => name.endsWith('.tmp'))).toBe(false);
+    const saved = JSON.parse(await readFile(join(store.dir, STATE_FILE), 'utf8')) as {
+      queuedPrompts: unknown[];
+    };
+    expect(saved.queuedPrompts).toHaveLength(1);
+    await store.close();
+  });
+
+  it('summarizes unfinished work found in the log', async () => {
+    const store = await newStore();
+    const commandId = randomUUID();
+    await store.append({ type: 'user.message', payload: { commandId, text: 'hi' } });
+    await store.append({ type: 'turn.started', payload: { turnId: 't-1' } });
+    await store.append({
+      type: 'permission.requested',
+      payload: {
+        turnId: 't-1',
+        requestId: 'p-1',
+        toolCallId: null,
+        title: 'Run',
+        description: null,
+        options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }],
+      },
+    });
+    await store.close();
+
+    const loaded = await SessionStore.load(store.dir, log);
+    expect(loaded.recovered.openTurn).toEqual({ turnId: 't-1', pendingRequestIds: ['p-1'] });
+    expect(loaded.recovered.userMessageCommandIds.has(commandId)).toBe(true);
+    expect(loaded.recovered.startedTurnIds.has('t-1')).toBe(true);
+    expect(loaded.recovered.detachedEmitted).toBe(false);
+    await loaded.close();
+  });
+
+  it('re-reads acknowledged events from disk when the acked seq moves back', async () => {
+    const store = await newStore();
+    for (const text of ['a', 'b', 'c']) await store.append(delta(text));
+    store.ack(4);
+    expect(store.eventsAfter(0)).toEqual([]);
+    await store.rewindAck(2, log);
+    expect(store.state.ackedSeq).toBe(2);
+    expect(store.eventsAfter(0).map((event) => event.seq)).toEqual([3, 4]);
+    await store.close();
+  });
+
+  it('skips unreadable session directories and deletes destroyed ones', async () => {
+    const store = await newStore();
+    await writeFile(join(root, 'not-a-session.txt'), 'x');
+    const broken = join(root, randomUUID());
+    await mkdir(broken);
+    await writeFile(join(broken, STATE_FILE), '{ not json');
+    const loaded = await SessionStore.loadAll(root, log);
+    expect(loaded.map((s) => s.sessionId)).toEqual([store.sessionId]);
+    for (const s of loaded) await s.close();
+
+    await store.destroy();
+    expect(await readdir(root)).not.toContain(store.sessionId);
+    await expect(store.append(delta('late'))).rejects.toThrow(/closed/);
+  });
+});

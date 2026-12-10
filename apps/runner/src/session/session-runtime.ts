@@ -1,0 +1,626 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { parseEventPayload, type EventBody, type RunnerCommand } from '@app/protocol';
+import {
+  DRIVER_EVENT_TYPES,
+  type AgentSession,
+  type DriverEvent,
+  type PermissionDecision,
+  type PermissionOption,
+  type PermissionRequest,
+  type StopReason,
+  type TokenUsage,
+  type TurnContext,
+} from '../drivers/agent-driver.js';
+import {
+  DriverUnavailableError,
+  type DriverFactory,
+  type DriverOptions,
+} from '../drivers/registry.js';
+import { errorMessage, type Logger } from '../log.js';
+import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
+import { RUNNER_VERSION } from '../version.js';
+import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
+
+/** Message of the `agent.error` written for a turn interrupted by a runner restart. */
+export const RESTARTED_DURING_TURN = 'runner restarted during the turn';
+
+/** Longest error message copied into an event (git can be verbose). */
+const MAX_ERROR_MESSAGE_LENGTH = 2000;
+
+/** What a {@link SessionRuntime} needs from the runner. */
+export interface SessionRuntimeDeps {
+  /** The session's on-disk buffer. */
+  store: SessionStore;
+  /** Runner data directory (the workspace lives under it). */
+  dataDir: string;
+  /** Builds the session's driver. */
+  driverFactory: DriverFactory;
+  /** Options passed to the driver factory. */
+  driverOptions: DriverOptions;
+  /** Logger bound to the session. */
+  log: Logger;
+  /** Called after every event is on disk, so the runner can send it. */
+  onEvent: (sessionId: string) => void;
+}
+
+/** Callbacks a command handler uses to answer the server. */
+export interface CommandReply {
+  /** Sends `command.ack` (the id is persisted). */
+  ack: () => void;
+  /** Sends `command.reject` with a reason. */
+  reject: (message: string) => void;
+}
+
+/** A permission request waiting for the user. */
+interface PendingPermission {
+  options: PermissionOption[];
+  settle: (
+    decision: 'allow' | 'deny',
+    optionId: string | null,
+    source: 'user' | 'cancelled',
+  ) => void;
+}
+
+/** The turn being run. */
+interface ActiveTurn {
+  turnId: string;
+  controller: AbortController;
+  permissions: Map<string, PendingPermission>;
+  finished: boolean;
+}
+
+/**
+ * Derives the turn id of a prompt from its command id.
+ *
+ * @remarks
+ * Deterministic so that, after a runner restart, a queued prompt whose
+ * `turn.started` is already in the log is recognized and not run twice.
+ *
+ * @param commandId - Prompt command id.
+ * @returns The turn id.
+ */
+export function turnIdFor(commandId: string): string {
+  return `turn-${commandId}`;
+}
+
+/**
+ * Everything the runner does for one session: workspace preparation, the
+ * driver, the prompt queue, turns, permissions, cancel and detach, and
+ * recovery after a runner restart.
+ *
+ * @remarks
+ * Every event goes through {@link SessionRuntime.emit}, which appends it to
+ * the session's {@link SessionStore} (assigning `seq` and `ts`) before the
+ * runner sends it. Turns run one at a time, in prompt order. Once halted
+ * (runner stopping, session closed by the server) the runtime writes
+ * nothing more.
+ */
+export class SessionRuntime {
+  private agent: AgentSession | null = null;
+  /** Why no agent is running, reported when a prompt arrives anyway. */
+  private agentFailure: string | null = null;
+  /** Prompts announced with `user.message` and waiting for their turn. */
+  private readonly queue: QueuedPrompt[] = [];
+  private turn: ActiveTurn | null = null;
+  private loop: Promise<void> | null = null;
+  private halted = false;
+  /** Aborts workspace preparation (detach, halt). */
+  private readonly attachAbort = new AbortController();
+  /** Resolves once the attach procedure (or the driver restart) finished. */
+  private readonly ready: Promise<void>;
+  private markReady!: () => void;
+
+  /**
+   * Creates a runtime; call {@link SessionRuntime.start} next.
+   *
+   * @param deps - Store, configuration, driver factory, logger and event callback.
+   */
+  constructor(private readonly deps: SessionRuntimeDeps) {
+    this.ready = new Promise((resolve) => {
+      this.markReady = resolve;
+    });
+  }
+
+  /** The session's buffer. */
+  get store(): SessionStore {
+    return this.deps.store;
+  }
+
+  /** Session id. */
+  get sessionId(): string {
+    return this.deps.store.sessionId;
+  }
+
+  /**
+   * Starts the session: after a runner restart, first closes what the
+   * previous process left unfinished (interrupted turn, unannounced prompts,
+   * pending detach); then prepares the workspace and starts the driver (new
+   * session) or restarts the driver (attached session), in the background.
+   *
+   * @returns Resolves once recovery events are written; attach continues in the background.
+   */
+  async start(): Promise<void> {
+    const { state, recovered } = this.store;
+    if (recovered.openTurn) {
+      const { turnId, pendingRequestIds } = recovered.openTurn;
+      for (const requestId of pendingRequestIds) {
+        await this.emit({
+          type: 'permission.resolved',
+          payload: { turnId, requestId, decision: 'deny', optionId: null, source: 'cancelled' },
+        });
+      }
+      await this.emit({
+        type: 'agent.error',
+        payload: { turnId, message: RESTARTED_DURING_TURN, code: 'runner_restarted', fatal: false },
+      });
+      await this.emit({
+        type: 'turn.completed',
+        payload: { turnId, stopReason: 'error', usage: null },
+      });
+    }
+
+    if (state.detached) {
+      if (!recovered.detachedEmitted) {
+        await this.emit({ type: 'session.detached', payload: { reason: state.detached.reason } });
+      }
+      this.markReady();
+      return;
+    }
+
+    const notStarted = state.queuedPrompts.filter(
+      (prompt) => !recovered.startedTurnIds.has(turnIdFor(prompt.commandId)),
+    );
+    if (notStarted.length !== state.queuedPrompts.length) {
+      state.queuedPrompts = notStarted;
+      await this.store.save().catch((error: unknown) => {
+        this.deps.log.error('Could not save the session state', { error: errorMessage(error) });
+      });
+    }
+    for (const prompt of notStarted) {
+      if (!recovered.userMessageCommandIds.has(prompt.commandId)) {
+        await this.emit({ type: 'user.message', payload: prompt });
+      }
+      this.queue.push(prompt);
+    }
+
+    const preparing = state.attached
+      ? this.startAgent(state.session.workdir ?? workspaceRoot(this.deps.dataDir))
+      : this.runAttach();
+    void preparing
+      .catch((error: unknown) => {
+        this.deps.log.error('Session start failed', { error: errorMessage(error) });
+      })
+      .finally(() => {
+        this.markReady();
+      });
+    this.kick();
+  }
+
+  /**
+   * Handles a command for this session that was not processed before:
+   * persists its id (with the state change it implies), acks it, then acts.
+   *
+   * @param command - The command (never `session.attach`, handled by the runner).
+   * @param reply - Ack and reject callbacks.
+   * @returns Resolves once acked and the action started (turns run in the background).
+   * @throws Error when the state cannot be persisted (the command is then not acked and will be resent).
+   */
+  async handleCommand(
+    command: Exclude<RunnerCommand, { kind: 'session.attach' }>,
+    reply: CommandReply,
+  ): Promise<void> {
+    const { state } = this.store;
+    if (this.halted) return;
+    switch (command.kind) {
+      case 'session.prompt': {
+        if (state.detached) {
+          reply.reject('Session is detached');
+          return;
+        }
+        const prompt = { commandId: command.commandId, text: command.text };
+        state.queuedPrompts.push(prompt);
+        await this.store.recordCommand(command.commandId);
+        reply.ack();
+        await this.emit({ type: 'user.message', payload: prompt });
+        this.queue.push(prompt);
+        this.kick();
+        return;
+      }
+      case 'session.permission':
+        await this.store.recordCommand(command.commandId);
+        reply.ack();
+        this.answerPermission(command.requestId, command.decision, command.optionId);
+        return;
+      case 'session.cancel':
+        await this.store.recordCommand(command.commandId);
+        reply.ack();
+        this.cancelTurn();
+        return;
+      case 'session.detach': {
+        if (state.detached) {
+          await this.store.recordCommand(command.commandId);
+          reply.ack();
+          return;
+        }
+        state.detached = { reason: command.reason };
+        state.queuedPrompts = [];
+        await this.store.recordCommand(command.commandId);
+        reply.ack();
+        void this.detach(command.reason).catch((error: unknown) => {
+          this.deps.log.error('Detach failed', { error: errorMessage(error) });
+        });
+        return;
+      }
+    }
+  }
+
+  /**
+   * Stops everything without writing more events: aborts workspace
+   * preparation and the running turn, drops queued prompts from memory and
+   * closes the driver. Used when the runner stops (an interrupted turn is
+   * then closed by the next process) and when the server closed the session.
+   *
+   * @returns Resolves once the driver is closed.
+   */
+  async halt(): Promise<void> {
+    this.halted = true;
+    this.queue.length = 0;
+    this.attachAbort.abort();
+    this.turn?.controller.abort();
+    await this.ready;
+    await this.loop;
+    await this.closeAgent();
+  }
+
+  /**
+   * Prepares the workspace (cloning `repoUrl` if any), starts the driver and
+   * emits `session.ready`.
+   *
+   * @returns Resolves once done; failures are reported as events.
+   */
+  private async runAttach(): Promise<void> {
+    const { state } = this.store;
+    const signal = this.attachAbort.signal;
+    const root = workspaceRoot(this.deps.dataDir);
+    await mkdir(root, { recursive: true });
+    let workdir = root;
+    const repoUrl = state.session.repoUrl;
+    if (repoUrl === null) {
+      await this.emit({
+        type: 'workspace.ready',
+        payload: { path: root, repoUrl: null, commit: null },
+      });
+    } else {
+      await this.emit({ type: 'workspace.cloning', payload: { repoUrl } });
+      const target = join(root, repoDirName(repoUrl));
+      try {
+        const commit = await cloneRepository(repoUrl, target, signal);
+        workdir = target;
+        await this.emit({ type: 'workspace.ready', payload: { path: target, repoUrl, commit } });
+      } catch (error) {
+        if (signal.aborted) return;
+        this.deps.log.warn('Clone failed', { error: errorMessage(error) });
+        await this.emit({
+          type: 'agent.error',
+          payload: {
+            turnId: null,
+            message: truncate(`Clone failed: ${errorMessage(error)}`),
+            code: 'clone_failed',
+            fatal: false,
+          },
+        });
+        await this.emit({
+          type: 'workspace.ready',
+          payload: { path: root, repoUrl, commit: null },
+        });
+      }
+    }
+    if (signal.aborted) return;
+    state.session.workdir = workdir;
+    if (await this.startAgent(workdir)) {
+      await this.emit({
+        type: 'session.ready',
+        payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
+      });
+    }
+    state.attached = true;
+    await this.store.save();
+  }
+
+  /**
+   * Starts the session's driver.
+   *
+   * @param workdir - Agent working directory.
+   * @returns True when the driver runs; false after reporting a fatal `agent.error`.
+   */
+  private async startAgent(workdir: string): Promise<boolean> {
+    const { session } = this.store.state;
+    try {
+      const driver = this.deps.driverFactory(session.driver, this.deps.driverOptions);
+      this.agent = await driver.startSession({
+        sessionId: this.sessionId,
+        workdir,
+        log: this.deps.log.child({ driver: session.driver }),
+      });
+      this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
+      return true;
+    } catch (error) {
+      this.agentFailure = errorMessage(error);
+      this.deps.log.error('Agent driver failed to start', {
+        driver: session.driver,
+        error: this.agentFailure,
+      });
+      await this.emit({
+        type: 'agent.error',
+        payload: {
+          turnId: null,
+          message: truncate(this.agentFailure),
+          code:
+            error instanceof DriverUnavailableError ? 'driver_unavailable' : 'driver_start_failed',
+          fatal: true,
+        },
+      });
+      return false;
+    }
+  }
+
+  /** Starts the turn loop if prompts are waiting and it is not running. */
+  private kick(): void {
+    if (this.loop !== null || this.halted || this.queue.length === 0) return;
+    this.loop = (async () => {
+      await this.ready;
+      for (;;) {
+        if (this.halted || this.store.state.detached) return;
+        const prompt = this.queue.shift();
+        if (prompt === undefined) return;
+        await this.runTurn(prompt);
+      }
+    })()
+      .catch((error: unknown) => {
+        this.deps.log.error('Turn loop failed', { error: errorMessage(error) });
+      })
+      .finally(() => {
+        this.loop = null;
+        this.kick();
+      });
+  }
+
+  /**
+   * Runs one turn: `turn.started`, the driver, `turn.completed`. A driver
+   * exception becomes `agent.error` and stop reason `error`; anything after
+   * an abort is reported as `cancelled`.
+   *
+   * @param prompt - The prompt.
+   */
+  private async runTurn(prompt: QueuedPrompt): Promise<void> {
+    const turnId = turnIdFor(prompt.commandId);
+    const active: ActiveTurn = {
+      turnId,
+      controller: new AbortController(),
+      permissions: new Map(),
+      finished: false,
+    };
+    this.turn = active;
+    await this.emit({ type: 'turn.started', payload: { turnId } });
+    const { state } = this.store;
+    state.queuedPrompts = state.queuedPrompts.filter((p) => p.commandId !== prompt.commandId);
+    void this.store.save().catch(() => undefined);
+
+    let stopReason: StopReason;
+    let usage: TokenUsage | null = null;
+    const signal = active.controller.signal;
+    try {
+      if (this.agent === null) {
+        stopReason = 'error';
+        await this.emit({
+          type: 'agent.error',
+          payload: {
+            turnId,
+            message: truncate(this.agentFailure ?? 'No agent driver is running for this session'),
+            code: 'driver_unavailable',
+            fatal: true,
+          },
+        });
+      } else {
+        const result = await this.agent.runTurn(this.turnContext(active, prompt.text));
+        stopReason = signal.aborted ? 'cancelled' : result.stopReason;
+        usage = result.usage;
+      }
+    } catch (error) {
+      if (signal.aborted) {
+        stopReason = 'cancelled';
+      } else {
+        stopReason = 'error';
+        this.deps.log.error('Driver failed during a turn', { turnId, error: errorMessage(error) });
+        await this.emit({
+          type: 'agent.error',
+          payload: {
+            turnId,
+            message: truncate(errorMessage(error)),
+            code: 'driver_error',
+            fatal: false,
+          },
+        });
+      }
+    }
+    active.finished = true;
+    for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
+    this.turn = null;
+    await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
+  }
+
+  /**
+   * Builds the context given to the driver for one turn.
+   *
+   * @param active - The turn.
+   * @param text - The prompt.
+   * @returns The context.
+   */
+  private turnContext(active: ActiveTurn, text: string): TurnContext {
+    return {
+      turnId: active.turnId,
+      text,
+      signal: active.controller.signal,
+      emit: (event: DriverEvent) => {
+        if (active.finished) {
+          this.deps.log.warn('Ignoring a driver event emitted after its turn ended', {
+            type: event.type,
+          });
+          return;
+        }
+        if (!(DRIVER_EVENT_TYPES as readonly string[]).includes(event.type)) {
+          throw new Error(`Drivers may not emit "${event.type}" events`);
+        }
+        const payload = parseEventPayload(event.type, event.payload);
+        void this.emit({ type: event.type, payload } as EventBody);
+      },
+      requestPermission: (request) => this.requestPermission(active, request),
+    };
+  }
+
+  /**
+   * Emits `permission.requested` and waits for the user's answer or the
+   * turn's cancellation, then emits `permission.resolved`.
+   *
+   * @param active - The turn.
+   * @param request - What the driver asks.
+   * @returns The decision given to the driver.
+   * @throws ZodError when the request does not match the protocol schema.
+   */
+  private requestPermission(
+    active: ActiveTurn,
+    request: PermissionRequest,
+  ): Promise<PermissionDecision> {
+    const signal = active.controller.signal;
+    if (signal.aborted || active.finished) {
+      return Promise.resolve({ decision: 'deny', optionId: null });
+    }
+    const { turnId } = active;
+    const requestId = `perm-${randomUUID()}`;
+    const payload = parseEventPayload('permission.requested', {
+      turnId,
+      requestId,
+      toolCallId: request.toolCallId,
+      title: request.title,
+      description: request.description,
+      options: request.options,
+    });
+    void this.emit({ type: 'permission.requested', payload });
+    return new Promise((resolve) => {
+      const onAbort = (): void => {
+        settle('deny', null, 'cancelled');
+      };
+      const settle: PendingPermission['settle'] = (decision, optionId, source) => {
+        if (!active.permissions.delete(requestId)) return;
+        signal.removeEventListener('abort', onAbort);
+        void this.emit({
+          type: 'permission.resolved',
+          payload: { turnId, requestId, decision, optionId, source },
+        });
+        resolve({ decision, optionId });
+      };
+      active.permissions.set(requestId, { options: payload.options, settle });
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /**
+   * Resolves a pending permission request with the user's answer.
+   *
+   * @remarks
+   * When `optionId` is null or not one of the request's options, the first
+   * option of the matching kind (`allow_*` or `reject_*`) is chosen, so the
+   * driver always gets an option it offered when one fits.
+   *
+   * @param requestId - Request id from `permission.requested`.
+   * @param decision - Allow or deny.
+   * @param optionId - Option chosen in the UI, or null.
+   */
+  private answerPermission(
+    requestId: string,
+    decision: 'allow' | 'deny',
+    optionId: string | null,
+  ): void {
+    const pending = this.turn?.permissions.get(requestId);
+    if (pending === undefined) {
+      this.deps.log.warn('Permission answer for an unknown or finished request', { requestId });
+      return;
+    }
+    const prefix = decision === 'allow' ? 'allow_' : 'reject_';
+    const chosen =
+      pending.options.find((option) => option.optionId === optionId) ??
+      pending.options.find((option) => option.kind.startsWith(prefix));
+    pending.settle(decision, chosen?.optionId ?? null, 'user');
+  }
+
+  /** Aborts the running turn, if any. Queued prompts stay queued. */
+  private cancelTurn(): void {
+    if (this.turn === null) {
+      this.deps.log.info('Cancel requested with no turn running');
+      return;
+    }
+    this.turn.controller.abort();
+  }
+
+  /**
+   * Detaches the session: drops queued prompts, cancels the running turn and
+   * waits for it, closes the driver and emits `session.detached` last.
+   *
+   * @param reason - Reason from the command, copied into the event.
+   */
+  private async detach(reason: string): Promise<void> {
+    this.queue.length = 0;
+    this.attachAbort.abort();
+    this.turn?.controller.abort();
+    await this.ready;
+    await this.loop;
+    await this.closeAgent();
+    await this.emit({ type: 'session.detached', payload: { reason } });
+    this.deps.log.info('Session detached', { reason });
+  }
+
+  /** Closes the driver session, logging failures. */
+  private async closeAgent(): Promise<void> {
+    const agent = this.agent;
+    this.agent = null;
+    try {
+      await agent?.close();
+    } catch (error) {
+      this.deps.log.warn('Agent driver failed to close', { error: errorMessage(error) });
+    }
+  }
+
+  /**
+   * Appends an event to the buffer and notifies the runner. Does nothing once
+   * halted. A failed write is logged and the event dropped (its seq is not
+   * consumed, so the log stays contiguous).
+   *
+   * @param body - Event type and payload.
+   */
+  private async emit(body: EventBody): Promise<void> {
+    if (this.halted) return;
+    try {
+      await this.store.append(body);
+      this.deps.onEvent(this.sessionId);
+    } catch (error) {
+      this.deps.log.error('Could not write an event to the buffer', {
+        type: body.type,
+        error: errorMessage(error),
+      });
+    }
+  }
+}
+
+/**
+ * Shortens a message to {@link MAX_ERROR_MESSAGE_LENGTH} characters.
+ *
+ * @param message - Message.
+ * @returns The message, truncated with an ellipsis when too long.
+ */
+function truncate(message: string): string {
+  return message.length > MAX_ERROR_MESSAGE_LENGTH
+    ? `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
+    : message;
+}

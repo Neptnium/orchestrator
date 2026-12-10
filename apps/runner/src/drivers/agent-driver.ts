@@ -1,0 +1,193 @@
+/**
+ * The `AgentDriver` interface: how the runner drives one kind of coding agent.
+ *
+ * This is one of the project's four pluggable interfaces (with
+ * `SandboxProvider`, `EventBus` and `BlobStore`). It is the template for the
+ * real drivers that come later: Claude Code over ACP (Agent Client Protocol)
+ * and Codex over `codex app-server`.
+ *
+ * ## Division of work
+ *
+ * The runner owns everything that is the same for every agent: event
+ * numbering (`seq`), the on-disk buffer, turn boundaries (`turn.started`,
+ * `turn.completed`), the prompt queue, permission bookkeeping
+ * (`permission.requested`, `permission.resolved`) and cancellation. A driver
+ * only translates between its agent and a small set of structured calls:
+ *
+ * - {@link AgentDriver.startSession} once per attached session,
+ * - {@link AgentSession.runTurn} once per prompt, never concurrently for one
+ *   session (the runner queues prompts),
+ * - {@link TurnContext.emit} for what the agent produces (text chunks, tool
+ *   calls and results, non-fatal errors),
+ * - {@link TurnContext.requestPermission} when the agent needs the user's
+ *   approval, which maps directly onto ACP's client `session/request_permission`
+ *   and Codex app-server approval requests.
+ *
+ * ## Writing a driver
+ *
+ * 1. Implement {@link AgentDriver} and {@link AgentSession} in
+ *    `src/drivers/<name>-agent-driver.ts`.
+ * 2. Add a branch to `createDriver` in `src/drivers/registry.ts`.
+ * 3. Honour {@link TurnContext.signal}: when it aborts, stop the agent's turn
+ *    (ACP `session/cancel`, Codex `turn/interrupt`) and return or throw
+ *    promptly. The runner reports the turn as `cancelled` whatever is
+ *    returned or thrown after an abort.
+ * 4. Throw from `runTurn` only for failures; the runner turns the exception
+ *    into an `agent.error` event and a `turn.completed` with `error`.
+ *
+ * @packageDocumentation
+ */
+import type { AgentDriverId, EventPayload, EventPayloadInput } from '@app/protocol';
+import type { Logger } from '../log.js';
+
+/** Event types a driver may emit; every other type is written by the runner itself. */
+export const DRIVER_EVENT_TYPES = [
+  'assistant.delta',
+  'reasoning.delta',
+  'tool.call',
+  'tool.result',
+  'agent.error',
+] as const;
+
+/** One of {@link DRIVER_EVENT_TYPES}. */
+export type DriverEventType = (typeof DRIVER_EVENT_TYPES)[number];
+
+/**
+ * An event body produced by a driver, before the runner numbers it.
+ *
+ * @remarks
+ * Payloads use the protocol's input types, so optional fields with defaults
+ * (for example `truncated` and `blobKey` of `tool.result`) may be omitted.
+ * The runner validates every payload against the protocol schema; an invalid
+ * payload makes {@link TurnContext.emit} throw.
+ */
+export type DriverEvent = {
+  [T in DriverEventType]: { type: T; payload: EventPayloadInput<T> };
+}[DriverEventType];
+
+/** A choice offered to the user in a permission request (ACP permission option). */
+export type PermissionOption = EventPayload<'permission.requested'>['options'][number];
+
+/** What a driver asks the user to approve. */
+export interface PermissionRequest {
+  /** Tool call the request is about (already emitted as `tool.call`), or null. */
+  toolCallId: string | null;
+  /** Short title shown to the user, for example "Run `npm test`". */
+  title: string;
+  /** Longer explanation, or null. */
+  description: string | null;
+  /** Options offered to the user; at least one. */
+  options: PermissionOption[];
+}
+
+/** The user's answer to a {@link PermissionRequest}. */
+export interface PermissionDecision {
+  /** Whether the agent may proceed. */
+  decision: 'allow' | 'deny';
+  /**
+   * Option chosen, one of the request's `optionId`s, or null when none
+   * matched (for example a cancelled turn).
+   */
+  optionId: string | null;
+}
+
+/** Why a turn ended (ACP stop reasons plus `error`). */
+export type StopReason = EventPayload<'turn.completed'>['stopReason'];
+
+/** Token usage of a turn, as reported by the agent. */
+export type TokenUsage = NonNullable<EventPayload<'turn.completed'>['usage']>;
+
+/** Result of {@link AgentSession.runTurn}. */
+export interface TurnResult {
+  /** Why the turn ended. */
+  stopReason: StopReason;
+  /** Token usage, or null when the agent does not report it. */
+  usage: TokenUsage | null;
+}
+
+/** Everything a driver gets for one turn. */
+export interface TurnContext {
+  /** Runner-chosen turn id; put it in the `turnId` of every emitted payload. */
+  readonly turnId: string;
+  /** The user's prompt. */
+  readonly text: string;
+  /**
+   * Aborted when the user cancels the turn, the session is detached or the
+   * runner stops. Pending {@link TurnContext.requestPermission} calls resolve
+   * as `deny` at the same moment.
+   */
+  readonly signal: AbortSignal;
+  /**
+   * Records an event produced by the agent. The runner validates the payload,
+   * numbers it, appends it to the on-disk buffer and sends it, in call order.
+   *
+   * @param event - The event body.
+   * @throws Error when the payload does not match the protocol schema.
+   */
+  emit(event: DriverEvent): void;
+  /**
+   * Asks the user for permission and waits for the answer. The runner emits
+   * `permission.requested`, then `permission.resolved` when the user answers
+   * or the turn is cancelled (then the decision is `deny`).
+   *
+   * @param request - What to approve.
+   * @returns The user's decision.
+   */
+  requestPermission(request: PermissionRequest): Promise<PermissionDecision>;
+}
+
+/** Per-session context given to {@link AgentDriver.startSession}. */
+export interface DriverSessionContext {
+  /** Session id (UUID). */
+  sessionId: string;
+  /** Working directory of the agent: the cloned repository or the empty workspace. */
+  workdir: string;
+  /** Logger bound to the session. */
+  log: Logger;
+}
+
+/**
+ * A running agent conversation for one session.
+ *
+ * @remarks
+ * For process-based agents this typically owns one child process (the ACP
+ * agent or `codex app-server`) and one agent-side session.
+ */
+export interface AgentSession {
+  /**
+   * Runs one prompt turn to completion. Never called concurrently for the
+   * same session.
+   *
+   * @param turn - The turn's context.
+   * @returns Why the turn ended and its token usage.
+   * @throws Error on a driver or agent failure; the runner reports it as
+   * `agent.error` and ends the turn with `error`.
+   */
+  runTurn(turn: TurnContext): Promise<TurnResult>;
+  /**
+   * Releases the agent (kills child processes, closes connections). Called
+   * once, after any running turn was aborted and has returned.
+   */
+  close(): Promise<void>;
+}
+
+/**
+ * A kind of coding agent the runner can drive.
+ *
+ * @remarks
+ * Selected per session by the `driver` field of the `session.attach`
+ * command, through `createDriver`.
+ */
+export interface AgentDriver {
+  /** Identifier, as in the protocol's `AgentDriverId`. */
+  readonly id: AgentDriverId;
+  /**
+   * Starts the agent for a session (spawn the CLI, create the agent session).
+   *
+   * @param ctx - Session id, working directory and logger.
+   * @returns The agent session.
+   * @throws Error when the agent cannot start; the runner reports a fatal
+   * `agent.error`.
+   */
+  startSession(ctx: DriverSessionContext): Promise<AgentSession>;
+}
