@@ -1,0 +1,226 @@
+# Docker sandboxes and the socket proxy
+
+How the server creates sandboxes on Docker, and how its access to the Docker
+API is limited. Code: `apps/server/src/sandbox/docker-sandbox-provider.ts`
+(provider) and `apps/server/src/sandbox/socket-proxy-flags.ts` (allowlist, the
+single source of the flags below). See also ARCHITECTURE.md, "Security model".
+
+## Sandbox resources
+
+Each sandbox is one container and one named volume:
+
+| Resource  | Name                        | Notes                                                         |
+| --------- | --------------------------- | ------------------------------------------------------------- |
+| Container | `orch-sbx-<sandboxId>`      | Runs the sandbox image (the runner) as user `agent`.          |
+| Volume    | `orch-sbx-<sandboxId>-data` | Mounted at `/data`: workspace and runner state. Kept on stop. |
+
+`sandboxId` is a UUID; the provider refuses anything else, so names and API
+paths can be matched exactly by the proxy.
+
+Both carry the labels `orch.managed=true`, `orch.instance=<instance id>`,
+`orch.sandbox.id=<sandboxId>` and `orch.role=sandbox`. The instance id
+identifies the installation: `list` only returns this installation's
+containers, and every operation on an existing container or volume first
+checks the three identity labels and refuses (error, HTTP 409) a resource of
+another installation or an unmanaged one that happens to use the name.
+
+Container settings:
+
+- image, environment and (tests only) command from the `SandboxSpec`; the
+  environment is sent in the request body only (see "Secrets" below);
+- the volume mounted at `/data` (a `volume` mount, never a bind mount);
+- `NetworkMode` = the configured sandbox network, which must already exist
+  (created by compose);
+- `Memory` = `MemorySwap` = `memoryBytes` (no swap, so the OOM killer acts at
+  the limit and the server sees `oomKilled`), `NanoCpus` = `cpus × 10⁹`,
+  `PidsLimit`;
+- `Init: true` (tini reaps zombies left by agents and forwards SIGTERM);
+- no restart policy: the server detects exits and OOM kills and records them;
+- json-file logs capped at 3 × 10 MB;
+- not privileged, no published ports, no host mounts.
+
+Images are never pulled by the provider: the sandbox image must be present on
+the Docker host (built by `docker compose build` or pulled by the operator).
+Pulling through the proxy would need `POST /images/create`, which would let
+the server fetch any image.
+
+### Idempotency
+
+Every method may be retried (pg-boss jobs):
+
+| Method    | Behaviour                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `create`  | Volume create returns the existing volume; container 409 returns the existing handle if its labels are ours. |
+| `start`   | 304 (already running) is ignored. A missing container is an error.                                           |
+| `stop`    | Missing container, 304 (not running) and 404 are ignored.                                                    |
+| `remove`  | Force-removes the container; 404 ignored. Removes the volume only when asked; 404 ignored.                   |
+| `inspect` | 404 → `missing`. Docker's `0001-01-01T00:00:00Z` ("never") → `null`.                                         |
+| `list`    | All containers (any state) with `orch.managed=true` and `orch.instance=<id>`.                                |
+
+### Secrets
+
+The environment holds the runner token (and agent credentials in M8).
+dockerode serializes every create option into the query string unless told
+otherwise, and query strings end up in proxy and daemon logs; the provider
+passes an explicit query (`name` only) and body. Errors and logs never contain
+environment values: messages name the operation and sandbox id, Docker's
+reason is redacted of every env value, and the original dockerode error is not
+attached as `cause`.
+
+## Endpoints the provider calls
+
+All addressed by name, unversioned paths (dockerode's default):
+
+| Method   | Path                                  | Used by                              |
+| -------- | ------------------------------------- | ------------------------------------ |
+| `POST`   | `/volumes/create`                     | `create`                             |
+| `GET`    | `/volumes/orch-sbx-<id>-data`         | `create`, `remove` (ownership check) |
+| `DELETE` | `/volumes/orch-sbx-<id>-data`         | `remove` with `removeVolume`         |
+| `POST`   | `/containers/create?name=…`           | `create`                             |
+| `GET`    | `/containers/orch-sbx-<id>/json`      | every method (state, ownership)      |
+| `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                              |
+| `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                               |
+| `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                             |
+| `GET`    | `/containers/json?all=true&filters=…` | `list`                               |
+| `GET`    | `/_ping`                              | `ping()` (health check)              |
+
+## Socket proxy
+
+The server never mounts the Docker socket. It talks HTTP to
+[`wollomatic/socket-proxy`](https://github.com/wollomatic/socket-proxy),
+pinned to **1.14.0**, the only container with the socket.
+
+How 1.14.0 matches requests (from its README, confirmed by the integration
+test):
+
+- one `-allow<METHOD>=<regex>` flag per rule; the flag may be repeated (since
+  1.12); a method without any rule is refused with **405**, a path that
+  matches no rule of its method with **403**;
+- `^` and `$` are added automatically, so alternatives must be grouped:
+  `(start|stop)`, never `start|stop`;
+- the regex is matched against the URL path as sent, **without the query
+  string**, and **with** the API version prefix (`/v1.47/…`) when the client
+  sends one;
+- `-allowbindmountfrom` inspects create bodies for bind mounts (the only body
+  inspection the proxy does).
+
+### Flags
+
+Ready to paste into the compose file (`-allowfrom` names the server's compose
+service; the proxy resolves it):
+
+```yaml
+socket-proxy:
+  image: wollomatic/socket-proxy:1.14.0
+  restart: unless-stopped
+  user: '65534:${ORCH_DOCKER_GID:-0}' # nobody + the group owning docker.sock on the host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges]
+  mem_limit: 64M
+  volumes:
+    - /var/run/docker.sock:/var/run/docker.sock:ro
+  networks: [docker-api] # internal network shared with the server only, no published ports
+  healthcheck:
+    test: ['CMD', './healthcheck']
+    interval: 10s
+    timeout: 5s
+    retries: 2
+  command:
+    - '-allowfrom=server'
+    - '-loglevel=INFO'
+    - '-listenip=0.0.0.0'
+    - '-proxyport=2375'
+    - '-shutdowngracetime=5'
+    - '-watchdoginterval=300'
+    - '-stoponwatchdog'
+    - '-allowhealthcheck'
+    - '-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied'
+    - '-allowGET=(/v1\.[0-9]+)?/(_ping|version)'
+    - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
+    - '-allowGET=(/v1\.[0-9]+)?/containers/json'
+    - '-allowGET=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/json'
+    - '-allowPOST=(/v1\.[0-9]+)?/containers/create'
+    - '-allowPOST=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/(start|stop)'
+    - '-allowDELETE=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}'
+    - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
+    - '-allowPOST=(/v1\.[0-9]+)?/volumes/create'
+    - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
+```
+
+The server then uses `dockerHost: tcp://socket-proxy:2375`.
+
+`ORCH_DOCKER_GID` is the group that owns the socket on the host (`stat -c %g
+/var/run/docker.sock` on Linux; `0` on Docker Desktop, whose socket is
+`root:root` inside its VM). The proxy runs as `nobody` in that group.
+
+### Why each flag
+
+| Flag                                                              | Why                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-allowfrom=server`                                               | Only the server container may connect (the integration test uses `0.0.0.0/0` because the port is published on `127.0.0.1` only).                                                                                                                                                                               |
+| `-listenip=0.0.0.0`, `-proxyport=2375`                            | The proxy is reached over a Docker network, not loopback. Not published on the host.                                                                                                                                                                                                                           |
+| `-loglevel=INFO`                                                  | Logs blocked requests (WARN) without logging every allowed URL (DEBUG).                                                                                                                                                                                                                                        |
+| `-shutdowngracetime=5`                                            | Fast restarts; the server retries failed calls.                                                                                                                                                                                                                                                                |
+| `-watchdoginterval=300`, `-stoponwatchdog`                        | If the Docker socket disappears (daemon restart), the proxy exits and compose restarts it instead of answering errors forever.                                                                                                                                                                                 |
+| `-allowhealthcheck`                                               | Enables the bundled `./healthcheck` binary used by the compose healthcheck.                                                                                                                                                                                                                                    |
+| `-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied`        | The provider never uses bind mounts. Restricting bind sources to a directory that does not exist makes the proxy refuse (403) any container or volume create that asks for a host bind mount (`Binds`, `Mounts` of type `bind`, `VolumesFrom`, local volumes with `o=bind`). Verified by the integration test. |
+| `-allowGET=(/v1\.[0-9]+)?/(_ping\|version)`                       | Health check and version negotiation; read-only, no data.                                                                                                                                                                                                                                                      |
+| `-allowHEAD=(/v1\.[0-9]+)?/_ping`                                 | Same, for clients that ping with `HEAD`.                                                                                                                                                                                                                                                                       |
+| `-allowGET=…/containers/json`                                     | `list`. Returns every container of the host (names, labels, images): accepted, the proxy cannot filter responses.                                                                                                                                                                                              |
+| `-allowGET=…/containers/orch-sbx-[0-9a-fA-F-]{36}/json`           | Inspect, sandbox containers only.                                                                                                                                                                                                                                                                              |
+| `-allowPOST=…/containers/create`                                  | `create`. The name is a query parameter, which the proxy does not see: creation cannot be restricted to `orch-sbx-*` names.                                                                                                                                                                                    |
+| `-allowPOST=…/containers/orch-sbx-[0-9a-fA-F-]{36}/(start\|stop)` | `start` and `stop`, sandbox containers only.                                                                                                                                                                                                                                                                   |
+| `-allowDELETE=…/containers/orch-sbx-[0-9a-fA-F-]{36}`             | `remove` (`?force=true` is a query parameter).                                                                                                                                                                                                                                                                 |
+| `-allowGET=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`              | Ownership check before deleting a volume and after creating it.                                                                                                                                                                                                                                                |
+| `-allowPOST=…/volumes/create`                                     | `create`. As for containers, the name is in the body and cannot be restricted.                                                                                                                                                                                                                                 |
+| `-allowDELETE=…/volumes/orch-sbx-[0-9a-fA-F-]{36}-data`           | `remove` with `removeVolume`, sandbox volumes only.                                                                                                                                                                                                                                                            |
+
+Every rule accepts an optional `/v1.NN` prefix so the allowlist keeps working
+if the provider pins an API version. The sandbox-name character class
+`[0-9a-fA-F-]` has neither `/` nor `.`, so a name can never be followed by a
+sub-resource and never contains `..`.
+
+**Denied**, among others (all asserted by the integration test, 403 or 405):
+container exec (`POST /containers/{id}/exec`, `/exec/{id}/start`,
+`/exec/{id}/resize`, `/exec/{id}/json`), attach (`/containers/{id}/attach`,
+`/attach/ws`), logs, archive (file copy in and out), kill, update, anything on
+a non-sandbox container or volume, image pull and build, networks, events,
+`/info`, prune endpoints, swarm secrets and sessions.
+
+Health checks of the server against Docker go through `GET /_ping`
+(`DockerSandboxProvider.ping()`). Container events are not allowed: the server
+polls `inspect`/`list` to detect exits and OOM kills.
+
+### Remaining risk (not solved tonight)
+
+The proxy matches method and path only; apart from bind mounts it does not
+inspect create bodies. Whoever controls the server (or can reach the proxy
+from an allowed address) can still `POST /containers/create` with
+`Privileged: true`, `NetworkMode: host`, `PidMode: host`, added capabilities
+or devices, then start it **if** it is named `orch-sbx-<uuid>`, and so gain
+root on the host. The integration test asserts that a privileged create still
+passes, so this note is revisited if the proxy changes. `GET
+/containers/json` also discloses the names, images and labels of every
+container on the host. Mitigations planned (ARCHITECTURE.md): a proxy that
+validates create bodies against a fixed template, rootless Docker or user
+namespaces, or a Kubernetes provider with admission policies.
+
+## Tests
+
+- Unit (`pnpm test`): `docker-sandbox-provider.test.ts` runs the provider
+  against a fake Docker API (request shapes, env kept out of URLs, error
+  redaction, idempotency branches, ownership checks);
+  `socket-proxy-flags.test.ts` checks the allowlist regexes against the
+  endpoints above and that this page lists every flag verbatim.
+- Integration (`pnpm --filter @app/server test:integration`, Docker
+  required, skipped when `ORCH_SKIP_DOCKER_TESTS=1`):
+  `docker-sandbox-provider.int.test.ts` uses `node:24.24.0-bookworm-slim` with
+  command overrides; lifecycle, idempotency, exit code 3, OOM kill (64 MB),
+  limits, ownership refusal, and the same lifecycle through a real
+  `wollomatic/socket-proxy:1.14.0` started with the flags above (socket
+  mounted read-only, port published on `127.0.0.1` only), plus the denied
+  endpoints and the bind-mount refusal. Every resource is labeled
+  (`orch.managed=test`, or the provider's labels with a per-run instance id)
+  and removed in `afterEach`/`afterAll`. Overrides: `ORCH_TEST_DOCKER_HOST`,
+  `ORCH_TEST_DOCKER_SOCKET_SOURCE`, `ORCH_TEST_DOCKER_SOCKET_GID`.

@@ -1,0 +1,710 @@
+import { LABEL_PREFIX, SANDBOX_CONTAINER_PREFIX } from '@app/protocol';
+import Docker from 'dockerode';
+import { parseDockerHost } from './docker-host.js';
+import type {
+  ListedSandbox,
+  SandboxHandle,
+  SandboxProvider,
+  SandboxSpec,
+  SandboxState,
+} from './sandbox-provider.js';
+
+/** Label marking a resource as managed by the orchestrator (`orch.managed`). */
+export const LABEL_MANAGED = `${LABEL_PREFIX}managed`;
+/** Label holding the installation id (`orch.instance`). */
+export const LABEL_INSTANCE = `${LABEL_PREFIX}instance`;
+/** Label holding the sandbox id (`orch.sandbox.id`). */
+export const LABEL_SANDBOX_ID = `${LABEL_PREFIX}sandbox.id`;
+/** Label holding the role of a resource (`orch.role`). */
+export const LABEL_ROLE = `${LABEL_PREFIX}role`;
+
+/** Mount point of the sandbox volume inside the container. */
+export const SANDBOX_DATA_DIR = '/data';
+
+/**
+ * Size caps of the json-file log driver for sandbox containers.
+ *
+ * @remarks
+ * The runner streams everything that matters to the server; container logs are
+ * for debugging only, and an agent printing in a loop must not fill the host
+ * disk.
+ */
+export const SANDBOX_LOG_OPTIONS: Readonly<Record<string, string>> = {
+  'max-size': '10m',
+  'max-file': '3',
+};
+
+/**
+ * Minimal logger accepted by {@link DockerSandboxProvider}; NestJS's `Logger`
+ * satisfies it.
+ */
+export interface DockerSandboxLogger {
+  /** Logs an informational message. */
+  log(message: string): void;
+  /** Logs a warning. */
+  warn(message: string): void;
+}
+
+/** Configuration of a {@link DockerSandboxProvider}. */
+export interface DockerSandboxProviderConfig {
+  /**
+   * Docker endpoint: `tcp://host:port` for the socket proxy (production), or
+   * `unix:///path/to/docker.sock` (tests). See {@link parseDockerHost}.
+   */
+  dockerHost: string;
+  /** Existing Docker network every sandbox joins (`ORCH_SANDBOX_NETWORK`). */
+  network: string;
+  /**
+   * Installation id, stored in the `orch.instance` label. Two installations on
+   * one Docker host must use different ids: every method refuses to act on a
+   * sandbox carrying another id.
+   */
+  instanceId: string;
+  /** Optional logger. Messages never contain environment values. */
+  logger?: DockerSandboxLogger;
+}
+
+/**
+ * Error raised by {@link DockerSandboxProvider}.
+ *
+ * @remarks
+ * The message names the operation and the sandbox id and carries Docker's
+ * reason, with every environment value of the sandbox redacted (they hold
+ * tokens). The original dockerode error is deliberately not attached as
+ * `cause`, so no request detail can leak through error serialization.
+ */
+export class DockerSandboxError extends Error {
+  /** Provider operation that failed, for example `create`. */
+  readonly operation: string;
+  /** Sandbox the operation was about. */
+  readonly sandboxId: string;
+  /** HTTP status returned by Docker or the socket proxy, if any. */
+  readonly statusCode: number | null;
+
+  /**
+   * Creates the error; the message is built from the parts.
+   *
+   * @param operation - Provider operation that failed.
+   * @param sandboxId - Sandbox the operation was about.
+   * @param detail - Human-readable reason, already redacted.
+   * @param statusCode - HTTP status from Docker or the proxy, if any.
+   */
+  constructor(operation: string, sandboxId: string, detail: string, statusCode: number | null) {
+    super(`Docker sandbox ${operation} failed for sandbox ${sandboxId}: ${detail}`);
+    this.name = 'DockerSandboxError';
+    this.operation = operation;
+    this.sandboxId = sandboxId;
+    this.statusCode = statusCode;
+  }
+}
+
+/**
+ * Pattern of a sandbox id: a UUID.
+ *
+ * @remarks
+ * Ids become Docker names and URL path segments; restricting them to a UUID
+ * keeps names valid and lets the socket proxy allowlist match container and
+ * volume paths exactly (no `/`, no `..`).
+ */
+const SANDBOX_ID_PATTERN =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** Pattern of a POSIX environment variable name. */
+const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Docker's zero time, used for "never started" or "never finished". */
+const DOCKER_ZERO_TIME_PREFIX = '0001-01-01T00:00:00';
+
+/**
+ * Returns the container name of a sandbox: `orch-sbx-<sandboxId>`.
+ *
+ * @param sandboxId - Sandbox id.
+ * @returns The container name.
+ */
+export function sandboxContainerName(sandboxId: string): string {
+  return `${SANDBOX_CONTAINER_PREFIX}${sandboxId}`;
+}
+
+/**
+ * Returns the volume name of a sandbox: `orch-sbx-<sandboxId>-data`.
+ *
+ * @param sandboxId - Sandbox id.
+ * @returns The volume name.
+ */
+export function sandboxVolumeName(sandboxId: string): string {
+  return `${SANDBOX_CONTAINER_PREFIX}${sandboxId}-data`;
+}
+
+/**
+ * Maps a Docker container `State` to a {@link SandboxState}.
+ *
+ * @remarks
+ * Docker reports `0001-01-01T00:00:00Z` for a time that never happened; it is
+ * mapped to null. The exit code is only meaningful once the container exited
+ * (Docker reports 0 for a container that never ran). `dead` (a container
+ * Docker failed to remove), `paused`, `restarting` and `removing` map to
+ * `other`.
+ *
+ * @param state - The `State` object of a container inspect response.
+ * @returns The observed sandbox state.
+ */
+export function mapContainerState(state: Docker.ContainerInspectInfo['State']): SandboxState {
+  const status: SandboxState['status'] =
+    state.Status === 'created' || state.Status === 'running' || state.Status === 'exited'
+      ? state.Status
+      : 'other';
+  return {
+    status,
+    exitCode: status === 'exited' ? state.ExitCode : null,
+    oomKilled: state.OOMKilled,
+    error: state.Error === '' ? null : state.Error,
+    startedAt: dockerTime(state.StartedAt),
+    finishedAt: dockerTime(state.FinishedAt),
+  };
+}
+
+/** State reported for a sandbox whose container does not exist. */
+const MISSING_STATE: SandboxState = {
+  status: 'missing',
+  exitCode: null,
+  oomKilled: false,
+  error: null,
+  startedAt: null,
+  finishedAt: null,
+};
+
+/**
+ * {@link SandboxProvider} backed by Docker containers and named volumes,
+ * driven through the Docker Engine API (dockerode).
+ *
+ * @remarks
+ * In production the endpoint is the socket proxy, whose allowlist
+ * (`socket-proxy-flags.ts`, docs/docker.md) permits exactly the calls made
+ * here, all addressed by name (`orch-sbx-<id>`, `orch-sbx-<id>-data`):
+ *
+ * - `POST /volumes/create`, `GET /volumes/{name}`, `DELETE /volumes/{name}`
+ * - `POST /containers/create`, `GET /containers/{name}/json`,
+ *   `POST /containers/{name}/start`, `POST /containers/{name}/stop`,
+ *   `DELETE /containers/{name}`, `GET /containers/json`
+ * - `GET /_ping` ({@link DockerSandboxProvider.ping})
+ *
+ * Images are never pulled: the sandbox image must already be present on the
+ * Docker host (pulling through the proxy would widen the allowlist).
+ *
+ * Every resource carries `orch.managed=true`, `orch.instance=<instanceId>`,
+ * `orch.sandbox.id=<id>` and `orch.role=sandbox`. Before acting on an existing
+ * container or volume, the provider checks those labels and refuses resources
+ * of another installation (or unmanaged ones that happen to use the name).
+ *
+ * Every method is idempotent so pg-boss jobs can retry after a crash.
+ */
+export class DockerSandboxProvider implements SandboxProvider {
+  /** Provider name stored in `sandboxes.provider`. */
+  readonly name = 'docker';
+
+  private readonly docker: Docker;
+  private readonly network: string;
+  private readonly instanceId: string;
+  private readonly logger: DockerSandboxLogger | undefined;
+
+  /**
+   * Creates the dockerode client; no Docker call is made until a method runs.
+   *
+   * @param config - Docker endpoint, sandbox network, installation id, logger.
+   * @throws Error when `dockerHost` is invalid or `instanceId` / `network` is empty.
+   */
+  constructor(config: DockerSandboxProviderConfig) {
+    if (config.instanceId.trim() === '') {
+      throw new Error('DockerSandboxProvider: instanceId must not be empty');
+    }
+    if (config.network.trim() === '') {
+      throw new Error('DockerSandboxProvider: network must not be empty');
+    }
+    this.docker = new Docker(parseDockerHost(config.dockerHost));
+    this.network = config.network;
+    this.instanceId = config.instanceId;
+    this.logger = config.logger;
+  }
+
+  /**
+   * Checks that the Docker endpoint (or the socket proxy) answers.
+   *
+   * @throws DockerSandboxError when Docker cannot be reached.
+   */
+  async ping(): Promise<void> {
+    try {
+      await this.docker.ping();
+    } catch (error) {
+      throw wrapError('ping', '-', error, []);
+    }
+  }
+
+  /**
+   * Creates the sandbox volume and container, without starting it.
+   *
+   * @remarks
+   * The volume is created explicitly first so it carries the labels (a volume
+   * auto-created by a container mount would not). A fresh named volume copies
+   * the image's `/data` content and ownership on first mount. On a name
+   * conflict the existing container is returned if its labels show it belongs
+   * to this installation and sandbox.
+   *
+   * @param spec - Sandbox spec.
+   * @returns The handle (container and volume names).
+   * @throws DockerSandboxError when Docker refuses (unknown image or network,
+   * name taken by a resource of another installation, invalid spec…).
+   */
+  async create(spec: SandboxSpec): Promise<SandboxHandle> {
+    const { sandboxId } = spec;
+    const secrets = Object.values(spec.env);
+    validateSandboxId('create', sandboxId);
+    validateSpec(spec);
+    const handle: SandboxHandle = {
+      sandboxId,
+      providerRef: sandboxContainerName(sandboxId),
+      volumeRef: sandboxVolumeName(sandboxId),
+    };
+    const labels = this.labels(sandboxId);
+
+    // Volume: POST /volumes/create returns the existing volume when the name
+    // is taken, so verify ownership afterwards rather than trusting it.
+    try {
+      await this.docker.createVolume(
+        withQueryAndBody<Docker.VolumeCreateOptions>(
+          {},
+          { Name: handle.volumeRef, Labels: labels },
+        ),
+      );
+      const volume = await this.docker.getVolume(handle.volumeRef).inspect();
+      this.assertOwned('create', sandboxId, 'volume', volume.Labels);
+    } catch (error) {
+      throw wrapError('create', sandboxId, error, secrets);
+    }
+
+    const body: Docker.ContainerCreateOptions = {
+      Image: spec.image,
+      Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
+      Labels: labels,
+      HostConfig: {
+        NetworkMode: this.network,
+        Mounts: [{ Type: 'volume', Source: handle.volumeRef, Target: SANDBOX_DATA_DIR }],
+        Memory: spec.resources.memoryBytes,
+        // Memory + swap = memory: no swap, so the OOM killer acts at the limit.
+        MemorySwap: spec.resources.memoryBytes,
+        NanoCpus: Math.round(spec.resources.cpus * 1e9),
+        PidsLimit: spec.resources.pidsLimit,
+        // tini as PID 1 reaps zombies left by agents and forwards SIGTERM.
+        Init: true,
+        // Never restarted by Docker: the server detects exits and OOM kills
+        // and records them as session events.
+        RestartPolicy: { Name: 'no' },
+        LogConfig: { Type: 'json-file', Config: { ...SANDBOX_LOG_OPTIONS } },
+        Privileged: false,
+        PublishAllPorts: false,
+      },
+    };
+    if (spec.command !== undefined) {
+      body.Cmd = [...spec.command];
+    }
+
+    try {
+      // dockerode serializes every create option into the query string unless
+      // `_query` is given. The query string ends up in proxy and daemon logs,
+      // so only the name goes there; env values (tokens) stay in the body.
+      await this.docker.createContainer(
+        withQueryAndBody<Docker.ContainerCreateOptions>({ name: handle.providerRef }, body),
+      );
+      this.logger?.log(`Created sandbox container ${handle.providerRef} (image ${spec.image})`);
+      return handle;
+    } catch (error) {
+      if (statusCodeOf(error) !== 409) {
+        throw wrapError('create', sandboxId, error, secrets);
+      }
+    }
+
+    // 409: a container with this name exists. Return it only if it is ours.
+    const existing = await this.inspectOwned('create', sandboxId);
+    if (existing === null) {
+      // Removed between the conflict and the inspect: let the caller retry.
+      throw new DockerSandboxError(
+        'create',
+        sandboxId,
+        'container name conflict, but the container disappeared; retry',
+        409,
+      );
+    }
+    this.logger?.log(`Sandbox container ${handle.providerRef} already exists, reusing it`);
+    return handle;
+  }
+
+  /**
+   * Starts the sandbox container. No-op when it is already running.
+   *
+   * @param sandboxId - Sandbox id.
+   * @throws DockerSandboxError when the container does not exist, belongs to
+   * another installation, or cannot start.
+   */
+  async start(sandboxId: string): Promise<void> {
+    validateSandboxId('start', sandboxId);
+    const existing = await this.inspectOwned('start', sandboxId);
+    if (existing === null) {
+      throw new DockerSandboxError('start', sandboxId, 'container does not exist', 404);
+    }
+    try {
+      await this.docker.getContainer(sandboxContainerName(sandboxId)).start();
+      this.logger?.log(`Started sandbox container ${sandboxContainerName(sandboxId)}`);
+    } catch (error) {
+      if (statusCodeOf(error) === 304) {
+        return; // Already started.
+      }
+      throw wrapError('start', sandboxId, error, []);
+    }
+  }
+
+  /**
+   * Stops the sandbox container: SIGTERM, then SIGKILL after `timeoutSeconds`.
+   * No-op when it is absent or already stopped.
+   *
+   * @param sandboxId - Sandbox id.
+   * @param timeoutSeconds - Grace period before Docker kills the container.
+   * @throws DockerSandboxError when the container belongs to another
+   * installation or Docker fails.
+   */
+  async stop(sandboxId: string, timeoutSeconds: number): Promise<void> {
+    validateSandboxId('stop', sandboxId);
+    const existing = await this.inspectOwned('stop', sandboxId);
+    if (existing === null) {
+      return;
+    }
+    try {
+      await this.docker
+        .getContainer(sandboxContainerName(sandboxId))
+        .stop({ t: Math.max(0, Math.round(timeoutSeconds)) });
+      this.logger?.log(`Stopped sandbox container ${sandboxContainerName(sandboxId)}`);
+    } catch (error) {
+      const status = statusCodeOf(error);
+      if (status === 304 || status === 404) {
+        return; // Already stopped, or removed meanwhile.
+      }
+      throw wrapError('stop', sandboxId, error, []);
+    }
+  }
+
+  /**
+   * Returns the observed state of the sandbox container.
+   *
+   * @param sandboxId - Sandbox id.
+   * @returns The state; `missing` when the container does not exist.
+   * @throws DockerSandboxError when the container belongs to another
+   * installation or Docker fails.
+   */
+  async inspect(sandboxId: string): Promise<SandboxState> {
+    validateSandboxId('inspect', sandboxId);
+    const info = await this.inspectOwned('inspect', sandboxId);
+    return info === null ? { ...MISSING_STATE } : mapContainerState(info.State);
+  }
+
+  /**
+   * Force-removes the sandbox container and, when asked, its volume. Parts
+   * that do not exist are skipped.
+   *
+   * @param sandboxId - Sandbox id.
+   * @param options - `removeVolume`: also delete the volume (the workspace).
+   * @throws DockerSandboxError when a resource belongs to another installation
+   * or Docker fails.
+   */
+  async remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void> {
+    validateSandboxId('remove', sandboxId);
+    const existing = await this.inspectOwned('remove', sandboxId);
+    if (existing !== null) {
+      try {
+        await this.docker.getContainer(sandboxContainerName(sandboxId)).remove({ force: true });
+        this.logger?.log(`Removed sandbox container ${sandboxContainerName(sandboxId)}`);
+      } catch (error) {
+        if (statusCodeOf(error) !== 404) {
+          throw wrapError('remove', sandboxId, error, []);
+        }
+      }
+    }
+    if (!options.removeVolume) {
+      return;
+    }
+    const volume = this.docker.getVolume(sandboxVolumeName(sandboxId));
+    try {
+      const info = await volume.inspect();
+      this.assertOwned('remove', sandboxId, 'volume', info.Labels);
+      await volume.remove();
+      this.logger?.log(`Removed sandbox volume ${sandboxVolumeName(sandboxId)}`);
+    } catch (error) {
+      if (statusCodeOf(error) !== 404) {
+        throw wrapError('remove', sandboxId, error, []);
+      }
+    }
+  }
+
+  /**
+   * Lists every sandbox container of this installation, running or not.
+   *
+   * @remarks
+   * Filters on `orch.managed=true` and `orch.instance=<instanceId>`, then
+   * inspects each container for its exit code and OOM flag (the list endpoint
+   * does not return them). Containers removed in between are skipped.
+   *
+   * @returns The sandboxes found.
+   * @throws DockerSandboxError when Docker fails.
+   */
+  async list(): Promise<ListedSandbox[]> {
+    let containers: Docker.ContainerInfo[];
+    try {
+      containers = await this.docker.listContainers({
+        all: true,
+        filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${this.instanceId}`] },
+      });
+    } catch (error) {
+      throw wrapError('list', '*', error, []);
+    }
+    const result: ListedSandbox[] = [];
+    for (const container of containers) {
+      const sandboxId = container.Labels[LABEL_SANDBOX_ID];
+      if (sandboxId === undefined || !SANDBOX_ID_PATTERN.test(sandboxId)) {
+        this.logger?.warn(`Ignoring managed container ${container.Id} without a valid sandbox id`);
+        continue;
+      }
+      const info = await this.inspectOwned('list', sandboxId);
+      if (info === null) {
+        continue;
+      }
+      result.push({
+        sandboxId,
+        providerRef: sandboxContainerName(sandboxId),
+        state: mapContainerState(info.State),
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Labels of every resource of a sandbox.
+   *
+   * @param sandboxId - Sandbox id.
+   * @returns The labels.
+   */
+  private labels(sandboxId: string): Record<string, string> {
+    return {
+      [LABEL_MANAGED]: 'true',
+      [LABEL_INSTANCE]: this.instanceId,
+      [LABEL_SANDBOX_ID]: sandboxId,
+      [LABEL_ROLE]: 'sandbox',
+    };
+  }
+
+  /**
+   * Inspects the sandbox container and checks it is ours.
+   *
+   * @param operation - Operation name, for errors.
+   * @param sandboxId - Sandbox id.
+   * @returns The inspect response, or null when the container does not exist.
+   * @throws DockerSandboxError when it belongs to someone else or Docker fails.
+   */
+  private async inspectOwned(
+    operation: string,
+    sandboxId: string,
+  ): Promise<Docker.ContainerInspectInfo | null> {
+    let info: Docker.ContainerInspectInfo;
+    try {
+      info = await this.docker.getContainer(sandboxContainerName(sandboxId)).inspect();
+    } catch (error) {
+      if (statusCodeOf(error) === 404) {
+        return null;
+      }
+      throw wrapError(operation, sandboxId, error, []);
+    }
+    this.assertOwned(operation, sandboxId, 'container', info.Config.Labels);
+    return info;
+  }
+
+  /**
+   * Throws unless the labels mark the resource as this installation's sandbox.
+   *
+   * @param operation - Operation name, for errors.
+   * @param sandboxId - Sandbox id.
+   * @param kind - Resource kind, for errors.
+   * @param labels - Labels of the resource.
+   * @throws DockerSandboxError (status 409) when a label does not match.
+   */
+  private assertOwned(
+    operation: string,
+    sandboxId: string,
+    kind: 'container' | 'volume',
+    labels: Record<string, string> | null | undefined,
+  ): void {
+    const actual = labels ?? {};
+    const ok =
+      actual[LABEL_MANAGED] === 'true' &&
+      actual[LABEL_INSTANCE] === this.instanceId &&
+      actual[LABEL_SANDBOX_ID] === sandboxId;
+    if (!ok) {
+      throw new DockerSandboxError(
+        operation,
+        sandboxId,
+        `the ${kind} with this name is not managed by this installation (labels ${LABEL_MANAGED}, ${LABEL_INSTANCE}, ${LABEL_SANDBOX_ID} do not match); refusing to touch it`,
+        409,
+      );
+    }
+  }
+}
+
+/**
+ * Gives dockerode explicit query-string and body objects.
+ *
+ * @remarks
+ * docker-modem builds the query string from `_query` when present, otherwise
+ * from every option, and the JSON body from `_body` when present. The typings
+ * do not declare these keys, hence this helper.
+ *
+ * @param query - Query-string parameters (never secrets).
+ * @param body - JSON body.
+ * @returns Options to pass to the dockerode method.
+ */
+function withQueryAndBody<T extends object>(query: Record<string, string>, body: T): T {
+  const options: T & { _query: Record<string, string>; _body: T } = {
+    ...body,
+    _query: query,
+    _body: body,
+  };
+  return options;
+}
+
+/**
+ * Returns the HTTP status of a dockerode error, if it has one.
+ *
+ * @param error - Anything thrown.
+ * @returns The status, or null.
+ */
+function statusCodeOf(error: unknown): number | null {
+  if (typeof error === 'object' && error !== null && 'statusCode' in error) {
+    const { statusCode } = error;
+    return typeof statusCode === 'number' ? statusCode : null;
+  }
+  return null;
+}
+
+/**
+ * Wraps any error into a {@link DockerSandboxError}, redacting secrets.
+ *
+ * @param operation - Operation name.
+ * @param sandboxId - Sandbox id.
+ * @param error - Anything thrown.
+ * @param secrets - Values that must not appear in the message (env values).
+ * @returns The wrapped error (or `error` itself if already wrapped).
+ */
+function wrapError(
+  operation: string,
+  sandboxId: string,
+  error: unknown,
+  secrets: readonly string[],
+): DockerSandboxError {
+  if (error instanceof DockerSandboxError) {
+    return error;
+  }
+  let detail = error instanceof Error ? error.message : String(error);
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : null;
+  if (code !== null && !detail.includes(code)) {
+    detail = `${code}: ${detail}`;
+  }
+  return new DockerSandboxError(
+    operation,
+    sandboxId,
+    redact(detail.trim(), secrets),
+    statusCodeOf(error),
+  );
+}
+
+/**
+ * Replaces every occurrence of a secret in a message.
+ *
+ * @remarks
+ * Values shorter than 4 characters are not redacted: they cannot be secrets,
+ * and replacing them would garble the message (for example `1`).
+ *
+ * @param message - Message to clean.
+ * @param secrets - Values to remove.
+ * @returns The redacted message.
+ */
+function redact(message: string, secrets: readonly string[]): string {
+  let result = message;
+  for (const secret of secrets) {
+    if (secret.length >= 4) {
+      result = result.split(secret).join('[redacted]');
+    }
+  }
+  return result;
+}
+
+/**
+ * Converts a Docker timestamp to ISO 8601, or null for Docker's zero time.
+ *
+ * @param value - Docker timestamp.
+ * @returns The timestamp, or null.
+ */
+function dockerTime(value: string | undefined): string | null {
+  if (value === undefined || value === '' || value.startsWith(DOCKER_ZERO_TIME_PREFIX)) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Throws unless the sandbox id is a UUID.
+ *
+ * @param operation - Operation name, for errors.
+ * @param sandboxId - Value to check.
+ * @throws DockerSandboxError when it is not.
+ */
+function validateSandboxId(operation: string, sandboxId: string): void {
+  if (!SANDBOX_ID_PATTERN.test(sandboxId)) {
+    throw new DockerSandboxError(
+      operation,
+      JSON.stringify(sandboxId).slice(0, 80),
+      'sandbox id must be a UUID',
+      null,
+    );
+  }
+}
+
+/**
+ * Validates a spec before anything is created. Messages name env keys, never
+ * their values.
+ *
+ * @param spec - Spec to check.
+ * @throws DockerSandboxError when the spec is invalid.
+ */
+function validateSpec(spec: SandboxSpec): void {
+  const fail = (detail: string): never => {
+    throw new DockerSandboxError('create', spec.sandboxId, detail, null);
+  };
+  if (spec.image.trim() === '') {
+    fail('image must not be empty');
+  }
+  for (const key of Object.keys(spec.env)) {
+    if (!ENV_NAME_PATTERN.test(key)) {
+      fail(`invalid environment variable name ${JSON.stringify(key)}`);
+    }
+  }
+  const { cpus, memoryBytes, pidsLimit } = spec.resources;
+  if (!Number.isFinite(cpus) || cpus <= 0) {
+    fail('resources.cpus must be a positive number');
+  }
+  if (!Number.isSafeInteger(memoryBytes) || memoryBytes <= 0) {
+    fail('resources.memoryBytes must be a positive integer');
+  }
+  if (!Number.isSafeInteger(pidsLimit) || pidsLimit <= 0) {
+    fail('resources.pidsLimit must be a positive integer');
+  }
+  if (spec.command?.length === 0) {
+    fail('command must not be empty when given');
+  }
+}

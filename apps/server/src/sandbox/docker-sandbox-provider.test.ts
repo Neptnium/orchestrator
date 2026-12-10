@@ -1,0 +1,423 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  DockerSandboxError,
+  DockerSandboxProvider,
+  mapContainerState,
+  sandboxContainerName,
+  sandboxVolumeName,
+} from './docker-sandbox-provider.js';
+import type { SandboxSpec } from './sandbox-provider.js';
+
+/** A request received by the fake Docker API. */
+interface Recorded {
+  method: string;
+  url: string;
+  body: string;
+}
+
+/** Response of the fake Docker API. */
+interface Reply {
+  status: number;
+  json?: unknown;
+}
+
+type Route = (req: Recorded) => Reply | undefined;
+
+const INSTANCE = 'unit-instance';
+const SANDBOX_ID = '0b8f6c1e-5d2a-4c3b-9e7f-1a2b3c4d5e6f';
+const SECRET = 'tok_super-secret-runner-token-value';
+const CONTAINER = sandboxContainerName(SANDBOX_ID);
+const VOLUME = sandboxVolumeName(SANDBOX_ID);
+
+const ownLabels = {
+  'orch.managed': 'true',
+  'orch.instance': INSTANCE,
+  'orch.sandbox.id': SANDBOX_ID,
+  'orch.role': 'sandbox',
+};
+
+function inspectBody(labels: Record<string, string>, state: Record<string, unknown> = {}): unknown {
+  return {
+    Id: 'abc',
+    Config: { Labels: labels },
+    State: {
+      Status: 'running',
+      Running: true,
+      OOMKilled: false,
+      ExitCode: 0,
+      Error: '',
+      StartedAt: '2026-12-10T10:00:00.123456789Z',
+      FinishedAt: '0001-01-01T00:00:00Z',
+      ...state,
+    },
+  };
+}
+
+const spec: SandboxSpec = {
+  sandboxId: SANDBOX_ID,
+  image: 'orch-sandbox:test',
+  env: { ORCH_RUNNER_TOKEN: SECRET, ORCH_SERVER_URL: 'http://server:8080' },
+  resources: { cpus: 1.5, memoryBytes: 512 * 1024 * 1024, pidsLimit: 256 },
+};
+
+let server: Server;
+let requests: Recorded[] = [];
+let routes: Route[] = [];
+let provider: DockerSandboxProvider;
+
+function route(method: string, path: string | RegExp, reply: Reply): void {
+  routes.push((req) => {
+    const p = req.url.split('?')[0] ?? '';
+    const matches = typeof path === 'string' ? p === path : path.test(p);
+    return req.method === method && matches ? reply : undefined;
+  });
+}
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const recorded: Recorded = {
+        method: req.method ?? '',
+        url: req.url ?? '',
+        body: Buffer.concat(chunks).toString(),
+      };
+      requests.push(recorded);
+      let reply: Reply = { status: 500, json: { message: `no fake route for ${recorded.url}` } };
+      for (const r of routes) {
+        const found = r(recorded);
+        if (found !== undefined) {
+          reply = found;
+          break;
+        }
+      }
+      res.writeHead(reply.status, { 'content-type': 'application/json' });
+      res.end(reply.json === undefined ? '' : JSON.stringify(reply.json));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  provider = new DockerSandboxProvider({
+    dockerHost: `tcp://127.0.0.1:${port}`,
+    network: 'orch-sandboxes',
+    instanceId: INSTANCE,
+  });
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) =>
+    server.close(() => {
+      resolve();
+    }),
+  );
+});
+
+beforeEach(() => {
+  requests = [];
+  routes = [];
+});
+
+describe('DockerSandboxProvider (fake Docker API)', () => {
+  it('creates a labeled volume, then the container, keeping env out of URLs', async () => {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 201, json: { Id: 'abc', Warnings: [] } });
+
+    const handle = await provider.create({ ...spec, command: ['sleep', 'infinity'] });
+    expect(handle).toEqual({ sandboxId: SANDBOX_ID, providerRef: CONTAINER, volumeRef: VOLUME });
+
+    expect(requests.map((r) => `${r.method} ${r.url.split('?')[0] ?? ''}`)).toEqual([
+      'POST /volumes/create',
+      `GET /volumes/${VOLUME}`,
+      'POST /containers/create',
+    ]);
+    for (const r of requests) {
+      expect(r.url).not.toContain(SECRET);
+      expect(r.url).not.toContain('ORCH_RUNNER_TOKEN');
+    }
+    const create = requests[2]!;
+    expect(new URL(create.url, 'http://x').searchParams.toString()).toBe(`name=${CONTAINER}`);
+
+    const volumeBody = JSON.parse(requests[0]!.body) as Record<string, unknown>;
+    expect(volumeBody).toEqual({ Name: VOLUME, Labels: ownLabels });
+
+    const body = JSON.parse(create.body) as {
+      Image: string;
+      Env: string[];
+      Cmd: string[];
+      Labels: Record<string, string>;
+      HostConfig: Record<string, unknown>;
+    };
+    expect(body).not.toHaveProperty('name');
+    expect(body).not.toHaveProperty('_query');
+    expect(body.Image).toBe('orch-sandbox:test');
+    expect(body.Env).toEqual([`ORCH_RUNNER_TOKEN=${SECRET}`, 'ORCH_SERVER_URL=http://server:8080']);
+    expect(body.Cmd).toEqual(['sleep', 'infinity']);
+    expect(body.Labels).toEqual(ownLabels);
+    expect(body.HostConfig).toEqual({
+      NetworkMode: 'orch-sandboxes',
+      Mounts: [{ Type: 'volume', Source: VOLUME, Target: '/data' }],
+      Memory: 512 * 1024 * 1024,
+      MemorySwap: 512 * 1024 * 1024,
+      NanoCpus: 1_500_000_000,
+      PidsLimit: 256,
+      Init: true,
+      RestartPolicy: { Name: 'no' },
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
+      Privileged: false,
+      PublishAllPorts: false,
+    });
+  });
+
+  it('omits Cmd when no command override is given', async () => {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 201, json: { Id: 'abc' } });
+    await provider.create(spec);
+    const body = JSON.parse(requests[2]!.body) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('Cmd');
+  });
+
+  it('returns the existing handle on a 409 when the container is ours', async () => {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 409, json: { message: 'Conflict' } });
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    await expect(provider.create(spec)).resolves.toMatchObject({ providerRef: CONTAINER });
+  });
+
+  it('refuses a 409 container of another installation', async () => {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 409, json: { message: 'Conflict' } });
+    route('GET', `/containers/${CONTAINER}/json`, {
+      status: 200,
+      json: inspectBody({ ...ownLabels, 'orch.instance': 'someone-else' }),
+    });
+    await expect(provider.create(spec)).rejects.toThrow(/not managed by this installation/);
+  });
+
+  it('refuses an existing volume of another installation before creating the container', async () => {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: {} } });
+    await expect(provider.create(spec)).rejects.toThrow(/volume with this name is not managed/);
+    expect(requests.some((r) => r.url.startsWith('/containers/create'))).toBe(false);
+  });
+
+  it('wraps Docker errors with operation and sandbox id, redacting env values', async () => {
+    route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', {
+      status: 400,
+      json: { message: `invalid env ORCH_RUNNER_TOKEN=${SECRET}` },
+    });
+    const error = await provider.create(spec).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DockerSandboxError);
+    const err = error as DockerSandboxError;
+    expect(err.message).toContain('create');
+    expect(err.message).toContain(SANDBOX_ID);
+    expect(err.message).toContain('[redacted]');
+    expect(err.message).not.toContain(SECRET);
+    expect(err.statusCode).toBe(400);
+    expect(err.cause).toBeUndefined();
+    expect(JSON.stringify(err)).not.toContain(SECRET);
+  });
+
+  it('validates the spec without calling Docker or echoing env values', async () => {
+    await expect(provider.create({ ...spec, sandboxId: '../../exec' })).rejects.toThrow(/UUID/);
+    await expect(provider.create({ ...spec, env: { 'BAD=KEY': SECRET } })).rejects.toThrow(
+      /BAD=KEY/,
+    );
+    const err = (await provider
+      .create({ ...spec, env: { 'BAD KEY': SECRET } })
+      .catch((e: unknown) => e)) as Error;
+    expect(err.message).not.toContain(SECRET);
+    await expect(
+      provider.create({ ...spec, resources: { ...spec.resources, memoryBytes: 0 } }),
+    ).rejects.toThrow(/memoryBytes/);
+    await expect(provider.create({ ...spec, command: [] })).rejects.toThrow(/command/);
+    await expect(provider.start('not-a-uuid')).rejects.toThrow(/UUID/);
+    expect(requests).toEqual([]);
+  });
+
+  it('start ignores 304 and fails on a missing container', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('POST', `/containers/${CONTAINER}/start`, { status: 304 });
+    await expect(provider.start(SANDBOX_ID)).resolves.toBeUndefined();
+
+    routes = [];
+    route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'nope' } });
+    await expect(provider.start(SANDBOX_ID)).rejects.toThrow(/does not exist/);
+  });
+
+  it('stop passes the timeout and ignores 304 and 404', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('POST', `/containers/${CONTAINER}/stop`, { status: 304 });
+    await provider.stop(SANDBOX_ID, 7);
+    expect(requests.at(-1)?.url).toBe(`/containers/${CONTAINER}/stop?t=7`);
+
+    routes = [];
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('POST', `/containers/${CONTAINER}/stop`, { status: 404, json: { message: 'gone' } });
+    await expect(provider.stop(SANDBOX_ID, 7)).resolves.toBeUndefined();
+
+    routes = [];
+    requests = [];
+    route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'gone' } });
+    await expect(provider.stop(SANDBOX_ID, 7)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('remove force-removes, ignores 404, and checks volume labels', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('DELETE', `/containers/${CONTAINER}`, { status: 404, json: { message: 'gone' } });
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('DELETE', `/volumes/${VOLUME}`, { status: 404, json: { message: 'gone' } });
+    await provider.remove(SANDBOX_ID, { removeVolume: true });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      `GET /containers/${CONTAINER}/json`,
+      `DELETE /containers/${CONTAINER}?force=true`,
+      `GET /volumes/${VOLUME}`,
+      `DELETE /volumes/${VOLUME}`,
+    ]);
+
+    routes = [];
+    requests = [];
+    route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'gone' } });
+    await provider.remove(SANDBOX_ID, { removeVolume: false });
+    expect(requests).toHaveLength(1);
+
+    routes = [];
+    requests = [];
+    route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'gone' } });
+    route('GET', `/volumes/${VOLUME}`, {
+      status: 200,
+      json: { Name: VOLUME, Labels: { ...ownLabels, 'orch.instance': 'other' } },
+    });
+    await expect(provider.remove(SANDBOX_ID, { removeVolume: true })).rejects.toThrow(
+      /not managed/,
+    );
+    expect(requests.some((r) => r.method === 'DELETE')).toBe(false);
+  });
+
+  it('refuses to remove a container of another installation', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, {
+      status: 200,
+      json: inspectBody({ 'orch.managed': 'true' }),
+    });
+    await expect(provider.remove(SANDBOX_ID, { removeVolume: false })).rejects.toThrow(
+      /not managed/,
+    );
+    expect(requests.some((r) => r.method === 'DELETE')).toBe(false);
+  });
+
+  it('inspect maps state and returns missing on 404', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    await expect(provider.inspect(SANDBOX_ID)).resolves.toEqual({
+      status: 'running',
+      exitCode: null,
+      oomKilled: false,
+      error: null,
+      startedAt: '2026-12-10T10:00:00.123456789Z',
+      finishedAt: null,
+    });
+    routes = [];
+    route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'gone' } });
+    await expect(provider.inspect(SANDBOX_ID)).resolves.toMatchObject({ status: 'missing' });
+  });
+
+  it('list filters on managed and instance labels and inspects each container', async () => {
+    route('GET', '/containers/json', {
+      status: 200,
+      json: [
+        { Id: 'abc', Labels: ownLabels, State: 'exited' },
+        { Id: 'def', Labels: { 'orch.managed': 'true', 'orch.instance': INSTANCE } },
+      ],
+    });
+    route('GET', `/containers/${CONTAINER}/json`, {
+      status: 200,
+      json: inspectBody(ownLabels, { Status: 'exited', ExitCode: 3 }),
+    });
+    const listed = await provider.list();
+    expect(listed).toEqual([
+      {
+        sandboxId: SANDBOX_ID,
+        providerRef: CONTAINER,
+        state: expect.objectContaining({ status: 'exited', exitCode: 3 }) as unknown,
+      },
+    ]);
+    const query = new URL(requests[0]!.url, 'http://x').searchParams;
+    expect(query.get('all')).toBe('true');
+    expect(JSON.parse(query.get('filters') ?? '{}')).toEqual({
+      label: ['orch.managed=true', `orch.instance=${INSTANCE}`],
+    });
+  });
+
+  it('wraps connection errors', async () => {
+    const offline = new DockerSandboxProvider({
+      dockerHost: 'tcp://127.0.0.1:1',
+      network: 'n',
+      instanceId: INSTANCE,
+    });
+    await expect(offline.inspect(SANDBOX_ID)).rejects.toThrow(
+      new RegExp(`inspect failed for sandbox ${SANDBOX_ID}: .*ECONNREFUSED`),
+    );
+  });
+});
+
+describe('mapContainerState', () => {
+  const base = {
+    Status: 'exited',
+    Running: false,
+    Paused: false,
+    Restarting: false,
+    OOMKilled: true,
+    Dead: false,
+    Pid: 0,
+    ExitCode: 137,
+    Error: '',
+    StartedAt: '2026-12-10T10:00:00Z',
+    FinishedAt: '2026-12-10T10:01:00Z',
+  };
+
+  it('maps an OOM-killed exit', () => {
+    expect(mapContainerState(base)).toEqual({
+      status: 'exited',
+      exitCode: 137,
+      oomKilled: true,
+      error: null,
+      startedAt: '2026-12-10T10:00:00Z',
+      finishedAt: '2026-12-10T10:01:00Z',
+    });
+  });
+
+  it('maps a never-started container', () => {
+    expect(
+      mapContainerState({
+        ...base,
+        Status: 'created',
+        OOMKilled: false,
+        ExitCode: 0,
+        StartedAt: '0001-01-01T00:00:00Z',
+        FinishedAt: '0001-01-01T00:00:00Z',
+      }),
+    ).toEqual({
+      status: 'created',
+      exitCode: null,
+      oomKilled: false,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+  });
+
+  it('maps other statuses and keeps Docker errors', () => {
+    for (const status of ['paused', 'restarting', 'removing', 'dead']) {
+      expect(mapContainerState({ ...base, Status: status }).status).toBe('other');
+    }
+    expect(mapContainerState({ ...base, Error: 'boom' }).error).toBe('boom');
+  });
+});
