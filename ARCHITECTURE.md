@@ -155,22 +155,30 @@ replays rows with `seq > id`, then follows live.
   as a bearer token on the WebSocket upgrade. A runner can only write to
   sessions attached to its sandbox.
 - **Docker**: the server never mounts the Docker socket. It talks to a
-  `wollomatic/socket-proxy` container that allows only the needed endpoints
-  (containers create/start/stop/inspect/list/delete, volumes, networks list,
-  images inspect, events) and **denies exec and attach entirely**. Sandbox
-  containers are named `orch-sbx-*` and labeled `orch.managed=true`,
-  `orch.instance=<instance id>`, `orch.sandbox.id=<id>`; volumes carry the same
-  labels.
+  `wollomatic/socket-proxy:1.14.0` container that allows only the calls the
+  provider makes (ping/version, list containers, create/start/stop/inspect/
+  delete containers named `orch-sbx-<uuid>`, create/inspect/delete volumes
+  named `orch-sbx-<uuid>-data`), **denies exec and attach entirely**, refuses
+  host bind mounts (`-allowbindmountfrom` points at a directory that does not
+  exist) and accepts connections only from the `server` service. Every
+  operation on an existing container or volume first checks its labels
+  (`orch.managed=true`, `orch.instance=<instance id>`,
+  `orch.sandbox.id=<id>`). The runner token and other env values are sent in
+  the request body, never in a URL. Details and every regex: docs/docker.md.
 - **Sandboxes**: siblings of the server on a dedicated Docker network
   (`ORCH_SANDBOX_NETWORK`), with CPU, memory and PID limits, internet egress,
   a non-root `agent` user that has passwordless sudo (owner decision: agents
   must be able to install what they need).
 - **Known risks, not solved tonight**:
-  - Container creation is allowed through the proxy, and a create call can
-    request host bind mounts or privileged mode. Anyone who compromises the
-    server can therefore escape to the host. Mitigations planned: a proxy that
-    validates create bodies, rootless Docker or user namespaces, or a
-    Kubernetes provider with admission policies.
+  - **Container creation with host access remains the main risk.** The proxy
+    refuses host bind mounts, but it does not inspect the rest of a create
+    body: a compromised server could still ask for privileged mode, host
+    networking, host PID, devices or extra capabilities, and so escape to the
+    host. Not solved tonight. Mitigations planned: a proxy that validates
+    create bodies, rootless Docker or user namespaces, or a Kubernetes
+    provider with admission policies.
+  - `GET /containers/json` through the proxy lists every container of the
+    host (names and labels), not only sandboxes.
   - Sandboxes on the same network can reach each other.
   - The runner token is visible to anyone who can inspect the container.
   - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.

@@ -28,13 +28,66 @@ pnpm lint && pnpm typecheck && pnpm test
 | Integration (Postgres, Docker) | `pnpm test:integration` | Docker                  |
 | End to end                     | `pnpm e2e`              | Docker, free port 18080 |
 
-## Adding an AgentDriver or a SandboxProvider
+## Adding an AgentDriver
 
-To be completed: see ARCHITECTURE.md, "The four interfaces".
+Drivers live in `apps/runner/src/drivers/`. The interface is
+`apps/runner/src/drivers/agent-driver.ts`; `fake-agent-driver.ts` is the
+reference implementation.
+
+1. Add the driver id to `AGENT_DRIVER_IDS` in
+   `packages/protocol/src/common.ts` (and to `docs/protocol.md`).
+2. Implement `AgentDriver`: `startSession(ctx)` returns an `AgentSession`
+   whose `runTurn(turn)` emits structured events through `turn.emit(...)`
+   (assistant/reasoning deltas, tool calls and results, errors), asks for
+   permission with `await turn.requestPermission(...)`, honours
+   `turn.signal` (cancel), and resolves with `{ stopReason, usage }`. Never
+   emit `turn.started`, `turn.completed` or permission events yourself: the
+   runner's turn wrapper does it, so every driver produces the same shape.
+3. Register it in the driver registry (`createDriver`).
+4. If it needs a CLI, add it to a sandbox image variant (pinned version).
+5. Test it with the runner's in-process fake server (see
+   `apps/runner/test`), with a mocked transport for the agent itself.
+
+## Adding a SandboxProvider
+
+The interface is `apps/server/src/sandbox/sandbox-provider.ts`;
+`docker-sandbox-provider.ts` is the reference implementation.
+
+1. Implement every method idempotently (jobs are retried after crashes) and
+   label every resource with `orch.managed`, `orch.instance` and
+   `orch.sandbox.id` so `list` and cleanup never touch foreign resources.
+2. Never offer exec or attach: the runner dials out.
+3. Add a value to `ORCH_SANDBOX_PROVIDER` in `apps/server/src/config/config.ts`
+   and select the implementation in `apps/server/src/main.ts`.
+4. Add an integration test modelled on
+   `apps/server/src/sandbox/docker-sandbox-provider.int.test.ts`.
+
+The EventBus (`apps/server/src/bus`) and BlobStore (`apps/server/src/blob`)
+follow the same pattern: interface file, implementation, config value,
+selection in `apps/server/src/app.module.ts`.
 
 ## Renaming the project
 
-To be completed at M7.
+"Orchestrator" is a working name. The name is defined in two places only:
+
+1. `packages/protocol/src/naming.ts`: `APP_DISPLAY_NAME` (UI, page title,
+   PWA manifest name) and `APP_SLUG` (PWA short name, other machine uses).
+2. `deploy/compose/.env.example` (and your `.env`): `ORCH_APP_SLUG`, the
+   compose project name, plus the defaults derived from it
+   (`ORCH_INSTANCE_ID`, `ORCH_SANDBOX_NETWORK`).
+
+Then, by hand, because they are prose or external:
+
+3. The title line of `README.md` and the GitHub repository name.
+4. `typedoc.json` `name`.
+5. Search for leftovers: `git grep -i orchestrator` should only show prose
+   that you choose to keep.
+
+What does not change: npm scope `@app/*`, env prefix `ORCH_`, Docker label
+prefix `orch.`, container prefix `orch-sbx-`, table names and API routes are
+neutral on purpose. Renaming `ORCH_APP_SLUG` on an existing installation
+renames the compose volumes: back up Postgres first (`pg_dump`) or keep the old
+slug.
 
 ## License
 

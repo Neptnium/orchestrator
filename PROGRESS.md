@@ -37,6 +37,9 @@
   per-session on-disk buffer and state, resend after reconnect, idempotent
   commands, workspace clone, AgentDriver interface and FakeAgentDriver,
   esbuild bundle `apps/runner/dist/runner.mjs`.
+- 2026-12-10 M4 (parallel worktree, merged): DockerSandboxProvider through
+  wollomatic/socket-proxy 1.14.0 (allowlist in docs/docker.md), sandbox image
+  `images/sandbox/Dockerfile`, server entry point `apps/server/src/main.ts`.
 
 ## Known issues
 
