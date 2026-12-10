@@ -180,3 +180,46 @@ The brief asks for a `pnpm docs` script. The script is named `docs`, but pnpm
 must be invoked as `pnpm run docs`. Renaming the script (for example
 `docs:build`) was the alternative; keeping the requested name and documenting
 the invocation is less surprising.
+
+## 2026-12-10 — No cookie secret
+
+Phase 1 answer 6 mentioned a placeholder cookie secret. It is not needed: the
+session cookie holds an opaque 256-bit random token and only its SHA-256 is
+stored, so there is nothing to sign. Signed cookies would add a secret to
+manage without adding security.
+
+## 2026-12-10 — Crash detection by polling, crashed containers kept
+
+The server inspects every `starting`/`running` sandbox every
+`ORCH_MONITOR_INTERVAL_MS` (2 s). Polling instead of Docker's event stream
+keeps the server stateless and finds crashes that happened while the server
+was down. A crashed container is kept (its logs help debugging) and removed
+with the volume on Delete. A sandbox that stays `starting` longer than
+`ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS` fails with `runner_timeout`.
+
+## 2026-12-10 — Single-instance assumptions, isolated in two places
+
+With one server instance tonight, (1) `sandboxes.runner_connected` is reset at
+startup and (2) the crash monitor runs on every instance without leader
+election (its writes are guarded by the expected status, so a duplicate pass
+is harmless). Running several instances needs a Redis/Postgres EventBus, a
+per-instance connection flag and an advisory lock around the monitor pass.
+`runnerConnected` in the API is also derived from `runner_last_seen_at`
+(stale after 45 s), so a crashed server never shows a runner as connected
+forever.
+
+## 2026-12-10 — Event ingest stops at the first gap
+
+The server stores runner events only when `seq == last_seq + 1` and acks the
+highest contiguous seq. A batch that skips a seq (which a correct runner never
+sends) makes the server close the socket with `resync`, so the runner
+reconnects and resends from `welcome.acked`. `sessions.last_seq` is the
+high-water mark updated in the same transaction as the inserts.
+
+## 2026-12-10 — Large tool outputs go to the BlobStore
+
+A `tool.result` whose output exceeds `ORCH_TOOL_OUTPUT_INLINE_BYTES` (16 KiB)
+is stored in full in the BlobStore under a key derived from (session, seq) and
+the event keeps a truncated copy with `truncated: true` and `blobKey`. The
+deterministic key keeps resends idempotent. `GET
+/api/sessions/:id/events/:seq/output` serves the full text.

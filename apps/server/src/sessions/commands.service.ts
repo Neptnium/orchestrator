@@ -1,0 +1,118 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import type { RunnerCommand } from '@app/protocol';
+import { sql } from 'kysely';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+
+/** A runner command without its id, as built by callers. */
+export type NewRunnerCommand = RunnerCommand extends infer C
+  ? C extends RunnerCommand
+    ? Omit<C, 'commandId'>
+    : never
+  : never;
+
+/**
+ * Persistent outbox of commands to runners.
+ *
+ * @remarks
+ * A command is a row first and a WebSocket frame second: it survives server
+ * restarts and runner reconnections, and is resent on every connection until
+ * the runner acks or rejects it (brief rules 5 and 6). The bus signal
+ * `sandbox.commands` only tells the instance holding the runner's socket to
+ * look at the table.
+ */
+@Injectable()
+export class CommandsService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+  ) {}
+
+  /**
+   * Stores a command. Call {@link notify} after the transaction commits.
+   *
+   * @param db - Connection or transaction.
+   * @param sandboxId - Sandbox whose runner receives the command.
+   * @param body - Command without id.
+   * @returns The stored command, with its new id.
+   */
+  async enqueue(db: DbOrTx, sandboxId: string, body: NewRunnerCommand): Promise<RunnerCommand> {
+    const command = { ...body, commandId: randomUUID() } as RunnerCommand;
+    await db
+      .insertInto('runner_commands')
+      .values({
+        id: command.commandId,
+        sandbox_id: sandboxId,
+        session_id: command.sessionId,
+        kind: command.kind,
+        command: JSON.stringify(command),
+        error: null,
+        acked_at: null,
+      })
+      .execute();
+    return command;
+  }
+
+  /**
+   * Signals that a sandbox has pending commands.
+   *
+   * @param sandboxId - Sandbox.
+   */
+  notify(sandboxId: string): void {
+    this.bus.publish('sandbox.commands', { sandboxId });
+  }
+
+  /**
+   * Lists the pending commands of a sandbox in creation order.
+   *
+   * @param sandboxId - Sandbox.
+   * @returns Pending commands.
+   */
+  async pending(sandboxId: string): Promise<RunnerCommand[]> {
+    const rows = await this.db
+      .selectFrom('runner_commands')
+      .select('command')
+      .where('sandbox_id', '=', sandboxId)
+      .where('status', '=', 'pending')
+      .orderBy('position')
+      .execute();
+    return rows.map((row) => row.command as RunnerCommand);
+  }
+
+  /**
+   * Records a runner's ack or rejection. Ignores unknown ids and ids of other sandboxes.
+   *
+   * @param sandboxId - Sandbox of the runner that answered.
+   * @param commandId - Command id.
+   * @param error - Rejection message, or null for an ack.
+   */
+  async settle(sandboxId: string, commandId: string, error: string | null): Promise<void> {
+    await this.db
+      .updateTable('runner_commands')
+      .set({
+        status: error === null ? 'acked' : 'rejected',
+        error,
+        acked_at: sql<Date>`now()`,
+      })
+      .where('id', '=', commandId)
+      .where('sandbox_id', '=', sandboxId)
+      .where('status', '=', 'pending')
+      .execute();
+  }
+
+  /**
+   * Drops pending commands of a session that ended, so they are never delivered.
+   *
+   * @param db - Connection or transaction.
+   * @param sessionId - Session.
+   */
+  async cancelPendingForSession(db: DbOrTx, sessionId: string): Promise<void> {
+    await db
+      .updateTable('runner_commands')
+      .set({ status: 'rejected', error: 'session ended', acked_at: sql<Date>`now()` })
+      .where('session_id', '=', sessionId)
+      .where('status', '=', 'pending')
+      .execute();
+  }
+}

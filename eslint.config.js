@@ -66,6 +66,9 @@ export default tseslint.config(
       'jsdoc/check-param-names': ['error', { checkDestructured: false }],
       '@typescript-eslint/restrict-template-expressions': ['error', { allowNumber: true }],
       '@typescript-eslint/no-extraneous-class': ['error', { allowWithDecorator: true }],
+      // Flags plain option objects passed to framework APIs typed with classes
+      // (NestFactory options); no safety value for this codebase.
+      '@typescript-eslint/no-unsafe-class-instance-assignment': 'off',
       '@typescript-eslint/no-unused-vars': [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },

@@ -1,0 +1,76 @@
+import { type DynamicModule, Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { AuthController } from './auth/auth.controller.js';
+import { AuthGuard } from './auth/auth.guard.js';
+import { AuthService } from './auth/auth.service.js';
+import { BLOB_STORE } from './blob/blob-store.js';
+import { LocalDiskBlobStore } from './blob/local-disk-blob-store.js';
+import { EVENT_BUS } from './bus/event-bus.js';
+import { InMemoryEventBus } from './bus/in-memory-event-bus.js';
+import { JsonLogger, LOGGER } from './common/logger.js';
+import { APP_CONFIG, type AppConfig } from './config/config.js';
+import { createDatabase, DATABASE } from './db/database.js';
+import { EventLogService } from './events/event-log.service.js';
+import { HealthController } from './health/health.controller.js';
+import { JobsService } from './jobs/jobs.service.js';
+import { RunnerGateway } from './runner-gateway/runner-gateway.js';
+import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provider.js';
+import { SandboxesController } from './sandboxes/sandboxes.controller.js';
+import { SandboxesService } from './sandboxes/sandboxes.service.js';
+import { CommandsService } from './sessions/commands.service.js';
+import { SessionStreamService } from './sessions/session-stream.service.js';
+import { SessionsController } from './sessions/sessions.controller.js';
+import { SessionsService } from './sessions/sessions.service.js';
+
+/** Everything the application module needs from its creator. */
+export interface AppModuleOptions {
+  /** Validated configuration. */
+  config: AppConfig;
+  /** Root logger. */
+  logger: JsonLogger;
+  /** The sandbox provider selected by `config.sandbox.provider` (or a test double). */
+  sandboxProvider: SandboxProvider;
+}
+
+/**
+ * Root NestJS module.
+ *
+ * @remarks
+ * A dynamic module so the configuration and the selected interface
+ * implementations are chosen by the caller (`main.ts` or a test), not by
+ * module-level side effects. The EventBus and BlobStore implementations are
+ * picked from the configuration here.
+ */
+@Module({})
+export class AppModule {
+  /**
+   * Builds the module for a configuration.
+   *
+   * @param options - Configuration, logger and sandbox provider.
+   * @returns The dynamic module.
+   */
+  static forRoot(options: AppModuleOptions): DynamicModule {
+    const { config, logger, sandboxProvider } = options;
+    return {
+      module: AppModule,
+      controllers: [AuthController, SessionsController, SandboxesController, HealthController],
+      providers: [
+        { provide: APP_CONFIG, useValue: config },
+        { provide: LOGGER, useValue: logger },
+        { provide: DATABASE, useFactory: () => createDatabase(config.databaseUrl) },
+        { provide: EVENT_BUS, useFactory: () => new InMemoryEventBus(logger.child('bus')) },
+        { provide: BLOB_STORE, useFactory: () => new LocalDiskBlobStore(config.blob.dir) },
+        { provide: SANDBOX_PROVIDER, useValue: sandboxProvider },
+        { provide: APP_GUARD, useClass: AuthGuard },
+        AuthService,
+        EventLogService,
+        CommandsService,
+        JobsService,
+        SandboxesService,
+        SessionsService,
+        SessionStreamService,
+        RunnerGateway,
+      ],
+    };
+  }
+}

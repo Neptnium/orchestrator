@@ -1,0 +1,236 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import {
+  type CommandAccepted,
+  CreateSessionRequestSchema,
+  type EventsPage,
+  IdSchema,
+  type Me,
+  PermissionAnswerRequestSchema,
+  PromptRequestSchema,
+  type SessionDetail,
+  type SessionSummary,
+} from '@app/protocol';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+import { CurrentUser } from '../auth/auth.guard.js';
+import { parseInput } from '../common/validation.js';
+import { SessionStreamService } from './session-stream.service.js';
+import { SessionsService } from './sessions.service.js';
+
+const AfterSchema = z.coerce.number().int().min(0).default(0);
+const LimitSchema = z.coerce.number().int().min(1).max(1000).default(500);
+const SeqParamSchema = z.coerce.number().int().min(1);
+const RequestIdSchema = z.string().min(1).max(200);
+
+/** Sessions REST API and SSE stream. Every route requires a login session. */
+@Controller('api/sessions')
+export class SessionsController {
+  constructor(
+    @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SessionStreamService) private readonly stream: SessionStreamService,
+  ) {}
+
+  /**
+   * Lists the user's sessions.
+   *
+   * @param user - Authenticated user.
+   * @returns Sessions, newest first.
+   */
+  @Get()
+  list(@CurrentUser() user: Me): Promise<SessionSummary[]> {
+    return this.sessions.list(user);
+  }
+
+  /**
+   * Creates a session and its sandbox.
+   *
+   * @param user - Authenticated user.
+   * @param body - `{ name, repoUrl?, driver? }`.
+   * @returns The new session (201).
+   */
+  @Post()
+  create(@CurrentUser() user: Me, @Body() body: unknown): Promise<SessionDetail> {
+    return this.sessions.create(user, parseInput(CreateSessionRequestSchema, body));
+  }
+
+  /**
+   * Reads a session with its sandbox.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @returns The session.
+   */
+  @Get(':id')
+  get(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionDetail> {
+    return this.sessions.get(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Reads a page of history.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param after - Exclusive lower seq bound.
+   * @param limit - Page size.
+   * @returns The page.
+   */
+  @Get(':id/events')
+  events(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('after') after: unknown,
+    @Query('limit') limit: unknown,
+  ): Promise<EventsPage> {
+    return this.sessions.events(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(AfterSchema, after),
+      parseInput(LimitSchema, limit),
+    );
+  }
+
+  /**
+   * Returns the full output of a (possibly truncated) tool result.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param seq - Seq of the `tool.result` event.
+   * @returns The output as plain text.
+   */
+  @Get(':id/events/:seq/output')
+  @Header('Content-Type', 'text/plain; charset=utf-8')
+  toolOutput(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('seq') seq: string,
+  ): Promise<string> {
+    return this.sessions.toolOutput(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(SeqParamSchema, seq),
+    );
+  }
+
+  /**
+   * Streams history then live events as SSE. Resumes after `Last-Event-ID`
+   * (or `?after=`).
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param after - Optional `?after=` query.
+   * @param request - Express request.
+   * @param response - Express response.
+   */
+  @Get(':id/stream')
+  async streamEvents(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Query('after') after: unknown,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const sessionId = parseInput(IdSchema, id);
+    await this.sessions.get(user, sessionId);
+    const lastEventId = request.headers['last-event-id'];
+    const from = parseInput(AfterSchema, typeof lastEventId === 'string' ? lastEventId : after);
+    await this.stream.serve(request, response, sessionId, from);
+  }
+
+  /**
+   * Sends a prompt.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param body - `{ text }`.
+   * @returns The command id (202).
+   */
+  @Post(':id/prompts')
+  @HttpCode(202)
+  prompt(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<CommandAccepted> {
+    return this.sessions.prompt(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(PromptRequestSchema, body).text,
+    );
+  }
+
+  /**
+   * Answers a permission request.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param requestId - Permission request id.
+   * @param body - `{ decision, optionId? }`.
+   * @returns The command id (202).
+   */
+  @Post(':id/permissions/:requestId')
+  @HttpCode(202)
+  answerPermission(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('requestId') requestId: string,
+    @Body() body: unknown,
+  ): Promise<CommandAccepted> {
+    return this.sessions.answerPermission(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(RequestIdSchema, requestId),
+      parseInput(PermissionAnswerRequestSchema, body),
+    );
+  }
+
+  /**
+   * Cancels the running turn.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @returns The command id (202).
+   */
+  @Post(':id/cancel')
+  @HttpCode(202)
+  cancel(@CurrentUser() user: Me, @Param('id') id: string): Promise<CommandAccepted> {
+    return this.sessions.cancel(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Stops the session (asynchronous: follow the status to `stopped`).
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @returns The session (202).
+   */
+  @Post(':id/stop')
+  @HttpCode(202)
+  stop(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionDetail> {
+    return this.sessions.stop(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Deletes a terminal session and its data.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   */
+  @Delete(':id')
+  @HttpCode(204)
+  async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
+    await this.sessions.delete(user, parseInput(IdSchema, id));
+  }
+}

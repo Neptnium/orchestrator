@@ -1,0 +1,336 @@
+import type { IncomingMessage, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  isCompatibleProtocol,
+  isTerminalSessionStatus,
+  parseRunnerMessage,
+  PROTOCOL_VERSION,
+  RUNNER_WS_PATH,
+  type RunnerMessage,
+  type ServerMessage,
+  type SessionEvent,
+} from '@app/protocol';
+import { type WebSocket, WebSocketServer } from 'ws';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
+import { DATABASE, type Db } from '../db/database.js';
+import { EventLogService } from '../events/event-log.service.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
+import { CommandsService } from '../sessions/commands.service.js';
+
+/** The server pings every runner this often. */
+const PING_INTERVAL_MS = 15_000;
+/** A runner silent for this long is considered gone. */
+const DEAD_AFTER_MS = 45_000;
+/** A runner must send `hello` within this delay after connecting. */
+const HELLO_TIMEOUT_MS = 10_000;
+/** Largest accepted frame (an `events` batch). */
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+
+/** State of one runner connection. Connection-scoped only: losing it loses nothing. */
+interface Connection {
+  sandboxId: string;
+  socket: WebSocket;
+  ready: boolean;
+  lastSeenAt: number;
+  /** Last time liveness was written to the database. */
+  lastPersistedAt: number;
+  /** Commands already sent on this connection (resent on the next connection if not acked). */
+  sent: Set<string>;
+  /** Messages are handled one at a time, in order. */
+  queue: Promise<void>;
+}
+
+/**
+ * WebSocket endpoint the runners dial into (`/api/runner`).
+ *
+ * @remarks
+ * Runners always dial out, authenticated by their per-sandbox bearer token;
+ * the server never opens connections to sandboxes nor execs into them. All
+ * durable state is in Postgres: this class only holds open sockets.
+ */
+@Injectable()
+export class RunnerGateway {
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+  private readonly connections = new Map<string, Connection>();
+  private readonly logger: JsonLogger;
+  private pingTimer: NodeJS.Timeout | null = null;
+  private unsubscribe: (() => void) | null = null;
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
+    @Inject(EventLogService) private readonly eventLog: EventLogService,
+    @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('runner-gateway');
+  }
+
+  /**
+   * Starts accepting runner connections on the HTTP server's upgrade requests.
+   *
+   * @param server - The Node HTTP server Nest listens on.
+   */
+  attach(server: Server): void {
+    server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      void this.handleUpgrade(request, socket, head);
+    });
+    this.unsubscribe = this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
+      const connection = this.connections.get(sandboxId);
+      if (connection?.ready) this.enqueue(connection, () => this.deliverCommands(connection));
+    });
+    this.pingTimer = setInterval(() => {
+      this.pingAll();
+    }, PING_INTERVAL_MS);
+  }
+
+  /**
+   * Closes every runner connection (runners reconnect to another instance or
+   * after the restart) and stops timers.
+   */
+  close(): void {
+    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    this.unsubscribe?.();
+    for (const connection of this.connections.values()) {
+      connection.socket.close(1001, 'server shutting down');
+    }
+    this.connections.clear();
+    this.wss.close();
+  }
+
+  private async handleUpgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): Promise<void> {
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    if (path !== RUNNER_WS_PATH) {
+      socket.destroy();
+      return;
+    }
+    const header = request.headers.authorization ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+    const sandbox =
+      token === ''
+        ? undefined
+        : await this.sandboxes.authenticateRunner(token).catch(() => undefined);
+    if (sandbox === undefined) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    this.wss.handleUpgrade(request, socket, head, (ws) => {
+      this.onConnection(ws, sandbox.id);
+    });
+  }
+
+  private onConnection(socket: WebSocket, sandboxId: string): void {
+    const previous = this.connections.get(sandboxId);
+    if (previous !== undefined) previous.socket.close(4000, 'replaced by a newer connection');
+    const connection: Connection = {
+      sandboxId,
+      socket,
+      ready: false,
+      lastSeenAt: Date.now(),
+      lastPersistedAt: 0,
+      sent: new Set(),
+      queue: Promise.resolve(),
+    };
+    this.connections.set(sandboxId, connection);
+    this.logger.info('runner connected', { sandboxId });
+
+    const helloTimer = setTimeout(() => {
+      if (!connection.ready) this.closeWithError(connection, 'hello_timeout', 'No hello received');
+    }, HELLO_TIMEOUT_MS);
+
+    socket.on('pong', () => {
+      this.touch(connection);
+    });
+    socket.on('message', (data, isBinary) => {
+      this.touch(connection);
+      if (isBinary) {
+        this.closeWithError(connection, 'protocol_error', 'Binary frames are not supported');
+        return;
+      }
+      const raw = Buffer.isBuffer(data)
+        ? data.toString('utf8')
+        : Buffer.from(data as ArrayBuffer).toString('utf8');
+      this.enqueue(connection, () => this.handleMessage(connection, raw));
+    });
+    socket.on('close', () => {
+      clearTimeout(helloTimer);
+      if (this.connections.get(sandboxId) === connection) {
+        this.connections.delete(sandboxId);
+        void this.sandboxes.runnerDisconnected(sandboxId).catch((error: unknown) => {
+          this.logger.warn('failed to record disconnect', { sandboxId, error: String(error) });
+        });
+      }
+      this.logger.info('runner disconnected', { sandboxId });
+    });
+    socket.on('error', (error) => {
+      this.logger.warn('runner socket error', { sandboxId, error: error.message });
+    });
+  }
+
+  private async handleMessage(connection: Connection, raw: string): Promise<void> {
+    let message: RunnerMessage;
+    try {
+      message = parseRunnerMessage(raw);
+    } catch (error) {
+      this.closeWithError(
+        connection,
+        'protocol_error',
+        `Invalid message: ${String(error).slice(0, 500)}`,
+      );
+      return;
+    }
+    if (!connection.ready && message.type !== 'hello') {
+      this.closeWithError(connection, 'protocol_error', 'Expected hello');
+      return;
+    }
+    switch (message.type) {
+      case 'hello':
+        await this.onHello(connection, message);
+        return;
+      case 'events': {
+        const result = await this.eventLog.ingestRunnerEvents(
+          connection.sandboxId,
+          message.sessionId,
+          message.events as SessionEvent[],
+        );
+        if (result.closedReason !== null) {
+          this.send(connection, {
+            type: 'session.closed',
+            sessionId: message.sessionId,
+            reason: result.closedReason,
+          });
+          return;
+        }
+        this.send(connection, {
+          type: 'ack',
+          sessionId: message.sessionId,
+          upToSeq: result.upToSeq,
+        });
+        if (result.gap) {
+          // Lost events in the middle: force a hello/welcome resynchronisation.
+          this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
+        }
+        return;
+      }
+      case 'command.ack':
+        await this.commands.settle(connection.sandboxId, message.commandId, null);
+        return;
+      case 'command.reject':
+        this.logger.warn('runner rejected a command', {
+          sandboxId: connection.sandboxId,
+          commandId: message.commandId,
+          message: message.message,
+        });
+        await this.commands.settle(connection.sandboxId, message.commandId, message.message);
+        return;
+    }
+  }
+
+  private async onHello(
+    connection: Connection,
+    hello: Extract<RunnerMessage, { type: 'hello' }>,
+  ): Promise<void> {
+    if (connection.ready) {
+      this.closeWithError(connection, 'protocol_error', 'Duplicate hello');
+      return;
+    }
+    if (!isCompatibleProtocol(hello.protocolVersion)) {
+      this.closeWithError(
+        connection,
+        'protocol_version',
+        `Server speaks protocol ${PROTOCOL_VERSION.toString()}, runner ${hello.protocolVersion.toString()}`,
+      );
+      return;
+    }
+    if (hello.sandboxId !== connection.sandboxId) {
+      this.closeWithError(connection, 'unauthorized', 'Token does not belong to this sandbox');
+      return;
+    }
+    const sessions = await this.db
+      .selectFrom('sessions')
+      .select(['id', 'status', 'last_seq'])
+      .where('sandbox_id', '=', connection.sandboxId)
+      .execute();
+    const live = sessions.filter((session) => !isTerminalSessionStatus(session.status));
+    const liveIds = new Set(live.map((session) => session.id));
+    const closed = hello.sessions
+      .map((session) => session.sessionId)
+      .filter((sessionId) => !liveIds.has(sessionId));
+    this.send(connection, {
+      type: 'welcome',
+      protocolVersion: PROTOCOL_VERSION,
+      sandboxId: connection.sandboxId,
+      acked: live.map((session) => ({ sessionId: session.id, lastSeq: session.last_seq })),
+      closed,
+    });
+    connection.ready = true;
+    await this.sandboxes.runnerConnected(connection.sandboxId);
+    await this.deliverCommands(connection);
+  }
+
+  private async deliverCommands(connection: Connection): Promise<void> {
+    if (connection.socket.readyState !== connection.socket.OPEN) return;
+    const pending = await this.commands.pending(connection.sandboxId);
+    for (const command of pending) {
+      if (connection.sent.has(command.commandId)) continue;
+      connection.sent.add(command.commandId);
+      this.send(connection, { type: 'command', command });
+    }
+  }
+
+  private enqueue(connection: Connection, task: () => Promise<void>): void {
+    connection.queue = connection.queue.then(task).catch((error: unknown) => {
+      this.logger.error('runner message handling failed', {
+        sandboxId: connection.sandboxId,
+        error: String(error),
+      });
+      // The runner resends unacked events and commands after reconnecting.
+      connection.socket.close(1011, 'internal error');
+    });
+  }
+
+  private send(connection: Connection, message: ServerMessage): void {
+    if (connection.socket.readyState === connection.socket.OPEN) {
+      connection.socket.send(JSON.stringify(message));
+    }
+  }
+
+  private closeWithError(connection: Connection, code: string, message: string): void {
+    this.logger.warn('closing runner connection', {
+      sandboxId: connection.sandboxId,
+      code,
+      message,
+    });
+    this.send(connection, { type: 'error', code, message });
+    connection.socket.close(4001, code);
+  }
+
+  private touch(connection: Connection): void {
+    const now = Date.now();
+    connection.lastSeenAt = now;
+    // Persist liveness at most every few seconds per runner.
+    if (now - connection.lastPersistedAt > 5_000) {
+      connection.lastPersistedAt = now;
+      void this.sandboxes.runnerSeen(connection.sandboxId).catch(() => undefined);
+    }
+  }
+
+  private pingAll(): void {
+    const now = Date.now();
+    for (const connection of this.connections.values()) {
+      if (now - connection.lastSeenAt > DEAD_AFTER_MS) {
+        this.logger.warn('runner unresponsive; terminating', { sandboxId: connection.sandboxId });
+        connection.socket.terminate();
+        continue;
+      }
+      connection.socket.ping();
+    }
+  }
+}

@@ -25,6 +25,15 @@
   statuses with the status projection, runner commands and WebSocket messages,
   REST DTOs, SSE names; docs/protocol.md with an example of every message.
 
+- 2026-12-10 M2: NestJS server: config, Kysely migrations, scrypt auth with
+  HTTP-only cookie, sessions/sandboxes API, idempotent event log with status
+  projection, persisted runner commands, runner WebSocket gateway, SSE with
+  Last-Event-ID resume, pg-boss provisioning and stop jobs, crash monitor,
+  BlobStore for large tool outputs. Tested with a stub sandbox provider and a
+  scripted runner: restart without loss, resync on gap, stop, OOM crash,
+  vanished container, provisioning failure. Runner, Docker provider and web
+  app are being built in parallel worktrees.
+
 ## Known issues
 
 - None yet.

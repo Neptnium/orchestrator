@@ -1,0 +1,392 @@
+import type { CommandAccepted, EventBody, Me, SessionDetail, SessionSummary } from '@app/protocol';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { AppConfig } from '../src/config/config.js';
+import type { RunningServer } from '../src/server.js';
+import {
+  ADMIN_EMAIL,
+  ApiClient,
+  createTestDatabase,
+  FakeRunner,
+  SseReader,
+  StubSandboxProvider,
+  startTestServer,
+  testConfig,
+  waitFor,
+} from './harness.js';
+
+let database: { url: string; drop: () => Promise<void> };
+let config: AppConfig;
+let provider: StubSandboxProvider;
+let server: RunningServer;
+let api: ApiClient;
+const cleanups: (() => Promise<void>)[] = [];
+
+beforeAll(async () => {
+  database = await createTestDatabase();
+  config = testConfig(database.url);
+  provider = new StubSandboxProvider();
+  server = await startTestServer(config, provider);
+  api = new ApiClient(server.url);
+  await api.login();
+});
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+afterAll(async () => {
+  await server.close();
+  await database.drop();
+});
+
+/** Creates a session and returns it with a connected fake runner that consumed the attach command. */
+async function createAttachedSession(name = 'demo') {
+  const created = await api.json<SessionDetail>('POST', '/api/sessions', { name });
+  const sandboxId = created.sandboxId ?? '';
+  await waitFor(() => (provider.specs.has(sandboxId) ? true : undefined), 'provisioning');
+  const runner = new FakeRunner(api.baseUrl, sandboxId, provider.tokenOf(sandboxId));
+  cleanups.push(() => runner.close());
+  await runner.connect();
+  const attach = await runner.nextCommand('session.attach');
+  return { session: created, runner, attach };
+}
+
+const readyEvents = (): EventBody[] => [
+  { type: 'workspace.ready', payload: { path: '/data/workspace', repoUrl: null, commit: null } },
+  {
+    type: 'session.ready',
+    payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 't' },
+  },
+];
+
+describe('auth', () => {
+  it('rejects anonymous requests and wrong passwords, accepts the seeded admin', async () => {
+    const anonymous = new ApiClient(server.url);
+    expect((await anonymous.request('GET', '/api/sessions')).status).toBe(401);
+    expect((await anonymous.login(ADMIN_EMAIL, 'wrong-password')).status).toBe(401);
+    expect((await anonymous.login('nobody@example.com', 'whatever-pass')).status).toBe(401);
+    const response = await anonymous.login();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie')).toMatch(/orch_sid=.+HttpOnly.+SameSite=Lax/i);
+    const me = await anonymous.json<Me>('GET', '/api/auth/me');
+    expect(me.email).toBe(ADMIN_EMAIL);
+    expect((await anonymous.request('POST', '/api/auth/logout')).status).toBe(204);
+    expect((await anonymous.request('GET', '/api/auth/me')).status).toBe(401);
+  });
+
+  it('refuses cross-site state-changing requests', async () => {
+    const response = await api.request(
+      'POST',
+      '/api/sessions',
+      { name: 'x' },
+      { origin: 'https://evil.example' },
+    );
+    expect(response.status).toBe(403);
+  });
+
+  it('validates input', async () => {
+    const response = await api.request('POST', '/api/sessions', { name: '', repoUrl: 'ftp://x' });
+    expect(response.status).toBe(400);
+  });
+});
+
+describe('sessions, event log and runner protocol', () => {
+  it('provisions a sandbox, attaches the session and stores runner events idempotently', async () => {
+    const { session, runner, attach } = await createAttachedSession();
+    expect(session.status).toBe('provisioning');
+    expect(attach.nextSeq).toBe(2);
+    const spec = provider.specs.get(runner.sandboxId);
+    expect(spec?.env.ORCH_SANDBOX_ID).toBe(runner.sandboxId);
+    expect(spec?.env.ORCH_SERVER_URL).toBe(config.sandbox.runnerServerUrl);
+
+    const sent = await runner.emit(session.id, 2, readyEvents());
+    // Resend the same batch: stored once.
+    runner.send({ type: 'events', sessionId: session.id, events: sent });
+    await waitFor(
+      () => (runner.received.filter((m) => m.type === 'ack').length >= 2 ? true : undefined),
+      'ack',
+    );
+
+    const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+    expect(detail.status).toBe('ready');
+    expect(detail.lastSeq).toBe(3);
+    expect(detail.sandbox?.status).toBe('running');
+    expect(detail.sandbox?.runnerConnected).toBe(true);
+    const page = await api.json<{ events: { seq: number; type: string }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events?after=0`,
+    );
+    expect(page.events.map((e) => [e.seq, e.type])).toEqual([
+      [1, 'session.created'],
+      [2, 'workspace.ready'],
+      [3, 'session.ready'],
+    ]);
+    const list = await api.json<SessionSummary[]>('GET', '/api/sessions');
+    expect(list.some((s) => s.id === session.id)).toBe(true);
+  });
+
+  it('delivers prompts and permission answers as acked commands, also across reconnects', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+
+    const { commandId } = await api.json<CommandAccepted>(
+      'POST',
+      `/api/sessions/${session.id}/prompts`,
+      {
+        text: 'hello',
+      },
+    );
+    const prompt = await runner.nextCommand('session.prompt');
+    expect(prompt.commandId).toBe(commandId);
+    expect(prompt.text).toBe('hello');
+
+    await runner.emit(session.id, 4, [
+      { type: 'user.message', payload: { commandId, text: 'hello' } },
+      { type: 'turn.started', payload: { turnId: 't1' } },
+      {
+        type: 'permission.requested',
+        payload: {
+          turnId: 't1',
+          requestId: 'p1',
+          toolCallId: null,
+          title: 'Run echo',
+          description: null,
+          options: [
+            { optionId: 'yes', label: 'Allow', kind: 'allow_once' },
+            { optionId: 'no', label: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      },
+    ]);
+    expect((await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).status).toBe(
+      'waiting_permission',
+    );
+    expect(
+      (
+        await api.request('POST', `/api/sessions/${session.id}/permissions/unknown`, {
+          decision: 'allow',
+        })
+      ).status,
+    ).toBe(404);
+
+    // The runner disconnects; the answer is stored and delivered when it comes back.
+    await runner.close();
+    await api.json('POST', `/api/sessions/${session.id}/permissions/p1`, { decision: 'deny' });
+    await runner.connect([{ sessionId: session.id, lastSeq: 6 }]);
+    expect(runner.welcome?.acked).toContainEqual({ sessionId: session.id, lastSeq: 6 });
+    const answer = await runner.nextCommand('session.permission');
+    expect(answer).toMatchObject({ requestId: 'p1', decision: 'deny', optionId: 'no' });
+  });
+
+  it('streams history then live events over SSE and resumes after Last-Event-ID', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+
+    const sse = new SseReader();
+    await sse.open(`${api.baseUrl}/api/sessions/${session.id}/stream`, api.cookieHeader);
+    cleanups.push(() => sse.close());
+    await waitFor(() => (sse.events.length >= 3 ? true : undefined), 'history replay');
+    expect(sse.statuses[0]?.status).toBe('ready');
+
+    await runner.emit(session.id, 4, [
+      { type: 'turn.started', payload: { turnId: 't1' } },
+      { type: 'assistant.delta', payload: { turnId: 't1', messageId: 'm1', text: 'Hi' } },
+    ]);
+    await waitFor(() => (sse.events.length >= 5 ? true : undefined), 'live events');
+    expect(sse.events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+    await waitFor(
+      () => (sse.statuses.some((s) => s.status === 'running') ? true : undefined),
+      'status',
+    );
+
+    const resumed = new SseReader();
+    await resumed.open(`${api.baseUrl}/api/sessions/${session.id}/stream`, api.cookieHeader, 3);
+    cleanups.push(() => resumed.close());
+    await waitFor(() => (resumed.events.length >= 2 ? true : undefined), 'resumed events');
+    expect(resumed.events.map((e) => e.seq)).toEqual([4, 5]);
+  });
+
+  it('does not lose events across a server restart and resynchronises the runner', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    await runner.emit(session.id, 4, [{ type: 'turn.started', payload: { turnId: 't1' } }]);
+
+    await server.close();
+    await waitFor(
+      () => (runner.socket?.readyState === 3 ? true : undefined),
+      'runner socket closed',
+    );
+    server = await startTestServer(config, provider);
+    api = new ApiClient(server.url);
+    await api.login();
+
+    // The runner produced seq 5..7 while the server was down and resends from welcome.acked.
+    const reconnected = new FakeRunner(
+      api.baseUrl,
+      runner.sandboxId,
+      provider.tokenOf(runner.sandboxId),
+    );
+    cleanups.push(() => reconnected.close());
+    await reconnected.connect([{ sessionId: session.id, lastSeq: 7 }]);
+    expect(reconnected.welcome?.acked).toContainEqual({ sessionId: session.id, lastSeq: 4 });
+    await reconnected.emit(session.id, 5, [
+      { type: 'assistant.delta', payload: { turnId: 't1', messageId: 'm1', text: 'a' } },
+      { type: 'assistant.delta', payload: { turnId: 't1', messageId: 'm1', text: 'b' } },
+      { type: 'turn.completed', payload: { turnId: 't1', stopReason: 'end_turn', usage: null } },
+    ]);
+    const page = await api.json<{ events: { seq: number }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect((await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).status).toBe(
+      'ready',
+    );
+  });
+
+  it('forces a resync when a batch skips a seq', async () => {
+    const { session, runner } = await createAttachedSession();
+    runner.send({
+      type: 'events',
+      sessionId: session.id,
+      events: [
+        { seq: 5, type: 'turn.started', payload: { turnId: 'x' }, ts: new Date().toISOString() },
+      ],
+    });
+    await waitFor(
+      () => (runner.socket?.readyState === 3 ? true : undefined),
+      'socket closed on gap',
+    );
+    expect(runner.received.some((m) => m.type === 'error' && m.code === 'resync')).toBe(true);
+    const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+    expect(detail.lastSeq).toBe(1);
+  });
+
+  it('stores large tool outputs in the blob store and serves them in full', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    const output = 'x'.repeat(5000);
+    await runner.emit(session.id, 4, [
+      { type: 'turn.started', payload: { turnId: 't' } },
+      {
+        type: 'tool.result',
+        payload: {
+          turnId: 't',
+          toolCallId: 'c',
+          status: 'completed',
+          output,
+          truncated: false,
+          blobKey: null,
+        },
+      },
+    ]);
+    const page = await api.json<{
+      events: { seq: number; payload: { output?: string; truncated?: boolean } }[];
+    }>('GET', `/api/sessions/${session.id}/events?after=4`);
+    expect(page.events[0]?.payload.truncated).toBe(true);
+    expect(page.events[0]?.payload.output?.length).toBe(1024);
+    const full = await api.request('GET', `/api/sessions/${session.id}/events/5/output`);
+    expect(await full.text()).toBe(output);
+  });
+});
+
+describe('stop, crash and delete', () => {
+  it('stops a session: detach, container removed, volume kept, stopped event', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    const stopping = await api.json<SessionDetail>('POST', `/api/sessions/${session.id}/stop`);
+    expect(stopping.status).toBe('stopping');
+    const detach = await runner.nextCommand('session.detach');
+    expect(detach.reason).toBe('stop_requested');
+    await runner.emit(session.id, 4, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+
+    const stopped = await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'stopped' ? detail : undefined;
+    }, 'stopped');
+    expect(stopped.sandbox?.status).toBe('stopped');
+    expect(provider.removed).toContainEqual({ sandboxId: runner.sandboxId, removeVolume: false });
+    const page = await api.json<{ events: { type: string }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.at(-1)?.type).toBe('session.stopped');
+
+    // Late runner events are refused once the session is terminal.
+    await runner.emit(session.id, 6, [{ type: 'turn.started', payload: { turnId: 'late' } }]);
+    expect(runner.isClosed(session.id)).toBe(true);
+    expect(
+      (await api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'hi' })).status,
+    ).toBe(409);
+
+    // Delete removes the volume and the history.
+    expect((await api.request('DELETE', `/api/sessions/${session.id}`)).status).toBe(204);
+    expect(provider.removed).toContainEqual({ sandboxId: runner.sandboxId, removeVolume: true });
+    expect((await api.request('GET', `/api/sessions/${session.id}`)).status).toBe(404);
+  });
+
+  it('stops even when the runner never detaches', async () => {
+    const { session } = await createAttachedSession();
+    await api.json('POST', `/api/sessions/${session.id}/stop`);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'stopped' ? true : undefined;
+    }, 'stopped after timeout');
+  });
+
+  it('records an OOM kill as a crash with its reason', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    provider.states.set(runner.sandboxId, {
+      status: 'exited',
+      exitCode: 137,
+      oomKilled: true,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+    const crashed = await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'crashed' ? detail : undefined;
+    }, 'crash detection');
+    expect(crashed.sandbox?.status).toBe('crashed');
+    const page = await api.json<{ events: { type: string; payload: Record<string, unknown> }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.at(-1)).toMatchObject({
+      type: 'session.crashed',
+      payload: { reason: 'oom_killed', exitCode: 137, oomKilled: true },
+    });
+  });
+
+  it('records a vanished container as a crash', async () => {
+    const { session, runner } = await createAttachedSession();
+    provider.states.delete(runner.sandboxId);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'crashed' ? true : undefined;
+    }, 'crash detection');
+  });
+
+  it('fails the session when provisioning fails', async () => {
+    provider.failCreateWith = new Error('No such image: orch-sandbox:missing');
+    try {
+      const created = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'broken' });
+      const failed = await waitFor(async () => {
+        const detail = await api.json<SessionDetail>('GET', `/api/sessions/${created.id}`);
+        return detail.status === 'failed' ? detail : undefined;
+      }, 'provision failure');
+      expect(failed.sandbox?.status).toBe('failed');
+    } finally {
+      provider.failCreateWith = null;
+    }
+  });
+
+  it('rejects runners with an unknown token', async () => {
+    const runner = new FakeRunner(api.baseUrl, '00000000-0000-4000-8000-000000000000', 'bad-token');
+    await expect(runner.connect()).rejects.toThrow(/401/);
+  });
+});

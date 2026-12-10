@@ -1,0 +1,124 @@
+import 'reflect-metadata';
+import { existsSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import type { INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import cookieParser from 'cookie-parser';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import type { Server } from 'node:http';
+import { AppModule } from './app.module.js';
+import { AuthService } from './auth/auth.service.js';
+import { JsonLogger } from './common/logger.js';
+import type { AppConfig } from './config/config.js';
+import { DATABASE, type Db, migrateToLatest } from './db/database.js';
+import { JobsService } from './jobs/jobs.service.js';
+import { RunnerGateway } from './runner-gateway/runner-gateway.js';
+import type { SandboxProvider } from './sandbox/sandbox-provider.js';
+import { SandboxesService } from './sandboxes/sandboxes.service.js';
+
+/** A running server. */
+export interface RunningServer {
+  /** The Nest application. */
+  app: INestApplication;
+  /** Base URL it listens on, for example `http://127.0.0.1:3000`. */
+  url: string;
+  /** Stops accepting work, closes connections and the database pool. */
+  close(): Promise<void>;
+}
+
+/**
+ * Creates, migrates and starts the server.
+ *
+ * @remarks
+ * Start order: database migrations, admin seed, background jobs, sandbox
+ * monitor, HTTP listener, runner WebSocket. Shared by `main.ts` and the
+ * integration tests (which pass a test sandbox provider).
+ *
+ * @param config - Validated configuration.
+ * @param sandboxProvider - Implementation selected for `config.sandbox.provider`.
+ * @param logger - Root logger.
+ * @returns The running server.
+ * @throws Error when the database is unreachable or a migration fails.
+ */
+export async function startServer(
+  config: AppConfig,
+  sandboxProvider: SandboxProvider,
+  logger = new JsonLogger(config.logLevel),
+): Promise<RunningServer> {
+  const app = await NestFactory.create(AppModule.forRoot({ config, logger, sandboxProvider }), {
+    logger,
+    abortOnError: false,
+  });
+  app.use(cookieParser());
+  serveWebApp(app, config.webDist, logger);
+
+  await migrateToLatest(app.get<Db>(DATABASE));
+  await app.get(AuthService).seedAdmin();
+  const jobs = app.get(JobsService);
+  await jobs.start();
+  const sandboxes = app.get(SandboxesService);
+  await sandboxes.start();
+
+  await app.listen(config.listenPort, config.listenHost);
+  const server = app.getHttpServer() as Server;
+  const gateway = app.get(RunnerGateway);
+  gateway.attach(server);
+  const address = server.address() as AddressInfo;
+  const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
+  const url = `http://${host}:${address.port.toString()}`;
+  logger.info('server listening', { url });
+
+  let closing: Promise<void> | null = null;
+  return {
+    app,
+    url,
+    close: () => {
+      closing ??= (async () => {
+        gateway.close();
+        sandboxes.stop();
+        await jobs.stop();
+        // SSE responses never end on their own.
+        server.closeAllConnections();
+        await app.close();
+        await app.get<Db>(DATABASE).destroy();
+      })();
+      return closing;
+    },
+  };
+}
+
+/**
+ * Serves the built SPA: static files, and `index.html` for any other GET
+ * outside `/api` (client-side routing).
+ *
+ * @param app - Nest application.
+ * @param webDist - Directory of the built SPA.
+ * @param logger - Logger for the "not built" warning.
+ */
+function serveWebApp(app: INestApplication, webDist: string, logger: JsonLogger): void {
+  const index = join(webDist, 'index.html');
+  if (!existsSync(index)) {
+    logger.warn('web app build not found; only the API is served', { webDist });
+    return;
+  }
+  app.use(
+    express.static(webDist, {
+      index: false,
+      setHeaders: (response, path) => {
+        response.setHeader(
+          'Cache-Control',
+          path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        );
+      },
+    }),
+  );
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    if (request.method !== 'GET' || request.path.startsWith('/api')) {
+      next();
+      return;
+    }
+    response.setHeader('Cache-Control', 'no-cache');
+    response.sendFile(index);
+  });
+}

@@ -1,0 +1,108 @@
+import type { ColumnType, Generated, Insertable, Selectable } from 'kysely';
+import type { SandboxStatus, SessionStatus } from '@app/protocol';
+
+/** A `timestamptz` column: read as Date, written as Date or ISO string. */
+type Timestamp = ColumnType<Date, Date | string, Date | string>;
+
+/** A `timestamptz` column with a database default (optional on insert). */
+type GeneratedTimestamp = ColumnType<Date, Date | string | undefined, Date | string>;
+
+/** A nullable `timestamptz` column. */
+type NullableTimestamp = ColumnType<Date | null, Date | string | null, Date | string | null>;
+
+/** Table `users`. */
+export interface UsersTable {
+  id: string;
+  email: string;
+  password_hash: string;
+  created_at: GeneratedTimestamp;
+}
+
+/** Table `auth_sessions`: login sessions; only the SHA-256 of the cookie token is stored. */
+export interface AuthSessionsTable {
+  token_hash: string;
+  user_id: string;
+  created_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+}
+
+/** Table `sandboxes`. */
+export interface SandboxesTable {
+  id: string;
+  owner_id: string;
+  status: SandboxStatus;
+  provider: string;
+  image: string;
+  provider_ref: string | null;
+  volume_ref: string | null;
+  /** SHA-256 (hex) of the runner token; the token itself only exists in the container env. */
+  runner_token_hash: string | null;
+  runner_connected: Generated<boolean>;
+  runner_last_seen_at: NullableTimestamp;
+  status_reason: string | null;
+  exit_code: number | null;
+  oom_killed: boolean | null;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+  started_at: NullableTimestamp;
+  ended_at: NullableTimestamp;
+}
+
+/** Table `sessions`. */
+export interface SessionsTable {
+  id: string;
+  owner_id: string;
+  sandbox_id: string | null;
+  name: string;
+  driver: string;
+  repo_url: string | null;
+  status: SessionStatus;
+  /** Highest contiguous seq stored in `session_events`. */
+  last_seq: Generated<number>;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+  ended_at: NullableTimestamp;
+}
+
+/** Table `session_events`: append-only, primary key `(session_id, seq)`. */
+export interface SessionEventsTable {
+  session_id: string;
+  seq: number;
+  type: string;
+  payload: ColumnType<unknown, string, never>;
+  created_at: Timestamp;
+}
+
+/** Table `runner_commands`: commands to runners, resent until acked. */
+export interface RunnerCommandsTable {
+  id: string;
+  position: Generated<string>;
+  sandbox_id: string;
+  session_id: string;
+  kind: string;
+  /** The full {@link RunnerCommand} as JSON. */
+  command: ColumnType<unknown, string, never>;
+  status: Generated<'pending' | 'acked' | 'rejected'>;
+  error: string | null;
+  created_at: GeneratedTimestamp;
+  acked_at: NullableTimestamp;
+}
+
+/** Kysely database type: every table of the schema. */
+export interface Database {
+  users: UsersTable;
+  auth_sessions: AuthSessionsTable;
+  sandboxes: SandboxesTable;
+  sessions: SessionsTable;
+  session_events: SessionEventsTable;
+  runner_commands: RunnerCommandsTable;
+}
+
+/** A selected `sessions` row. */
+export type SessionRow = Selectable<SessionsTable>;
+
+/** A selected `sandboxes` row. */
+export type SandboxRow = Selectable<SandboxesTable>;
+
+/** A `sessions` row to insert. */
+export type NewSession = Insertable<SessionsTable>;

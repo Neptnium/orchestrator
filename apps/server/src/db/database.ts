@@ -1,0 +1,88 @@
+import { CompiledQuery, Kysely, PostgresDialect, type Transaction } from 'kysely';
+import { type Migration, Migrator } from 'kysely/migration';
+import pg from 'pg';
+import * as initial from './migrations/0001-initial.js';
+import type { Database } from './schema.js';
+
+/** Injection token of the shared {@link Kysely} instance. */
+export const DATABASE = Symbol('DATABASE');
+
+/** The Kysely instance type used across the server. */
+export type Db = Kysely<Database>;
+
+/** A Kysely transaction on the server database. */
+export type Tx = Transaction<Database>;
+
+/** A connection or a transaction: functions that write take either. */
+export type DbOrTx = Db | Tx;
+
+/**
+ * Every migration, in order.
+ *
+ * @remarks
+ * A static list rather than a directory scan, so migrations work the same
+ * from `src` (tests), from `dist` (production) and inside any bundle.
+ */
+const MIGRATIONS: Record<string, Migration> = {
+  '0001-initial': initial,
+};
+
+/**
+ * Creates the Kysely instance and its connection pool.
+ *
+ * @param connectionString - Postgres connection string.
+ * @param maxConnections - Pool size.
+ * @returns The database handle; call `destroy()` to close the pool.
+ */
+export function createDatabase(connectionString: string, maxConnections = 10): Db {
+  const pool = new pg.Pool({ connectionString, max: maxConnections });
+  return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+}
+
+/**
+ * Applies every pending migration.
+ *
+ * @remarks
+ * Kysely's migrator takes a lock table, so several server instances starting
+ * together migrate once.
+ *
+ * @param db - Database handle.
+ * @returns Names of the migrations applied by this call.
+ * @throws Error when a migration fails (the failing migration is rolled back).
+ */
+export async function migrateToLatest(db: Db): Promise<string[]> {
+  const migrator = new Migrator({
+    db,
+    provider: { getMigrations: () => Promise.resolve(MIGRATIONS) },
+  });
+  const { error, results } = await migrator.migrateToLatest();
+  if (error !== undefined) {
+    const failed = results?.find((result) => result.status === 'Error')?.migrationName;
+    const reason = error instanceof Error ? error.message : JSON.stringify(error);
+    throw new Error(`Migration ${failed ?? '(unknown)'} failed: ${reason}`, {
+      cause: error,
+    });
+  }
+  return (results ?? []).map((result) => result.migrationName);
+}
+
+/**
+ * Adapts a Kysely connection or transaction to pg-boss's `db` option.
+ *
+ * @remarks
+ * Lets a job be enqueued in the same transaction as the rows it refers to, so
+ * a crash can never leave a session without its provisioning job.
+ *
+ * @param db - Connection or transaction to run pg-boss statements on.
+ * @returns An object implementing pg-boss's `IDatabase.executeSql`.
+ */
+export function pgBossAdapter(db: DbOrTx): {
+  executeSql(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
+} {
+  return {
+    async executeSql(text, values) {
+      const result = await db.executeQuery(CompiledQuery.raw(text, values ?? []));
+      return { rows: result.rows };
+    },
+  };
+}
