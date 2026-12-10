@@ -58,6 +58,13 @@
   flaky failure: an unhandled ECONNRESET on a refused WebSocket upgrade
   socket (runner test server and, more importantly, the real server gateway,
   where it could kill the process); regression test added.
+- 2026-12-11 M8: ClaudeCodeDriver (ACP via claude-agent-acp 0.117.0),
+  CodexDriver (codex app-server 0.176.0) with device-code login, agents image
+  target, per-session driver choice in the API and UI, Claude token passed
+  only to claude-code sandboxes. Real check: streaming, tool call,
+  permission allow (file created) and deny (file absent), turn completion,
+  no token in any log. Found and fixed: the adapter defaults to `auto`
+  permissions; the driver now selects `default` (manual).
 
 ## Known issues
 

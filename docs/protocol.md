@@ -129,8 +129,8 @@ stopped while waiting).
 driver cannot continue. Codes in use: `clone_failed` (the repository could not
 be cloned; the session continues in an empty workspace), `driver_unavailable`
 (unknown or not yet implemented driver, fatal), `driver_start_failed` (fatal),
-`driver_error` (a turn failed), `runner_restarted` (the runner process
-restarted during a turn).
+`driver_error` (a turn failed), `runner_restarted` (the runner process restarted during a turn),
+`codex_error` (a non-retried error reported by Codex).
 
 ```json
 {

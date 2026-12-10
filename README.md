@@ -26,6 +26,13 @@ Open http://localhost:8080 and log in with `ORCH_ADMIN_EMAIL` /
 `ORCH_ADMIN_PASSWORD` from `deploy/compose/.env`. Change the placeholder
 password and secrets before exposing the server anywhere.
 
+### Real agents
+
+Sessions can use Claude Code (with a Claude subscription token) or Codex
+(with a ChatGPT login) instead of the scripted fake agent. Add
+`--profile agents` to build the agents image; see
+[docs/real-agents.md](docs/real-agents.md).
+
 ## Screenshots
 
 _Placeholder: session list and live session view on desktop and phone._

@@ -91,12 +91,12 @@ in the server's (or runner's) module wiring. Adding an implementation means:
 implement the interface, add a config value, add a branch in the factory,
 add tests that run the shared contract tests if they exist.
 
-| Interface         | Package | Tonight                 | Selected by                  | Later                                               |
-| ----------------- | ------- | ----------------------- | ---------------------------- | --------------------------------------------------- |
-| `AgentDriver`     | runner  | `FakeAgentDriver`       | per session (`driver` field) | Claude Code over ACP, Codex over `codex app-server` |
-| `SandboxProvider` | server  | `DockerSandboxProvider` | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                                          |
-| `EventBus`        | server  | `InMemoryEventBus`      | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY)                   |
-| `BlobStore`       | server  | `LocalDiskBlobStore`    | `ORCH_BLOB_STORE`            | S3                                                  |
+| Interface         | Package | Tonight                                                                                   | Selected by                  | Later                             |
+| ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------- |
+| `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents                       |
+| `SandboxProvider` | server  | `DockerSandboxProvider`                                                                   | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                        |
+| `EventBus`        | server  | `InMemoryEventBus`                                                                        | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY) |
+| `BlobStore`       | server  | `LocalDiskBlobStore`                                                                      | `ORCH_BLOB_STORE`            | S3                                |
 
 - **AgentDriver** is shaped around structured events (assistant chunks, tool
   calls and results, permission requests with allow/deny, turn completed,
@@ -182,8 +182,12 @@ replays rows with `seq > id`, then follows live.
   - Sandboxes on the same network can reach each other.
   - The runner token is visible to anyone who can inspect the container.
   - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
-- **Agent credentials**: none stored by the server tonight. M8 passes a token
-  from `.env.secrets` to a sandbox as a container environment variable only.
+- **Agent credentials**: none stored by the server. `CLAUDE_CODE_OAUTH_TOKEN`
+  comes from the server's environment (compose loads `.env.secrets`) and is
+  passed only to sandboxes of `claude-code` sessions, only as container
+  environment at creation. Codex logs in with a device code inside its
+  sandbox and keeps its credentials on the sandbox volume. See
+  docs/real-agents.md.
 
 ## Planned next (not built tonight)
 

@@ -244,3 +244,43 @@ deterministic key keeps resends idempotent. `GET
 - `agent.error` codes in use: `clone_failed`, `driver_unavailable`,
   `driver_start_failed`, `driver_error`, `runner_restarted` (listed in
   docs/protocol.md).
+
+## 2026-12-11 — Real agent drivers (M8)
+
+- **Claude Code over ACP through `@agentclientprotocol/claude-agent-acp`
+  0.117.0** (the renamed `@zed-industries/claude-code-acp`). It bundles the
+  Claude Code binary through the Claude Agent SDK's platform package, so no
+  `@anthropic-ai/claude-code` install (whose install script pnpm and npm 12
+  refuse) is needed. Client side: `@agentclientprotocol/sdk` 2.14.0 (the
+  version the adapter uses; 2.x replaced `ClientSideConnection` with
+  `client().connect()`).
+- **The driver advertises no fs or terminal capability**: Claude Code does
+  its own file I/O and runs commands itself in the sandbox.
+- **Claude sessions run in the `default` ("Manual") permission mode**, set
+  with `session/set_mode` after `session/new`. The adapter otherwise starts in
+  `auto` (a classifier approves actions), which the first real run revealed.
+- **Codex over `codex app-server` 0.176.0** with a 150-line JSON-RPC client
+  (the server omits the `jsonrpc` field; no official TypeScript client).
+  Thread settings `sandbox: danger-full-access`, `approvalPolicy: on-request`:
+  the container is the boundary, Codex's bubblewrap sandbox cannot run in an
+  unprivileged container. `CODEX_HOME` is `/data/codex-home` on the volume
+  (Codex refuses a missing directory and a directory under `/tmp`), with
+  `cli_auth_credentials_store = "file"`.
+- **Codex login**: when `account/read` reports no account, the first turn
+  starts `account/login/start {type: chatgptDeviceCode}` and shows the URL and
+  code as assistant text; the turn continues on `account/login/completed`.
+  Alternative: a settings page in the web app (future work, see
+  ARCHITECTURE.md).
+- **Credential delivery**: the server reads `CLAUDE_CODE_OAUTH_TOKEN` from its
+  environment (compose loads `.env.secrets` via `ORCH_SECRETS_FILE`, optional)
+  and passes it only to sandboxes whose sessions use `claude-code`, only at
+  creation. `GET /api/drivers` reports `claude-code` as unavailable without
+  it, and creating such a session is refused with 409. The e2e stack uses
+  `ORCH_SECRETS_FILE=/dev/null`.
+- **Agents image** is a second target (`agents`) of the sandbox Dockerfile,
+  built only with the compose `agents` profile (it is about 700 MB larger), so
+  the default `up --build` and the e2e stay fast.
+- **A missing CLI** (a real driver on the default image) is reported as
+  `agent.error` `driver_unavailable` (fatal) instead of a crash.
+- ACP `max_turn_requests` maps to `max_tokens` (the protocol has no closer
+  stop reason). Token usage is not reported by either driver yet.
