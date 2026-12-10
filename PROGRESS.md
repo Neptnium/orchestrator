@@ -45,6 +45,12 @@
   live session view (streamed text, tool cards, permission prompt, stop,
   delete, cancel), SSE with Last-Event-ID, PWA manifest generated from the
   naming constants, PNG icons.
+- 2026-12-10 M6: compose stack (server, Postgres, socket proxy, sandbox image
+  build), server image, `scripts/e2e.sh` + `scripts/e2e/scenario.mjs`. First
+  e2e run green: 137 contiguous events across a server restart mid-turn, no
+  duplicate, container removed on stop, volume removed on delete, killed
+  sandbox reported as crashed. UI checked against the real stack: login,
+  create, live stream, tool cards, permission Allow, reload with history.
 
 ## Known issues
 

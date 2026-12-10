@@ -1,0 +1,134 @@
+# Single-host deployment: server (API + web app), Postgres, Docker socket
+# proxy, and the sandbox image build.
+#
+#   cp deploy/compose/.env.example deploy/compose/.env
+#   docker compose -f deploy/compose/docker-compose.yml up --build
+#
+# Sandboxes are not compose services: the server creates them (as siblings,
+# through the socket proxy) on the network named ORCH_SANDBOX_NETWORK.
+
+name: ${ORCH_APP_SLUG:-orchestrator}
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.25
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${ORCH_POSTGRES_USER:-orch}
+      POSTGRES_PASSWORD: ${ORCH_POSTGRES_PASSWORD:-change-me-too}
+      POSTGRES_DB: ${ORCH_POSTGRES_DB:-orch}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Only door to the Docker API. Allowlist rationale: docs/docker.md.
+  # Exec and attach are denied; host bind mounts are refused.
+  socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    restart: unless-stopped
+    user: '65534:${ORCH_DOCKER_GID:-0}'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 64M
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+    healthcheck:
+      test: ['CMD', './healthcheck']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    command:
+      - '-allowfrom=server'
+      - '-loglevel=INFO'
+      - '-listenip=0.0.0.0'
+      - '-proxyport=2375'
+      - '-shutdowngracetime=5'
+      - '-watchdoginterval=300'
+      - '-stoponwatchdog'
+      - '-allowhealthcheck'
+      - '-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied'
+      - '-allowGET=(/v1\.[0-9]+)?/(_ping|version)'
+      - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
+      - '-allowGET=(/v1\.[0-9]+)?/containers/json'
+      - '-allowGET=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/json'
+      - '-allowPOST=(/v1\.[0-9]+)?/containers/create'
+      - '-allowPOST=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/(start|stop)'
+      - '-allowDELETE=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}'
+      - '-allowGET=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
+      - '-allowPOST=(/v1\.[0-9]+)?/volumes/create'
+      - '-allowDELETE=(/v1\.[0-9]+)?/volumes/orch-sbx-[0-9a-fA-F-]{36}-data'
+
+  # Builds the sandbox image as part of `up --build`, then exits. The server
+  # waits for it, so the image exists before the first session.
+  sandbox-image:
+    build:
+      context: ../..
+      dockerfile: images/sandbox/Dockerfile
+    image: ${ORCH_SANDBOX_IMAGE:-orch-sandbox:local}
+    entrypoint: ['true']
+    restart: 'no'
+    network_mode: none
+    labels:
+      orch.role: sandbox-image-build
+
+  server:
+    build:
+      context: ../..
+      dockerfile: images/server/Dockerfile
+    image: ${ORCH_APP_SLUG:-orchestrator}-server:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      socket-proxy:
+        condition: service_healthy
+      sandbox-image:
+        condition: service_completed_successfully
+    ports:
+      - '${ORCH_HTTP_PORT:-8080}:3000'
+    environment:
+      ORCH_DATABASE_URL: postgres://${ORCH_POSTGRES_USER:-orch}:${ORCH_POSTGRES_PASSWORD:-change-me-too}@postgres:5432/${ORCH_POSTGRES_DB:-orch}
+      ORCH_ADMIN_EMAIL: ${ORCH_ADMIN_EMAIL:-admin@example.com}
+      ORCH_ADMIN_PASSWORD: ${ORCH_ADMIN_PASSWORD:-change-me-now}
+      ORCH_COOKIE_SECURE: ${ORCH_COOKIE_SECURE:-false}
+      ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+      ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-orchestrator}
+      ORCH_DOCKER_HOST: tcp://socket-proxy:2375
+      ORCH_SANDBOX_NETWORK: ${ORCH_SANDBOX_NETWORK:-orchestrator-sandboxes}
+      ORCH_SANDBOX_IMAGE: ${ORCH_SANDBOX_IMAGE:-orch-sandbox:local}
+      ORCH_SANDBOX_CPUS: ${ORCH_SANDBOX_CPUS:-2}
+      ORCH_SANDBOX_MEMORY_MB: ${ORCH_SANDBOX_MEMORY_MB:-2048}
+      ORCH_SANDBOX_PIDS_LIMIT: ${ORCH_SANDBOX_PIDS_LIMIT:-512}
+      ORCH_MAX_SANDBOXES: ${ORCH_MAX_SANDBOXES:-5}
+      ORCH_FAKE_SPEED: ${ORCH_FAKE_SPEED:-1}
+      # How runners in sandboxes reach this server (alias on the sandbox network).
+      ORCH_RUNNER_SERVER_URL: ws://server:3000
+    volumes:
+      - blobs:/var/lib/orch/blobs
+    networks:
+      backend: {}
+      docker-api: {}
+      sandboxes:
+        aliases: [server]
+
+networks:
+  backend: {}
+  # Server ↔ socket proxy only; no internet, nothing else attached.
+  docker-api:
+    internal: true
+  # Server ↔ sandboxes. Not internal: sandboxes need egress (git clone).
+  sandboxes:
+    name: ${ORCH_SANDBOX_NETWORK:-orchestrator-sandboxes}
+    labels:
+      orch.managed: 'true'
+
+volumes:
+  pgdata: {}
+  blobs: {}

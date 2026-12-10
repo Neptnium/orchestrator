@@ -1,0 +1,434 @@
+// End-to-end scenario run by scripts/e2e.sh against a running compose stack.
+// Plain Node 24 (fetch, child_process), no dependencies. Every check throws on
+// failure; the process exits non-zero.
+import { execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const BASE = mustEnv('E2E_BASE_URL');
+const PROJECT = mustEnv('E2E_PROJECT');
+const ENV_FILE = mustEnv('E2E_ENV_FILE');
+const COMPOSE_FILE = mustEnv('E2E_COMPOSE_FILE');
+const EMAIL = 'admin@example.com';
+const PASSWORD = 'e2e-password-123';
+const REPO = 'https://github.com/octocat/Hello-World.git';
+
+function mustEnv(name) {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing ${name}`);
+  return value;
+}
+
+function log(message) {
+  process.stdout.write(`e2e: ${message}\n`);
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(`Assertion failed: ${message}`);
+}
+
+async function waitFor(check, what, timeoutMs = 60_000, intervalMs = 250) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  for (;;) {
+    try {
+      const value = await check();
+      if (value !== undefined && value !== false && value !== null) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `Timed out waiting for ${what}${lastError ? ` (last error: ${lastError.message})` : ''}`,
+      );
+    }
+    await sleep(intervalMs);
+  }
+}
+
+function docker(...args) {
+  return execFileSync('docker', args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function dockerOk(...args) {
+  try {
+    docker(...args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function compose(...args) {
+  return execFileSync(
+    'docker',
+    ['compose', '-p', PROJECT, '--env-file', ENV_FILE, '-f', COMPOSE_FILE, ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+}
+
+class Client {
+  cookie = '';
+
+  async request(method, path, body) {
+    return fetch(`${BASE}${path}`, {
+      method,
+      headers: {
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(this.cookie ? { cookie: this.cookie } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  async json(method, path, body, expected = [200, 201, 202]) {
+    const response = await this.request(method, path, body);
+    const text = await response.text();
+    if (!expected.includes(response.status)) {
+      throw new Error(`${method} ${path} -> ${response.status}: ${text.slice(0, 500)}`);
+    }
+    return text ? JSON.parse(text) : undefined;
+  }
+
+  async login(password = PASSWORD) {
+    const response = await this.request('POST', '/api/auth/login', { email: EMAIL, password });
+    const setCookie = response.headers.get('set-cookie');
+    if (setCookie) this.cookie = setCookie.split(';')[0];
+    return response.status;
+  }
+
+  session(id) {
+    return this.json('GET', `/api/sessions/${id}`);
+  }
+
+  async allEvents(id) {
+    const events = [];
+    let after = 0;
+    for (;;) {
+      const page = await this.json('GET', `/api/sessions/${id}/events?after=${after}&limit=1000`);
+      events.push(...page.events);
+      after = page.nextAfter;
+      if (!page.hasMore) return events;
+    }
+  }
+}
+
+/** Minimal SSE client over fetch that records session events in arrival order. */
+class Stream {
+  events = [];
+  statuses = [];
+  #controller = new AbortController();
+
+  constructor(client, sessionId, lastEventId) {
+    this.done = this.#run(client, sessionId, lastEventId);
+  }
+
+  async #run(client, sessionId, lastEventId) {
+    try {
+      const response = await fetch(`${BASE}/api/sessions/${sessionId}/stream`, {
+        headers: {
+          cookie: client.cookie,
+          accept: 'text/event-stream',
+          ...(lastEventId === undefined ? {} : { 'last-event-id': String(lastEventId) }),
+        },
+        signal: this.#controller.signal,
+      });
+      if (response.status !== 200) throw new Error(`SSE status ${response.status}`);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buffer += value;
+        let index;
+        while ((index = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          let event = 'message';
+          let data = '';
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event: ')) event = line.slice(7);
+            else if (line.startsWith('data: ')) data += line.slice(6);
+          }
+          if (!data) continue;
+          if (event === 'session-event') this.events.push(JSON.parse(data));
+          if (event === 'status') this.statuses.push(JSON.parse(data));
+        }
+      }
+    } catch {
+      // aborted or connection lost (server restart)
+    }
+  }
+
+  find(predicate) {
+    return this.events.find(predicate);
+  }
+
+  close() {
+    this.#controller.abort();
+  }
+}
+
+function assertContiguous(events, what) {
+  events.forEach((event, index) => {
+    assert(event.seq === index + 1, `${what}: expected seq ${index + 1}, got ${event.seq}`);
+  });
+}
+
+/** Events of one turn, from turn.started to turn.completed included. */
+function turnEvents(events, turnId) {
+  return events.filter((event) => event.payload && event.payload.turnId === turnId);
+}
+
+async function waitHealthy(timeoutMs = 120_000) {
+  await waitFor(
+    async () => (await fetch(`${BASE}/api/health`)).ok,
+    'server health',
+    timeoutMs,
+    500,
+  );
+}
+
+async function runTurn(client, stream, sessionId, text, decision) {
+  const before = stream.events.length;
+  const { commandId } = await client.json('POST', `/api/sessions/${sessionId}/prompts`, { text });
+  const userMessage = await waitFor(
+    () => stream.find((e) => e.type === 'user.message' && e.payload.commandId === commandId),
+    `user.message for "${text}"`,
+  );
+  const started = await waitFor(
+    () => stream.events.find((e) => e.seq > userMessage.seq && e.type === 'turn.started'),
+    'turn.started',
+  );
+  const turnId = started.payload.turnId;
+  const request = await waitFor(
+    () => stream.find((e) => e.type === 'permission.requested' && e.payload.turnId === turnId),
+    'permission.requested',
+    90_000,
+  );
+  await client.json('POST', `/api/sessions/${sessionId}/permissions/${request.payload.requestId}`, {
+    decision,
+  });
+  const completed = await waitFor(
+    () => stream.find((e) => e.type === 'turn.completed' && e.payload.turnId === turnId),
+    'turn.completed',
+    90_000,
+  );
+  assert(completed.payload.stopReason === 'end_turn', `stopReason ${completed.payload.stopReason}`);
+  return { turnId, events: stream.events.slice(before) };
+}
+
+async function main() {
+  await waitHealthy(300_000);
+
+  // 1. Log in as the seeded admin.
+  const client = new Client();
+  assert((await client.login('wrong-password')) === 401, 'wrong password is refused');
+  assert((await client.login()) === 200, 'admin login');
+  const me = await client.json('GET', '/api/auth/me');
+  assert(me.email === EMAIL, 'me');
+  log('1. logged in');
+
+  // The SPA and the PWA manifest are served.
+  const index = await fetch(`${BASE}/sessions/anything`);
+  assert(
+    index.ok && (await index.text()).includes('<div id="root"'),
+    'SPA fallback serves index.html',
+  );
+  assert((await fetch(`${BASE}/manifest.webmanifest`)).ok, 'manifest served');
+
+  // 2. Create a session with a public repository.
+  const created = await client.json('POST', '/api/sessions', {
+    name: 'e2e session',
+    repoUrl: REPO,
+  });
+  const sessionId = created.id;
+  const sandboxId = created.sandboxId;
+  const container = `orch-sbx-${sandboxId}`;
+  log(`2. created session ${sessionId}`);
+
+  // 3. A sandbox container starts and its runner connects.
+  const stream = new Stream(client, sessionId);
+  await waitFor(() => stream.find((e) => e.type === 'session.ready'), 'session.ready', 180_000);
+  const detail = await client.session(sessionId);
+  assert(detail.sandbox.status === 'running', `sandbox status ${detail.sandbox.status}`);
+  assert(detail.sandbox.runnerConnected, 'runner connected');
+  assert(docker('inspect', '-f', '{{.State.Running}}', container) === 'true', 'container running');
+  assert(
+    docker('inspect', '-f', '{{index .Config.Labels "orch.instance"}}', container) === PROJECT,
+    'container labeled with the instance id',
+  );
+  const workspace = stream.find((e) => e.type === 'workspace.ready');
+  assert(workspace?.payload.commit, 'repository cloned');
+  log(
+    `3. sandbox ${container} running, runner connected, repo cloned at ${workspace.payload.commit.slice(0, 8)}`,
+  );
+
+  // 4 + 5. Prompt, stream the scripted reply, approve the permission request.
+  const turn1 = await runTurn(client, stream, sessionId, 'Please check the project', 'allow');
+  const types1 = turn1.events.map((e) => e.type);
+  assert(types1.filter((t) => t === 'assistant.delta').length >= 5, 'streamed message chunks');
+  assert(types1.includes('tool.call') && types1.includes('tool.result'), 'tool call with result');
+  const listing = turn1.events.find(
+    (e) => e.type === 'tool.result' && e.payload.status === 'completed',
+  );
+  assert(listing.payload.output.includes('README'), 'tool result lists the cloned repository');
+  const resolved1 = turn1.events.find((e) => e.type === 'permission.resolved');
+  assert(resolved1.payload.decision === 'allow', 'permission allowed');
+  const commandResult = turn1.events.filter((e) => e.type === 'tool.result').at(-1);
+  assert(
+    commandResult.payload.status === 'completed' &&
+      commandResult.payload.output.includes('hello from the sandbox'),
+    'approved command ran in the sandbox',
+  );
+  log(`4-5. turn 1 streamed ${types1.length} events, permission allowed, command ran`);
+
+  const turn2 = await runTurn(client, stream, sessionId, 'Try again', 'deny');
+  assert(
+    turn2.events.find((e) => e.type === 'permission.resolved').payload.decision === 'deny',
+    'permission denied',
+  );
+  assert(
+    turn2.events.filter((e) => e.type === 'tool.result').at(-1).payload.status === 'failed',
+    'denied command did not run',
+  );
+  log('5. turn 2 denied and the turn continued to completion');
+
+  // 6. Reload / another device: full history, and resume after Last-Event-ID.
+  const other = new Client();
+  assert((await other.login()) === 200, 'second device login');
+  const history = await other.allEvents(sessionId);
+  assertContiguous(history, 'history');
+  assert(history.length === stream.events.length, 'history matches what the live stream delivered');
+  const resumeFrom = history.length - 5;
+  const resumed = new Stream(other, sessionId, resumeFrom);
+  await waitFor(() => resumed.events.length === 5, 'resumed stream');
+  assert(resumed.events[0].seq === resumeFrom + 1, 'resume starts after Last-Event-ID');
+  resumed.close();
+  log(`6. another device sees ${history.length} events; Last-Event-ID resume works`);
+
+  // 7. Restart the server container during a running turn: nothing is lost.
+  const { commandId } = await client.json('POST', `/api/sessions/${sessionId}/prompts`, {
+    text: 'Please check the project',
+  });
+  const userMessage = await waitFor(
+    () => stream.find((e) => e.type === 'user.message' && e.payload.commandId === commandId),
+    'turn 3 user.message',
+  );
+  const started3 = await waitFor(
+    () => stream.events.find((e) => e.seq > userMessage.seq && e.type === 'turn.started'),
+    'turn 3 started',
+  );
+  await waitFor(
+    () => stream.events.some((e) => e.seq > started3.seq && e.type === 'assistant.delta'),
+    'turn 3 streaming',
+  );
+  const lastSeenBeforeRestart = stream.events.at(-1).seq;
+  log(`7. restarting the server at seq ${lastSeenBeforeRestart} while turn 3 runs`);
+  compose('restart', 'server');
+  await waitHealthy();
+  stream.close();
+  const afterRestart = new Stream(client, sessionId, lastSeenBeforeRestart);
+  const turnId3 = started3.payload.turnId;
+  const request3 = await waitFor(
+    async () => {
+      const events = await client.allEvents(sessionId);
+      return events.find((e) => e.type === 'permission.requested' && e.payload.turnId === turnId3);
+    },
+    'turn 3 permission request after restart',
+    120_000,
+    500,
+  );
+  await client.json(
+    'POST',
+    `/api/sessions/${sessionId}/permissions/${request3.payload.requestId}`,
+    {
+      decision: 'allow',
+    },
+  );
+  await waitFor(
+    () => afterRestart.find((e) => e.type === 'turn.completed' && e.payload.turnId === turnId3),
+    'turn 3 completed after restart',
+    120_000,
+  );
+  const final = await client.allEvents(sessionId);
+  assertContiguous(final, 'history after restart');
+  const seqs = new Set(final.map((e) => e.seq));
+  assert(seqs.size === final.length, 'no duplicate events');
+  const turn3 = turnEvents(final, turnId3);
+  const turn1Stored = turnEvents(final, turn1.turnId);
+  assert(
+    JSON.stringify(turn3.map((e) => e.type)) === JSON.stringify(turn1Stored.map((e) => e.type)),
+    `turn 3 has the same event sequence as turn 1 (${turn3.length} vs ${turn1Stored.length} events)`,
+  );
+  const streamedAfter = [
+    ...stream.events.filter((e) => e.seq <= lastSeenBeforeRestart),
+    ...afterRestart.events,
+  ];
+  assert(
+    streamedAfter.map((e) => e.seq).join(',') === final.map((e) => e.seq).join(','),
+    'live stream before + after restart (resumed by Last-Event-ID) equals the stored history',
+  );
+  afterRestart.close();
+  log(
+    `7. after the restart: ${final.length} contiguous events, turn 3 complete, no loss, no duplicate`,
+  );
+
+  // 8. Stop the session: the container is removed, the volume kept until delete.
+  const volume = `${container}-data`;
+  await client.json('POST', `/api/sessions/${sessionId}/stop`);
+  await waitFor(
+    async () => (await client.session(sessionId)).status === 'stopped',
+    'stopped',
+    90_000,
+  );
+  const stopped = await client.allEvents(sessionId);
+  assert(
+    stopped.some((e) => e.type === 'session.detached'),
+    'runner detached before stop',
+  );
+  assert(stopped.at(-1).type === 'session.stopped', 'stopped event is last');
+  assert(!dockerOk('container', 'inspect', container), 'container removed');
+  assert(dockerOk('volume', 'inspect', volume), 'volume kept after stop');
+  assert((await client.request('DELETE', `/api/sessions/${sessionId}`)).status === 204, 'delete');
+  assert(!dockerOk('volume', 'inspect', volume), 'volume removed on delete');
+  log('8. stopped: container removed; deleted: volume removed');
+
+  // Extra: a sandbox that dies is detected and the session shows as crashed.
+  const crashing = await client.json('POST', '/api/sessions', { name: 'e2e crash' });
+  const crashContainer = `orch-sbx-${crashing.sandboxId}`;
+  await waitFor(
+    async () => (await client.session(crashing.id)).status === 'ready',
+    'crash session ready',
+    120_000,
+  );
+  docker('kill', crashContainer);
+  const crashed = await waitFor(
+    async () => {
+      const session = await client.session(crashing.id);
+      return session.status === 'crashed' ? session : undefined;
+    },
+    'crash detected',
+    30_000,
+  );
+  assert(crashed.sandbox.status === 'crashed', 'sandbox crashed');
+  const crashEvent = (await client.allEvents(crashing.id)).at(-1);
+  assert(crashEvent.type === 'session.crashed', 'crash event recorded');
+  assert(
+    crashEvent.payload.reason === 'container_exited',
+    `crash reason ${crashEvent.payload.reason}`,
+  );
+  assert(
+    (await client.request('DELETE', `/api/sessions/${crashing.id}`)).status === 204,
+    'delete crashed',
+  );
+  assert(!dockerOk('container', 'inspect', crashContainer), 'crashed container removed on delete');
+  log(`extra: killed sandbox detected as crashed (exit code ${crashEvent.payload.exitCode})`);
+}
+
+main().catch((error) => {
+  process.stderr.write(`e2e: ${error.stack ?? error}\n`);
+  process.exit(1);
+});
