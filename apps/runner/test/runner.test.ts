@@ -1,0 +1,510 @@
+import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
+import { sessionsRoot } from '../src/store/session-store.js';
+import {
+  delay,
+  expectCompleteLog,
+  Harness,
+  permissionCommand,
+  promptCommand,
+  typesOf,
+  waitFor,
+} from './helpers.js';
+
+let h: Harness;
+
+beforeEach(async () => {
+  h = await Harness.create();
+});
+
+afterEach(async () => {
+  await h.cleanup();
+});
+
+// Sends a prompt, answers its permission request, waits for the turn to complete.
+async function runTurn(sessionId: string, decision: 'allow' | 'deny', n = 1): Promise<void> {
+  h.server.sendCommand(promptCommand(sessionId));
+  const requested = await h.nth(sessionId, 'permission.requested', n);
+  h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, decision));
+  await h.nth(sessionId, 'turn.completed', n);
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+describe('attach and turns', () => {
+  it('stores every event of an allowed turn exactly once, contiguous from nextSeq', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    await runTurn(sessionId, 'allow');
+
+    const events = expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.duplicateReceipts).toBe(0);
+    expect(events[0]!.type).toBe('session.created'); // seq 1, written by the server
+    expect(events[1]!.type).toBe('workspace.ready'); // seq 2 = nextSeq of the attach
+    const types = typesOf(h.storage, sessionId);
+    expect(types.slice(0, 5)).toEqual([
+      'session.created',
+      'workspace.ready',
+      'session.ready',
+      'user.message',
+      'turn.started',
+    ]);
+    expect(types.at(-1)).toBe('turn.completed');
+    for (const type of ['assistant.delta', 'tool.call', 'tool.result', 'permission.requested']) {
+      expect(types).toContain(type);
+    }
+    expect(types.indexOf('permission.requested')).toBeLessThan(
+      types.indexOf('permission.resolved'),
+    );
+
+    const ready = h.storage.ofType(sessionId, 'session.ready')[0]!;
+    expect(ready.payload).toMatchObject({ workdir: join(h.dataDir, 'workspace'), driver: 'fake' });
+    const resolved = h.storage.ofType(sessionId, 'permission.resolved')[0]!;
+    expect(resolved.payload).toMatchObject({
+      decision: 'allow',
+      optionId: 'allow',
+      source: 'user',
+    });
+    const results = h.storage.ofType(sessionId, 'tool.result');
+    expect(results.map((event) => event.payload.status)).toEqual(['completed', 'completed']);
+    expect(results[1]!.payload.output).toContain('hello from the sandbox');
+    const completed = h.storage.ofType(sessionId, 'turn.completed')[0]!;
+    expect(completed.payload.stopReason).toBe('end_turn');
+    expect(completed.payload.usage?.outputTokens).toBeGreaterThan(0);
+    const text = h.storage
+      .ofType(sessionId, 'assistant.delta')
+      .map((event) => event.payload.text)
+      .join('');
+    expect(text).toContain('You asked: Add a health check.');
+    expect(text).toContain('The command succeeded.');
+    for (const record of h.storage.commands.values()) {
+      expect(record).toMatchObject({ status: 'acked', acks: 1 });
+    }
+  });
+
+  it('reports a denied permission as a failed tool result and still completes the turn', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    await runTurn(sessionId, 'deny');
+
+    expectCompleteLog(h.storage, sessionId);
+    const resolved = h.storage.ofType(sessionId, 'permission.resolved')[0]!;
+    expect(resolved.payload).toMatchObject({ decision: 'deny', optionId: 'deny', source: 'user' });
+    const results = h.storage.ofType(sessionId, 'tool.result');
+    expect(results[1]!.payload).toMatchObject({
+      status: 'failed',
+      output: 'Permission denied by the user',
+    });
+    const text = h.storage
+      .ofType(sessionId, 'assistant.delta')
+      .map((event) => event.payload.text)
+      .join('');
+    expect(text).toContain('Okay, I skipped running the command.');
+    expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('end_turn');
+  });
+
+  it('runs queued prompts one at a time, in order', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId, 'first'));
+    h.server.sendCommand(promptCommand(sessionId, 'second'));
+    for (const n of [1, 2]) {
+      const requested = await h.nth(sessionId, 'permission.requested', n);
+      h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+      await h.nth(sessionId, 'turn.completed', n);
+    }
+    expectCompleteLog(h.storage, sessionId);
+    const types = typesOf(h.storage, sessionId).filter((type) => type.startsWith('turn.'));
+    expect(types).toEqual(['turn.started', 'turn.completed', 'turn.started', 'turn.completed']);
+    const messages = h.storage.ofType(sessionId, 'user.message').map((event) => event.payload.text);
+    expect(messages).toEqual(['first', 'second']);
+  });
+
+  it('reports a driver exception as agent.error and turn.completed(error)', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner({
+      driverFactory: () => ({
+        id: 'fake',
+        startSession: () =>
+          Promise.resolve({
+            runTurn: () => Promise.reject(new Error('agent exploded')),
+            close: () => Promise.resolve(),
+          }),
+      }),
+    });
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    const completed = await h.nth(sessionId, 'turn.completed');
+    expect(completed.payload.stopReason).toBe('error');
+    const error = h.storage.ofType(sessionId, 'agent.error')[0]!;
+    expect(error.payload).toMatchObject({ message: 'agent exploded', fatal: false });
+    expect(error.payload.turnId).toBe(completed.payload.turnId);
+    expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('reports an unavailable driver as a fatal agent.error, and fails prompts', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    h.server.sendCommand({
+      kind: 'session.attach',
+      commandId: randomUUID(),
+      sessionId,
+      name: 'codex session',
+      driver: 'codex',
+      repoUrl: null,
+      nextSeq: 2,
+    });
+    const error = await h.nth(sessionId, 'agent.error');
+    expect(error.payload).toMatchObject({ code: 'driver_unavailable', fatal: true, turnId: null });
+    h.server.sendCommand(promptCommand(sessionId));
+    const completed = await h.nth(sessionId, 'turn.completed');
+    expect(completed.payload.stopReason).toBe('error');
+    expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(0);
+    expectCompleteLog(h.storage, sessionId);
+  });
+});
+
+describe('connection loss and resend', () => {
+  it('finishes a turn across a server outage with a contiguous log', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'assistant.delta');
+    const storedBefore = h.storage.list(sessionId).length;
+
+    // The turn keeps running while the server is down: events go to disk only.
+    await h.restartServer(300);
+    const requested = await h.nth(sessionId, 'permission.requested');
+    h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    await h.nth(sessionId, 'turn.completed');
+
+    const events = expectCompleteLog(h.storage, sessionId);
+    expect(events.length).toBeGreaterThan(storedBefore);
+    expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('end_turn');
+  });
+
+  it('survives killed sockets during a turn (server keeps listening)', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'assistant.delta');
+    h.server.killConnections();
+    await delay(50);
+    h.server.killConnections();
+    const requested = await h.nth(sessionId, 'permission.requested');
+    h.server.killConnections();
+    h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    await h.nth(sessionId, 'turn.completed');
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.server.connections).toBeGreaterThanOrEqual(3);
+  });
+
+  it('resends events the server received but never committed', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    const committed = h.storage.lastContiguous(sessionId);
+
+    h.server.commitEvents = false;
+    h.server.sendCommand(promptCommand(sessionId));
+    await waitFor(() => h.server.uncommittedReceipts >= 5, 'uncommitted events');
+    expect(h.storage.lastContiguous(sessionId)).toBe(committed);
+
+    // Crash before commit: the received events are lost.
+    await h.restartServer(100);
+    const requested = await h.nth(sessionId, 'permission.requested');
+    h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    await h.nth(sessionId, 'turn.completed');
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.ofType(sessionId, 'user.message')).toHaveLength(1);
+  });
+
+  it('resends from disk when the server holds less than it acknowledged', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    await runTurn(sessionId, 'allow');
+    const total = h.storage.list(sessionId).length;
+
+    // Database restored from an older backup: everything after seq 3 is gone.
+    h.storage.truncate(sessionId, 3);
+    h.server.killConnections();
+    await waitFor(() => h.storage.list(sessionId).length === total, 'events resent from disk');
+    expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('resends unacked events after a runner restart on the same data dir', async () => {
+    const sessionId = randomUUID();
+    const first = await h.startRunner();
+    await h.attach(sessionId);
+    const committed = h.storage.lastContiguous(sessionId);
+
+    h.server.commitEvents = false;
+    h.server.sendCommand(promptCommand(sessionId));
+    await waitFor(
+      () => h.server.received.some((event) => event.type === 'permission.requested'),
+      'permission.requested received',
+    );
+    const requested = h.server.received.find((event) => event.type === 'permission.requested')!;
+    h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    await waitFor(
+      () => h.server.received.some((event) => event.type === 'turn.completed'),
+      'turn.completed received',
+    );
+    const lastSeq = Math.max(...h.server.received.map((event) => event.seq));
+    await h.stopRunner(first);
+    expect(h.storage.lastContiguous(sessionId)).toBe(committed);
+
+    h.server.commitEvents = true;
+    await h.startRunner();
+    await waitFor(() => h.storage.lastContiguous(sessionId) === lastSeq, 'resent events');
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('end_turn');
+  });
+
+  it('closes a turn interrupted by a runner restart, then accepts new prompts', async () => {
+    const sessionId = randomUUID();
+    const first = await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'permission.requested');
+    await h.stopRunner(first);
+
+    await h.startRunner();
+    const completed = await h.nth(sessionId, 'turn.completed');
+    expect(completed.payload).toMatchObject({ stopReason: 'error', usage: null });
+    const error = h.storage.ofType(sessionId, 'agent.error')[0]!;
+    expect(error.payload).toMatchObject({ message: RESTARTED_DURING_TURN, fatal: false });
+    const resolved = h.storage.ofType(sessionId, 'permission.resolved')[0]!;
+    expect(resolved.payload).toMatchObject({ decision: 'deny', source: 'cancelled' });
+
+    // The driver was restarted: the session is usable again.
+    await runTurn(sessionId, 'allow', 2);
+    expect(h.storage.ofType(sessionId, 'turn.completed')[1]!.payload.stopReason).toBe('end_turn');
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(1);
+  });
+
+  it('reruns a prompt that was accepted but not started when the runner stopped', async () => {
+    const sessionId = randomUUID();
+    const first = await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId, 'first'));
+    await h.nth(sessionId, 'permission.requested');
+    h.server.sendCommand(promptCommand(sessionId, 'second'));
+    await h.nth(sessionId, 'user.message', 2);
+    await h.stopRunner(first);
+
+    await h.startRunner();
+    const requested = await h.nth(sessionId, 'permission.requested', 2);
+    h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    await h.nth(sessionId, 'turn.completed', 2);
+    const completions = h.storage.ofType(sessionId, 'turn.completed');
+    expect(completions.map((event) => event.payload.stopReason)).toEqual(['error', 'end_turn']);
+    expect(h.storage.ofType(sessionId, 'user.message')).toHaveLength(2);
+    expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('reconnects after a dead connection (no frame from the server)', async () => {
+    await h.cleanup();
+    h = await Harness.create({ silent: true });
+    await h.startRunner({ deadConnectionTimeoutMs: 200, awaitWelcome: false });
+    await waitFor(() => h.storage.hellos.length >= 3, 'three hellos');
+    expect(h.server.connections).toBeGreaterThanOrEqual(3);
+  });
+
+  it('keeps retrying with a wrong token and never connects', async () => {
+    await h.startRunner({ config: { runnerToken: 'wrong' }, awaitWelcome: false });
+    await waitFor(() => h.server.unauthorized >= 3, 'three refused attempts');
+    expect(h.server.connections).toBe(0);
+  });
+});
+
+describe('command idempotency', () => {
+  it('processes a command once, even when delivered again on the same and later connections', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    const attach = {
+      kind: 'session.attach' as const,
+      commandId: randomUUID(),
+      sessionId,
+      name: 'test',
+      driver: 'fake' as const,
+      repoUrl: null,
+      nextSeq: 2,
+    };
+    h.server.sendCommand(attach);
+    h.server.redeliver(attach.commandId);
+    await h.nth(sessionId, 'session.ready');
+
+    const prompt = promptCommand(sessionId);
+    h.server.sendCommand(prompt);
+    h.server.redeliver(prompt.commandId);
+    h.server.redeliver(prompt.commandId);
+    const requested = await h.nth(sessionId, 'permission.requested');
+
+    // The ack is lost: the server resends on the next connection.
+    h.storage.forgetAck(prompt.commandId);
+    h.storage.forgetAck(attach.commandId);
+    h.server.killConnections();
+    await waitFor(() => h.storage.commands.get(prompt.commandId)!.acks >= 4, 'prompt acks');
+
+    const answer = permissionCommand(sessionId, requested.payload.requestId, 'allow');
+    h.server.sendCommand(answer);
+    h.server.redeliver(answer.commandId);
+    await h.nth(sessionId, 'turn.completed');
+    await waitFor(() => h.storage.commands.get(answer.commandId)!.acks >= 2, 'answer acks');
+
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(1);
+    expect(h.storage.ofType(sessionId, 'user.message')).toHaveLength(1);
+    expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
+    expect(h.storage.ofType(sessionId, 'permission.resolved')).toHaveLength(1);
+    expect(h.storage.commands.get(attach.commandId)!.acks).toBe(3);
+    expect(h.storage.commands.get(prompt.commandId)!.rejects).toBe(0);
+  });
+
+  it('rejects commands for unknown sessions and a second attach', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    const orphan = promptCommand(randomUUID());
+    h.server.sendCommand(orphan);
+    await waitFor(() => h.storage.commands.get(orphan.commandId)!.status === 'rejected', 'reject');
+    expect(h.storage.commands.get(orphan.commandId)!.rejectMessage).toBe('Unknown session');
+
+    await h.attach(sessionId);
+    const again = {
+      kind: 'session.attach' as const,
+      commandId: randomUUID(),
+      sessionId,
+      name: 'again',
+      driver: 'fake' as const,
+      repoUrl: null,
+      nextSeq: 2,
+    };
+    h.server.sendCommand(again);
+    await waitFor(() => h.storage.commands.get(again.commandId)!.status === 'rejected', 'reject');
+  });
+});
+
+describe('cancel, detach and close', () => {
+  it('cancels a turn waiting for permission', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'permission.requested');
+    h.server.sendCommand({ kind: 'session.cancel', commandId: randomUUID(), sessionId });
+    const completed = await h.nth(sessionId, 'turn.completed');
+    expect(completed.payload.stopReason).toBe('cancelled');
+    const resolved = h.storage.ofType(sessionId, 'permission.resolved')[0]!;
+    expect(resolved.payload).toMatchObject({
+      decision: 'deny',
+      optionId: null,
+      source: 'cancelled',
+    });
+    expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('cancels a streaming turn, then runs the next queued prompt', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId, 'first'));
+    h.server.sendCommand(promptCommand(sessionId, 'second'));
+    await h.nth(sessionId, 'assistant.delta');
+    h.server.sendCommand({ kind: 'session.cancel', commandId: randomUUID(), sessionId });
+    const first = await h.nth(sessionId, 'turn.completed');
+    expect(first.payload.stopReason).toBe('cancelled');
+
+    const secondTurn = await h.nth(sessionId, 'turn.started', 2);
+    const ofSecondTurn = () =>
+      h.storage
+        .ofType(sessionId, 'permission.requested')
+        .find((event) => event.payload.turnId === secondTurn.payload.turnId);
+    await waitFor(() => ofSecondTurn() !== undefined, 'permission request of the second turn');
+    const requested = ofSecondTurn()!;
+    h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    const second = await h.nth(sessionId, 'turn.completed', 2);
+    expect(second.payload.stopReason).toBe('end_turn');
+    expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('detaches: cancels the turn, drops queued prompts, emits session.detached last', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId, 'first'));
+    h.server.sendCommand(promptCommand(sessionId, 'second'));
+    await h.nth(sessionId, 'permission.requested');
+    h.server.sendCommand({
+      kind: 'session.detach',
+      commandId: randomUUID(),
+      sessionId,
+      reason: 'stop_requested',
+    });
+    const detached = await h.nth(sessionId, 'session.detached');
+    expect(detached.payload.reason).toBe('stop_requested');
+    expect(typesOf(h.storage, sessionId).at(-1)).toBe('session.detached');
+    expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
+    expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('cancelled');
+
+    const late = promptCommand(sessionId);
+    h.server.sendCommand(late);
+    await waitFor(() => h.storage.commands.get(late.commandId)!.status === 'rejected', 'reject');
+    expect(h.storage.commands.get(late.commandId)!.rejectMessage).toBe('Session is detached');
+    await delay(100);
+    expect(typesOf(h.storage, sessionId).at(-1)).toBe('session.detached');
+    expectCompleteLog(h.storage, sessionId);
+  });
+
+  it('stops a session closed by the server: no more events, buffer deleted', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'assistant.delta');
+    h.server.closeSession(sessionId, 'session is stopped');
+    const dir = join(sessionsRoot(h.dataDir), sessionId);
+    for (let i = 0; i < 100 && (await exists(dir)); i++) await delay(20);
+    expect(await exists(dir)).toBe(false);
+    // Events already in flight when the server closed the session may arrive; nothing after.
+    const inFlight = h.storage.closedReceipts;
+    await delay(200);
+    expect(h.storage.closedReceipts).toBe(inFlight);
+    expect(h.storage.protocolErrors).toEqual([]);
+    expect(h.storage.ofType(sessionId, 'turn.completed')).toHaveLength(0);
+
+    const late = promptCommand(sessionId);
+    h.server.sendCommand(late);
+    await waitFor(() => h.storage.commands.get(late.commandId)!.status === 'rejected', 'reject');
+    expect(h.storage.commands.get(late.commandId)!.rejectMessage).toBe('Unknown session');
+  });
+
+  it('drops sessions listed as closed in welcome', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    h.storage.closed.add(sessionId);
+    h.server.killConnections();
+    const dir = join(sessionsRoot(h.dataDir), sessionId);
+    for (let i = 0; i < 100 && (await exists(dir)); i++) await delay(20);
+    expect(await exists(dir)).toBe(false);
+    h.server.killConnections();
+    await waitFor(() => h.storage.hellos.length >= 3, 'third hello');
+    expect(h.storage.hellos.at(-1)!.sessions).toEqual([]);
+  });
+});

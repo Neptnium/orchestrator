@@ -1,0 +1,225 @@
+import { parseServerMessage, type RunnerMessage, type ServerMessage } from '@app/protocol';
+import { WebSocket } from 'ws';
+import { errorMessage, type Logger } from '../log.js';
+
+/** Timing parameters of the connection; defaults in {@link DEFAULT_CONNECTION_TIMINGS}. */
+export interface ConnectionTimings {
+  /** First reconnect delay; doubled after each failed attempt. */
+  reconnectInitialDelayMs: number;
+  /** Cap of the reconnect delay. */
+  reconnectMaxDelayMs: number;
+  /**
+   * The connection is considered dead (and terminated) when nothing, not
+   * even a ping, arrives from the server for this long. The server pings
+   * every 15 s.
+   */
+  deadConnectionTimeoutMs: number;
+  /** Maximum duration of the WebSocket opening handshake. */
+  handshakeTimeoutMs: number;
+}
+
+/** Production timings: reconnect 0.5 s → 10 s with jitter, dead after 45 s of silence. */
+export const DEFAULT_CONNECTION_TIMINGS: ConnectionTimings = {
+  reconnectInitialDelayMs: 500,
+  reconnectMaxDelayMs: 10_000,
+  deadConnectionTimeoutMs: 45_000,
+  handshakeTimeoutMs: 10_000,
+};
+
+/** Callbacks of a {@link ServerConnection}. */
+export interface ConnectionHandlers {
+  /** The socket is open; the owner must send `hello`. */
+  onOpen: () => void;
+  /** A valid server message arrived. */
+  onMessage: (message: ServerMessage) => void;
+  /** An open socket closed; a reconnect is scheduled. */
+  onClose: () => void;
+}
+
+/** Everything a {@link ServerConnection} needs. */
+export interface ServerConnectionOptions {
+  /** Full WebSocket URL, including the runner path. */
+  url: string;
+  /** Bearer token. Secret: only ever put in the `Authorization` header. */
+  token: string;
+  /** Timings. */
+  timings: ConnectionTimings;
+  /** Callbacks. */
+  handlers: ConnectionHandlers;
+  /** Logger. */
+  log: Logger;
+}
+
+/**
+ * The runner's WebSocket to the server: dials out, reconnects forever with
+ * capped exponential backoff and jitter, and detects dead connections.
+ *
+ * @remarks
+ * It knows nothing about sessions; the runner handles the protocol through
+ * the handlers. The backoff resets when a `welcome` arrives (not merely on
+ * open), so a server that accepts the socket and then refuses the runner
+ * does not cause a tight reconnect loop.
+ */
+export class ServerConnection {
+  private socket: WebSocket | null = null;
+  private attempts = 0;
+  private stopped = true;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private watchdog: NodeJS.Timeout | null = null;
+
+  /**
+   * Creates a stopped connection; call {@link ServerConnection.start}.
+   *
+   * @param options - URL, token, timings, handlers and logger.
+   */
+  constructor(private readonly options: ServerConnectionOptions) {}
+
+  /** True when the socket is open and frames can be sent. */
+  get isOpen(): boolean {
+    return this.socket?.readyState === WebSocket.OPEN;
+  }
+
+  /** Starts connecting (and reconnecting until {@link ServerConnection.stop}). */
+  start(): void {
+    this.stopped = false;
+    this.connect();
+  }
+
+  /**
+   * Sends a message if the socket is open.
+   *
+   * @param message - The message.
+   * @returns False when not connected (the message is dropped; the protocol
+   * resends events and commands after a reconnect).
+   */
+  send(message: RunnerMessage): boolean {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify(message));
+    return true;
+  }
+
+  /**
+   * Stops reconnecting and closes the socket (gracefully, then forcibly
+   * after one second).
+   *
+   * @returns Resolves once the socket is closed.
+   */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    const socket = this.socket;
+    if (socket === null || socket.readyState === WebSocket.CLOSED) return;
+    const closed = new Promise<void>((resolve) =>
+      socket.once('close', () => {
+        resolve();
+      }),
+    );
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.close(1000, 'runner stopping');
+      const force = setTimeout(() => {
+        socket.terminate();
+      }, 1000);
+      await closed;
+      clearTimeout(force);
+    } else {
+      socket.terminate();
+      await closed;
+    }
+  }
+
+  /** Opens a new socket and wires its events. */
+  private connect(): void {
+    if (this.stopped) return;
+    const { url, token, timings, log } = this.options;
+    log.info('Connecting to the server', { url, attempt: this.attempts + 1 });
+    const socket = new WebSocket(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      handshakeTimeout: timings.handshakeTimeoutMs,
+      perMessageDeflate: false,
+    });
+    this.socket = socket;
+    let opened = false;
+
+    socket.on('open', () => {
+      opened = true;
+      log.info('Connected to the server');
+      this.armWatchdog(socket);
+      this.options.handlers.onOpen();
+    });
+    socket.on('ping', () => {
+      this.armWatchdog(socket);
+    });
+    socket.on('message', (data, isBinary) => {
+      this.armWatchdog(socket);
+      if (isBinary) {
+        log.warn('Ignoring a binary frame from the server');
+        return;
+      }
+      let message: ServerMessage;
+      try {
+        message = parseServerMessage(rawDataToString(data));
+      } catch (error) {
+        log.warn('Ignoring an invalid frame from the server', { error: errorMessage(error) });
+        return;
+      }
+      if (message.type === 'welcome') this.attempts = 0;
+      this.options.handlers.onMessage(message);
+    });
+    socket.on('error', (error) => {
+      if (!this.stopped) log.warn('Server connection error', { error: error.message });
+    });
+    socket.on('close', (code) => {
+      if (this.watchdog) clearTimeout(this.watchdog);
+      this.watchdog = null;
+      if (this.socket === socket) this.socket = null;
+      if (opened) {
+        log.info('Disconnected from the server', { code });
+        this.options.handlers.onClose();
+      }
+      this.scheduleReconnect();
+    });
+  }
+
+  /**
+   * (Re)starts the dead-connection timer of a socket.
+   *
+   * @param socket - The socket whose silence is watched.
+   */
+  private armWatchdog(socket: WebSocket): void {
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => {
+      this.options.log.warn('No frame from the server for too long; reconnecting', {
+        timeoutMs: this.options.timings.deadConnectionTimeoutMs,
+      });
+      socket.terminate();
+    }, this.options.timings.deadConnectionTimeoutMs);
+  }
+
+  /** Schedules the next connection attempt with exponential backoff and jitter. */
+  private scheduleReconnect(): void {
+    if (this.stopped) return;
+    const { reconnectInitialDelayMs, reconnectMaxDelayMs } = this.options.timings;
+    const base = Math.min(reconnectMaxDelayMs, reconnectInitialDelayMs * 2 ** this.attempts);
+    // Jitter in [base/2, base): runners restarted together do not reconnect in lockstep.
+    const delay = Math.round(base / 2 + (Math.random() * base) / 2);
+    this.attempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
+  }
+}
+
+/**
+ * Decodes a text frame's payload.
+ *
+ * @param data - Frame data as delivered by `ws`.
+ * @returns The UTF-8 text.
+ */
+function rawDataToString(data: WebSocket.RawData): string {
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8');
+  return data.toString('utf8');
+}

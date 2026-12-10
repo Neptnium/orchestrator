@@ -1,0 +1,347 @@
+/**
+ * In-process fake of the server side of the runner WebSocket, for tests.
+ *
+ * It behaves like the real server where it matters: bearer token check,
+ * `welcome` with what it stored, idempotent storage by (sessionId, seq),
+ * cumulative acks after "commit", commands resent on every connection until
+ * acked. It can also misbehave on purpose: receive events without committing
+ * them (crash before commit), stay silent (no pings), forget acks.
+ */
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import {
+  parseRunnerMessage,
+  PROTOCOL_VERSION,
+  RUNNER_WS_PATH,
+  type RunnerCommand,
+  type RunnerMessage,
+  type ServerMessage,
+  type SessionEvent,
+} from '@app/protocol';
+import { WebSocket, WebSocketServer } from 'ws';
+
+export interface CommandRecord {
+  command: RunnerCommand;
+  // Pending commands are (re)sent on every connection.
+  status: 'pending' | 'acked' | 'rejected';
+  acks: number;
+  rejects: number;
+  rejectMessage: string | null;
+  deliveries: number;
+}
+
+/**
+ * The fake server's "database": survives FakeServer restarts when passed to
+ * the next instance.
+ */
+export class ServerStorage {
+  readonly events = new Map<string, Map<number, SessionEvent>>();
+  readonly commands = new Map<string, CommandRecord>();
+  readonly closed = new Set<string>();
+  // Event receipts of a (sessionId, seq) already stored.
+  duplicateReceipts = 0;
+  // Event receipts whose seq was beyond the next expected one.
+  gapReceipts = 0;
+  // Events received for a session after it was closed (in flight, or a runner bug).
+  closedReceipts = 0;
+  // Frames that failed validation.
+  readonly protocolErrors: string[] = [];
+  // Every hello received.
+  readonly hellos: Extract<RunnerMessage, { type: 'hello' }>[] = [];
+
+  // Seeds a session with its server-written `session.created` (seq 1), like the real server.
+  createSession(sessionId: string, sandboxId: string): void {
+    const events = new Map<number, SessionEvent>();
+    events.set(1, {
+      seq: 1,
+      type: 'session.created',
+      payload: { name: 'test', repoUrl: null, driver: 'fake', sandboxId },
+      ts: new Date().toISOString(),
+    });
+    this.events.set(sessionId, events);
+  }
+
+  // Highest seq stored without a gap from 1.
+  lastContiguous(sessionId: string): number {
+    const events = this.events.get(sessionId);
+    if (!events) return 0;
+    let seq = 0;
+    while (events.has(seq + 1)) seq += 1;
+    return seq;
+  }
+
+  // Stored events of a session, in seq order.
+  list(sessionId: string): SessionEvent[] {
+    return [...(this.events.get(sessionId)?.values() ?? [])].sort((a, b) => a.seq - b.seq);
+  }
+
+  // Stored events of one type.
+  ofType<T extends SessionEvent['type']>(
+    sessionId: string,
+    type: T,
+  ): Extract<SessionEvent, { type: T }>[] {
+    return this.list(sessionId).filter(
+      (event): event is Extract<SessionEvent, { type: T }> => event.type === type,
+    );
+  }
+
+  // Marks an acked command pending again, as if the ack was lost before commit.
+  forgetAck(commandId: string): void {
+    const record = this.commands.get(commandId);
+    if (record) record.status = 'pending';
+  }
+
+  // Simulates a database restored from a backup: drops every event above `seq`.
+  truncate(sessionId: string, seq: number): void {
+    const events = this.events.get(sessionId);
+    if (!events) return;
+    for (const key of [...events.keys()]) if (key > seq) events.delete(key);
+  }
+}
+
+export interface FakeServerOptions {
+  storage: ServerStorage;
+  token: string;
+  sandboxId: string;
+  // Listen on this port (restart on the same port); random when absent.
+  port?: number;
+  // Ping interval; 0 disables pings.
+  pingIntervalMs?: number;
+  // When false, events are received but neither stored nor acked.
+  commitEvents?: boolean;
+  // When true, the server never answers hello (and sends nothing).
+  silent?: boolean;
+}
+
+export class FakeServer {
+  // Toggle to simulate a server that receives events but crashes before committing.
+  commitEvents: boolean;
+  // Events received while not committing.
+  uncommittedReceipts = 0;
+  // Every event received by this instance, committed or not, in arrival order.
+  readonly received: SessionEvent[] = [];
+  // Number of accepted WebSocket connections.
+  connections = 0;
+  // Upgrade requests refused for a bad token.
+  unauthorized = 0;
+  private readonly sockets = new Set<WebSocket>();
+  private readonly welcomed = new Set<WebSocket>();
+  private pingTimer: NodeJS.Timeout | null = null;
+
+  private constructor(
+    private readonly options: FakeServerOptions,
+    private readonly http: Server,
+    private readonly wss: WebSocketServer,
+  ) {
+    this.commitEvents = options.commitEvents ?? true;
+  }
+
+  static async start(options: FakeServerOptions): Promise<FakeServer> {
+    const http = createServer();
+    const wss = new WebSocketServer({ noServer: true });
+    const server = new FakeServer(options, http, wss);
+    http.on('upgrade', (req, socket, head) => {
+      if (req.url !== RUNNER_WS_PATH || req.headers.authorization !== `Bearer ${options.token}`) {
+        server.unauthorized += 1;
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        server.onConnection(ws);
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      http.once('error', reject);
+      http.listen(options.port ?? 0, '127.0.0.1', () => {
+        resolve();
+      });
+    });
+    const interval = options.pingIntervalMs ?? 15_000;
+    if (interval > 0) {
+      server.pingTimer = setInterval(() => {
+        for (const ws of server.sockets) ws.ping();
+      }, interval);
+    }
+    return server;
+  }
+
+  get storage(): ServerStorage {
+    return this.options.storage;
+  }
+
+  get port(): number {
+    return (this.http.address() as AddressInfo).port;
+  }
+
+  get url(): string {
+    return `ws://127.0.0.1:${this.port}`;
+  }
+
+  // Number of currently open sockets that received a welcome.
+  get welcomedCount(): number {
+    return this.welcomed.size;
+  }
+
+  // Stores a command and sends it to every welcomed runner.
+  sendCommand(command: RunnerCommand): void {
+    let record = this.storage.commands.get(command.commandId);
+    if (!record) {
+      record = {
+        command,
+        status: 'pending',
+        acks: 0,
+        rejects: 0,
+        rejectMessage: null,
+        deliveries: 0,
+      };
+      this.storage.commands.set(command.commandId, record);
+    }
+    if (command.kind === 'session.attach' && !this.storage.events.has(command.sessionId)) {
+      this.storage.createSession(command.sessionId, this.options.sandboxId);
+    }
+    for (const ws of this.welcomed) this.deliver(ws, record);
+  }
+
+  // Sends the same command frame again, regardless of its status (duplicate delivery).
+  redeliver(commandId: string): void {
+    const record = this.storage.commands.get(commandId);
+    if (!record) throw new Error(`unknown command ${commandId}`);
+    for (const ws of this.welcomed) this.deliver(ws, record);
+  }
+
+  // Marks a session terminal and tells connected runners.
+  closeSession(sessionId: string, reason: string): void {
+    this.storage.closed.add(sessionId);
+    for (const ws of this.welcomed) this.sendTo(ws, { type: 'session.closed', sessionId, reason });
+  }
+
+  // Abruptly terminates every connection (the server keeps listening).
+  killConnections(): void {
+    for (const ws of this.sockets) ws.terminate();
+  }
+
+  // Stops the server: terminates connections and stops listening.
+  async close(): Promise<void> {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.killConnections();
+    this.wss.close();
+    await new Promise<void>((resolve) => {
+      this.http.close(() => {
+        resolve();
+      });
+      this.http.closeAllConnections();
+    });
+  }
+
+  private onConnection(ws: WebSocket): void {
+    this.connections += 1;
+    this.sockets.add(ws);
+    ws.on('close', () => {
+      this.sockets.delete(ws);
+      this.welcomed.delete(ws);
+    });
+    ws.on('message', (data) => {
+      let message: RunnerMessage;
+      try {
+        message = parseRunnerMessage((data as Buffer).toString('utf8'));
+      } catch (error) {
+        this.storage.protocolErrors.push(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      this.onMessage(ws, message);
+    });
+  }
+
+  private onMessage(ws: WebSocket, message: RunnerMessage): void {
+    const { storage } = this;
+    switch (message.type) {
+      case 'hello': {
+        storage.hellos.push(message);
+        if (this.options.silent) return;
+        if (message.protocolVersion !== PROTOCOL_VERSION) {
+          this.sendTo(ws, { type: 'error', code: 'protocol', message: 'bad version' });
+          ws.close();
+          return;
+        }
+        const known = message.sessions.map((s) => s.sessionId);
+        this.sendTo(ws, {
+          type: 'welcome',
+          protocolVersion: PROTOCOL_VERSION,
+          sandboxId: this.options.sandboxId,
+          acked: [...storage.events.keys()]
+            .filter((id) => !storage.closed.has(id))
+            .map((sessionId) => ({ sessionId, lastSeq: storage.lastContiguous(sessionId) })),
+          closed: known.filter((id) => storage.closed.has(id)),
+        });
+        this.welcomed.add(ws);
+        for (const record of storage.commands.values()) {
+          if (record.status === 'pending') this.deliver(ws, record);
+        }
+        return;
+      }
+      case 'events': {
+        if (storage.closed.has(message.sessionId)) {
+          storage.closedReceipts += message.events.length;
+          return;
+        }
+        let previous: number | null = null;
+        for (const event of message.events) {
+          if (previous !== null && event.seq !== previous + 1) {
+            storage.protocolErrors.push(`non-consecutive frame at seq ${event.seq}`);
+          }
+          previous = event.seq;
+        }
+        this.received.push(...(message.events as SessionEvent[]));
+        if (!this.commitEvents) {
+          this.uncommittedReceipts += message.events.length;
+          return;
+        }
+        let events = storage.events.get(message.sessionId);
+        if (!events) {
+          events = new Map();
+          storage.events.set(message.sessionId, events);
+        }
+        for (const event of message.events) {
+          if (events.has(event.seq)) {
+            storage.duplicateReceipts += 1;
+            continue;
+          }
+          if (event.seq > storage.lastContiguous(message.sessionId) + 1) storage.gapReceipts += 1;
+          events.set(event.seq, event as SessionEvent);
+        }
+        this.sendTo(ws, {
+          type: 'ack',
+          sessionId: message.sessionId,
+          upToSeq: storage.lastContiguous(message.sessionId),
+        });
+        return;
+      }
+      case 'command.ack': {
+        const record = storage.commands.get(message.commandId);
+        if (record) {
+          record.acks += 1;
+          record.status = 'acked';
+        }
+        return;
+      }
+      case 'command.reject': {
+        const record = storage.commands.get(message.commandId);
+        if (record) {
+          record.rejects += 1;
+          record.status = 'rejected';
+          record.rejectMessage = message.message;
+        }
+        return;
+      }
+    }
+  }
+
+  private deliver(ws: WebSocket, record: CommandRecord): void {
+    record.deliveries += 1;
+    this.sendTo(ws, { type: 'command', command: record.command });
+  }
+
+  private sendTo(ws: WebSocket, message: ServerMessage): void {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+  }
+}

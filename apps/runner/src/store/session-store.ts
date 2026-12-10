@@ -1,0 +1,495 @@
+import { mkdir, open, readdir, readFile, rename, rm, truncate } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  AgentDriverIdSchema,
+  IdSchema,
+  parseSessionEvent,
+  type EventBody,
+  type SessionEvent,
+} from '@app/protocol';
+import { z } from 'zod';
+import { errorMessage, type Logger } from '../log.js';
+
+/** How many processed command ids a session remembers, for idempotency. */
+export const MAX_PROCESSED_COMMAND_IDS = 1000;
+
+/** Name of the append-only event file in a session directory. */
+export const EVENTS_FILE = 'events.jsonl';
+
+/** Name of the state file in a session directory. */
+export const STATE_FILE = 'state.json';
+
+/** Schema of `state.json`. */
+const SessionStateSchema = z.object({
+  version: z.literal(1),
+  sessionId: IdSchema,
+  /** Next seq to assign. Can lag behind `events.jsonl`; see {@link SessionStore.load}. */
+  nextSeq: z.int().min(1),
+  /** Highest seq the server acknowledged as stored. */
+  ackedSeq: z.int().min(0),
+  session: z.object({
+    name: z.string(),
+    driver: AgentDriverIdSchema,
+    repoUrl: z.string().nullable(),
+    /** Agent working directory, once the workspace is prepared. */
+    workdir: z.string().nullable(),
+  }),
+  /** True once the attach procedure (workspace and driver start) finished, successfully or not. */
+  attached: z.boolean(),
+  /** Set by a `session.detach` command; the session accepts no more prompts. */
+  detached: z.object({ reason: z.string() }).nullable(),
+  /** Ids of the commands already processed, oldest first, at most {@link MAX_PROCESSED_COMMAND_IDS}. */
+  processedCommandIds: z.array(z.string()),
+  /** Accepted prompts whose turn has not started yet, in order. */
+  queuedPrompts: z.array(z.object({ commandId: IdSchema, text: z.string() })),
+});
+
+/**
+ * Persistent state of one session, as stored in `state.json`.
+ *
+ * @remarks
+ * Mutate it through the owning {@link SessionStore} and call
+ * {@link SessionStore.save} to persist; `nextSeq` and `ackedSeq` are managed
+ * by the store itself.
+ */
+export type SessionState = z.infer<typeof SessionStateSchema>;
+
+/** A prompt accepted by the runner whose turn has not started yet. */
+export type QueuedPrompt = SessionState['queuedPrompts'][number];
+
+/** Session metadata given by the `session.attach` command. */
+export type SessionMetadata = SessionState['session'];
+
+/**
+ * What the event log says about unfinished work, computed when a store is
+ * loaded after a runner restart.
+ */
+export interface LogSummary {
+  /** The turn that was started but not completed, with its unanswered permission requests. */
+  openTurn: { turnId: string; pendingRequestIds: string[] } | null;
+  /** Every turn id that has a `turn.started` event. */
+  startedTurnIds: Set<string>;
+  /** Command ids of every `user.message` event. */
+  userMessageCommandIds: Set<string>;
+  /** Whether a `session.detached` event was written. */
+  detachedEmitted: boolean;
+}
+
+/**
+ * Returns the directory holding every session buffer under a data directory.
+ *
+ * @param dataDir - Runner data directory (`ORCH_DATA_DIR`).
+ * @returns `<dataDir>/runner/sessions`.
+ */
+export function sessionsRoot(dataDir: string): string {
+  return join(dataDir, 'runner', 'sessions');
+}
+
+/**
+ * The on-disk buffer of one session: `events.jsonl` and `state.json` in
+ * `<dataDir>/runner/sessions/<sessionId>/`.
+ *
+ * @remarks
+ * Every event is appended and flushed to `events.jsonl` before it is sent, so
+ * nothing the server has not acknowledged can be lost by a runner or server
+ * crash. `state.json` is replaced atomically (temporary file, fsync, rename).
+ * Appends and state writes go through one queue, so they hit the disk in call
+ * order. Events after `ackedSeq` are also kept in memory for resending.
+ */
+export class SessionStore {
+  /** Unacknowledged events, in seq order (`seq > state.ackedSeq`). */
+  private unacked: SessionEvent[];
+  /** Ids in `state.processedCommandIds`, for O(1) lookup. */
+  private readonly processed: Set<string>;
+  /** Tail of the disk operation queue. */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** Pending (not yet started) state write that new mutations can join. */
+  private pendingSave: Promise<void> | null = null;
+  private closed = false;
+
+  private constructor(
+    /** Session directory. */
+    readonly dir: string,
+    /** Persistent state; see {@link SessionState}. */
+    readonly state: SessionState,
+    unacked: SessionEvent[],
+    /** Summary of the log found at load time (empty for a new session). */
+    readonly recovered: LogSummary,
+    private readonly events: FileHandle,
+  ) {
+    this.unacked = unacked;
+    this.processed = new Set(state.processedCommandIds);
+  }
+
+  /**
+   * Creates the buffer of a newly attached session and persists its state.
+   *
+   * @param root - Sessions root, see {@link sessionsRoot}.
+   * @param init - Session id, first seq, metadata and the attach command id.
+   * @returns The store.
+   * @throws Error when the directory or files cannot be written.
+   */
+  static async create(
+    root: string,
+    init: { sessionId: string; nextSeq: number; session: SessionMetadata; commandId: string },
+  ): Promise<SessionStore> {
+    const dir = join(root, init.sessionId);
+    await mkdir(dir, { recursive: true });
+    const state: SessionState = {
+      version: 1,
+      sessionId: init.sessionId,
+      nextSeq: init.nextSeq,
+      ackedSeq: init.nextSeq - 1,
+      session: init.session,
+      attached: false,
+      detached: null,
+      processedCommandIds: [init.commandId],
+      queuedPrompts: [],
+    };
+    await writeStateFile(dir, state);
+    const events = await open(join(dir, EVENTS_FILE), 'a');
+    return new SessionStore(dir, state, [], emptySummary(), events);
+  }
+
+  /**
+   * Loads a session buffer written by an earlier runner process.
+   *
+   * @remarks
+   * A partial last line (crash during an append) is truncated away. `nextSeq`
+   * is the maximum of the persisted value and the last seq in the log + 1,
+   * because `state.json` is not rewritten on every append.
+   *
+   * @param dir - Session directory.
+   * @param log - Logger for skipped lines.
+   * @returns The store.
+   * @throws Error when `state.json` is missing or invalid.
+   */
+  static async load(dir: string, log: Logger): Promise<SessionStore> {
+    const state = SessionStateSchema.parse(
+      JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8')),
+    );
+    const path = join(dir, EVENTS_FILE);
+    const all = await readEventFile(path, log, { truncatePartial: true });
+    const summary = summarize(all);
+    const lastSeq = all.reduce((max, event) => Math.max(max, event.seq), 0);
+    state.nextSeq = Math.max(state.nextSeq, lastSeq + 1);
+    state.ackedSeq = Math.min(state.ackedSeq, state.nextSeq - 1);
+    const unacked = all.filter((event) => event.seq > state.ackedSeq);
+    const events = await open(path, 'a');
+    return new SessionStore(dir, state, unacked, summary, events);
+  }
+
+  /**
+   * Loads every session buffer under a root; directories that cannot be
+   * loaded are logged and skipped.
+   *
+   * @param root - Sessions root, see {@link sessionsRoot}.
+   * @param log - Logger.
+   * @returns The stores.
+   */
+  static async loadAll(root: string, log: Logger): Promise<SessionStore[]> {
+    await mkdir(root, { recursive: true });
+    const stores: SessionStore[] = [];
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      try {
+        stores.push(await SessionStore.load(join(root, entry.name), log));
+      } catch (error) {
+        log.error('Skipping unreadable session buffer', {
+          dir: entry.name,
+          error: errorMessage(error),
+        });
+      }
+    }
+    return stores;
+  }
+
+  /** Session id. */
+  get sessionId(): string {
+    return this.state.sessionId;
+  }
+
+  /** Highest seq assigned so far (0 before any). */
+  get lastSeq(): number {
+    return this.state.nextSeq - 1;
+  }
+
+  /**
+   * Numbers an event, appends it to `events.jsonl` and flushes it to disk.
+   *
+   * @param body - Event type and payload.
+   * @returns The numbered event, once it is on disk.
+   * @throws Error when the store is closed or the write fails (the seq is then not consumed).
+   */
+  append(body: EventBody): Promise<SessionEvent> {
+    return this.enqueue(async () => {
+      const event = {
+        seq: this.state.nextSeq,
+        type: body.type,
+        payload: body.payload,
+        ts: new Date().toISOString(),
+      } as SessionEvent;
+      await this.events.write(`${JSON.stringify(event)}\n`);
+      await this.events.datasync();
+      this.state.nextSeq += 1;
+      this.unacked.push(event);
+      return event;
+    });
+  }
+
+  /**
+   * Returns the buffered (unacknowledged) events with a seq above `seq`.
+   *
+   * @param seq - Exclusive lower bound.
+   * @returns The events, in seq order.
+   */
+  eventsAfter(seq: number): SessionEvent[] {
+    return this.unacked.filter((event) => event.seq > seq);
+  }
+
+  /**
+   * Records a cumulative acknowledgement from the server and forgets the
+   * acknowledged events from memory (they stay in `events.jsonl`).
+   *
+   * @param upToSeq - Every event up to this seq is stored by the server.
+   * @returns True when it moved `ackedSeq` forward (the state is then saved in the background).
+   */
+  ack(upToSeq: number): boolean {
+    const seq = Math.min(upToSeq, this.lastSeq);
+    if (seq <= this.state.ackedSeq) return false;
+    this.state.ackedSeq = seq;
+    this.unacked = this.unacked.filter((event) => event.seq > seq);
+    void this.save().catch(() => undefined);
+    return true;
+  }
+
+  /**
+   * Moves `ackedSeq` back when the server reports it stored less than it
+   * acknowledged before (database restored from a backup), re-reading the
+   * missing events from disk so they can be resent.
+   *
+   * @param seq - Highest seq the server now holds.
+   * @param log - Logger for skipped lines.
+   * @returns Resolves once the events are back in memory.
+   * @throws Error when the event file cannot be read.
+   */
+  rewindAck(seq: number, log: Logger): Promise<void> {
+    return this.enqueue(async () => {
+      if (seq >= this.state.ackedSeq) return;
+      const all = await readEventFile(join(this.dir, EVENTS_FILE), log, { truncatePartial: false });
+      const missing = all.filter((event) => event.seq > seq && event.seq <= this.state.ackedSeq);
+      this.unacked = [...missing, ...this.unacked];
+      this.state.ackedSeq = seq;
+    }).then(() => this.save());
+  }
+
+  /**
+   * Tells whether a command id was already processed.
+   *
+   * @param commandId - Command id.
+   * @returns True when it was.
+   */
+  hasCommand(commandId: string): boolean {
+    return this.processed.has(commandId);
+  }
+
+  /**
+   * Records a command id as processed (keeping the last
+   * {@link MAX_PROCESSED_COMMAND_IDS}) and persists the state, together with
+   * any other mutation made before the call.
+   *
+   * @param commandId - Command id.
+   * @returns Resolves once `state.json` contains the id.
+   * @throws Error when the state cannot be written.
+   */
+  recordCommand(commandId: string): Promise<void> {
+    if (!this.processed.has(commandId)) {
+      this.processed.add(commandId);
+      const ids = this.state.processedCommandIds;
+      ids.push(commandId);
+      while (ids.length > MAX_PROCESSED_COMMAND_IDS) {
+        const dropped = ids.shift();
+        if (dropped !== undefined) this.processed.delete(dropped);
+      }
+    }
+    return this.save();
+  }
+
+  /**
+   * Persists the current state atomically. Calls made before a pending write
+   * starts share that write.
+   *
+   * @returns Resolves once the state (as of the write) is on disk.
+   * @throws Error when the store is closed or the write fails.
+   */
+  save(): Promise<void> {
+    if (this.pendingSave) return this.pendingSave;
+    const write = this.enqueue(async () => {
+      this.pendingSave = null;
+      await writeStateFile(this.dir, this.state);
+    });
+    this.pendingSave = write;
+    // A write that never started (store closed) must not be joined forever.
+    write.catch(() => {
+      if (this.pendingSave === write) this.pendingSave = null;
+    });
+    return write;
+  }
+
+  /**
+   * Waits for queued disk operations, writes the state a last time and
+   * closes the event file. Further operations fail.
+   *
+   * @returns Resolves once closed.
+   */
+  async close(): Promise<void> {
+    if (this.closed) return;
+    await this.save().catch(() => undefined);
+    this.closed = true;
+    await this.queue.catch(() => undefined);
+    await this.events.close();
+  }
+
+  /**
+   * Closes the store and deletes the session directory (session closed by
+   * the server: its events will never be accepted again).
+   *
+   * @returns Resolves once deleted.
+   */
+  async destroy(): Promise<void> {
+    this.closed = true;
+    await this.queue.catch(() => undefined);
+    await this.events.close().catch(() => undefined);
+    await rm(this.dir, { recursive: true, force: true });
+  }
+
+  /**
+   * Runs a disk operation after every earlier one.
+   *
+   * @param task - The operation.
+   * @returns Its result.
+   */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(() => {
+      if (this.closed) throw new Error(`Session store ${this.sessionId} is closed`);
+      return task();
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+}
+
+/**
+ * Writes `state.json` atomically: temporary file, fsync, rename.
+ *
+ * @param dir - Session directory.
+ * @param state - State to write.
+ */
+async function writeStateFile(dir: string, state: SessionState): Promise<void> {
+  const tmp = join(dir, `${STATE_FILE}.tmp`);
+  const handle = await open(tmp, 'w');
+  try {
+    await handle.writeFile(`${JSON.stringify(state, null, 2)}\n`);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(tmp, join(dir, STATE_FILE));
+}
+
+/**
+ * Reads and validates `events.jsonl`.
+ *
+ * @param path - File path.
+ * @param log - Logger for invalid lines.
+ * @param options - `truncatePartial`: cut a partial last line off the file, so
+ * the next append starts on a fresh line.
+ * @returns The valid events, in file order.
+ */
+async function readEventFile(
+  path: string,
+  log: Logger,
+  options: { truncatePartial: boolean },
+): Promise<SessionEvent[]> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  if (text.length > 0 && !text.endsWith('\n')) {
+    const complete = text.slice(0, text.lastIndexOf('\n') + 1);
+    log.warn('Dropping a partial last line of the event buffer', { path });
+    if (options.truncatePartial) await truncate(path, Buffer.byteLength(complete));
+    text = complete;
+  }
+  const events: SessionEvent[] = [];
+  for (const line of text.split('\n')) {
+    if (line === '') continue;
+    try {
+      events.push(parseSessionEvent(JSON.parse(line)));
+    } catch (error) {
+      log.error('Skipping an invalid line of the event buffer', {
+        path,
+        error: errorMessage(error),
+      });
+    }
+  }
+  return events;
+}
+
+/**
+ * Returns a summary with nothing unfinished.
+ *
+ * @returns An empty {@link LogSummary}.
+ */
+function emptySummary(): LogSummary {
+  return {
+    openTurn: null,
+    startedTurnIds: new Set(),
+    userMessageCommandIds: new Set(),
+    detachedEmitted: false,
+  };
+}
+
+/**
+ * Computes what a session log leaves unfinished.
+ *
+ * @param events - The log, in seq order.
+ * @returns The summary.
+ */
+function summarize(events: SessionEvent[]): LogSummary {
+  const summary = emptySummary();
+  for (const event of events) {
+    switch (event.type) {
+      case 'turn.started':
+        summary.openTurn = { turnId: event.payload.turnId, pendingRequestIds: [] };
+        summary.startedTurnIds.add(event.payload.turnId);
+        break;
+      case 'turn.completed':
+        if (summary.openTurn?.turnId === event.payload.turnId) summary.openTurn = null;
+        break;
+      case 'permission.requested':
+        summary.openTurn?.pendingRequestIds.push(event.payload.requestId);
+        break;
+      case 'permission.resolved':
+        if (summary.openTurn) {
+          summary.openTurn.pendingRequestIds = summary.openTurn.pendingRequestIds.filter(
+            (id) => id !== event.payload.requestId,
+          );
+        }
+        break;
+      case 'user.message':
+        summary.userMessageCommandIds.add(event.payload.commandId);
+        break;
+      case 'session.detached':
+        summary.detachedEmitted = true;
+        break;
+      default:
+        break;
+    }
+  }
+  return summary;
+}

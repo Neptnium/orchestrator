@@ -1,0 +1,378 @@
+import {
+  isCompatibleProtocol,
+  PROTOCOL_VERSION,
+  RUNNER_WS_PATH,
+  type RunnerCommand,
+  type RunnerMessage,
+  type ServerMessage,
+} from '@app/protocol';
+import type { RunnerConfig } from './config.js';
+import {
+  DEFAULT_CONNECTION_TIMINGS,
+  ServerConnection,
+  type ConnectionTimings,
+} from './connection/server-connection.js';
+import { createDriver, type DriverFactory } from './drivers/registry.js';
+import { createLogger, errorMessage, type Logger } from './log.js';
+import { SessionRuntime } from './session/session-runtime.js';
+import { SessionStore, sessionsRoot } from './store/session-store.js';
+import { RUNNER_VERSION } from './version.js';
+
+/** Most events sent in one `events` frame (the protocol allows 500). */
+export const MAX_EVENTS_PER_FRAME = 100;
+
+/** Everything a {@link Runner} needs; only `config` is required. */
+export interface RunnerOptions {
+  /** Configuration (from the environment in production). */
+  config: RunnerConfig;
+  /** Logger; a JSON logger at `config.logLevel` by default. */
+  log?: Logger;
+  /** Driver factory; {@link createDriver} by default. */
+  driverFactory?: DriverFactory;
+  /** Connection timings, overriding {@link DEFAULT_CONNECTION_TIMINGS}. */
+  timings?: Partial<ConnectionTimings>;
+}
+
+/**
+ * The runner: owns the sessions of one sandbox, their on-disk buffers and the
+ * WebSocket to the server.
+ *
+ * @remarks
+ * Protocol (see docs/protocol.md): on every connection it sends `hello` with
+ * the last seq it holds per session, waits for `welcome`, drops the sessions
+ * the server closed, resends every buffered event after the server's
+ * `acked` seq in order (at most {@link MAX_EVENTS_PER_FRAME} per frame), then
+ * sends live events as they are written. While disconnected, events only go
+ * to disk. Commands are handled one at a time, idempotently by `commandId`.
+ *
+ * Several instances can run in one process (tests): all state is per
+ * instance and on disk under `config.dataDir`.
+ */
+export class Runner {
+  private readonly log: Logger;
+  private readonly driverFactory: DriverFactory;
+  private readonly timings: ConnectionTimings;
+  private readonly sessions = new Map<string, SessionRuntime>();
+  /** Highest seq sent per session on the current connection; absent until `welcome`. */
+  private readonly sentSeq = new Map<string, number>();
+  /** Teardowns of sessions closed by the server, awaited by {@link Runner.stop}. */
+  private readonly closing = new Set<Promise<void>>();
+  private connection: ServerConnection | null = null;
+  private welcomed = false;
+  /** Incremented on every new socket, to drop work started for an older one. */
+  private epoch = 0;
+  /** Tail of the command queue. */
+  private commands: Promise<void> = Promise.resolve();
+  private stopping = false;
+
+  /**
+   * Creates a stopped runner; call {@link Runner.start}.
+   *
+   * @param options - Configuration and injectable collaborators.
+   */
+  constructor(private readonly options: RunnerOptions) {
+    this.log = options.log ?? createLogger(options.config.logLevel);
+    this.driverFactory = options.driverFactory ?? createDriver;
+    this.timings = { ...DEFAULT_CONNECTION_TIMINGS, ...options.timings };
+  }
+
+  /** Root of the session buffers. */
+  private get root(): string {
+    return sessionsRoot(this.options.config.dataDir);
+  }
+
+  /**
+   * Reloads every session buffer from disk, closes what a previous process
+   * left unfinished, restarts drivers and connects to the server.
+   *
+   * @returns Resolves once connecting started (the connection itself retries forever).
+   * @throws Error when the data directory cannot be read.
+   */
+  async start(): Promise<void> {
+    const { config } = this.options;
+    const stores = await SessionStore.loadAll(this.root, this.log);
+    for (const store of stores) {
+      this.sessions.set(store.sessionId, this.createRuntime(store));
+    }
+    this.log.info('Runner starting', {
+      sandboxId: config.sandboxId,
+      runnerVersion: RUNNER_VERSION,
+      sessions: stores.length,
+    });
+    await Promise.all([...this.sessions.values()].map((runtime) => runtime.start()));
+    this.connection = new ServerConnection({
+      url: `${config.serverUrl}${RUNNER_WS_PATH}`,
+      token: config.runnerToken,
+      timings: this.timings,
+      log: this.log,
+      handlers: {
+        onOpen: () => {
+          this.onOpen();
+        },
+        onMessage: (message) => {
+          this.onMessage(message);
+        },
+        onClose: () => {
+          this.welcomed = false;
+          this.sentSeq.clear();
+        },
+      },
+    });
+    this.connection.start();
+  }
+
+  /**
+   * Stops gracefully: closes the socket, finishes the command being handled,
+   * stops every session without writing more events (an interrupted turn is
+   * closed by the next runner process) and persists state.
+   *
+   * @returns Resolves once everything is on disk.
+   */
+  async stop(): Promise<void> {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.log.info('Runner stopping');
+    await this.connection?.stop();
+    this.welcomed = false;
+    await this.commands;
+    const runtimes = [...this.sessions.values()];
+    await Promise.all(runtimes.map((runtime) => runtime.halt()));
+    await Promise.all(runtimes.map((runtime) => runtime.store.close()));
+    await Promise.all(this.closing);
+    this.log.info('Runner stopped');
+  }
+
+  /**
+   * Creates the runtime of a session.
+   *
+   * @param store - The session's buffer.
+   * @returns The runtime (not started).
+   */
+  private createRuntime(store: SessionStore): SessionRuntime {
+    return new SessionRuntime({
+      store,
+      dataDir: this.options.config.dataDir,
+      driverFactory: this.driverFactory,
+      driverOptions: { fakeSpeed: this.options.config.fakeSpeed },
+      log: this.log.child({ sessionId: store.sessionId }),
+      onEvent: (sessionId) => {
+        this.flush(sessionId);
+      },
+    });
+  }
+
+  /** New socket: forget what was sent on the previous one and say hello. */
+  private onOpen(): void {
+    this.epoch += 1;
+    this.welcomed = false;
+    this.sentSeq.clear();
+    this.send({
+      type: 'hello',
+      protocolVersion: PROTOCOL_VERSION,
+      sandboxId: this.options.config.sandboxId,
+      runnerVersion: RUNNER_VERSION,
+      sessions: [...this.sessions.values()].map((runtime) => ({
+        sessionId: runtime.sessionId,
+        lastSeq: runtime.store.lastSeq,
+      })),
+    });
+  }
+
+  /**
+   * Dispatches a server message.
+   *
+   * @param message - The validated message.
+   */
+  private onMessage(message: ServerMessage): void {
+    switch (message.type) {
+      case 'welcome':
+        void this.onWelcome(message, this.epoch).catch((error: unknown) => {
+          this.log.error('Could not process welcome', { error: errorMessage(error) });
+        });
+        return;
+      case 'ack':
+        this.sessions.get(message.sessionId)?.store.ack(message.upToSeq);
+        return;
+      case 'command':
+        this.enqueueCommand(message.command);
+        return;
+      case 'session.closed':
+        this.closeSession(message.sessionId, message.reason);
+        return;
+      case 'error':
+        this.log.warn('Server reported an error', { code: message.code, message: message.message });
+        return;
+    }
+  }
+
+  /**
+   * Applies `welcome`: drops closed sessions, aligns each session's acked seq
+   * with what the server stored, then resends everything after it.
+   *
+   * @param message - The welcome message.
+   * @param epoch - Connection epoch it arrived on.
+   */
+  private async onWelcome(
+    message: Extract<ServerMessage, { type: 'welcome' }>,
+    epoch: number,
+  ): Promise<void> {
+    if (!isCompatibleProtocol(message.protocolVersion)) {
+      this.log.error('Server speaks another protocol version', {
+        server: message.protocolVersion,
+        runner: PROTOCOL_VERSION,
+      });
+    }
+    for (const sessionId of message.closed) this.closeSession(sessionId, 'closed by the server');
+    const acked = new Map(message.acked.map((entry) => [entry.sessionId, entry.lastSeq]));
+    for (const runtime of this.sessions.values()) {
+      const { store } = runtime;
+      // A session the server does not list keeps the runner's own acked seq.
+      const serverSeq = Math.min(acked.get(store.sessionId) ?? store.state.ackedSeq, store.lastSeq);
+      if (serverSeq < store.state.ackedSeq) {
+        this.log.warn('Server holds fewer events than it acknowledged; resending from disk', {
+          sessionId: store.sessionId,
+          serverSeq,
+          ackedSeq: store.state.ackedSeq,
+        });
+        await store.rewindAck(serverSeq, this.log);
+        if (epoch !== this.epoch) return;
+      } else {
+        store.ack(serverSeq);
+      }
+      this.sentSeq.set(store.sessionId, serverSeq);
+    }
+    this.welcomed = true;
+    this.log.info('Welcomed by the server', { sessions: this.sessions.size });
+    for (const sessionId of this.sessions.keys()) this.flush(sessionId);
+  }
+
+  /**
+   * Sends every buffered event of a session that was not sent on the current
+   * connection, in order and in batches.
+   *
+   * @param sessionId - Session id.
+   */
+  private flush(sessionId: string): void {
+    if (!this.welcomed || this.connection?.isOpen !== true) return;
+    const sent = this.sentSeq.get(sessionId);
+    const runtime = this.sessions.get(sessionId);
+    if (sent === undefined || runtime === undefined) return;
+    const pending = runtime.store.eventsAfter(sent);
+    for (let i = 0; i < pending.length; i += MAX_EVENTS_PER_FRAME) {
+      const events = pending.slice(i, i + MAX_EVENTS_PER_FRAME);
+      const last = events.at(-1);
+      if (last === undefined || !this.send({ type: 'events', sessionId, events })) return;
+      this.sentSeq.set(sessionId, last.seq);
+    }
+  }
+
+  /**
+   * Queues a command; commands are handled one at a time so that, for
+   * example, a prompt never races the attach that creates its session.
+   *
+   * @param command - The command.
+   */
+  private enqueueCommand(command: RunnerCommand): void {
+    this.commands = this.commands
+      .then(() => this.handleCommand(command))
+      .catch((error: unknown) => {
+        // Not acked: the server resends it on the next connection.
+        this.log.error('Command failed', {
+          commandId: command.commandId,
+          kind: command.kind,
+          error: errorMessage(error),
+        });
+      });
+  }
+
+  /**
+   * Handles one command: ack-only for an id already processed, reject for an
+   * unknown session, otherwise persist, ack and act.
+   *
+   * @param command - The command.
+   */
+  private async handleCommand(command: RunnerCommand): Promise<void> {
+    if (this.stopping) return;
+    const { commandId, sessionId } = command;
+    const ack = (): void => {
+      this.send({ type: 'command.ack', commandId });
+    };
+    const reject = (message: string): void => {
+      this.log.warn('Rejecting command', { commandId, kind: command.kind, message });
+      this.send({ type: 'command.reject', commandId, message });
+    };
+    const runtime = this.sessions.get(sessionId);
+
+    if (command.kind === 'session.attach') {
+      if (runtime !== undefined) {
+        if (runtime.store.hasCommand(commandId)) ack();
+        else reject('Session is already attached');
+        return;
+      }
+      const store = await SessionStore.create(this.root, {
+        sessionId,
+        nextSeq: command.nextSeq,
+        session: {
+          name: command.name,
+          driver: command.driver,
+          repoUrl: command.repoUrl,
+          workdir: null,
+        },
+        commandId,
+      });
+      const created = this.createRuntime(store);
+      this.sessions.set(sessionId, created);
+      if (this.welcomed) this.sentSeq.set(sessionId, store.lastSeq);
+      ack();
+      this.log.info('Session attached', { sessionId, driver: command.driver });
+      await created.start();
+      return;
+    }
+
+    if (runtime === undefined) {
+      reject('Unknown session');
+      return;
+    }
+    if (runtime.store.hasCommand(commandId)) {
+      ack();
+      return;
+    }
+    await runtime.handleCommand(command, { ack, reject });
+  }
+
+  /**
+   * Forgets a session the server will not accept events for anymore: stops
+   * its driver and turn, stops sending its events and deletes its buffer.
+   *
+   * @param sessionId - Session id.
+   * @param reason - Reason given by the server, logged.
+   */
+  private closeSession(sessionId: string, reason: string): void {
+    const runtime = this.sessions.get(sessionId);
+    if (runtime === undefined) return;
+    this.sessions.delete(sessionId);
+    this.sentSeq.delete(sessionId);
+    this.log.info('Session closed by the server', { sessionId, reason });
+    const teardown = runtime
+      .halt()
+      .then(() => runtime.store.destroy())
+      .catch((error: unknown) => {
+        this.log.error('Could not clean up a closed session', {
+          sessionId,
+          error: errorMessage(error),
+        });
+      })
+      .finally(() => this.closing.delete(teardown));
+    this.closing.add(teardown);
+  }
+
+  /**
+   * Sends a message on the current socket, if any.
+   *
+   * @param message - The message.
+   * @returns False when not connected.
+   */
+  private send(message: RunnerMessage): boolean {
+    return this.connection?.send(message) ?? false;
+  }
+}

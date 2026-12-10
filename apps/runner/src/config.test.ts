@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import { ConfigError, loadConfigFromEnv } from './config.js';
+import { createLogger } from './log.js';
+
+const valid = {
+  ORCH_SERVER_URL: 'ws://server:3000',
+  ORCH_SANDBOX_ID: '3b4f6a1d-0000-4000-8000-000000000001',
+  ORCH_RUNNER_TOKEN: 'secret-token-value',
+};
+
+describe('loadConfigFromEnv', () => {
+  it('applies defaults', () => {
+    expect(loadConfigFromEnv(valid)).toEqual({
+      serverUrl: 'ws://server:3000',
+      sandboxId: valid.ORCH_SANDBOX_ID,
+      runnerToken: valid.ORCH_RUNNER_TOKEN,
+      dataDir: '/data',
+      fakeSpeed: 1,
+      logLevel: 'info',
+    });
+  });
+
+  it('reads optional variables and maps http to ws', () => {
+    const config = loadConfigFromEnv({
+      ...valid,
+      ORCH_SERVER_URL: 'https://example.com/prefix/',
+      ORCH_DATA_DIR: '/tmp/x',
+      ORCH_FAKE_SPEED: '0.02',
+      ORCH_LOG_LEVEL: 'debug',
+    });
+    expect(config).toMatchObject({
+      serverUrl: 'wss://example.com/prefix',
+      dataDir: '/tmp/x',
+      fakeSpeed: 0.02,
+      logLevel: 'debug',
+    });
+  });
+
+  it('lists every problem without echoing values', () => {
+    let error: unknown;
+    try {
+      loadConfigFromEnv({
+        ORCH_SERVER_URL: 'ftp://nope',
+        ORCH_SANDBOX_ID: 'not-a-uuid',
+        ORCH_FAKE_SPEED: '-1',
+        ORCH_LOG_LEVEL: 'loud',
+        ORCH_DATA_DIR: 'relative',
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+    const { problems, message } = error as ConfigError;
+    expect(problems).toHaveLength(6);
+    expect(message).toContain('ORCH_RUNNER_TOKEN is required');
+    expect(message).not.toContain('ftp://nope');
+    expect(message).not.toContain('not-a-uuid');
+  });
+});
+
+describe('createLogger', () => {
+  it('writes JSON lines at or above the level, with bindings', () => {
+    const lines: string[] = [];
+    const log = createLogger('info', (line) => lines.push(line)).child({ sessionId: 's-1' });
+    log.debug('hidden');
+    log.warn('shown', { error: new Error('boom') });
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      level: 'warn',
+      msg: 'shown',
+      sessionId: 's-1',
+      error: { name: 'Error', message: 'boom' },
+    });
+  });
+});
