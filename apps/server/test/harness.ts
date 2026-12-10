@@ -238,7 +238,7 @@ export class FakeRunner {
     });
     this.socket = socket;
     socket.on('message', (data) => {
-      const message = parseServerMessage(String(data));
+      const message = parseServerMessage(Buffer.isBuffer(data) ? data.toString('utf8') : '');
       this.received.push(message);
       if (message.type === 'welcome') {
         this.welcome = message;
@@ -293,10 +293,11 @@ export class FakeRunner {
 
   /** Sends numbered events and waits for their ack. */
   async emit(sessionId: string, fromSeq: number, bodies: EventBody[]): Promise<SessionEvent[]> {
-    const events = bodies.map(
-      (body, index) =>
-        ({ ...body, seq: fromSeq + index, ts: new Date().toISOString() }) as SessionEvent,
-    );
+    const events: SessionEvent[] = bodies.map((body, index) => ({
+      ...body,
+      seq: fromSeq + index,
+      ts: new Date().toISOString(),
+    }));
     this.send({ type: 'events', sessionId, events });
     const last = events.at(-1)?.seq ?? fromSeq;
     await waitFor(

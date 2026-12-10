@@ -4,3 +4,4 @@ coverage
 docs/api
 **/routeTree.gen.ts
 .data
+.claude

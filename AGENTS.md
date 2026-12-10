@@ -61,3 +61,8 @@ Run the stack: see README.md, "Quick start".
 - ESM everywhere: relative imports need the `.js` extension in Node packages.
 - pnpm 11 enforces `minimumReleaseAge`; a brand new package version may need a
   `minimumReleaseAgeExclude` entry in `pnpm-workspace.yaml`.
+- Check a command's exit status, not its last lines: `pnpm lint | tail -1`
+  in an `&&` chain hides a failure (the pipe returns `tail`'s status).
+- Agent worktrees live in `.claude/worktrees/` (git-ignored). Never
+  `git add -A` while one is outside `.gitignore`: it records them as
+  embedded repositories.
