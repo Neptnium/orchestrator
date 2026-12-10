@@ -32,6 +32,8 @@ const ConfigSchema = z.object({
   ORCH_DOCKER_HOST: z.string().default('tcp://socket-proxy:2375'),
   ORCH_SANDBOX_NETWORK: z.string().default('orch-sandboxes'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
+  ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
+  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
@@ -81,7 +83,10 @@ export interface AppConfig {
     provider: 'docker';
     dockerHost: string;
     network: string;
+    /** Image for sessions using the fake driver. */
     image: string;
+    /** Image with the real agent CLIs, for `claude-code` and `codex` sessions. */
+    agentsImage: string;
     cpus: number;
     memoryBytes: number;
     pidsLimit: number;
@@ -94,6 +99,12 @@ export interface AppConfig {
     monitorIntervalMs: number;
     runnerConnectTimeoutSeconds: number;
   };
+  /**
+   * Agent credentials, passed to a sandbox only as container environment at
+   * creation, and only to sandboxes whose sessions use the matching driver.
+   * Never logged, never stored in the database.
+   */
+  agentCredentials: { claudeCodeOauthToken: string | null };
   /** Event bus implementation. */
   eventBus: 'memory';
   /** Blob store settings. */
@@ -135,6 +146,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       dockerHost: c.ORCH_DOCKER_HOST,
       network: c.ORCH_SANDBOX_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,
+      agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
       cpus: c.ORCH_SANDBOX_CPUS,
       memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
       pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,
@@ -145,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       monitorIntervalMs: c.ORCH_MONITOR_INTERVAL_MS,
       runnerConnectTimeoutSeconds: c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS,
     },
+    agentCredentials: { claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null },
     eventBus: c.ORCH_EVENT_BUS,
     blob: {
       store: c.ORCH_BLOB_STORE,

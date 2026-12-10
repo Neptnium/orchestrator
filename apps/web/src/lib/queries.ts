@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { fetchMe, fetchSession, fetchSessions } from './api';
+import { fetchDrivers, fetchMe, fetchSession, fetchSessions } from './api';
 
 /** Interval of the session list refresh, in milliseconds. */
 const SESSION_LIST_REFRESH_MS = 5000;
@@ -7,6 +7,7 @@ const SESSION_LIST_REFRESH_MS = 5000;
 /** Query keys, in one place so cache updates and invalidations agree. */
 export const queryKeys = {
   me: ['me'] as const,
+  drivers: ['drivers'] as const,
   sessions: ['sessions'] as const,
   session: (sessionId: string) => ['session', sessionId] as const,
 };
@@ -45,4 +46,13 @@ export function sessionQuery(sessionId: string) {
     queryKey: queryKeys.session(sessionId),
     queryFn: () => fetchSession(sessionId),
   });
+}
+
+/**
+ * Query of the available agent drivers (changes only with server config).
+ *
+ * @returns Query options for `GET /api/drivers`.
+ */
+export function driversQuery() {
+  return queryOptions({ queryKey: queryKeys.drivers, queryFn: fetchDrivers, staleTime: 60_000 });
 }

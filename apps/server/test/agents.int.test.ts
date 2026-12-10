@@ -1,0 +1,103 @@
+import type { DriverInfo, SessionDetail } from '@app/protocol';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { RunningServer } from '../src/server.js';
+import {
+  ApiClient,
+  createTestDatabase,
+  StubSandboxProvider,
+  startTestServer,
+  testConfig,
+  waitFor,
+} from './harness.js';
+
+// A fake value: real credentials are never used in tests.
+const FAKE_TOKEN = 'fake-claude-token-for-tests';
+
+describe('agent drivers and credentials', () => {
+  let database: { url: string; drop: () => Promise<void> };
+  let provider: StubSandboxProvider;
+  let server: RunningServer;
+  let api: ApiClient;
+
+  beforeAll(async () => {
+    database = await createTestDatabase();
+    provider = new StubSandboxProvider();
+    server = await startTestServer(
+      testConfig(database.url, {
+        CLAUDE_CODE_OAUTH_TOKEN: FAKE_TOKEN,
+        ORCH_SANDBOX_AGENTS_IMAGE: 'agents-image:test',
+      }),
+      provider,
+    );
+    api = new ApiClient(server.url);
+    await api.login();
+  });
+
+  afterAll(async () => {
+    await server.close();
+    await database.drop();
+  });
+
+  it('lists every driver as available when configured', async () => {
+    const drivers = await api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(drivers.map((d) => [d.id, d.available])).toEqual([
+      ['fake', true],
+      ['claude-code', true],
+      ['codex', true],
+    ]);
+  });
+
+  it('passes the Claude token only to claude-code sandboxes, with the agents image', async () => {
+    const claude = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'claude',
+      driver: 'claude-code',
+    });
+    const fake = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'fake' });
+    const codex = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'codex',
+      driver: 'codex',
+    });
+    const spec = (id: string | null) =>
+      waitFor(() => provider.specs.get(id ?? ''), `provisioning of ${id ?? ''}`);
+    const claudeSpec = await spec(claude.sandboxId);
+    const fakeSpec = await spec(fake.sandboxId);
+    const codexSpec = await spec(codex.sandboxId);
+    expect(claudeSpec.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(FAKE_TOKEN);
+    expect(claudeSpec.image).toBe('agents-image:test');
+    expect(codexSpec.image).toBe('agents-image:test');
+    expect(fakeSpec.image).not.toBe('agents-image:test');
+    expect(fakeSpec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(codexSpec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    // The token never appears in API responses.
+    const body = await (await api.request('GET', `/api/sessions/${claude.id}`)).text();
+    expect(body).not.toContain(FAKE_TOKEN);
+  });
+});
+
+describe('claude-code without a token', () => {
+  let database: { url: string; drop: () => Promise<void> };
+  let server: RunningServer;
+  let api: ApiClient;
+
+  beforeAll(async () => {
+    database = await createTestDatabase();
+    server = await startTestServer(testConfig(database.url), new StubSandboxProvider());
+    api = new ApiClient(server.url);
+    await api.login();
+  });
+
+  afterAll(async () => {
+    await server.close();
+    await database.drop();
+  });
+
+  it('reports the driver unavailable and refuses the session', async () => {
+    const drivers = await api.json<DriverInfo[]>('GET', '/api/drivers');
+    expect(drivers.find((d) => d.id === 'claude-code')?.available).toBe(false);
+    const response = await api.request('POST', '/api/sessions', {
+      name: 'x',
+      driver: 'claude-code',
+    });
+    expect(response.status).toBe(409);
+  });
+});

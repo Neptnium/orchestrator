@@ -75,3 +75,5 @@ Run the stack: see README.md, "Quick start".
   one before any `await`: a client resetting the connection otherwise throws
   an uncaught exception that kills the process (found in M7 through a flaky
   runner test).
+- `scripts/e2e.sh` builds the images from the working tree: do not edit files
+  while it runs, or it tests (or fails to build) a half-written state.

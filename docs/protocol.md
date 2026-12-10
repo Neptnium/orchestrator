@@ -277,23 +277,24 @@ All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
 except login and health require the session cookie.
 
-| Method and path                                  | Body                                | Response                                        |
-| ------------------------------------------------ | ----------------------------------- | ----------------------------------------------- |
-| `GET /api/health`                                |                                     | `{ "status": "ok" }`                            |
-| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                           |
-| `POST /api/auth/logout`                          |                                     | 204                                             |
-| `GET /api/auth/me`                               |                                     | `Me`                                            |
-| `GET /api/sessions`                              |                                     | `SessionSummary[]`                              |
-| `POST /api/sessions`                             | `{ name, repoUrl?, driver? }`       | 201 `SessionDetail`                             |
-| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                 |
-| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                    |
-| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                             |
-| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                             |
-| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`                             |
-| `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                             |
-| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                             |
-| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume) |
-| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                |
+| Method and path                                  | Body                                | Response                                               |
+| ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------ |
+| `GET /api/health`                                |                                     | `{ "status": "ok" }`                                   |
+| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                  |
+| `POST /api/auth/logout`                          |                                     | 204                                                    |
+| `GET /api/auth/me`                               |                                     | `Me`                                                   |
+| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver |
+| `GET /api/sessions`                              |                                     | `SessionSummary[]`                                     |
+| `POST /api/sessions`                             | `{ name, repoUrl?, driver? }`       | 201 `SessionDetail`                                    |
+| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                        |
+| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                           |
+| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                    |
+| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                    |
+| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`                                    |
+| `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                                    |
+| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                    |
+| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)        |
+| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                       |
 
 Example `SessionDetail`:
 

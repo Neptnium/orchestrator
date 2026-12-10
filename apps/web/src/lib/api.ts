@@ -1,4 +1,6 @@
 import {
+  DriverInfoSchema,
+  type DriverInfo,
   CommandAcceptedSchema,
   MeSchema,
   SessionDetailSchema,
@@ -19,6 +21,7 @@ import { apiJson, apiVoid } from './http';
 
 /** Schema of `GET /api/sessions`. */
 const SessionListSchema = SessionSummarySchema.array();
+const DriverListSchema = DriverInfoSchema.array();
 
 /**
  * Builds the path of a session sub-resource.
@@ -70,6 +73,16 @@ export function logout(): Promise<void> {
  */
 export function fetchSessions(): Promise<SessionSummary[]> {
   return apiJson('GET', '/api/sessions', SessionListSchema);
+}
+
+/**
+ * `GET /api/drivers`: agent drivers and whether this server can use them.
+ *
+ * @returns One entry per driver.
+ * @throws ApiRequestError when the request fails.
+ */
+export function fetchDrivers(): Promise<DriverInfo[]> {
+  return apiJson('GET', '/api/drivers', DriverListSchema);
 }
 
 /**

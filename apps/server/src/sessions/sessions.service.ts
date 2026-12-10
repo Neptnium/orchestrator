@@ -28,6 +28,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
+import { driverAvailability } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 
 /** The authenticated user a request acts for. */
@@ -73,6 +74,10 @@ export class SessionsService {
     actor: Actor,
     request: z.output<typeof CreateSessionRequestSchema>,
   ): Promise<SessionDetail> {
+    const driver = driverAvailability(this.config).find((d) => d.id === request.driver);
+    if (driver?.available !== true) {
+      throw new ConflictException(driver?.reason ?? `Driver ${request.driver} is not available`);
+    }
     const sessionId = randomUUID();
     const sandboxId = randomUUID();
     await this.db.transaction().execute(async (tx) => {
@@ -91,7 +96,8 @@ export class SessionsService {
           owner_id: actor.id,
           status: 'provisioning',
           provider: this.provider.name,
-          image: this.config.sandbox.image,
+          image:
+            request.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
           provider_ref: null,
           volume_ref: null,
           runner_token_hash: null,

@@ -1,10 +1,14 @@
-import { CreateSessionRequestSchema, MAX_SESSION_NAME_LENGTH } from '@app/protocol';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  type AgentDriverId,
+  CreateSessionRequestSchema,
+  MAX_SESSION_NAME_LENGTH,
+} from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState, type SubmitEvent } from 'react';
 import { createSession } from '../lib/api';
 import { errorMessage } from '../lib/http';
-import { queryKeys } from '../lib/queries';
+import { driversQuery, queryKeys } from '../lib/queries';
 import { Button } from './Button';
 import { TextField } from './TextField';
 
@@ -16,8 +20,15 @@ interface FieldErrors {
 
 const NO_ERRORS: FieldErrors = { name: null, repoUrl: null };
 
+/** Human labels of the agent drivers. */
+const DRIVER_LABELS: Record<AgentDriverId, string> = {
+  fake: 'Fake agent (scripted demo)',
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+};
+
 /**
- * Form creating a session: a name and an optional public https git URL,
+ * Form creating a session: a name, an agent driver and an optional public https git URL,
  * validated with `CreateSessionRequestSchema` before posting. Navigates to
  * the new session on success.
  *
@@ -28,6 +39,8 @@ export function CreateSessionForm() {
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
+  const [driver, setDriver] = useState<AgentDriverId>('fake');
+  const drivers = useQuery(driversQuery());
   const [errors, setErrors] = useState<FieldErrors>(NO_ERRORS);
   const mutation = useMutation({
     mutationFn: createSession,
@@ -44,6 +57,7 @@ export function CreateSessionForm() {
     const parsed = CreateSessionRequestSchema.safeParse({
       name,
       repoUrl: trimmedUrl === '' ? null : trimmedUrl,
+      driver,
     });
     if (!parsed.success) {
       const fieldErrors = { ...NO_ERRORS };
@@ -78,6 +92,23 @@ export function CreateSessionForm() {
           setName(event.target.value);
         }}
       />
+      <label className="flex flex-col gap-1 text-sm">
+        <span className="font-medium">Agent</span>
+        <select
+          className="min-h-10 rounded-md border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900"
+          value={driver}
+          onChange={(event) => {
+            setDriver(event.target.value as AgentDriverId);
+          }}
+        >
+          {(drivers.data ?? [{ id: 'fake' as const, available: true, reason: null }]).map((d) => (
+            <option key={d.id} value={d.id} disabled={!d.available} title={d.reason ?? undefined}>
+              {DRIVER_LABELS[d.id]}
+              {d.available ? '' : ' (not configured)'}
+            </option>
+          ))}
+        </select>
+      </label>
       <TextField
         label="Git repository (optional)"
         type="url"

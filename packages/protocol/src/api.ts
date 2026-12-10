@@ -140,3 +140,15 @@ export type ApiError = z.infer<typeof ApiErrorSchema>;
  * whenever the session or its sandbox changes, and are never replayed.
  */
 export const SSE_EVENT_NAMES = { sessionEvent: 'session-event', status: 'status' } as const;
+
+/** Schema of an entry of `GET /api/drivers`. */
+export const DriverInfoSchema = z.object({
+  id: AgentDriverIdSchema,
+  /** Whether new sessions can use this driver on this server. */
+  available: z.boolean(),
+  /** Why the driver is unavailable, or null. */
+  reason: z.string().nullable(),
+});
+
+/** An agent driver and whether this server can use it. */
+export type DriverInfo = z.infer<typeof DriverInfoSchema>;

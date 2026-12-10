@@ -107,6 +107,7 @@ export class SandboxesService {
       ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
       ORCH_SANDBOX_ID: sandboxId,
       ORCH_RUNNER_TOKEN: token,
+      ...(await this.agentEnv(sandboxId)),
     };
     try {
       // A previous attempt may have created a container with another token.
@@ -439,6 +440,27 @@ export class SandboxesService {
       await sleep(250);
     }
     this.logger.warn('runner did not detach in time; stopping anyway', { sandboxId, sessionId });
+  }
+
+  /**
+   * Credentials for the drivers used by the sandbox's sessions. Only the
+   * credential a driver needs is passed, and only at container creation.
+   *
+   * @param sandboxId - Sandbox being provisioned.
+   * @returns Environment variables to add to the container.
+   */
+  private async agentEnv(sandboxId: string): Promise<Record<string, string>> {
+    const sessions = await this.db
+      .selectFrom('sessions')
+      .select('driver')
+      .where('sandbox_id', '=', sandboxId)
+      .execute();
+    const env: Record<string, string> = {};
+    const token = this.config.agentCredentials.claudeCodeOauthToken;
+    if (token !== null && sessions.some((session) => session.driver === 'claude-code')) {
+      env.CLAUDE_CODE_OAUTH_TOKEN = token;
+    }
+    return env;
   }
 
   private connectTimedOut(sandbox: SandboxRow): boolean {

@@ -19,6 +19,7 @@ import { SandboxesController } from './sandboxes/sandboxes.controller.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { CommandsService } from './sessions/commands.service.js';
 import { SessionStreamService } from './sessions/session-stream.service.js';
+import { DriversController } from './sessions/drivers.controller.js';
 import { SessionsController } from './sessions/sessions.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
 
@@ -53,7 +54,13 @@ export class AppModule {
     const { config, logger, sandboxProvider } = options;
     return {
       module: AppModule,
-      controllers: [AuthController, SessionsController, SandboxesController, HealthController],
+      controllers: [
+        AuthController,
+        SessionsController,
+        DriversController,
+        SandboxesController,
+        HealthController,
+      ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
         { provide: LOGGER, useValue: logger },
