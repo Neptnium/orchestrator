@@ -84,9 +84,18 @@ async function turn(id, text, decision) {
 function summary(list) {
   const counts = {};
   for (const event of list) counts[event.type] = (counts[event.type] ?? 0) + 1;
-  return Object.entries(counts)
+  const tools = list
+    .filter((e) => e.type === 'tool.call' || e.type === 'tool.result' || e.type === 'agent.error')
+    .map((e) =>
+      e.type === 'tool.call'
+        ? `call "${e.payload.title}" (${e.payload.kind})`
+        : e.type === 'tool.result'
+          ? `result ${e.payload.status}`
+          : `error ${e.payload.code}: ${String(e.payload.message).slice(0, 200)}`,
+    );
+  return `${Object.entries(counts)
     .map(([type, count]) => `${type}×${count}`)
-    .join(', ');
+    .join(', ')}\n    ${tools.join('\n    ')}`;
 }
 
 function readFileInSandbox(container, path) {

@@ -10,7 +10,13 @@ import { ClaudeCodeDriver } from './claude-code-driver.js';
  * command, and reports the command's outcome according to the answer.
  */
 function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: boolean } = {}) {
-  const seen = { initialize: 0, cancels: 0, prompts: [] as string[], cwd: '' };
+  const seen = {
+    initialize: 0,
+    cancels: 0,
+    prompts: [] as string[],
+    cwd: '',
+    modes: [] as string[],
+  };
   let cancelled: (() => void) | null = null;
   const app = acp
     .agent({ name: 'scripted' })
@@ -23,7 +29,20 @@ function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: bool
         throw acp.RequestError.authRequired();
       }
       seen.cwd = params.cwd;
-      return { sessionId: 'acp-1' };
+      return {
+        sessionId: 'acp-1',
+        modes: {
+          currentModeId: 'auto',
+          availableModes: [
+            { id: 'auto', name: 'Auto' },
+            { id: 'default', name: 'Manual' },
+          ],
+        },
+      };
+    })
+    .onRequest(acp.methods.agent.session.setMode, ({ params }) => {
+      seen.modes.push(params.modeId);
+      return {};
     })
     .onNotification(acp.methods.agent.session.cancel, () => {
       seen.cancels += 1;
@@ -140,6 +159,7 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await expect(run.result).resolves.toEqual({ stopReason: 'end_turn', usage: null });
     expect(agent.seen.initialize).toBe(1);
     expect(agent.seen.cwd).toBe('/data/workspace');
+    expect(agent.seen.modes).toEqual(['default']);
     expect(agent.seen.prompts).toEqual(['create hello.txt containing hello']);
     expect(run.events.map((e) => e.type)).toEqual([
       'reasoning.delta',

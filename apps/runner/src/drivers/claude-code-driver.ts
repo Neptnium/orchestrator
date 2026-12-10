@@ -24,6 +24,17 @@ export const CLAUDE_CONTAINER_ENV: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
 };
 
+/**
+ * Permission mode every session is switched to after `session/new`.
+ *
+ * @remarks
+ * Without a configured mode the adapter starts in `auto`, where a classifier
+ * approves actions without asking. An orchestrator exists so the user
+ * approves work, so the driver selects `default` ("Manual": every tool that
+ * changes something asks for permission).
+ */
+export const CLAUDE_PERMISSION_MODE = 'default';
+
 /** Where the ACP connection of a session comes from. */
 export type AcpTarget = acp.Stream | acp.AgentApp;
 
@@ -127,6 +138,18 @@ class ClaudeCodeSession implements AgentSession {
       mcpServers: [],
     });
     this.acpSessionId = created.sessionId;
+    const modes = created.modes;
+    if (
+      modes !== undefined &&
+      modes !== null &&
+      modes.currentModeId !== CLAUDE_PERMISSION_MODE &&
+      modes.availableModes.some((mode) => mode.id === CLAUDE_PERMISSION_MODE)
+    ) {
+      await connection.agent.request(acp.methods.agent.session.setMode, {
+        sessionId: created.sessionId,
+        modeId: CLAUDE_PERMISSION_MODE,
+      });
+    }
     this.ctx.log.info('claude code session started', { sessionId: this.ctx.sessionId });
   }
 
