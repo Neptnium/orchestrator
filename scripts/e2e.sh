@@ -69,6 +69,9 @@ compose down -v --remove-orphans >/dev/null 2>&1 || true
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
 compose up -d --build
 
+echo "e2e: checking that the default sandbox image has no agent CLI"
+"$ROOT/scripts/check-sandbox-image.sh" orch-sandbox:local
+
 echo "e2e: running scenario"
 E2E_BASE_URL="http://127.0.0.1:$PORT" \
 E2E_PROJECT="$PROJECT" \
