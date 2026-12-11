@@ -82,6 +82,11 @@ response within two seconds of logout, password-reset revocation or expiry
 under normal event-loop scheduling. A failed or stalled auth check also ends
 the response.
 
+SSE replay reads one page of up to 500 events at a time. When the response
+buffer fills, subsequent writes and page reads wait for drain. The server
+disconnects a reader after 30 seconds without drain, and the client can
+resume from its last received event id.
+
 ## Running outside Docker
 
 ```bash
