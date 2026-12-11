@@ -15,6 +15,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
 
 /** Result of ingesting a batch of runner events. */
 export interface IngestResult {
@@ -144,7 +145,9 @@ export class EventLogService {
         // Offloaded only now: the sandbox owns the session, the session is
         // live and this seq is new, so no rejected or duplicate event can
         // replace the bytes of a committed one.
-        await this.insert(tx, sessionId, await this.offloadLargePayloads(sessionId, event));
+        // Known secret values never enter the history (F07).
+        const clean = { ...event, payload: secrets.redactDeep(event.payload) } as SessionEvent;
+        await this.insert(tx, sessionId, await this.offloadLargePayloads(sessionId, clean));
         lastSeq = event.seq;
         status = nextSessionStatus(status, event.type);
       }

@@ -124,7 +124,10 @@ export class CodexDriver implements AgentDriver {
         CODEX_COMMAND,
         ['app-server'],
         ctx.workdir,
-        agentEnvironment(this.options.env ?? globalThis.process.env, { CODEX_HOME: codexHome }),
+        agentEnvironment(this.options.env ?? globalThis.process.env, { CODEX_HOME: codexHome }, [
+          'OPENAI_API_KEY',
+          'CODEX_API_KEY',
+        ]),
       );
       connection = { ...process.nodeStreams(), process };
     }

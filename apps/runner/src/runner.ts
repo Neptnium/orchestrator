@@ -18,6 +18,7 @@ import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime } from './session/session-runtime.js';
 import { SessionStore, sessionsRoot } from './store/session-store.js';
 import { RUNNER_VERSION } from './version.js';
+import { secrets } from './secrets.js';
 
 /** Everything a {@link Runner} needs; only `config` is required. */
 export interface RunnerOptions {
@@ -71,6 +72,9 @@ export class Runner {
    */
   constructor(private readonly options: RunnerOptions) {
     this.log = options.log ?? createLogger(options.config.logLevel);
+    // Values that must never appear in logs, events or frames (F07).
+    secrets.add(options.config.runnerToken);
+    secrets.addFromEnv(process.env);
     this.driverFactory = options.driverFactory ?? createDriver;
     this.timings = { ...DEFAULT_CONNECTION_TIMINGS, ...options.timings };
   }

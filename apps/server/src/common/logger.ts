@@ -1,4 +1,5 @@
 import type { LoggerService } from '@nestjs/common';
+import { secrets } from './secrets.js';
 
 /** Numeric weight of each log level; lines below the configured weight are dropped. */
 export const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 } as const;
@@ -108,7 +109,7 @@ export class JsonLogger implements LoggerService {
     if (typeof fields === 'string') line.context = fields;
     else if (fields instanceof Error) line.error = fields.message;
     else if (fields !== null && typeof fields === 'object') Object.assign(line, fields);
-    process.stdout.write(`${JSON.stringify(line)}\n`);
+    process.stdout.write(`${secrets.redact(JSON.stringify(line))}\n`);
   }
 }
 

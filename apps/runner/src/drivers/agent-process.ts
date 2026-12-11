@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import type { AgentDriverId } from '@app/protocol';
+import { withoutSecrets } from '../secrets.js';
 
 /** Lines of the agent's stderr kept to explain a crash. */
 const STDERR_TAIL_LINES = 20;
@@ -105,18 +106,21 @@ export class AgentProcess {
 
 /**
  * Environment for agent CLIs: the runner's environment minus runner
- * internals, plus settings that make CLIs behave in an unattended container.
+ * internals and minus every credential the CLI does not need, plus settings
+ * that make CLIs behave in an unattended container.
  *
  * @param base - The runner's environment.
  * @param extra - Driver-specific additions.
+ * @param keep - Secret variables this CLI needs (the Claude adapter keeps its token).
  * @returns The environment for the agent process.
  */
 export function agentEnvironment(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string> = {},
+  keep: readonly string[] = [],
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) {
+  for (const [key, value] of Object.entries(withoutSecrets(base, keep))) {
     // Runner configuration is not the agent's business.
     if (key.startsWith('ORCH_')) continue;
     env[key] = value;

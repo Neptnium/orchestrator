@@ -10,6 +10,7 @@ import type { Server } from 'node:http';
 import { AppModule } from './app.module.js';
 import { AuthService } from './auth/auth.service.js';
 import { JsonLogger } from './common/logger.js';
+import { registerConfigSecrets } from './common/secrets.js';
 import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
 import { JobsService } from './jobs/jobs.service.js';
@@ -46,6 +47,7 @@ export async function startServer(
   sandboxProvider: SandboxProvider,
   logger = new JsonLogger(config.logLevel),
 ): Promise<RunningServer> {
+  registerConfigSecrets(config);
   const app = await NestFactory.create(AppModule.forRoot({ config, logger, sandboxProvider }), {
     logger,
     abortOnError: false,

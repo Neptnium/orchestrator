@@ -1,0 +1,91 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { agentEnvironment } from '../src/drivers/agent-process.js';
+import { createLogger } from '../src/log.js';
+import { secrets } from '../src/secrets.js';
+import { cloneRepository } from '../src/session/workspace.js';
+import { waitFor } from './helpers.js';
+import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
+
+// Synthetic values only: real credentials are never used in tests.
+const SECRET = 'synthetic-claude-token-for-f07-tests';
+
+let harness: RuntimeHarness | null = null;
+
+afterEach(async () => {
+  await harness?.cleanup();
+  harness = null;
+  delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+});
+
+describe('F07: known secret values never reach logs, events or errors', () => {
+  it('redacts them from events and from driver errors', async () => {
+    secrets.add(SECRET);
+    harness = await runtimeHarness((turn) => {
+      turn.emit({
+        type: 'assistant.delta',
+        payload: { turnId: turn.turnId, messageId: 'm', text: `echoing ${SECRET}` },
+      });
+      return Promise.reject(new Error(`stderr tail: token=${SECRET}`));
+    });
+    const h = harness;
+    await h.prompt();
+    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn');
+    const written = await readFile(join(h.store.dir, 'events.jsonl'), 'utf8');
+    expect(written).not.toContain(SECRET);
+    expect(written).toContain('[redacted]');
+    const error = h.store.eventsAfter(0).find((e) => e.type === 'agent.error');
+    expect(error?.payload).toMatchObject({ message: 'stderr tail: token=[redacted]' });
+  });
+
+  it('redacts them from log lines', () => {
+    secrets.add(SECRET);
+    const lines: string[] = [];
+    const log = createLogger('info', (line) => lines.push(line));
+    log.error(`failed with ${SECRET}`, { stderr: `x ${SECRET} y` });
+    expect(lines.join('')).not.toContain(SECRET);
+  });
+});
+
+describe('F07: children get no credential they do not need', () => {
+  it('git never receives the Claude credential', async () => {
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = SECRET;
+    const bin = await mkdtemp(join(tmpdir(), 'orch-fake-git-'));
+    const dump = join(bin, 'env.txt');
+    await writeFile(join(bin, 'git'), `#!/bin/sh\nenv > "${dump}"\nexit 1\n`, { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      await cloneRepository(
+        'https://example.invalid/repo.git',
+        join(bin, 'target'),
+        new AbortController().signal,
+      ).catch(() => undefined);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+    expect(existsSync(dump)).toBe(true);
+    const env = await readFile(dump, 'utf8');
+    expect(env).not.toContain(SECRET);
+    expect(env).toContain('GIT_TERMINAL_PROMPT=0');
+    await rm(bin, { recursive: true, force: true });
+  });
+
+  it('only the Claude adapter keeps the Claude credential', () => {
+    const base = {
+      PATH: '/usr/bin',
+      HOME: '/home/agent',
+      CLAUDE_CODE_OAUTH_TOKEN: SECRET,
+      ORCH_RUNNER_TOKEN: 'runner-token-value',
+    };
+    const codex = agentEnvironment(base);
+    expect(codex.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(codex.ORCH_RUNNER_TOKEN).toBeUndefined();
+    expect(codex.PATH).toBe('/usr/bin');
+    const claude = agentEnvironment(base, {}, ['CLAUDE_CODE_OAUTH_TOKEN']);
+    expect(claude.CLAUDE_CODE_OAUTH_TOKEN).toBe(SECRET);
+  });
+});

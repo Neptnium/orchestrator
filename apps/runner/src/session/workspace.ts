@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { withoutSecrets } from '../secrets.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,7 +57,8 @@ export async function cloneRepository(
   target: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  // Git needs no agent credential (F07).
+  const env = { ...withoutSecrets(process.env), GIT_TERMINAL_PROMPT: '0' };
   if (!(await isNonEmptyDir(target))) {
     await execFileAsync('git', ['clone', '--depth', '1', '--', repoUrl, target], {
       env,

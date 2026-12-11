@@ -100,7 +100,9 @@ export class ClaudeCodeDriver implements AgentDriver {
       CLAUDE_ACP_COMMAND,
       [],
       workdir,
-      agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }),
+      agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }, [
+        'CLAUDE_CODE_OAUTH_TOKEN',
+      ]),
     );
     const { input, output } = process.streams();
     return { target: acp.ndJsonStream(input, output), process };

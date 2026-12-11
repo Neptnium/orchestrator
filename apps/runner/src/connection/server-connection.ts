@@ -1,4 +1,5 @@
 import { parseServerMessage, type RunnerMessage, type ServerMessage } from '@app/protocol';
+import { secrets } from '../secrets.js';
 import { WebSocket } from 'ws';
 import { errorMessage, type Logger } from '../log.js';
 
@@ -95,7 +96,8 @@ export class ServerConnection {
   send(message: RunnerMessage): boolean {
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) return false;
-    socket.send(JSON.stringify(message));
+    // Last line of defence for anything that leaves the runner (F07).
+    socket.send(secrets.redact(JSON.stringify(message)));
     return true;
   }
 

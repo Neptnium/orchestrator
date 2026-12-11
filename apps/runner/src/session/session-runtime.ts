@@ -23,6 +23,7 @@ import {
 import { DriverUnavailableError } from '../drivers/agent-process.js';
 import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
+import { secrets } from '../secrets.js';
 import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
@@ -680,7 +681,8 @@ export class SessionRuntime {
   private async emit(body: EventBody): Promise<boolean> {
     if (this.halted) return false;
     try {
-      await this.store.append(body);
+      // Known secret values never enter the history (F07).
+      await this.store.append({ ...body, payload: secrets.redactDeep(body.payload) } as EventBody);
       this.deps.onEvent(this.sessionId);
       return true;
     } catch (error) {

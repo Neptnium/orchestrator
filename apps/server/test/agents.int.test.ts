@@ -4,6 +4,7 @@ import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
   createTestDatabase,
+  FakeRunner,
   StubSandboxProvider,
   startTestServer,
   testConfig,
@@ -71,6 +72,28 @@ describe('agent drivers and credentials', () => {
     // The token never appears in API responses.
     const body = await (await api.request('GET', `/api/sessions/${claude.id}`)).text();
     expect(body).not.toContain(FAKE_TOKEN);
+  });
+
+  it('F07: redacts the token from events sent by a runner', async () => {
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'echo',
+      driver: 'claude-code',
+    });
+    const sandboxId = session.sandboxId ?? '';
+    await waitFor(() => provider.specs.get(sandboxId), 'provisioning');
+    const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    await runner.connect();
+    await runner.nextCommand('session.attach');
+    await runner.emit(session.id, 2, [
+      {
+        type: 'agent.error',
+        payload: { turnId: null, message: `leaked ${FAKE_TOKEN}`, code: null, fatal: false },
+      },
+    ]);
+    const history = await (await api.request('GET', `/api/sessions/${session.id}/events`)).text();
+    expect(history).not.toContain(FAKE_TOKEN);
+    expect(history).toContain('[redacted]');
+    await runner.close();
   });
 });
 
