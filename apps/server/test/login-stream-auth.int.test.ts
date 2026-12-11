@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises';
 import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
@@ -16,6 +16,19 @@ import {
   testConfig,
   waitFor,
 } from './harness.js';
+
+const verificationGate = vi.hoisted(() => ({ pause: null as (() => Promise<void>) | null }));
+
+vi.mock('../src/auth/password.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/auth/password.js')>();
+  return {
+    ...actual,
+    verifyPassword: async (password: string, encoded: string): Promise<boolean> => {
+      if (password === 'paused-password') await verificationGate.pause?.();
+      return actual.verifyPassword(password, encoded);
+    },
+  };
+});
 
 let config: AppConfig;
 let server: RunningServer;
@@ -81,16 +94,50 @@ describe('F17: login throttling', () => {
     expect((await api.login()).status).toBe(200);
   });
 
-  it('bounds admitted attempts even when each login uses a different email', async () => {
+  it('keeps the admin able to log in after completed attempts for other emails', async () => {
     const api = new ApiClient(server.url);
-    const attempts = await Promise.all(
-      Array.from({ length: 31 }, (_, index) =>
-        api.login(`unknown-${index.toString()}@example.com`, 'wrong-password'),
+    const statuses: number[] = [];
+    for (let index = 0; index < 31; index++) {
+      const email = `unknown-${index.toString()}@example.com`;
+      statuses.push((await api.login(email, 'wrong-password')).status);
+    }
+
+    expect((await api.login()).status).toBe(200);
+    expect(statuses).toEqual(Array<number>(31).fill(401));
+  });
+
+  it('refuses excess password work only while all verification slots are in use', async () => {
+    let active = 0;
+    let resume: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    verificationGate.pause = () => {
+      active++;
+      return held;
+    };
+
+    const api = new ApiClient(server.url);
+    const heldAttempts = Promise.all(
+      [ADMIN_EMAIL, 'unknown-a@example.com', 'unknown-b@example.com', 'unknown-c@example.com'].map(
+        (email) => api.login(email, 'paused-password'),
       ),
     );
-    expect(attempts.filter(({ status }) => status === 401)).toHaveLength(30);
-    expect(attempts.filter(({ status }) => status === 429)).toHaveLength(1);
-    expect((await api.login()).status).toBe(429);
+    try {
+      await waitFor(() => active === 4 || undefined, 'four active verifications');
+      const busy = await Promise.all(Array.from({ length: 5 }, () => api.login()));
+      for (const response of busy) {
+        expect(response.status).toBe(429);
+        expect(response.headers.get('retry-after')).toBe('1');
+      }
+    } finally {
+      verificationGate.pause = null;
+      resume();
+      await heldAttempts;
+    }
+
+    expect((await heldAttempts).map(({ status }) => status)).toEqual([401, 401, 401, 401]);
+    expect((await api.login()).status).toBe(200);
   });
 });
 
