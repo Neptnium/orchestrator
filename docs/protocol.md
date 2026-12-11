@@ -236,7 +236,11 @@ driver and later prompts fail with `driver_unavailable`; it does not change
 the session status. Known secret values in the free-form content of any
 event (text, titles, outputs, tool inputs with their property names) are
 replaced by `[redacted]` (runner and server); enum values and identifiers
-are never rewritten.
+are never rewritten. A string with a maximum length (attachment names,
+model ids and labels) is cut back to that length after redaction, since
+`[redacted]` can be longer than the secret, so a redacted event always stays
+valid. An attachment media type that contains a secret becomes
+`application/octet-stream` (`REDACTED_MEDIA_TYPE`).
 
 ```json
 {
@@ -838,5 +842,7 @@ files per prompt). Upload is `POST /api/attachments` with the file's bytes
 the request and normalizes them). A prompt names uploaded files by id
 (`attachmentIds`); the server checks they belong to the user and copies the
 references into `session.prompt.attachments`, which the runner copies into
-`user.message.attachments`. Media types are never redacted (they are
-normalized by the server, and a redacted one would no longer be valid).
+`user.message.attachments`. A media type that contains a known secret is
+replaced by `application/octet-stream`, and a redacted name is cut back to
+255 characters (see "Payload examples", `agent.error`), so the event stays
+valid.
