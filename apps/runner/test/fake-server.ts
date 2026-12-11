@@ -118,6 +118,9 @@ export interface FakeServerOptions {
 export class FakeServer {
   // Toggle to simulate a server that receives events but crashes before committing.
   commitEvents: boolean;
+  // When true, acks of committed events are held until releaseAcks() (a slow commit).
+  holdAcks = false;
+  private readonly heldAcks: { ws: WebSocket; message: ServerMessage }[] = [];
   // Events received while not committing.
   uncommittedReceipts = 0;
   // Every event received by this instance, committed or not, in arrival order.
@@ -219,6 +222,12 @@ export class FakeServer {
   closeSession(sessionId: string, reason: string): void {
     this.storage.closed.add(sessionId);
     for (const ws of this.welcomed) this.sendTo(ws, { type: 'session.closed', sessionId, reason });
+  }
+
+  // Sends the acks held while holdAcks was true, in order, and stops holding.
+  releaseAcks(): void {
+    this.holdAcks = false;
+    for (const { ws, message } of this.heldAcks.splice(0)) this.sendTo(ws, message);
   }
 
   // Abruptly terminates every connection (the server keeps listening).
@@ -333,11 +342,13 @@ export class FakeServer {
           if (event.seq > storage.lastContiguous(message.sessionId) + 1) storage.gapReceipts += 1;
           events.set(event.seq, event as SessionEvent);
         }
-        this.sendTo(ws, {
+        const ack: ServerMessage = {
           type: 'ack',
           sessionId: message.sessionId,
           upToSeq: storage.lastContiguous(message.sessionId),
-        });
+        };
+        if (this.holdAcks) this.heldAcks.push({ ws, message: ack });
+        else this.sendTo(ws, ack);
         return;
       }
       case 'command.ack': {

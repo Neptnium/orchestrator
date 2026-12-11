@@ -3,12 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentDriverId, RunnerCommand, SessionEvent } from '@app/protocol';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import type { RunnerConfig } from '../src/config.js';
 import { DriverUnavailableError } from '../src/drivers/agent-process.js';
 import { createDriver, type DriverFactory } from '../src/drivers/registry.js';
 import { createLogger, type LogLevel } from '../src/log.js';
 import { Runner } from '../src/runner.js';
+import { SessionStore } from '../src/store/session-store.js';
 import { FakeServer, ServerStorage } from './fake-server.js';
 
 export const TOKEN = 'test-runner-token';
@@ -201,6 +202,31 @@ export function expectCompleteLog(storage: ServerStorage, sessionId: string): Se
   expect(storage.protocolErrors).toEqual([]);
   expect(storage.gapReceipts).toBe(0);
   return events;
+}
+
+// Makes the first record of a prompt command fail (a full disk while saving
+// the state). Returns how many records failed so far.
+//
+// Like the real store, the record still adds the id in memory, in the same
+// synchronous step as the queued prompt; only its state write fails. Failing
+// before the id is added left a state the runner never holds (a queued prompt
+// without its id), which a state write already in flight could store: the
+// reload then ran the prompt and the server's resend ran it again.
+export function failPromptRecordOnce(): () => number {
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+  const record = SessionStore.prototype.recordCommand;
+  let failures = 0;
+  vi.spyOn(SessionStore.prototype, 'recordCommand').mockImplementation(function (
+    this: SessionStore,
+    commandId,
+  ) {
+    if (failures === 0 && this.state.queuedPrompts.length > 0) {
+      failures += 1;
+      vi.spyOn(this, 'save').mockRejectedValueOnce(new Error('synthetic ENOSPC'));
+    }
+    return record.call(this, commandId);
+  });
+  return () => failures;
 }
 
 // Types of a session's stored events, in order.

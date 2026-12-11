@@ -11,6 +11,7 @@ import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import {
   delay,
   expectCompleteLog,
+  failPromptRecordOnce,
   Harness,
   permissionCommand,
   promptCommand,
@@ -642,21 +643,9 @@ describe('F01: recovery after a storage failure', () => {
     const sessionId = randomUUID();
     await h.startRunner();
     await h.attach(sessionId);
-    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
-    const record = SessionStore.prototype.recordCommand;
-    let failures = 0;
-    vi.spyOn(SessionStore.prototype, 'recordCommand').mockImplementation(function (
-      this: SessionStore,
-      commandId,
-    ) {
-      if (failures === 0 && this.state.queuedPrompts.length > 0) {
-        failures += 1;
-        return Promise.reject(new Error('synthetic ENOSPC'));
-      }
-      return record.call(this, commandId);
-    });
+    const failures = failPromptRecordOnce();
     await runTurn(sessionId, 'allow');
-    expect(failures).toBe(1);
+    expect(failures()).toBe(1);
     expectCompleteLog(h.storage, sessionId);
     expect(typesOf(h.storage, sessionId).filter((type) => type === 'user.message')).toHaveLength(1);
   });
