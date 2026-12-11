@@ -97,9 +97,15 @@ name within the hour. So before a cached token is handed out by
 repository the name designates now (`GET /repos/{owner}/{repo}`, a free 304
 when nothing changed). Another id, a 404 or a rejected token leads to a new
 token; a check that cannot be made (network, rate limit) fails the request.
-The calls the server makes itself need no such check: GitHub refuses a token
-on a repository it was not issued for, so a stale one gets `not_found` until
-it is renewed.
+
+The calls the server makes itself are not checked beforehand: GitHub refuses
+a token on a repository it was not issued for, so a stale token can only be
+answered "not found". When that happens the server runs the same check. If
+the name designates another repository, the stale tokens are dropped and the
+call runs once more with a new one. If it does not, the answer is reported as
+it is (the object really is missing). If the check itself fails, its error is
+reported: a "not found" that nobody could confirm must not be read as
+"deleted".
 
 ### Least privilege
 
@@ -142,7 +148,9 @@ token as the HTTPS password with the username `x-access-token`.
   `Link` header and the unchanged page is full, nothing says whether a next
   page appeared, so the page is requested once more without `If-None-Match`.
   That costs a request per poll only for a list that ends exactly on a page
-  boundary.
+  boundary. The same doubt exists at the 50 page limit: a cached next link on
+  the last page allowed is confirmed by a real request before the list is
+  declared too long.
 - **Rate limits.** Primary (`x-ratelimit-remaining: 0`, wait until
   `x-ratelimit-reset`) and secondary (`retry-after`). A wait of 20 s or less
   is waited out and the call retried, at most 3 times. A longer one fails at
@@ -159,8 +167,10 @@ token as the HTTPS password with the username `x-access-token`.
   follows 301, 302, 303, 307 and 308 (GitHub answers 301 for a renamed
   repository). A `POST` follows only 307 and 308, which repeat it as it is;
   a 301, 302 or 303 would turn it into a `GET` and is refused.
-- **Rejected token.** When GitHub answers 401 to a cached token (revoked, or
-  expired early), the call runs once more with a new token.
+- **Rejected or stale token.** When GitHub answers 401 to a cached token
+  (revoked, or expired early), the call runs once more with a new token. The
+  same happens on a 404 when the repository's name now designates another
+  repository (see "How a call is authenticated").
 
 Every failure is a `GitHostError` with a `kind`:
 
