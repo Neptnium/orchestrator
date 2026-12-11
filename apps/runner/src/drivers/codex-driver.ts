@@ -2,16 +2,18 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { choosePermissionOption, type EventPayload } from '@app/protocol';
+import { z } from 'zod';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
-import type {
-  AgentDriver,
-  AgentSession,
-  DriverSessionContext,
-  PermissionOption,
-  TurnContext,
-  TurnResult,
+import {
+  type AgentDriver,
+  type AgentSession,
+  type DriverSessionContext,
+  FatalDriverError,
+  type PermissionOption,
+  type TurnContext,
+  type TurnResult,
 } from './agent-driver.js';
-import { JsonLineRpc, RpcRequestError } from './json-line-rpc.js';
+import { JsonLineRpc, RpcRequestError, type RpcError } from './json-line-rpc.js';
 import { RUNNER_VERSION } from '../version.js';
 
 /** Executable of the Codex CLI installed in the agents image. */
@@ -30,6 +32,9 @@ export const CODEX_THREAD_SETTINGS = {
 
 /** How long a device-code login may take before the turn fails. */
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
+const MAX_EARLY_TURN_BYTES = 8 * 1024 * 1024;
+const MAX_EARLY_TURN_MESSAGES = 256;
+const EARLY_TURN_OVERFLOW = { code: -32000, message: 'too many messages before turn/start reply' };
 
 /** Options of {@link CodexDriver}. */
 export interface CodexDriverOptions {
@@ -52,27 +57,83 @@ export interface CodexDriverOptions {
   codexHome?: string;
 }
 
-/** Item shapes the driver reads (subset of the app-server v2 protocol). */
-interface CodexItem {
-  type: string;
-  id: string;
-  text?: string;
-  command?: string;
-  cwd?: string;
-  status?: string;
-  aggregatedOutput?: string | null;
-  exitCode?: number | null;
-  changes?: { path: string; diff?: string }[];
-  server?: string;
-  tool?: string;
-  query?: string;
-}
+// The projections below cover the fields the driver reads from Codex 0.176.0.
+const Id = z.string().min(1);
+const InitializeResult = z.object({
+  userAgent: z.string(),
+  codexHome: z.string(),
+  platformFamily: z.string(),
+  platformOs: z.string(),
+});
+const AccountResult = z.object({
+  account: z.object({ type: z.enum(['apiKey', 'chatgpt', 'amazonBedrock', 'gcp']) }).nullish(),
+  requiresOpenaiAuth: z.boolean(),
+});
+const ThreadStartResult = z.object({ thread: z.object({ id: Id }) });
+const TurnStartResult = z.object({
+  turn: z.object({ id: Id, status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']) }),
+});
+const EmptyResult = z.object({});
+const DeviceCodeResult = z.object({
+  type: z.literal('chatgptDeviceCode'),
+  loginId: Id,
+  verificationUrl: z.string(),
+  userCode: z.string(),
+});
+const LoginCompleted = z.object({
+  loginId: Id.nullish(),
+  success: z.boolean(),
+  error: z.string().nullish(),
+});
 
-interface TurnInfo {
-  id: string;
-  status: 'completed' | 'interrupted' | 'failed' | 'inProgress';
-  error?: { message?: string } | null;
-}
+const Item = z.object({
+  type: Id,
+  id: Id,
+  text: z.string().optional(),
+  command: z.string().optional(),
+  cwd: z.string().optional(),
+  status: z.string().optional(),
+  aggregatedOutput: z.string().nullish(),
+  changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional(),
+  server: z.string().optional(),
+  tool: z.string().optional(),
+  query: z.string().optional(),
+});
+const TurnScope = z.object({ threadId: Id, turnId: Id });
+const Delta = TurnScope.extend({ itemId: Id, delta: z.string() });
+const TurnError = z.object({ message: z.string() });
+const CompletedTurn = z.object({
+  id: Id,
+  status: z.enum(['completed', 'interrupted', 'failed']),
+  error: TurnError.nullish(),
+});
+const TurnNotification = z.discriminatedUnion('method', [
+  z.object({
+    method: z.enum([
+      'item/agentMessage/delta',
+      'item/reasoning/summaryTextDelta',
+      'item/reasoning/textDelta',
+    ]),
+    params: Delta,
+  }),
+  z.object({
+    method: z.enum(['item/started', 'item/completed']),
+    params: TurnScope.extend({ item: Item }),
+  }),
+  z.object({
+    method: z.literal('error'),
+    params: TurnScope.extend({ error: TurnError, willRetry: z.boolean() }),
+  }),
+  z.object({
+    method: z.literal('turn/completed'),
+    params: z.object({ threadId: Id, turn: CompletedTurn }),
+  }),
+]);
+const Approval = TurnScope.extend({ itemId: Id, reason: z.string().nullish() });
+const CommandApproval = Approval.extend({ command: z.string().nullish() });
+
+type CodexItem = z.infer<typeof Item>;
+type TurnInfo = z.infer<typeof CompletedTurn>;
 
 type ToolKind = EventPayload<'tool.call'>['kind'];
 
@@ -93,6 +154,9 @@ const APPROVAL_OPTIONS: PermissionOption[] = [
  * verification URL and code in the session as assistant text; the turn
  * continues once the login completes. Credentials are stored as a file in
  * `CODEX_HOME` on the sandbox volume. See docs/real-agents.md.
+ * Turn notifications and approvals are scoped to the thread and the turn
+ * returned by `turn/start`. An unexpected connection loss stops the child
+ * and reports a fatal driver error.
  */
 export class CodexDriver implements AgentDriver {
   readonly id = 'codex' as const;
@@ -134,9 +198,12 @@ export class CodexDriver implements AgentDriver {
     const session = new CodexSession(ctx, connection.process);
     try {
       await session.open(connection.input, connection.output);
+      session.throwIfFatal();
     } catch (error) {
       await session.close();
-      throw agentFailure('codex', error, connection.process);
+      throw error instanceof FatalDriverError
+        ? error
+        : agentFailure('codex', error, connection.process);
     }
     return session;
   }
@@ -160,6 +227,8 @@ async function prepareCodexHome(codexHome: string): Promise<void> {
 /** One Codex thread; at most one turn runs at a time. */
 class CodexSession implements AgentSession {
   private rpc: JsonLineRpc | null = null;
+  private fatal: FatalDriverError | null = null;
+  private stopping: Promise<void> | null = null;
   private threadId: string | null = null;
   private loggedIn = false;
   private turn: CodexTurn | null = null;
@@ -175,26 +244,48 @@ class CodexSession implements AgentSession {
 
   async open(input: Readable, output: Writable): Promise<void> {
     const rpc = new JsonLineRpc(input, output, {
-      onRequest: (method, params) => this.onRequest(method, params),
-      onNotification: (method, params) => {
-        this.onNotification(method, params);
+      onRequest: (method, params, bytes) => this.onRequest(method, params, bytes),
+      onNotification: (method, params, bytes) => {
+        this.onNotification(method, params, bytes);
       },
     });
     this.rpc = rpc;
-    await rpc.request('initialize', {
-      clientInfo: { name: 'orch-runner', title: 'Orchestrator runner', version: RUNNER_VERSION },
-      capabilities: { experimentalApi: false },
+    void rpc.ended.then((error) => {
+      this.turn?.finish(error);
+      if (this.rpc !== rpc) return;
+      const failure = agentFailure(
+        'codex',
+        new Error(`Codex connection lost: ${error.message}`),
+        this.process,
+      );
+      this.fatal = new FatalDriverError(failure.message, 'codex_connection_lost');
+      void this.close().catch((stopError: unknown) => {
+        this.ctx.log.warn('Stopping Codex after connection loss failed', {
+          error: String(stopError),
+        });
+      });
+      // Startup failures are reported by startSession before the runtime owns the driver.
+      if (this.threadId !== null) this.ctx.onFatal?.(this.fatal);
     });
-    rpc.notify('initialized', {});
-    const account = await rpc.request<{ account: unknown; requiresOpenaiAuth: boolean }>(
-      'account/read',
-      {},
+    await rpc.request(
+      'initialize',
+      {
+        clientInfo: { name: 'orch-runner', title: 'Orchestrator runner', version: RUNNER_VERSION },
+        capabilities: { experimentalApi: false },
+      },
+      InitializeResult,
     );
-    this.loggedIn = account.account !== null || !account.requiresOpenaiAuth;
-    const started = await rpc.request<{ thread: { id: string } }>('thread/start', {
-      cwd: this.ctx.workdir,
-      ...CODEX_THREAD_SETTINGS,
-    });
+    rpc.notify('initialized', {});
+    const account = await rpc.request('account/read', {}, AccountResult);
+    this.loggedIn = account.account != null || !account.requiresOpenaiAuth;
+    const started = await rpc.request(
+      'thread/start',
+      {
+        cwd: this.ctx.workdir,
+        ...CODEX_THREAD_SETTINGS,
+      },
+      ThreadStartResult,
+    );
     this.threadId = started.thread.id;
     this.ctx.log.info('codex thread started', {
       sessionId: this.ctx.sessionId,
@@ -203,6 +294,7 @@ class CodexSession implements AgentSession {
   }
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    this.throwIfFatal();
     const rpc = this.rpc;
     const threadId = this.threadId;
     if (rpc === null || threadId === null) throw new Error('Codex session is not open');
@@ -212,20 +304,25 @@ class CodexSession implements AgentSession {
     const onAbort = (): void => {
       if (state.codexTurnId !== null) {
         void rpc
-          .request('turn/interrupt', { threadId, turnId: state.codexTurnId })
+          .request('turn/interrupt', { threadId, turnId: state.codexTurnId }, EmptyResult)
           .catch(() => undefined);
       }
     };
     turn.signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const started = await rpc.request<{ turn: TurnInfo }>('turn/start', {
-        threadId,
-        input: [{ type: 'text', text: turn.text }],
-      });
+      const started = await rpc.request(
+        'turn/start',
+        {
+          threadId,
+          input: [{ type: 'text', text: turn.text }],
+        },
+        TurnStartResult,
+      );
       state.codexTurnId = started.turn.id;
+      state.flushEarlyMessages();
       if (turn.signal.aborted) onAbort();
-      const finished = await Promise.race([state.completed, rpc.ended.then(() => null)]);
-      if (finished === null) throw new Error('codex app-server exited during the turn');
+      const finished = await state.completed;
+      if ('code' in finished) throw new RpcRequestError('turn/completed', finished);
       state.finishOpenTools();
       switch (finished.status) {
         case 'completed':
@@ -237,17 +334,29 @@ class CodexSession implements AgentSession {
       }
     } catch (error) {
       state.finishOpenTools();
-      throw agentFailure('codex', error, this.process);
+      throw this.fatal ?? agentFailure('codex', error, this.process);
     } finally {
       turn.signal.removeEventListener('abort', onAbort);
       this.turn = null;
+      state.flushEarlyMessages();
     }
   }
 
   async close(): Promise<void> {
-    this.rpc?.close();
+    const rpc = this.rpc;
     this.rpc = null;
-    await this.process?.stop();
+    rpc?.close();
+    this.stopping ??= this.process?.stop() ?? Promise.resolve();
+    await this.stopping;
+  }
+
+  /**
+   * Checks for a disconnect racing startup or happening between turns.
+   *
+   * @throws FatalDriverError when the app-server connection was lost.
+   */
+  throwIfFatal(): void {
+    if (this.fatal !== null) throw this.fatal;
   }
 
   /**
@@ -257,11 +366,11 @@ class CodexSession implements AgentSession {
    * @param turn - Turn that needs the login (to show the code and honour cancel).
    */
   private async login(rpc: JsonLineRpc, turn: TurnContext): Promise<void> {
-    const started = await rpc.request<{
-      loginId: string;
-      verificationUrl: string;
-      userCode: string;
-    }>('account/login/start', { type: 'chatgptDeviceCode' });
+    const started = await rpc.request(
+      'account/login/start',
+      { type: 'chatgptDeviceCode' },
+      DeviceCodeResult,
+    );
     const messageId = `${turn.turnId}-login`;
     turn.emit({
       type: 'assistant.delta',
@@ -290,47 +399,104 @@ class CodexSession implements AgentSession {
     });
     this.loginWaiters.delete(started.loginId);
     if (!result.success) {
-      void rpc.request('account/login/cancel', { loginId: started.loginId }).catch(() => undefined);
+      void rpc
+        .request(
+          'account/login/cancel',
+          { loginId: started.loginId },
+          z.object({
+            status: z.enum(['canceled', 'notFound']),
+          }),
+        )
+        .catch(() => undefined);
       throw new Error(`Codex login failed: ${result.error ?? 'unknown error'}`);
     }
     this.loggedIn = true;
   }
 
-  private onNotification(method: string, params: unknown): void {
-    const p = (params ?? {}) as Record<string, unknown>;
+  private onNotification(method: string, params: unknown, bytes: number): void {
     if (method === 'account/login/completed') {
-      const waiter = this.loginWaiters.get(String(p.loginId));
-      waiter?.(p.success === true, typeof p.error === 'string' ? p.error : null);
+      const parsed = LoginCompleted.safeParse(params);
+      if (parsed.success && parsed.data.loginId != null) {
+        this.loginWaiters.get(parsed.data.loginId)?.(
+          parsed.data.success,
+          parsed.data.error ?? null,
+        );
+      }
       return;
     }
-    if (p.threadId !== undefined && p.threadId !== this.threadId) return;
-    this.turn?.onNotification(method, p);
+    const state = this.turn;
+    if (state === null) return;
+    const notification = TurnNotification.safeParse({ method, params });
+    if (!notification.success || notification.data.params.threadId !== this.threadId) return;
+    const message = notification.data;
+    const turnId =
+      message.method === 'turn/completed' ? message.params.turn.id : message.params.turnId;
+    if (
+      !state.afterStart(bytes, () => {
+        if (this.turn === state && state.matches(turnId)) state.onNotification(message);
+      })
+    ) {
+      state.finish(EARLY_TURN_OVERFLOW);
+      this.rpc?.close(EARLY_TURN_OVERFLOW);
+    }
   }
 
-  private async onRequest(method: string, params: unknown): Promise<unknown> {
-    const p = (params ?? {}) as Record<string, unknown>;
+  private async onRequest(method: string, params: unknown, bytes: number): Promise<unknown> {
     if (
       method !== 'item/commandExecution/requestApproval' &&
       method !== 'item/fileChange/requestApproval'
     ) {
       throw new RpcRequestError(method, { code: -32601, message: `${method} is not supported` });
     }
+    const parsed = (
+      method === 'item/commandExecution/requestApproval' ? CommandApproval : Approval
+    ).safeParse(params);
+    if (!parsed.success) {
+      throw new RpcRequestError(method, { code: -32602, message: 'invalid approval parameters' });
+    }
+    const approval = parsed.data;
     const state = this.turn;
-    if (state === null || state.turn.signal.aborted) return { decision: 'cancel' };
-    const itemId = String(p.itemId);
-    const command = typeof p.command === 'string' ? p.command : null;
-    state.ensureTool({
-      type: method.includes('fileChange') ? 'fileChange' : 'commandExecution',
-      id: itemId,
-      ...(command === null ? {} : { command }),
+    if (state === null || approval.threadId !== this.threadId) return { decision: 'cancel' };
+    return new Promise((resolve) => {
+      if (
+        !state.afterStart(bytes, () => {
+          if (this.turn !== state || !state.matches(approval.turnId) || state.turn.signal.aborted) {
+            resolve({ decision: 'cancel' });
+            return;
+          }
+          resolve(this.approve(state, method, approval));
+        })
+      ) {
+        state.finish(EARLY_TURN_OVERFLOW);
+        this.rpc?.close(EARLY_TURN_OVERFLOW);
+        resolve({ decision: 'cancel' });
+      }
     });
+  }
+
+  private async approve(
+    state: CodexTurn,
+    method: string,
+    approval: z.infer<typeof CommandApproval>,
+  ): Promise<{ decision: string }> {
+    const { itemId, command, reason, turnId } = approval;
+    const fileChange = method === 'item/fileChange/requestApproval';
     try {
+      const item: CodexItem = {
+        type: fileChange ? 'fileChange' : 'commandExecution',
+        id: itemId,
+        command: command ?? undefined,
+      };
+      state.ensureTool(item);
       const answer = await state.turn.requestPermission({
         toolCallId: itemId,
-        title: command !== null ? `Run \`${command}\`` : 'Apply file changes',
-        description: typeof p.reason === 'string' ? p.reason : null,
+        title: fileChange ? 'Apply file changes' : toolTitle(item),
+        description: reason ?? null,
         options: APPROVAL_OPTIONS,
       });
+      if (this.turn !== state || !state.matches(turnId) || state.turn.signal.aborted) {
+        return { decision: 'cancel' };
+      }
       // Re-check against the offered options: only an option that agrees with
       // the decision is sent; anything else declines.
       const choice = choosePermissionOption(APPROVAL_OPTIONS, answer.decision, answer.optionId);
@@ -344,9 +510,12 @@ class CodexSession implements AgentSession {
 /** Translates the notifications of one Codex turn into protocol events. */
 class CodexTurn {
   codexTurnId: string | null = null;
-  private resolveCompleted: (turn: TurnInfo) => void = () => undefined;
-  /** Resolves with the final turn when `turn/completed` arrives. */
-  readonly completed: Promise<TurnInfo>;
+  private finished = false;
+  private resolveCompleted: (result: TurnInfo | RpcError) => void = () => undefined;
+  /** Resolves with the final turn or with a connection failure. */
+  readonly completed: Promise<TurnInfo | RpcError>;
+  private readonly earlyMessages: (() => void)[] = [];
+  private earlyBytes = 0;
   private readonly streamedMessages = new Set<string>();
   private readonly openTools = new Set<string>();
   private readonly announcedTools = new Set<string>();
@@ -357,24 +526,74 @@ class CodexTurn {
     });
   }
 
-  onNotification(method: string, p: Record<string, unknown>): void {
+  /**
+   * Runs the message once the RPC reply identifies the turn.
+   *
+   * @param bytes - Encoded message size for the early-message limit.
+   * @param deliver - Checks the active turn and dispatches the message.
+   * @returns Whether the message was handled or queued within the limits.
+   */
+  afterStart(bytes: number, deliver: () => void): boolean {
+    if (this.finished || this.codexTurnId !== null) {
+      deliver();
+      return true;
+    }
+    if (
+      this.earlyMessages.length >= MAX_EARLY_TURN_MESSAGES ||
+      this.earlyBytes + bytes > MAX_EARLY_TURN_BYTES
+    ) {
+      return false;
+    }
+    this.earlyMessages.push(deliver);
+    this.earlyBytes += bytes;
+    return true;
+  }
+
+  /** Delivers queued messages after start succeeds, or cancels them after it fails. */
+  flushEarlyMessages(): void {
+    this.earlyBytes = 0;
+    for (const deliver of this.earlyMessages.splice(0)) deliver();
+  }
+
+  /**
+   * Checks whether a message belongs to this turn while it is active.
+   *
+   * @param turnId - Codex turn ID from the message.
+   * @returns Whether the message belongs to the acknowledged, unfinished turn.
+   */
+  matches(turnId: string): boolean {
+    return !this.finished && turnId === this.codexTurnId;
+  }
+
+  /**
+   * Settles the turn and closes it to additional messages.
+   *
+   * @param result - The terminal turn payload or the transport failure.
+   */
+  finish(result: TurnInfo | RpcError): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.resolveCompleted(result);
+  }
+
+  onNotification({ method, params }: z.infer<typeof TurnNotification>): void {
     const turnId = this.turn.turnId;
     switch (method) {
       case 'item/agentMessage/delta': {
-        const itemId = String(p.itemId);
+        const { itemId, delta } = params;
         this.streamedMessages.add(itemId);
-        this.emitText('assistant.delta', itemId, p.delta);
+        this.emitText('assistant.delta', itemId, delta);
         return;
       }
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
-        this.emitText('reasoning.delta', String(p.itemId), p.delta);
+        this.emitText('reasoning.delta', params.itemId, params.delta);
         return;
       case 'item/started':
-        this.ensureTool(p.item as CodexItem);
+        this.ensureTool(params.item);
         return;
       case 'item/completed': {
-        const item = p.item as CodexItem;
+        const { item } = params;
         if (item.type === 'agentMessage' && !this.streamedMessages.has(item.id)) {
           this.emitText('assistant.delta', item.id, item.text);
         }
@@ -382,25 +601,20 @@ class CodexTurn {
         return;
       }
       case 'error': {
-        const error = (p.error ?? {}) as { message?: string };
-        if (p.willRetry === true) return;
+        if (params.willRetry) return;
         this.turn.emit({
           type: 'agent.error',
           payload: {
             turnId,
-            message: error.message ?? 'Codex error',
+            message: params.error.message,
             code: 'codex_error',
             fatal: false,
           },
         });
         return;
       }
-      case 'turn/completed': {
-        const info = p.turn as TurnInfo;
-        if (this.codexTurnId === null || info.id === this.codexTurnId) this.resolveCompleted(info);
-        return;
-      }
-      default:
+      case 'turn/completed':
+        this.finish(params.turn);
         return;
     }
   }
@@ -445,7 +659,7 @@ class CodexTurn {
     const failed = item.status === 'failed' || item.status === 'declined';
     let output = item.aggregatedOutput ?? '';
     if (item.type === 'fileChange')
-      output = (item.changes ?? []).map((c) => c.diff ?? c.path).join('\n');
+      output = (item.changes ?? []).map((change) => change.diff).join('\n');
     if (item.status === 'declined' && output === '') output = 'Declined';
     this.turn.emit({
       type: 'tool.result',

@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../log.js';
-import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
+import type {
+  DriverEvent,
+  DriverSessionContext,
+  PermissionDecision,
+  PermissionRequest,
+} from './agent-driver.js';
+import { AgentProcess } from './agent-process.js';
 import { CodexDriver } from './codex-driver.js';
 
 type Message = {
@@ -13,6 +19,7 @@ type Message = {
   method?: string;
   params?: Record<string, unknown>;
   result?: unknown;
+  error?: unknown;
 };
 
 /**
@@ -25,6 +32,8 @@ class FakeAppServer {
   readonly received: Message[] = [];
   loggedIn = true;
   approvalDecision: unknown = null;
+  accountResponse: unknown;
+  turnScript?: (reply: (result: unknown) => void) => void;
   private nextServerId = 100;
   private readonly waiting = new Map<number, (result: unknown) => void>();
   private interrupted: (() => void) | null = null;
@@ -52,7 +61,7 @@ class FakeAppServer {
   private async onMessage(message: Message): Promise<void> {
     this.received.push(message);
     if (message.method === undefined && typeof message.id === 'number') {
-      this.waiting.get(message.id)?.(message.result);
+      this.waiting.get(message.id)?.(message.result ?? message.error);
       return;
     }
     const reply = (result: unknown) => {
@@ -68,10 +77,12 @@ class FakeAppServer {
         });
         return;
       case 'account/read':
-        reply({
-          account: this.loggedIn ? { type: 'chatgpt', email: 'x@y' } : null,
-          requiresOpenaiAuth: true,
-        });
+        reply(
+          this.accountResponse ?? {
+            account: this.loggedIn ? { type: 'chatgpt', email: 'x@y' } : null,
+            requiresOpenaiAuth: true,
+          },
+        );
         return;
       case 'account/login/start':
         reply({
@@ -97,6 +108,10 @@ class FakeAppServer {
         this.interrupted?.();
         return;
       case 'turn/start':
+        if (this.turnScript !== undefined) {
+          this.turnScript(reply);
+          return;
+        }
         reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
         await this.runTurn();
         return;
@@ -181,14 +196,20 @@ async function runTurn(
   server: FakeAppServer,
   answer: (request: PermissionRequest) => Promise<PermissionDecision>,
   controller = new AbortController(),
+  options: { process?: AgentProcess; onFatal?: DriverSessionContext['onFatal'] } = {},
 ) {
   const driver = new CodexDriver(dataDir, {
-    connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    connect: () => ({
+      input: server.toClient,
+      output: server.fromClient,
+      process: options.process ?? null,
+    }),
   });
   const session = await driver.startSession({
     sessionId: 's',
     workdir: '/w',
     log: createLogger('silent'),
+    onFatal: options.onFatal,
   });
   const events: DriverEvent[] = [];
   const requests: PermissionRequest[] = [];
@@ -310,6 +331,146 @@ describe('CodexDriver (app-server, scripted)', () => {
     expect(first?.type).toBe('assistant.delta');
     expect(first?.type === 'assistant.delta' && first.payload.text).toContain('ABCD-1234');
     await run.session.close();
+  });
+
+  it('F20: rejects a malformed account/read response before opening a thread', async () => {
+    const server = new FakeAppServer();
+    server.accountResponse = { requiresOpenaiAuth: 'true' };
+    await expect(runTurn(server, () => Promise.reject(new Error('unused')))).rejects.toThrow(
+      'account/read failed: invalid response payload',
+    );
+    expect(server.received.some((message) => message.method === 'thread/start')).toBe(false);
+  });
+
+  it('F20: scopes events and approvals to the acknowledged thread and turn', async () => {
+    const server = new FakeAppServer();
+    const current = { threadId: 'thr-1', turnId: 'turn-2' };
+    const stale = { ...current, turnId: 'turn-1' };
+    const complete = (threadId: string, id: string, status = 'completed') => {
+      server.notify('turn/completed', { threadId, turn: { id, status, items: [], error: null } });
+    };
+    const delta = (scope: typeof current, text: string) => {
+      server.notify('item/agentMessage/delta', { ...scope, itemId: 'msg-1', delta: text });
+    };
+    let staleApproval: Promise<unknown> | undefined;
+    let malformedApproval: Promise<unknown> | undefined;
+    server.turnScript = (reply) => {
+      complete(stale.threadId, stale.turnId, 'failed');
+      delta(current, 'early current turn');
+      reply({ turn: { id: current.turnId, status: 'inProgress', items: [], error: null } });
+      delta(stale, 'stale turn');
+      delta({ ...current, threadId: 'unrelated' }, 'wrong thread');
+      server.notify('item/agentMessage/delta', { ...current, itemId: {}, delta: 'malformed' });
+      staleApproval = server.request('item/commandExecution/requestApproval', {
+        ...stale,
+        itemId: 'stale-command',
+        command: 'touch stale.txt',
+      });
+      malformedApproval = server.request('item/fileChange/requestApproval', {
+        ...current,
+        itemId: false,
+      });
+      delta(current, 'current turn');
+      complete(current.threadId, current.turnId);
+    };
+    const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));
+    try {
+      await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
+      await expect(staleApproval).resolves.toEqual({ decision: 'cancel' });
+      await expect(malformedApproval).resolves.toMatchObject({ code: -32602 });
+      expect(run.requests).toEqual([]);
+      expect(run.events).toEqual([
+        {
+          type: 'assistant.delta',
+          payload: { turnId: 't-1', messageId: 'msg-1', text: 'early current turn' },
+        },
+        {
+          type: 'assistant.delta',
+          payload: { turnId: 't-1', messageId: 'msg-1', text: 'current turn' },
+        },
+      ]);
+    } finally {
+      await run.session.close();
+    }
+  });
+
+  it('F20: a transport failure stops the child and reports a fatal driver error', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+    };
+    const onFatal = vi.fn();
+    // The scripted server speaks JSON-RPC. An idle Node child stands in for its process.
+    const child = new AgentProcess(process.execPath, ['-e', 'process.stdin.resume()'], dataDir, {});
+    try {
+      const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+        onFatal,
+        process: child,
+      });
+      server.toClient.write(Buffer.alloc(8 * 1024 * 1024 + 1, 0x20));
+      await expect(run.result).rejects.toMatchObject({
+        name: 'FatalDriverError',
+        code: 'codex_connection_lost',
+      });
+      expect(onFatal).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 'codex_connection_lost' }),
+      );
+      await expect(child.exited).resolves.toContain('exited (SIGTERM)');
+      await run.session.close();
+    } finally {
+      await child.stop();
+    }
+  });
+
+  it('F20: includes the child stderr diagnostic in a fatal disconnect', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+    };
+    const onFatal = vi.fn();
+    const diagnostic = 'scripted Codex crash diagnostic';
+    const script = `
+      process.stdin.resume();
+      process.stdin.once('end', () => {
+        process.stderr.write(${JSON.stringify(`${diagnostic}\n`)});
+        process.exitCode = 17;
+      });
+    `;
+    const child = new AgentProcess(process.execPath, ['-e', script], dataDir, {});
+    const { input, output } = child.nodeStreams();
+    input.pipe(server.toClient);
+    try {
+      const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+        onFatal,
+        process: child,
+      });
+      output.end();
+      const failure = {
+        name: 'FatalDriverError',
+        code: 'codex_connection_lost',
+        message: `Codex connection lost: connection closed\n${diagnostic}`,
+      };
+      await expect(run.result).rejects.toMatchObject(failure);
+      expect(onFatal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(failure));
+      await run.session.close();
+    } finally {
+      await child.stop();
+    }
+  });
+
+  it('F20: closing an active session settles the turn without a fatal notification', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+    };
+    const onFatal = vi.fn();
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+      onFatal,
+    });
+    const result = expect(run.result).rejects.toThrow('connection closed');
+    await run.session.close();
+    await result;
+    expect(onFatal).not.toHaveBeenCalled();
   });
 
   it('reports a missing codex binary as driver unavailable and prepares CODEX_HOME', async () => {
