@@ -14,7 +14,7 @@ export interface AgentDeadlines {
 /** Default agent deadlines for production and direct runtime callers. */
 export const DEFAULT_AGENT_DEADLINES: Readonly<AgentDeadlines> = {
   agentStartupTimeoutMs: 30_000,
-  agentCancelGraceMs: 2000,
+  agentCancelGraceMs: 15_000,
   agentStopGraceMs: 3000,
 };
 

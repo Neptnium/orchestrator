@@ -600,7 +600,8 @@ export class SessionRuntime {
    * @param agent - The running driver.
    * @param active - The running turn.
    * @param text - The prompt.
-   * @returns The turn result, with a cancelled result when no response came.
+   * @returns The turn result, or a cancelled result while detaching or halting.
+   * @throws FatalDriverError when a cancellation times out in an attached session.
    */
   private async runDriverTurn(
     agent: AgentSession,
@@ -624,16 +625,16 @@ export class SessionRuntime {
       signal.removeEventListener('abort', onAbort);
       clearTimeout(timer);
     }
-    if (result === null) {
-      active.finished = true;
-      if (this.agent === agent) {
-        this.agentFailure = 'Agent did not respond before the cancellation deadline';
-        this.deps.log.warn(this.agentFailure, { turnId: active.turnId });
-      }
-      await this.closeAgent();
-      return { stopReason: 'cancelled', usage: null };
+    if (result !== null) return result;
+    active.finished = true;
+    if (this.agent === agent && !this.halted && !this.store.state.detached) {
+      throw new FatalDriverError(
+        'Agent did not respond before the cancellation deadline',
+        'driver_cancel_timeout',
+      );
     }
-    return result;
+    await this.closeAgent();
+    return { stopReason: 'cancelled', usage: null };
   }
 
   /**

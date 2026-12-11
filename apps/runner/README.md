@@ -39,12 +39,12 @@ for the wire format.
   - `session.prompt`: emits `user.message` at once; turns run one at a time
     per session, in order. Turn ids are `turn-<commandId>`.
   - `session.permission`: resolves the pending permission request.
-  - `session.cancel`: aborts the running turn (`turn.completed` with
-    `cancelled`; a pending permission resolves as `deny` / `cancelled`).
-    If the turn does not return within the cancellation grace period, the
-    runner closes the driver before completing the turn. Further prompts
-    report `driver_unavailable` until the runner starts the driver again
-    during restart recovery.
+  - `session.cancel`: aborts the running turn. A pending permission resolves
+    as `deny` / `cancelled`. If the driver returns within the grace period,
+    the runner completes the turn with `cancelled`. Otherwise the runner
+    closes the driver, reports fatal `agent.error` (`driver_cancel_timeout`)
+    and completes the turn with `error`. Further prompts report
+    `driver_unavailable` until restart recovery starts the driver again.
   - `session.detach`: drops queued prompts, aborts driver startup or
     cancels the turn, closes the driver and emits `session.detached`
     last. Later prompts are rejected.
@@ -93,7 +93,7 @@ while the driver starts. See [Real agents](../../docs/real-agents.md).
 | `ORCH_FAKE_SPEED`               | `1`      | Multiplier of every fake driver delay (`0.02` in tests)                                    |
 | `ORCH_LOG_LEVEL`                | `info`   | `debug`, `info`, `warn`, `error` or `silent`                                               |
 | `ORCH_AGENT_STARTUP_TIMEOUT_MS` | `30000`  | Time to start the driver and open the agent session after workspace preparation.           |
-| `ORCH_AGENT_CANCEL_GRACE_MS`    | `2000`   | Time for an aborted turn to finish before the runner closes the driver.                    |
+| `ORCH_AGENT_CANCEL_GRACE_MS`    | `15000`  | Time for an aborted turn to finish before the runner closes the driver.                    |
 | `ORCH_AGENT_STOP_GRACE_MS`      | `3000`   | Time between SIGTERM and SIGKILL when closing an agent process.                            |
 
 With Compose, set the deadlines in `deploy/compose/.env` and recreate the
