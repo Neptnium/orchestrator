@@ -2,7 +2,8 @@
  * Deterministic UUID (version 4 layout) for fixtures, so screenshots and
  * tests are stable.
  *
- * @param scope - 1 for users, 2 for sessions, 3 for sandboxes, 4 for commands.
+ * @param scope - 1 for users, 2 for sessions, 3 for sandboxes, 4 for commands,
+ *   5 for projects.
  * @param n - Index within the scope.
  * @returns A valid UUID such as `00000002-0000-4000-8000-000000000003`.
  */

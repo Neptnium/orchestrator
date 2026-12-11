@@ -1,15 +1,26 @@
 import {
+  APP_DISPLAY_NAME,
+  AGENT_DRIVER_LABELS,
   ApiErrorSchema,
+  BOARD_STATE_INFO,
   CommandAcceptedSchema,
   DriverInfoSchema,
   EventsPageSchema,
   MeSchema,
+  ProjectListSchema,
+  ProjectSchema,
   SessionDetailSchema,
   SessionEventSchema,
   SessionSummarySchema,
-  nextSessionStatus,
-  type SessionStatus,
+  buildBoard,
+  deriveBoardPlacement,
+  foldSessionActivity,
+  sessionDisplayTitle,
+  sessionSlug,
+  workerBranchName,
+  type BoardTone,
 } from '@app/protocol';
+import type { StatusTone } from '../../../src/ui/tone';
 import { describe, expect, it } from 'vitest';
 import {
   FIXTURE_NOW,
@@ -17,6 +28,7 @@ import {
   drivers,
   mockApiResponse,
   project,
+  projectRecord,
   sessionDetail,
   sessionEvents,
   sessionStreams,
@@ -24,6 +36,16 @@ import {
   workers,
   type MockResponse,
 } from './index';
+
+/** The design's hue for each protocol tone (SPEC.md "Status colours"). */
+const TONE_HUES: Record<BoardTone, StatusTone> = {
+  progress: 'blue',
+  fixing: 'pink',
+  attention: 'orange',
+  success: 'green',
+  danger: 'red',
+  neutral: 'idle',
+};
 
 /**
  * Calls the mock API.
@@ -71,8 +93,46 @@ describe('V2 fixtures', () => {
       [null, null, 'Idle'],
     ]);
     expect(new Set(workers.map((w) => w.summary.id)).size).toBe(workers.length);
-    expect(project.name).toBe('cctf-2');
   });
+
+  it('have the cctf-2 project, valid for the protocol', () => {
+    expect(ProjectSchema.parse(projectRecord())).toEqual(projectRecord());
+    expect(project).toMatchObject({ name: 'cctf-2', branchPrefix: 'ao', path: '~/code/cctf-2' });
+  });
+
+  it.each(workers.map((w) => [w.slug, w] as const))(
+    '%s: SPEC table matches the protocol (title, branch, board column and state)',
+    (_slug, fixture) => {
+      const { summary } = fixture;
+      expect(sessionDisplayTitle(summary)).toBe(fixture.title);
+      expect(summary.branch).toBe(
+        fixture.branch === null
+          ? null
+          : workerBranchName(project.branchPrefix, sessionSlug(summary.name)),
+      );
+      expect(summary.pullRequest?.number ?? null).toBe(fixture.pr);
+
+      const board = buildBoard(
+        project.id,
+        workers.map((w) => w.summary),
+      );
+      const card = board.columns
+        .flatMap((column) => column.cards.map((c) => ({ ...c, stage: column.stage })))
+        .find((c) => c.sessionId === summary.id);
+      expect(card?.stage ?? null).toBe(fixture.stage);
+      if (card === undefined) return;
+      const placement = deriveBoardPlacement({
+        role: summary.role,
+        archived: summary.archivedAt !== null,
+        activity: summary.activity,
+        pullRequest: summary.pullRequest,
+      });
+      expect(placement?.stage).toBe(fixture.stage);
+      const info = BOARD_STATE_INFO[card.state];
+      expect(info.label).toBe(fixture.state);
+      expect(TONE_HUES[info.tone]).toBe(fixture.tone);
+    },
+  );
 
   it.each(workers.map((w) => [w.slug, w] as const))(
     '%s: summary, detail and events match the protocol schemas',
@@ -88,12 +148,11 @@ describe('V2 fixtures', () => {
       expect(events.at(-1)?.seq).toBe(fixture.summary.lastSeq);
       expect(events[0]?.type).toBe('session.created');
 
-      // The stored status is the projection of the log, as the server computes it.
-      const projected = events.reduce<SessionStatus>(
-        (status, event) => nextSessionStatus(status, event.type),
-        'provisioning',
-      );
-      expect(projected).toBe(fixture.summary.status);
+      // Status and activity are the projection of the log, as the server stores them.
+      expect(foldSessionActivity(events)).toEqual({
+        status: fixture.summary.status,
+        activity: fixture.summary.activity,
+      });
       expect(Date.parse(fixture.summary.updatedAt)).toBeLessThanOrEqual(Date.parse(FIXTURE_NOW));
     },
   );
@@ -104,6 +163,7 @@ describe('V2 fixtures', () => {
     expect(new Set(emails)).toEqual(new Set(['you@example.com']));
     expect(text).not.toMatch(/\/Users\/|\/home\/|C:\\\\/);
     expect(text).toContain('~/code/cctf-2');
+    expect(text).not.toContain(APP_DISPLAY_NAME);
   });
 });
 
@@ -118,10 +178,36 @@ describe('mock API', () => {
 
     const drivers200 = call('GET', '/api/drivers');
     expect(DriverInfoSchema.array().parse(body(drivers200))).toEqual(drivers);
+    for (const driver of drivers) {
+      expect(driver.models.filter((model) => model.isDefault)).toHaveLength(1);
+    }
+    expect(drivers.find((d) => d.id === 'claude-code')?.models.map((m) => m.label)).toEqual([
+      'Fable 5.2',
+      'Opus 5.5',
+      'Opus 5.5 (1M context)',
+      'Sonnet 5.5',
+    ]);
+    expect(AGENT_DRIVER_LABELS['claude-code']).toBe('Claude Code');
 
     const elf = workerBySlug('elf-run');
     const detail = call('GET', `/api/sessions/${elf.summary.id}`);
-    expect(SessionDetailSchema.parse(body(detail)).name).toBe(elf.title);
+    expect(sessionDisplayTitle(SessionDetailSchema.parse(body(detail)))).toBe(elf.title);
+  });
+
+  it('answers the project routes and scopes the session list', () => {
+    expect(ProjectListSchema.parse(body(call('GET', '/api/projects')))).toEqual([projectRecord()]);
+    expect(ProjectSchema.parse(body(call('GET', `/api/projects/${project.id}`))).name).toBe(
+      'cctf-2',
+    );
+    const scoped = SessionSummarySchema.array().parse(
+      body(call('GET', `/api/sessions?projectId=${project.id}`)),
+    );
+    expect(scoped).toHaveLength(workers.length - 1);
+    const none = SessionSummarySchema.array().parse(
+      body(call('GET', '/api/sessions?projectId=none')),
+    );
+    expect(none.map((summary) => summary.name)).toEqual(['Liste des challenges']);
+    expect(body(call('GET', '/api/sessions?archived=true'))).toEqual([]);
   });
 
   it('pages events after a seq', () => {

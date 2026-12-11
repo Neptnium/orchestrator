@@ -14,7 +14,7 @@ export type {
   MockResponse,
   SessionStreamFixture,
 } from './mock-api.ts';
-export { project } from './project.ts';
+export { project, projectRecord } from './project.ts';
 export type { V2ProjectFixture } from './project.ts';
 export { sessionDetail, sessionEvents, workerBySlug, workers } from './sessions.ts';
 export type { V2Stage, V2WorkerFixture } from './sessions.ts';

@@ -1,5 +1,9 @@
 import type {
   AgentDriverId,
+  ChecksState,
+  Mergeability,
+  ReviewState,
+  SessionActivity,
   SessionDetail,
   SessionEvent,
   SessionStatus,
@@ -9,28 +13,28 @@ import type { StatusTone } from '../../../src/ui/tone.ts';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
 import { project } from './project.ts';
 
-/** Board column of a worker (SPEC.md "Board"); null for a plain chat that is not on the board. */
+/** Board column of a worker (the protocol's `BoardStage`); null when it is not on the board. */
 export type V2Stage = 'building' | 'validating' | 'in_review' | 'ready';
 
 /**
- * A worker session of SPEC.md's sample table: the protocol-shaped summary the
- * API returns today, plus the board fields (branch, PR, state, stage) the
- * protocol does not carry yet.
+ * A worker session of SPEC.md's sample table: what the API returns for it
+ * (`summary`), plus SPEC's table columns as written there, which the tests
+ * check against the protocol's own derivation (`deriveBoardPlacement`).
  */
 export interface V2WorkerFixture {
   /** Short name in the title's parentheses (`elf-run`). */
   slug: string;
   /** Title, in French like the references. */
   title: string;
-  /** Work branch, or null for the plain chat. */
+  /** Work branch as SPEC's table writes it (`summary.branch` is `ao/<branch>/root`), or null. */
   branch: string | null;
   /** Pull request number, or null. */
   pr: number | null;
-  /** State label (`Working`, `Awaiting review`, ...). */
+  /** State label (`Working`, `Awaiting review`, ...), the protocol's `BOARD_STATE_INFO` label. */
   state: string;
   /** Board column, or null when the session is not on the board. */
   stage: V2Stage | null;
-  /** Colour of the state (SPEC.md "Status colours"). */
+  /** Colour of the state: the tone of `BOARD_STATE_INFO` in the design's hues. */
   tone: StatusTone;
   /** Minutes since the last activity, for "7m" labels. */
   idleMinutes: number;
@@ -38,19 +42,37 @@ export interface V2WorkerFixture {
   summary: SessionSummary;
 }
 
+/** Pull request of a worker: number and the states the board reads. */
+interface PullRequestInput {
+  number: number;
+  checks: ChecksState;
+  review: ReviewState;
+  mergeable: Mergeability;
+  autoFixInProgress?: boolean;
+}
+
 /** Inputs of {@link worker}. */
 interface WorkerInput {
   slug: string;
   title: string;
   branch: string | null;
-  pr: number | null;
+  pr: PullRequestInput | null;
   state: string;
   stage: V2Stage | null;
   tone: StatusTone;
   driver: AgentDriverId;
   status: SessionStatus;
   idleMinutes: number;
+  /** A chat outside any project (not on the board). */
+  projectless?: boolean;
 }
+
+/** Activity the server stores with each status these fixtures use. */
+const ACTIVITY: Partial<Record<SessionStatus, SessionActivity>> = {
+  running: 'working',
+  waiting_permission: 'needs_input',
+  ready: 'idle',
+};
 
 /** Last seq of a session with only its opening events. */
 const OPENING_LAST_SEQ = 4;
@@ -78,20 +100,46 @@ const LAST_SEQ: Record<string, number> = {
  * @returns The fixture.
  */
 function worker(index: number, input: WorkerInput): V2WorkerFixture {
-  const { driver, status, ...board } = input;
-  const id = fixtureId(2, index);
+  const { driver, status, pr, projectless = false, ...board } = input;
+  const updatedAt = fixtureTime(FIXTURE_NOW_MINUTES - input.idleMinutes);
   return {
     ...board,
+    pr: pr?.number ?? null,
     summary: {
-      id,
-      name: input.title,
+      id: fixtureId(2, index),
+      // The session name gives the branch slug (sessionSlug); the title is what lists show.
+      name: input.branch ?? input.title,
       status,
       driver,
       repoUrl: project.repoUrl,
       sandboxId: fixtureId(3, index),
       lastSeq: LAST_SEQ[input.slug] ?? (status === 'running' ? WORKING_LAST_SEQ : OPENING_LAST_SEQ),
       createdAt: fixtureTime(index * 3),
-      updatedAt: fixtureTime(FIXTURE_NOW_MINUTES - input.idleMinutes),
+      updatedAt,
+      projectId: projectless ? null : project.id,
+      role: 'worker',
+      title: input.branch === null ? null : input.title,
+      branch: input.branch === null ? null : `${project.branchPrefix}/${input.branch}/root`,
+      parentSessionId: null,
+      pinnedAt: null,
+      archivedAt: null,
+      model: null,
+      effort: null,
+      approvalMode: 'approve_for_me',
+      activity: ACTIVITY[status] ?? 'idle',
+      lastActivityAt: updatedAt,
+      pullRequest:
+        pr === null
+          ? null
+          : {
+              number: pr.number,
+              url: `https://git.example.com/you/cctf-2/pull/${pr.number}`,
+              state: 'open',
+              checks: pr.checks,
+              review: pr.review,
+              mergeable: pr.mergeable,
+              autoFixInProgress: pr.autoFixInProgress ?? false,
+            },
     },
   };
 }
@@ -114,7 +162,7 @@ export const workers: readonly V2WorkerFixture[] = [
     slug: 'star-trails',
     title: "OSINT multi : traînées d'étoiles, durée et latitude (star-trails)",
     branch: 'star-trails',
-    pr: 96,
+    pr: { number: 96, checks: 'passing', review: 'required', mergeable: 'mergeable' },
     state: 'Awaiting review',
     stage: 'in_review',
     tone: 'orange',
@@ -126,7 +174,7 @@ export const workers: readonly V2WorkerFixture[] = [
     slug: 'christmas-bauble',
     title: 'Forensics medium : reflet dans la boule de Noël (christmas-bauble)',
     branch: 'christmas-bauble',
-    pr: 94,
+    pr: { number: 94, checks: 'passing', review: 'approved', mergeable: 'mergeable' },
     state: 'Approved',
     stage: 'ready',
     tone: 'green',
@@ -150,10 +198,10 @@ export const workers: readonly V2WorkerFixture[] = [
     slug: 'speed-trap',
     title: 'OSINT multi : radar et plaque floutée (speed-trap)',
     branch: 'speed-trap',
-    pr: 95,
+    pr: { number: 95, checks: 'pending', review: 'required', mergeable: 'unknown' },
     state: 'Checks running',
     stage: 'in_review',
-    tone: 'orange',
+    tone: 'idle',
     driver: 'codex',
     status: 'ready',
     idleMinutes: 4,
@@ -162,7 +210,13 @@ export const workers: readonly V2WorkerFixture[] = [
     slug: 'reindeer-tracker',
     title: 'IoT multi : broker MQTT des rennes (reindeer-tracker)',
     branch: 'iot-mqtt-chal',
-    pr: 90,
+    pr: {
+      number: 90,
+      checks: 'failing',
+      review: 'none',
+      mergeable: 'mergeable',
+      autoFixInProgress: true,
+    },
     state: 'Fixing CI failures',
     stage: 'validating',
     tone: 'pink',
@@ -198,7 +252,7 @@ export const workers: readonly V2WorkerFixture[] = [
     slug: 'sleigh-bus',
     title: 'IoT multi : bus CAN du traîneau (sleigh-bus)',
     branch: 'challenge-ideas',
-    pr: 87,
+    pr: { number: 87, checks: 'passing', review: 'required', mergeable: 'mergeable' },
     state: 'Awaiting review',
     stage: 'in_review',
     tone: 'orange',
@@ -217,6 +271,7 @@ export const workers: readonly V2WorkerFixture[] = [
     driver: 'claude-code',
     status: 'ready',
     idleMinutes: 90,
+    projectless: true,
   }),
 ];
 

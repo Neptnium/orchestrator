@@ -1,25 +1,34 @@
-/**
- * A project of the V2 design. The protocol has no project schema yet (it
- * comes with the projects work), so this shape is local to the fixtures.
- */
-export interface V2ProjectFixture {
-  /** Project name shown in the sidebar. */
-  name: string;
-  /** Workspace path; SPEC.md: never a real home folder. */
+import type { Project } from '@app/protocol';
+import { fixtureId, fixtureTime } from './ids.ts';
+
+/** The sample project as the API returns it, plus its workspace path (not in the protocol). */
+export interface V2ProjectFixture extends Project {
+  /** Workspace path shown in the UI; SPEC.md: never a real home folder. */
   path: string;
-  /** Repository the sessions clone (an example host, not a real one). */
-  repoUrl: string;
-  /** Avatar tile colour and initial of the sidebar row. */
-  avatar: { color: string; initial: string };
-  /** Prefix of session branches (`ao/<slug>/root`). */
-  sessionPrefix: string;
 }
 
 /** The sample project of SPEC.md: the user's CTF project `cctf-2`. */
 export const project: V2ProjectFixture = {
+  id: fixtureId(5, 1),
   name: 'cctf-2',
-  path: '~/code/cctf-2',
   repoUrl: 'https://git.example.com/you/cctf-2.git',
-  avatar: { color: '#7b61ff', initial: 'c' },
-  sessionPrefix: 'ao',
+  defaultBranch: 'main',
+  branchPrefix: 'ao',
+  color: '#7b61ff',
+  initial: 'c',
+  settings: {},
+  createdAt: fixtureTime(-24 * 60),
+  updatedAt: fixtureTime(0),
+  archivedAt: null,
+  path: '~/code/cctf-2',
 };
+
+/**
+ * The project without the fixture-only fields, as `GET /api/projects` returns it.
+ *
+ * @returns The protocol `Project`.
+ */
+export function projectRecord(): Project {
+  const { path: _path, ...record } = project;
+  return record;
+}

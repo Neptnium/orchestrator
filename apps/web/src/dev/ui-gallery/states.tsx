@@ -1,3 +1,4 @@
+import { APPROVAL_MODE_INFO, APPROVAL_MODES, type ApprovalMode } from '@app/protocol';
 import { useId, useRef, useState } from 'react';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { AGENT_LABELS, type AgentKind } from '../../ui/agents';
@@ -51,15 +52,11 @@ const AGENT_ITEMS: MenuItem<PickerAgent>[] = (['claude-code', 'codex', 'fake'] a
   }),
 );
 
-/** Approval modes of SPEC.md's composer. */
-type Approval = 'ask' | 'auto' | 'auto-approve';
-
-/** Entries of the approval menu. */
-const APPROVAL_ITEMS: MenuItem<Approval>[] = [
-  { value: 'ask', label: 'Approve for me', description: 'Asks before risky tools' },
-  { value: 'auto', label: 'Auto', description: 'Runs safe tools, asks for the rest' },
-  { value: 'auto-approve', label: 'Auto-approve', description: 'Never asks' },
-];
+/** Entries of the approval menu, from the protocol's approval modes. */
+const APPROVAL_ITEMS: MenuItem<ApprovalMode>[] = APPROVAL_MODES.map((mode) => ({
+  value: mode,
+  ...APPROVAL_MODE_INFO[mode],
+}));
 
 /** Session row actions (a plain action menu, one entry disabled). */
 const ACTION_ITEMS: MenuItem<'pin' | 'archive' | 'fork' | 'delete'>[] = [
@@ -163,7 +160,7 @@ function SwitchesSection() {
  */
 function MenusSection() {
   const [agent, setAgent] = useState<PickerAgent>('claude-code');
-  const [approval, setApproval] = useState<Approval>('auto');
+  const [approval, setApproval] = useState<ApprovalMode>('auto');
   const [lastAction, setLastAction] = useState<string>('none yet');
   return (
     <GallerySection title="Menus and dropdowns">
@@ -324,8 +321,8 @@ function SessionPreview() {
         <span className="font-medium">#95</span>
       </div>
       <div className="flex items-center gap-2 text-secondary">
-        <Spinner tone="orange" />
-        <span className="font-medium text-orange">Checks running</span>
+        <Spinner tone="idle" />
+        <span className="font-medium text-ink-3">Checks running</span>
         <span className="num ml-auto text-ink-3">4m</span>
       </div>
     </div>

@@ -1,4 +1,5 @@
 import type {
+  AgentEffort,
   ApiError,
   CommandAccepted,
   DriverInfo,
@@ -8,6 +9,7 @@ import type {
 } from '@app/protocol';
 import { account } from './account.ts';
 import { fixtureId } from './ids.ts';
+import { project, projectRecord } from './project.ts';
 import { sessionDetail, sessionEvents, workers } from './sessions.ts';
 
 /*
@@ -42,11 +44,50 @@ export interface MockApiOptions {
   authenticated: boolean;
 }
 
-/** Drivers `GET /api/drivers` reports: both real agents and the fake one available. */
+/** Effort levels of the sample models (SPEC.md's picker: Default, Low … Xhigh). */
+const EFFORTS: AgentEffort[] = ['low', 'medium', 'high', 'xhigh'];
+
+/**
+ * Drivers `GET /api/drivers` reports: every driver available, with the
+ * models of SPEC.md's model picker (sample names, not real model ids).
+ */
 export const drivers: DriverInfo[] = [
-  { id: 'fake', available: true, reason: null },
-  { id: 'claude-code', available: true, reason: null },
-  { id: 'codex', available: true, reason: null },
+  {
+    id: 'fake',
+    available: true,
+    reason: null,
+    models: [{ id: 'scripted', label: 'Scripted', isDefault: true, supportedEfforts: [] }],
+    modelsSource: 'static',
+  },
+  {
+    id: 'claude-code',
+    available: true,
+    reason: null,
+    models: [
+      { id: 'fable-5.2', label: 'Fable 5.2', isDefault: false, supportedEfforts: EFFORTS },
+      { id: 'opus-5.5', label: 'Opus 5.5', isDefault: true, supportedEfforts: EFFORTS },
+      {
+        id: 'opus-5.5-1m',
+        label: 'Opus 5.5 (1M context)',
+        isDefault: false,
+        supportedEfforts: EFFORTS,
+      },
+      { id: 'sonnet-5.5', label: 'Sonnet 5.5', isDefault: false, supportedEfforts: EFFORTS },
+    ],
+    modelsSource: 'static',
+  },
+  {
+    id: 'codex',
+    available: true,
+    reason: null,
+    models: [
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', isDefault: true, supportedEfforts: EFFORTS },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', isDefault: false, supportedEfforts: EFFORTS },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', isDefault: false, supportedEfforts: EFFORTS },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', isDefault: false, supportedEfforts: EFFORTS },
+    ],
+    modelsSource: 'reported',
+  },
 ];
 
 /**
@@ -92,8 +133,10 @@ function findSession(
  *
  * @remarks
  * Mutations (prompts, permissions, cancel, stop) are accepted and change
- * nothing: screenshots show a fixed state. The SSE stream is not served here;
- * see {@link sessionStreams}.
+ * nothing: screenshots show a fixed state. The SSE streams are not served
+ * here (see {@link sessionStreams}); neither are the board and the project
+ * stream yet (the board needs `buildBoard`, a runtime protocol import the
+ * harness cannot load: add it with the board screen).
  *
  * @param request - Method, path and query.
  * @param options - Whether the user is logged in.
@@ -109,11 +152,19 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
 
   if (method === 'GET' && pathname === '/api/auth/me') return json(200, account);
   if (method === 'GET' && pathname === '/api/drivers') return json(200, drivers);
+  if (method === 'GET' && pathname === '/api/projects') return json(200, [projectRecord()]);
+  if (method === 'GET' && pathname === `/api/projects/${project.id}`) {
+    return json(200, projectRecord());
+  }
   if (method === 'GET' && pathname === '/api/sessions') {
-    return json(
-      200,
-      workers.map((fixture) => fixture.summary),
-    );
+    // `projectId` is a project id or `none` (project-less sessions); none archived.
+    const scope = searchParams.get('projectId');
+    const archived = searchParams.get('archived') === 'true';
+    const summaries = workers
+      .map((fixture) => fixture.summary)
+      .filter((summary) => scope === null || (summary.projectId ?? 'none') === scope)
+      .filter(() => !archived);
+    return json(200, summaries);
   }
 
   const match = /^\/api\/sessions\/([^/]+)(\/.*)?$/.exec(pathname);
