@@ -247,10 +247,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
 - **F12** Command receipts are recorded in memory before the state save, the 1,000-id cache can evict ids the server has not settled, delivery has no ack deadline or periodic re-read, and input accepted just before a stop can be cancelled after a 202.
-- **F13** Expired or concurrent jobs are not fenced, Docker calls have no deadline, and a stop whose retries are exhausted can stay `stopping`.
+- **F13 (rest)** Docker can complete an already accepted mutation after its client request is cancelled. A late mutation can race with reconciliation because container names are reused across provision attempts.
 - **F14** Detach and cancel wait for driver startup and RPCs without a deadline, and cleanup signals the agent process, not its process group.
 - **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
-- **F16** Mutations do not enforce a JSON content type, the origin check ignores the scheme, and `X-Forwarded-Host` is trusted without a proxy allowlist.
 - **F17** Login is not throttled, and an open SSE stream keeps receiving events after logout or session expiry.
 - **F18** SSE replay ignores write backpressure, so a slow reader can hold a large buffer in server memory.
 - **F19** Session status is not a full projection of history: stopping and fatal driver errors are not events, and one resolved permission sets `running` while others may wait.
@@ -259,7 +258,6 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F10 (rest)** The writer fence is in server memory (one server instance), and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored (two live runner processes sharing one token) treats that event as acknowledged and never sends it.
 - **F09 (rest)** A flush sends every pending frame at once, ignoring the socket's buffered amount, so a long backlog is held twice in runner memory.
 - **F23** A Codex login abort can leak its timer and waits up to 15 minutes if the transport closes; Claude marks open tools completed even when the turn was cancelled or refused.
-- **F25** Dev-only dependency advisories (minimatch), unused test packages, and floating CI action, Node, Dockerfile frontend and apt versions.
 
 ## Planned next (not built tonight)
 
