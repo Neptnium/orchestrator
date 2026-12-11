@@ -1,5 +1,6 @@
 import {
   isCompatibleProtocol,
+  planEventFrames,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
   type RunnerCommand,
@@ -17,9 +18,6 @@ import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime } from './session/session-runtime.js';
 import { SessionStore, sessionsRoot } from './store/session-store.js';
 import { RUNNER_VERSION } from './version.js';
-
-/** Most events sent in one `events` frame (the protocol allows 500). */
-export const MAX_EVENTS_PER_FRAME = 100;
 
 /** Everything a {@link Runner} needs; only `config` is required. */
 export interface RunnerOptions {
@@ -41,7 +39,8 @@ export interface RunnerOptions {
  * Protocol (see docs/protocol.md): on every connection it sends `hello` with
  * the last seq it holds per session, waits for `welcome`, drops the sessions
  * the server closed, resends every buffered event after the server's
- * `acked` seq in order (at most {@link MAX_EVENTS_PER_FRAME} per frame), then
+ * `acked` seq in order, in frames planned by encoded size (an event too
+ * large for one frame goes as `event.chunk` parts), then
  * sends live events as they are written. While disconnected, events only go
  * to disk. Commands are handled one at a time, idempotently by `commandId`.
  *
@@ -261,11 +260,14 @@ export class Runner {
     const runtime = this.sessions.get(sessionId);
     if (sent === undefined || runtime === undefined) return;
     const pending = runtime.store.eventsAfter(sent);
-    for (let i = 0; i < pending.length; i += MAX_EVENTS_PER_FRAME) {
-      const events = pending.slice(i, i + MAX_EVENTS_PER_FRAME);
-      const last = events.at(-1);
-      if (last === undefined || !this.send({ type: 'events', sessionId, events })) return;
-      this.sentSeq.set(sessionId, last.seq);
+    for (const frame of planEventFrames(sessionId, pending)) {
+      if (!this.send(frame)) return;
+      if (frame.type === 'events') {
+        const last = frame.events.at(-1);
+        if (last !== undefined) this.sentSeq.set(sessionId, last.seq);
+      } else if (frame.index === frame.count - 1) {
+        this.sentSeq.set(sessionId, frame.seq);
+      }
     }
   }
 

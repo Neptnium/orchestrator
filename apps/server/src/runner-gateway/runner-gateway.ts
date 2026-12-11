@@ -2,7 +2,9 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  EventChunkAssembler,
   isCompatibleProtocol,
+  MAX_FRAME_BYTES,
   isTerminalSessionStatus,
   parseRunnerMessage,
   PROTOCOL_VERSION,
@@ -25,8 +27,6 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 45_000;
 /** A runner must send `hello` within this delay after connecting. */
 const HELLO_TIMEOUT_MS = 10_000;
-/** Largest accepted frame (an `events` batch). */
-const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
 /** State of one runner connection. Connection-scoped only: losing it loses nothing. */
 interface Connection {
@@ -40,6 +40,8 @@ interface Connection {
   sent: Set<string>;
   /** Messages are handled one at a time, in order. */
   queue: Promise<void>;
+  /** Reassembles events sent as `event.chunk` parts. */
+  chunks: EventChunkAssembler;
 }
 
 /**
@@ -153,6 +155,7 @@ export class RunnerGateway {
       lastPersistedAt: 0,
       sent: new Set(),
       queue: Promise.resolve(),
+      chunks: new EventChunkAssembler(),
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
@@ -210,29 +213,22 @@ export class RunnerGateway {
       case 'hello':
         await this.onHello(connection, message);
         return;
-      case 'events': {
-        const result = await this.eventLog.ingestRunnerEvents(
-          connection.sandboxId,
-          message.sessionId,
-          message.events as SessionEvent[],
-        );
-        if (result.closedReason !== null) {
-          this.send(connection, {
-            type: 'session.closed',
-            sessionId: message.sessionId,
-            reason: result.closedReason,
-          });
+      case 'events':
+        await this.ingest(connection, message.sessionId, message.events as SessionEvent[]);
+        return;
+      case 'event.chunk': {
+        let event: SessionEvent | null;
+        try {
+          event = connection.chunks.add(message);
+        } catch (error) {
+          this.closeWithError(
+            connection,
+            'protocol_error',
+            `Invalid event chunk: ${String(error).slice(0, 300)}`,
+          );
           return;
         }
-        this.send(connection, {
-          type: 'ack',
-          sessionId: message.sessionId,
-          upToSeq: result.upToSeq,
-        });
-        if (result.gap) {
-          // Lost events in the middle: force a hello/welcome resynchronisation.
-          this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
-        }
+        if (event !== null) await this.ingest(connection, message.sessionId, [event]);
         return;
       }
       case 'command.ack':
@@ -246,6 +242,31 @@ export class RunnerGateway {
         });
         await this.commands.settle(connection.sandboxId, message.commandId, message.message);
         return;
+    }
+  }
+
+  /**
+   * Stores events of a session and answers with an ack, a `session.closed`
+   * or, after a sequence gap, a forced resynchronisation.
+   *
+   * @param connection - The runner connection.
+   * @param sessionId - Session of the events.
+   * @param events - Consecutive events.
+   */
+  private async ingest(
+    connection: Connection,
+    sessionId: string,
+    events: SessionEvent[],
+  ): Promise<void> {
+    const result = await this.eventLog.ingestRunnerEvents(connection.sandboxId, sessionId, events);
+    if (result.closedReason !== null) {
+      this.send(connection, { type: 'session.closed', sessionId, reason: result.closedReason });
+      return;
+    }
+    this.send(connection, { type: 'ack', sessionId, upToSeq: result.upToSeq });
+    if (result.gap) {
+      // Lost events in the middle: force a hello/welcome resynchronisation.
+      this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
     }
   }
 

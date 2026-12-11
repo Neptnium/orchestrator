@@ -1,5 +1,14 @@
 import { connect } from 'node:net';
-import type { CommandAccepted, EventBody, Me, SessionDetail, SessionSummary } from '@app/protocol';
+import {
+  type CommandAccepted,
+  type EventBody,
+  MAX_FRAME_BYTES,
+  type Me,
+  planEventFrames,
+  type SessionDetail,
+  type SessionEvent,
+  type SessionSummary,
+} from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
 import type { RunningServer } from '../src/server.js';
@@ -300,6 +309,34 @@ describe('sessions, event log and runner protocol', () => {
     expect(runner.received.some((m) => m.type === 'error' && m.code === 'resync')).toBe(true);
     const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
     expect(detail.lastSeq).toBe(1);
+  });
+
+  it('F09: accepts an event larger than one frame, sent in chunks', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    const output = 'big output line\n'.repeat(Math.ceil((MAX_FRAME_BYTES * 1.2) / 16));
+    const event: SessionEvent = {
+      seq: 4,
+      type: 'tool.result',
+      payload: {
+        turnId: 't',
+        toolCallId: 'c',
+        status: 'completed',
+        output,
+        truncated: false,
+        blobKey: null,
+      },
+      ts: new Date().toISOString(),
+    };
+    for (const frame of planEventFrames(session.id, [event])) runner.send(frame);
+    await waitFor(
+      () => ((runner.acked.get(session.id) ?? 0) >= 4 ? true : undefined),
+      'ack of the chunked event',
+    );
+    const full = await api.request('GET', `/api/sessions/${session.id}/events/4/output`);
+    expect((await full.text()).length).toBe(output.length);
+    // The connection is still usable afterwards.
+    await runner.emit(session.id, 5, [{ type: 'turn.started', payload: { turnId: 't2' } }]);
   });
 
   it('stores large tool outputs in the blob store and serves them in full', async () => {

@@ -10,6 +10,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  EventChunkAssembler,
+  MAX_FRAME_BYTES,
   parseRunnerMessage,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
@@ -126,6 +128,7 @@ export class FakeServer {
   unauthorized = 0;
   private readonly sockets = new Set<WebSocket>();
   private readonly welcomed = new Set<WebSocket>();
+  private readonly assemblers = new Map<WebSocket, EventChunkAssembler>();
   private pingTimer: NodeJS.Timeout | null = null;
 
   private constructor(
@@ -138,7 +141,8 @@ export class FakeServer {
 
   static async start(options: FakeServerOptions): Promise<FakeServer> {
     const http = createServer();
-    const wss = new WebSocketServer({ noServer: true });
+    // Same frame limit as the real server, so oversized frames fail here too.
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
     const server = new FakeServer(options, http, wss);
     http.on('upgrade', (req, socket, head) => {
       // A refused client may reset the connection: never leave the error unhandled.
@@ -278,6 +282,24 @@ export class FakeServer {
         this.welcomed.add(ws);
         for (const record of storage.commands.values()) {
           if (record.status === 'pending') this.deliver(ws, record);
+        }
+        return;
+      }
+      case 'event.chunk': {
+        let assembler = this.assemblers.get(ws);
+        if (!assembler) {
+          assembler = new EventChunkAssembler();
+          this.assemblers.set(ws, assembler);
+        }
+        let event: SessionEvent | null;
+        try {
+          event = assembler.add(message);
+        } catch (error) {
+          storage.protocolErrors.push(error instanceof Error ? error.message : String(error));
+          return;
+        }
+        if (event !== null) {
+          this.onMessage(ws, { type: 'events', sessionId: message.sessionId, events: [event] });
         }
         return;
       }

@@ -1,3 +1,4 @@
+import { MAX_FRAME_BYTES } from '@app/protocol';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -171,6 +172,51 @@ describe('attach and turns', () => {
     const completed = await h.nth(sessionId, 'turn.completed');
     expect(completed.payload.stopReason).toBe('error');
     expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(0);
+    expectCompleteLog(h.storage, sessionId);
+  });
+});
+
+describe('F09: large events', () => {
+  it('delivers an output larger than the server frame limit, then later events', async () => {
+    const sessionId = randomUUID();
+    const output = 'line of tool output\n'.repeat(Math.ceil((MAX_FRAME_BYTES * 1.2) / 20));
+    await h.startRunner({
+      driverFactory: () => ({
+        id: 'fake',
+        startSession: () =>
+          Promise.resolve({
+            runTurn: (turn) => {
+              turn.emit({
+                type: 'tool.call',
+                payload: {
+                  turnId: turn.turnId,
+                  toolCallId: 'c',
+                  name: 'cat',
+                  title: 'Read a big file',
+                  kind: 'read',
+                  input: null,
+                },
+              });
+              turn.emit({
+                type: 'tool.result',
+                payload: { turnId: turn.turnId, toolCallId: 'c', status: 'completed', output },
+              });
+              turn.emit({
+                type: 'assistant.delta',
+                payload: { turnId: turn.turnId, messageId: 'm', text: 'done' },
+              });
+              return Promise.resolve({ stopReason: 'end_turn', usage: null });
+            },
+            close: () => Promise.resolve(),
+          }),
+      }),
+    });
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'turn.completed');
+    const stored = h.storage.ofType(sessionId, 'tool.result')[0]!;
+    expect(stored.payload.output.length).toBe(output.length);
+    expect(h.storage.protocolErrors).toEqual([]);
     expectCompleteLog(h.storage, sessionId);
   });
 });

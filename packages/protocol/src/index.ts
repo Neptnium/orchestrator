@@ -7,6 +7,7 @@
 export * from './api.js';
 export * from './common.js';
 export * from './events.js';
+export * from './frames.js';
 export * from './naming.js';
 export * from './permission.js';
 export * from './runner.js';

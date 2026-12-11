@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   choosePermissionOption,
+  MAX_EVENT_TEXT_CHARS,
   parseEventPayload,
   type EventBody,
   type RunnerCommand,
@@ -545,7 +546,7 @@ export class SessionRuntime {
         if (!(DRIVER_EVENT_TYPES as readonly string[]).includes(event.type)) {
           throw new Error(`Drivers may not emit "${event.type}" events`);
         }
-        const payload = parseEventPayload(event.type, event.payload);
+        const payload = boundEventText(parseEventPayload(event.type, event.payload));
         void this.emit({ type: event.type, payload } as EventBody);
       },
       requestPermission: (request) => this.requestPermission(active, request),
@@ -724,4 +725,28 @@ function truncate(message: string): string {
   return message.length > MAX_ERROR_MESSAGE_LENGTH
     ? `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
     : message;
+}
+
+/**
+ * Caps the text an event carries at {@link MAX_EVENT_TEXT_CHARS}, so every
+ * event can be delivered (in chunks if needed). A truncated tool output is
+ * marked `truncated`.
+ *
+ * @param payload - A driver event payload.
+ * @returns The payload, bounded.
+ */
+function boundEventText<P extends object>(payload: P): P {
+  const record = payload as Record<string, unknown>;
+  for (const field of ['output', 'text', 'message']) {
+    const value = record[field];
+    if (typeof value === 'string' && value.length > MAX_EVENT_TEXT_CHARS) {
+      const bounded: Record<string, unknown> = {
+        ...record,
+        [field]: `${value.slice(0, MAX_EVENT_TEXT_CHARS)}\n[truncated by the runner]`,
+      };
+      if ('truncated' in record) bounded.truncated = true;
+      return bounded as P;
+    }
+  }
+  return payload;
 }
