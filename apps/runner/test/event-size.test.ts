@@ -1,4 +1,7 @@
 import { MAX_EVENT_TEXT_CHARS } from '@app/protocol';
+import { tmpdir } from 'node:os';
+import { AgentProcess } from '../src/drivers/agent-process.js';
+import { describeInput } from '../src/drivers/claude-code-driver.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
@@ -94,5 +97,32 @@ describe('F09: every event stays deliverable', () => {
     if (delta?.type !== 'assistant.delta') throw new Error('no delta');
     expect(delta.payload.text.endsWith('[truncated by the runner]')).toBe(true);
     expect(LONE_SURROGATE.test(delta.payload.text)).toBe(false);
+  });
+
+  it('no other cut splits a surrogate pair: error messages, stderr lines, descriptions', async () => {
+    const emoji = '\u{1F600}';
+    // Error messages are cut at 1,999 characters: index 1998 is a high surrogate here.
+    harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }), {
+      startSession: () => Promise.reject(new Error(emoji.repeat(1100))),
+    });
+    const error = harness.store.eventsAfter(0).find((event) => event.type === 'agent.error');
+    if (error?.type !== 'agent.error') throw new Error('no agent.error');
+    expect(LONE_SURROGATE.test(error.payload.message)).toBe(false);
+    // Descriptions are cut at 2,000 and stderr lines at 500: index 1999 / 499 is high here.
+    expect(LONE_SURROGATE.test(describeInput(`a${emoji.repeat(1100)}`) ?? '')).toBe(false);
+    const child = new AgentProcess(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      tmpdir(),
+      {},
+    );
+    try {
+      const stderr = (child as unknown as { child: { stderr: NodeJS.EventEmitter } }).child.stderr;
+      stderr.emit('data', `a${emoji.repeat(300)}\n`);
+      expect(child.stderr().length).toBeGreaterThan(0);
+      expect(LONE_SURROGATE.test(child.stderr())).toBe(false);
+    } finally {
+      await child.stop(100);
+    }
   });
 });

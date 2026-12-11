@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import type { AgentDriverId } from '@app/protocol';
 import { secrets, withoutSecrets } from '../secrets.js';
+import { sliceText } from '../session/event-bounds.js';
 
 /** Lines of the agent's stderr kept to explain a crash. */
 const STDERR_TAIL_LINES = 20;
@@ -89,7 +90,7 @@ export class AgentProcess {
    */
   private keepStderrLine(line: string): void {
     if (line.trim() === '') return;
-    this.stderrTail.push(secrets.redact(line).slice(0, STDERR_LINE_CHARS));
+    this.stderrTail.push(sliceText(secrets.redact(line), STDERR_LINE_CHARS));
     if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
   }
 
@@ -125,7 +126,7 @@ export class AgentProcess {
     const pending =
       this.stderrPending.trim() === ''
         ? []
-        : [secrets.redact(this.stderrPending).slice(0, STDERR_LINE_CHARS)];
+        : [sliceText(secrets.redact(this.stderrPending), STDERR_LINE_CHARS)];
     return [...this.stderrTail, ...pending].join('\n');
   }
 

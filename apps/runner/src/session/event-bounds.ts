@@ -4,16 +4,17 @@ import { MAX_CHUNKED_EVENT_CHARS, MAX_EVENT_TEXT_CHARS } from '@app/protocol';
 export const TRUNCATION_NOTE = '\n[truncated by the runner]';
 
 /**
- * Largest serialised payload of one event, in UTF-16 code units: what the
- * server accepts as `event.chunk` parts, minus room for the event envelope
- * (seq, type, timestamp).
+ * Largest serialised payload of one event, in UTF-8 bytes: what the server
+ * accepts as `event.chunk` parts (counted in UTF-16 code units, never more
+ * than the UTF-8 bytes), minus room for the event envelope (seq, type,
+ * timestamp). It also stays far below Postgres's `jsonb` limit (256 MiB).
  */
 export const MAX_EVENT_PAYLOAD_CHARS = MAX_CHUNKED_EVENT_CHARS - 64 * 1024;
 
 /** Smallest per-string cap tried before an event is refused. */
 const MIN_STRING_CHARS = 1024;
 
-/** Thrown when an event cannot fit even with every string shortened. */
+/** Thrown when an event cannot fit even with every string shortened (sizes in UTF-8 bytes). */
 export class EventTooLargeError extends Error {
   /**
    * Creates the error.
@@ -25,9 +26,7 @@ export class EventTooLargeError extends Error {
     readonly size: number,
     readonly budget: number,
   ) {
-    super(
-      `The event is too large to deliver (${String(size)} characters, limit ${String(budget)})`,
-    );
+    super(`The event is too large to deliver (${String(size)} bytes, limit ${String(budget)})`);
     this.name = 'EventTooLargeError';
   }
 }
@@ -54,11 +53,11 @@ export function sliceText(text: string, max: number): string {
  * {@link TRUNCATION_NOTE}), at any depth: tool inputs, titles and
  * descriptions as well as text. Identifiers (keys ending in `Id`) are never
  * shortened. If the serialised payload is still above the budget (JSON
- * escaping can multiply text by six), the cap is divided by four until it
- * fits. A payload with a `truncated` flag gets it set when anything was cut.
+ * escaping can multiply text by six, UTF-8 by three), the cap is divided by
+ * four until it fits. A payload with a `truncated` flag gets it set when anything was cut.
  *
  * @param payload - A validated event payload; not modified.
- * @param budget - Largest serialised size, {@link MAX_EVENT_PAYLOAD_CHARS} by default.
+ * @param budget - Largest serialised size in UTF-8 bytes, {@link MAX_EVENT_PAYLOAD_CHARS} by default.
  * @returns The payload itself when nothing was cut, else a bounded copy.
  * @throws EventTooLargeError when even a 1 KiB cap per string does not fit.
  */
@@ -70,7 +69,7 @@ export function boundEventPayload<P extends object>(
   for (;;) {
     const state = { cut: false };
     const bounded = capStrings(payload, cap, state) as P;
-    const size = JSON.stringify(bounded).length;
+    const size = Buffer.byteLength(JSON.stringify(bounded), 'utf8');
     if (size <= budget) {
       if (!state.cut) return payload;
       if ('truncated' in bounded) (bounded as Record<string, unknown>).truncated = true;

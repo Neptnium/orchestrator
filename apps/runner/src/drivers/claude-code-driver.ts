@@ -13,6 +13,7 @@ import {
 } from './agent-driver.js';
 import { RUNNER_VERSION } from '../version.js';
 import { secrets } from '../secrets.js';
+import { sliceText } from '../session/event-bounds.js';
 
 /** Executable of the Claude Code ACP adapter installed in the agents image. */
 export const CLAUDE_ACP_COMMAND = 'claude-agent-acp';
@@ -464,7 +465,7 @@ export function describeInput(input: unknown): string | null {
   const raw = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
   // Redacted before it is shortened: a cut secret would not be recognised.
   const text = secrets.redact(raw);
-  return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+  return text.length > 2000 ? `${sliceText(text, 2000)}…` : text;
 }
 
 function mapStopReason(reason: acp.StopReason): StopReason {

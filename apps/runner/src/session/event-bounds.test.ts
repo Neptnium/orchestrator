@@ -45,4 +45,10 @@ describe('F09: boundEventPayload', () => {
     };
     expect(() => boundEventPayload(payload, 10_000)).toThrow(EventTooLargeError);
   });
+
+  it('measures the budget in UTF-8 bytes, what the server stores', () => {
+    const payload = { turnId: 't', messageId: 'm', text: '\u4e2d'.repeat(5000) };
+    const bounded = boundEventPayload(payload, 10_000);
+    expect(Buffer.byteLength(JSON.stringify(bounded), 'utf8')).toBeLessThanOrEqual(10_000);
+  });
 });

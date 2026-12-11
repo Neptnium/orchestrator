@@ -26,7 +26,7 @@ import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
-import { boundEventPayload, EventTooLargeError } from './event-bounds.js';
+import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
 
 /** Message of the `agent.error` written for a turn interrupted by a runner restart. */
@@ -671,7 +671,7 @@ export class SessionRuntime {
       type: 'agent.error',
       payload: {
         turnId,
-        message: `A ${type} event was too large to record (${String(error.size)} characters) and was dropped`,
+        message: `A ${type} event was too large to record (${String(error.size)} bytes) and was dropped`,
         code: 'event_too_large',
         fatal: false,
       },
@@ -809,6 +809,6 @@ export class SessionRuntime {
 function truncate(message: string): string {
   const redacted = secrets.redact(message);
   return redacted.length > MAX_ERROR_MESSAGE_LENGTH
-    ? `${redacted.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
+    ? `${sliceText(redacted, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
     : redacted;
 }

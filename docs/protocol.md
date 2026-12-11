@@ -206,7 +206,7 @@ refuses frames over 8 MiB. Before an event is written, the runner shortens
 every string of a driver event above 16 Mi characters (marked
 `[truncated by the runner]`, and `truncated: true` where the payload has that
 flag), and more if the serialised event would still exceed what chunks can
-carry (128 Mi characters). A `tool.result` must not carry a `blobKey`: only the
+carry (about 128 MiB of UTF-8). Cuts never split a surrogate pair. A `tool.result` must not carry a `blobKey`: only the
 server creates blob references (a runner-supplied one closes the connection
 with `protocol_error`).
 
