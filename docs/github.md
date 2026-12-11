@@ -51,7 +51,8 @@ a `GitHostError` of kind `not_configured`.
 
 The server refuses to start when the configuration is incomplete or the key
 does not parse; the message names the variable and never quotes its value.
-With `ORCH_GIT_HOST=none` the GitHub variables are ignored. A plain `http://`
+With `ORCH_GIT_HOST=none` the GitHub variables are ignored, valid or not:
+none of them is checked unless GitHub is selected. A plain `http://`
 API URL is accepted (tests use it) with a warning in the logs: tokens would
 travel in clear text.
 
@@ -89,6 +90,17 @@ repository and permission set, reused until five minutes before they expire,
 then replaced. The cache holds nothing that cannot be issued again: after a
 restart the next request asks GitHub. Postgres never sees a token.
 
+The cache is looked up by name, but GitHub binds a token to a repository id,
+and the two can come apart: a repository is renamed and another one takes its
+name within the hour. So before a cached token is handed out by
+`issueRepositoryCredential`, GitHub is asked, with that token, which
+repository the name designates now (`GET /repos/{owner}/{repo}`, a free 304
+when nothing changed). Another id, a 404 or a rejected token leads to a new
+token; a check that cannot be made (network, rate limit) fails the request.
+The calls the server makes itself need no such check: GitHub refuses a token
+on a repository it was not issued for, so a stale one gets `not_found` until
+it is renewed.
+
 ### Least privilege
 
 Each operation uses a token for the repository it is about and the single
@@ -124,6 +136,13 @@ token as the HTTPS password with the username `x-access-token`.
   50 pages. A longer list is an error, never a silently truncated result. A
   next page outside the configured API is refused: a token is never sent to
   another origin.
+- **Pagination and 304.** A list can grow past a page whose items did not
+  change, and that page then answers 304. The `Link` header of the 304 is
+  the one followed, and it replaces the cached one. When the 304 has no
+  `Link` header and the unchanged page is full, nothing says whether a next
+  page appeared, so the page is requested once more without `If-None-Match`.
+  That costs a request per poll only for a list that ends exactly on a page
+  boundary.
 - **Rate limits.** Primary (`x-ratelimit-remaining: 0`, wait until
   `x-ratelimit-reset`) and secondary (`retry-after`). A wait of 20 s or less
   is waited out and the call retried, at most 3 times. A longer one fails at
@@ -211,4 +230,6 @@ end-to-end test.
 - Write operations other than opening a pull request (comment, merge, update
   a branch) and the GraphQL API.
 - Not run against github.com or a GitHub Enterprise Server: every test uses
-  the fake.
+  the fake. In particular it is not known whether GitHub's ETag changes when
+  only the pagination of a list changes, nor whether its 304 carries a `Link`
+  header; the client is correct in each case.
