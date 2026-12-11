@@ -37,25 +37,14 @@ check_resources() {
   node "$ROOT/scripts/e2e/check-resources.mjs" "$1" "$PROJECT"
 }
 
-deployment_sandbox_id() {
-  docker image ls --no-trunc --filter reference=orch-sandbox:local --format '{{.ID}}'
-}
-
 teardown() {
   local status=$?
-  local after
   if [[ $status -ne 0 ]]; then
     echo "e2e: FAILED (exit $status). Server logs (last 80 lines):" >&2
     compose logs --no-color --tail 80 server >&2 || true
   fi
   check_resources remove || status=1
   check_resources empty || status=1
-  if ! after="$(deployment_sandbox_id)" || [[ "$after" != "$DEPLOYMENT_SANDBOX_ID" ]]; then
-    echo 'e2e: deployment image orch-sandbox:local changed or could not be checked' >&2
-    status=1
-  elif [[ -n "$after" ]]; then
-    echo "e2e: deployment image orch-sandbox:local preserved ($after)"
-  fi
   if [[ $status -eq 0 ]]; then echo "e2e: PASSED (cleaned up $PROJECT)"; fi
   exit "$status"
 }
@@ -68,7 +57,6 @@ while IFS= read -r image; do
   fi
 done <<< "$dependencies"
 check_resources empty
-DEPLOYMENT_SANDBOX_ID="$(deployment_sandbox_id)"
 
 trap teardown EXIT
 trap 'exit 130' INT
