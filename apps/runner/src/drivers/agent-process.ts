@@ -12,6 +12,12 @@ const STDERR_LINE_CHARS = 500;
 /** Longest unterminated stderr line buffered before it is kept as is. */
 const STDERR_PENDING_CHARS = 64 * 1024;
 
+/**
+ * Characters of an overflowing unterminated line carried into the next
+ * piece, so that a secret cut by the overflow is whole in one of the pieces.
+ */
+const STDERR_OVERLAP_CHARS = 4 * 1024;
+
 /** Byte streams of an agent process, as web streams (what JSON-RPC transports use). */
 export interface AgentStreams {
   /** Bytes to the agent (its stdin). */
@@ -57,7 +63,7 @@ export class AgentProcess {
       this.stderrPending = lines.pop() ?? '';
       if (this.stderrPending.length > STDERR_PENDING_CHARS) {
         lines.push(this.stderrPending);
-        this.stderrPending = '';
+        this.stderrPending = this.stderrPending.slice(-STDERR_OVERLAP_CHARS);
       }
       for (const line of lines) this.keepStderrLine(line);
     });
@@ -114,7 +120,13 @@ export class AgentProcess {
    * @returns The tail, or an empty string.
    */
   stderr(): string {
-    return this.stderrTail.join('\n');
+    // The unterminated last line is often the error itself (a process that
+    // reports and keeps running, or whose 'end' comes after 'exit').
+    const pending =
+      this.stderrPending.trim() === ''
+        ? []
+        : [secrets.redact(this.stderrPending).slice(0, STDERR_LINE_CHARS)];
+    return [...this.stderrTail, ...pending].join('\n');
   }
 
   /**

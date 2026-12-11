@@ -12,6 +12,7 @@ import {
   FatalDriverError,
 } from './agent-driver.js';
 import { RUNNER_VERSION } from '../version.js';
+import { secrets } from '../secrets.js';
 
 /** Executable of the Claude Code ACP adapter installed in the agents image. */
 export const CLAUDE_ACP_COMMAND = 'claude-agent-acp';
@@ -451,9 +452,18 @@ function outputOf(update: acp.ToolCallUpdate): string {
     : JSON.stringify(update.rawOutput, null, 2);
 }
 
-function describeInput(input: unknown): string | null {
+/**
+ * Describes a tool's raw input for a permission card: the input as text,
+ * with known secrets redacted, shortened to 2,000 characters.
+ *
+ * @param input - Raw input from the agent.
+ * @returns The description, or null without input.
+ */
+export function describeInput(input: unknown): string | null {
   if (input === undefined || input === null) return null;
-  const text = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+  const raw = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+  // Redacted before it is shortened: a cut secret would not be recognised.
+  const text = secrets.redact(raw);
   return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
 }
 

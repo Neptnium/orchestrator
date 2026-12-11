@@ -586,7 +586,8 @@ export class SessionRuntime {
         const parsed = parseEventPayload(event.type, event.payload);
         let payload: typeof parsed;
         try {
-          payload = boundEventPayload(parsed);
+          // Redacted before any cut: a cut secret would not be recognised.
+          payload = boundEventPayload(secrets.redactDeep(parsed));
         } catch (error) {
           if (!(error instanceof EventTooLargeError)) throw error;
           this.reportOversized(active.turnId, event.type, error);
@@ -620,14 +621,16 @@ export class SessionRuntime {
     let payload: EventPayload<'permission.requested'>;
     try {
       payload = boundEventPayload(
-        parseEventPayload('permission.requested', {
-          turnId,
-          requestId,
-          toolCallId: request.toolCallId,
-          title: request.title,
-          description: request.description,
-          options: request.options,
-        }),
+        secrets.redactDeep(
+          parseEventPayload('permission.requested', {
+            turnId,
+            requestId,
+            toolCallId: request.toolCallId,
+            title: request.title,
+            description: request.description,
+            options: request.options,
+          }),
+        ),
       );
     } catch (error) {
       if (!(error instanceof EventTooLargeError)) throw error;

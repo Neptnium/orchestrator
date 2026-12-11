@@ -1,9 +1,11 @@
+import { MAX_EVENT_TEXT_CHARS } from '@app/protocol';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AgentProcess, agentEnvironment } from '../src/drivers/agent-process.js';
+import { describeInput } from '../src/drivers/claude-code-driver.js';
 import { createLogger } from '../src/log.js';
 import { secrets } from '../src/secrets.js';
 import { cloneRepository } from '../src/session/workspace.js';
@@ -112,5 +114,65 @@ describe('F07: redaction happens before text is split or shortened', () => {
     const error = h.store.eventsAfter(0).find((event) => event.type === 'agent.error');
     expect(error).toBeDefined();
     expect(JSON.stringify(error)).not.toContain(SECRET.slice(0, 9));
+  });
+});
+
+describe('F07: redaction before every cut (second review)', () => {
+  it('shows an unterminated last stderr line while the process is alive', async () => {
+    secrets.add(SECRET);
+    const script = `process.stderr.write('Invalid API key ${SECRET}'); setTimeout(() => {}, 30000);`;
+    const child = new AgentProcess(process.execPath, ['-e', script], tmpdir(), {});
+    try {
+      // Well before the process ends (no final 'end' event yet).
+      await waitFor(() => child.stderr().includes('Invalid API key'), 'stderr line', 3000);
+      expect(child.stderr()).toBe('Invalid API key [redacted]');
+    } finally {
+      await child.stop(100);
+    }
+  });
+
+  it('a token across the 64 KiB overflow of an unterminated line is not kept in part', async () => {
+    secrets.add(SECRET);
+    const child = new AgentProcess(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      tmpdir(),
+      {},
+    );
+    try {
+      const stderr = (child as unknown as { child: { stderr: NodeJS.EventEmitter } }).child.stderr;
+      stderr.emit('data', `${'a'.repeat(70 * 1024)}${SECRET.slice(0, 12)}`);
+      stderr.emit('data', `${SECRET.slice(12)} rest of the line\n`);
+      expect(child.stderr()).not.toContain(SECRET.slice(12));
+    } finally {
+      await child.stop(100);
+    }
+  });
+
+  it('describes a tool input with the secret redacted before it is shortened', () => {
+    secrets.add(SECRET);
+    const description = describeInput(`${'x'.repeat(1995)}${SECRET}`);
+    expect(description).not.toContain(SECRET.slice(0, 5));
+  });
+
+  it('redacts an event before bounding cuts it', async () => {
+    secrets.add(SECRET);
+    harness = await runtimeHarness((turn) => {
+      turn.emit({
+        type: 'tool.result',
+        payload: {
+          turnId: turn.turnId,
+          toolCallId: 'c',
+          status: 'completed',
+          output: `${'x'.repeat(MAX_EVENT_TEXT_CHARS - 5)}${SECRET}`,
+        },
+      });
+      return Promise.resolve({ stopReason: 'end_turn', usage: null });
+    });
+    const h = harness;
+    await h.prompt();
+    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn');
+    const result = h.store.eventsAfter(0).find((e) => e.type === 'tool.result');
+    expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 5));
   });
 });
