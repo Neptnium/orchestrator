@@ -317,18 +317,29 @@ more than the code does. Corrections first, then the decisions of this pass.
   by the server, the runner and both drivers: an explicit option must exist
   and agree with the decision, anything else resolves to deny. The server
   answers 409 to a contradictory API request rather than silently changing it.
+  Without an explicit option a one-time option is preferred: Claude Code's
+  "leave plan mode" request lists "use auto mode" first, and a plain Allow
+  must not pick it.
 - **F06 — a mode change is fatal.** Drivers get `FatalDriverError` and an
   `onFatal` callback; the runtime records a fatal `agent.error`, aborts the
   turn, closes the driver and refuses later prompts. The session status is
-  not changed (status from fatal errors is F19, not fixed here).
-- **F01 — stop rather than continue without history.** A failed append or
-  state save stops the runtime; queued prompts stay on disk for the next
-  runner process. The store repairs an uncertain append by truncating to the
-  last known-good length; if it cannot, it refuses further appends.
+  not changed (status from fatal errors is F19, not fixed here). Plan mode
+  is accepted next to Manual (read-only, entered only after the user
+  approves it); an explicit "allow always" option that switches Claude Code
+  to another mode stops the session, as documented.
+- **F01 — stop, repair, reload.** A failed append or state save stops the
+  runtime. The store truncates an uncertain append back to the last good
+  length and refuses every later append, so a seq is never reused in the
+  same process. The runner then reloads the session from disk with backoff
+  (the restart path, since sandboxes have no restart policy) and reconnects
+  so commands are resent.
 - **F09 — chunk instead of truncate.** Oversized events are sent as ordered
-  `event.chunk` parts and reassembled by the server, so no data is lost. To
-  bound one event, the runner caps an event's text at 16 Mi characters
-  (marked truncated). Frame budget 1 MiB, server frame limit 8 MiB.
+  `event.chunk` parts and reassembled by the server. To bound one event, the
+  runner caps every string of a driver event at 16 Mi characters (marked
+  truncated; identifiers kept, surrogate pairs kept whole), then tightens
+  the cap until the serialised event fits the chunk limit; an event that
+  still does not fit becomes an `event_too_large` error. Frame budget 1 MiB,
+  server frame limit 8 MiB.
 - **F11 — an explicit reset command, no overwrite on boot.**
   `reset-admin-password` reads the new password from stdin and revokes all
   login sessions. `ORCH_ADMIN_PASSWORD` still only seeds the first boot. The
@@ -337,16 +348,26 @@ more than the code does. Corrections first, then the decisions of this pass.
   the locked checks and only for newly inserted events; runner-supplied keys
   are a protocol error.
 - **F03 — a marker, not recovery.** `session.history_incomplete` before the
-  terminal event of a forced stop or a crash.
+  terminal event of a forced stop or a crash, unless no runner can hold
+  missing events (`session.detached` stored, or attach never acknowledged
+  and no runner event stored).
 - **F07 — exact-value redaction in one shared class.** `SecretRedactor` in the
   protocol package, one instance per process, applied at the output points.
-  No pattern-based guessing.
+  No pattern-based guessing. Each secret's JSON-escaped form is registered
+  too, and text is redacted before it is split or shortened.
 - **F10 — in-memory fence, close on conflict.** Good enough for one server; a
   database-backed writer generation is needed for several servers. A
   conflicting event closes the connection with `seq_conflict`; nothing at that
   seq is overwritten.
 - **F24 — fake-only test harness.** The runner tests' default driver factory
   is fake-only and a Vitest setup file redirects spawns of agent CLIs.
+- **F04 — a listener on every database client.** pg-pool listens only while
+  a client is idle; each client gets its own `error` listener when it
+  connects, so a connection lost during a transaction cannot kill the server.
+- **An adversarial review of the fixes themselves.** After the first pass,
+  independent reviewers read each batch of fixes and a second agent tried to
+  refute each problem they reported. Every medium or high problem was
+  confirmed and fixed in a follow-up commit carrying the finding's id.
 - **Commits without the pre-commit hook in this pass.** The hook reads
   `.env.secrets`, which this pass may not read; each commit's staged diff was
   instead scanned for token patterns.

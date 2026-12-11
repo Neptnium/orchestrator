@@ -146,13 +146,19 @@ Who assigns `seq`:
 Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
 
 - `events.jsonl`: every event, appended (and flushed) before it is sent. A
-  failed, short or unflushed append is truncated back before its seq can be
-  reused; if that repair fails, the store refuses all further appends.
+  failed, short or unflushed append is truncated back to the last good
+  length, and the store then refuses every later append (queued ones
+  included), so no other event can take the failed seq.
 - `state.json`: `nextSeq`, `ackedSeq`, processed command ids, queued prompts.
 
 A failed append or state save stops the session's runtime before the agent
-runs again (the running turn is aborted, the driver closed); queued prompts
-stay on disk. What this does **not** cover: a corrupt or missing state file or
+runs again (the running turn is aborted, the driver closed). The runner then
+reloads the session from disk with backoff (1 s doubling to 60 s), exactly as
+a new runner process would: an interrupted turn is closed with
+`runner_restarted`, prompts not yet started run, and the runner reconnects so
+the server resends commands it has not seen acked. A prompt whose
+`turn.started` was already written is not re-run; its turn ends with an
+error. What this does **not** cover: a corrupt or missing state file or
 volume (F15), and the bounded receipt cache of processed command ids (F12).
 
 On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
@@ -241,6 +247,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F19** Session status is not a full projection of history: stopping and fatal driver errors are not events, and one resolved permission sets `running` while others may wait.
 - **F20** The Codex JSON-RPC transport does not validate message shapes, lacks stream error handlers and size limits, and correlates notifications by thread, not turn.
 - **F21** Runner logs, blobs and chunked-event reassembly (up to 128 Mi characters per event) are unbounded, and blob cleanup after a rolled-back ingest or a failed delete is not retried.
+- **F09 (rest)** A flush sends every pending frame at once, ignoring the socket's buffered amount, so a long backlog is held twice in runner memory.
 - **F23** A Codex login abort can leak its timer and waits up to 15 minutes if the transport closes; Claude marks open tools completed even when the turn was cancelled or refused.
 - **F25** Dev-only dependency advisories (minimatch), unused test packages, and floating CI action, Node, Dockerfile frontend and apt versions.
 
