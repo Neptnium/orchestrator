@@ -74,6 +74,8 @@ export interface ProjectStreamTimings {
   safetyPollMs: number;
   /** Interval of the login check while idle; a check still running at the next tick ends the stream. */
   authPollMs: number;
+  /** Longest wait for a full response buffer to drain before the stream ends. */
+  drainTimeoutMs: number;
 }
 
 /** Timings of production streams (the session stream's, and the protocol's coalescing). */
@@ -82,6 +84,7 @@ export const PROJECT_STREAM_TIMINGS: ProjectStreamTimings = {
   heartbeatMs: 15_000,
   safetyPollMs: 10_000,
   authPollMs: 1_000,
+  drainTimeoutMs: 30_000,
 };
 
 /** A session the client holds in its active list. */
@@ -113,7 +116,8 @@ interface HeldSession {
  * - When the client reads too slowly, frames are skipped (the state keeps
  *   what was really written) until the response drains; a full re-read then
  *   sends what changed meanwhile. At most one frame beyond the response's
- *   buffer is held in memory.
+ *   buffer is held in memory. A response that does not drain within
+ *   `drainTimeoutMs` ends the stream, as on the session stream.
  * - The login session is checked before every write and once per
  *   `authPollMs`; the stream ends after logout or expiry, or when the
  *   check fails or stalls.
@@ -131,6 +135,7 @@ export class ProjectStream {
   private closed = false;
   private authPending = false;
   private timer: NodeJS.Timeout | null = null;
+  private drainTimer: NodeJS.Timeout | null = null;
   private readonly intervals: NodeJS.Timeout[] = [];
 
   /**
@@ -199,6 +204,8 @@ export class ProjectStream {
   onDrain(): void {
     if (!this.blocked) return;
     this.blocked = false;
+    if (this.drainTimer !== null) clearTimeout(this.drainTimer);
+    this.drainTimer = null;
     this.onProjectChanged();
   }
 
@@ -207,6 +214,7 @@ export class ProjectStream {
     if (this.closed) return;
     this.closed = true;
     if (this.timer !== null) clearTimeout(this.timer);
+    if (this.drainTimer !== null) clearTimeout(this.drainTimer);
     for (const interval of this.intervals) clearInterval(interval);
     this.sink.end();
     this.options.onClose?.();
@@ -442,6 +450,12 @@ export class ProjectStream {
 
   private write(chunk: string): void {
     if (this.closed) return;
-    if (!this.sink.write(chunk)) this.blocked = true;
+    if (this.sink.write(chunk) || this.blocked) return;
+    this.blocked = true;
+    // A reader that never drains (gone, or stalled) is let go; it gets a new
+    // snapshot when it reconnects.
+    this.drainTimer = setTimeout(() => {
+      this.close();
+    }, this.timings.drainTimeoutMs);
   }
 }

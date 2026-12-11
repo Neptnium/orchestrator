@@ -79,7 +79,9 @@ project and get their activity from their history.
   `session.changed` for a session it holds (that session), and every 10 s
   (whole scope, which recovers a lost signal). One `session` frame per
   session per second at most, with the last state. While the client reads too
-  slowly, frames are skipped and a full re-read follows the `drain`. The login
+  slowly, frames are skipped and a full re-read follows the `drain`; after
+  30 s without `drain` the stream ends (the client reconnects and gets a new
+  snapshot). The login
   session is checked before every write and every second; the stream ends
   after logout or expiry. Keep-alive comment every 15 s.
 

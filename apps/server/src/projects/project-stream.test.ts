@@ -18,6 +18,7 @@ const TIMINGS: ProjectStreamTimings = {
   heartbeatMs: 15_000,
   safetyPollMs: 10_000,
   authPollMs: 1000,
+  drainTimeoutMs: 30_000,
 };
 
 const PROJECT_ID = '00000000-0000-4000-8000-0000000000aa';
@@ -376,6 +377,34 @@ describe('ProjectStream', () => {
         [other.id, 3],
       ]),
     );
+  });
+
+  it('ends when the client does not drain before the deadline', async () => {
+    const stuck = scope.put(session());
+    await open();
+    sink.full = true;
+    scope.change(stuck.id, { lastSeq: 2 });
+    stream.onSessionChanged(stuck.id);
+    await settle();
+    await vi.advanceTimersByTimeAsync(TIMINGS.drainTimeoutMs - 100);
+    expect(sink.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sink.ended).toBe(true);
+    expect(closed).toBe(1);
+  });
+
+  it('keeps a client that drains before the deadline', async () => {
+    const slow = scope.put(session());
+    await open();
+    sink.full = true;
+    scope.change(slow.id, { lastSeq: 2 });
+    stream.onSessionChanged(slow.id);
+    await settle();
+    await vi.advanceTimersByTimeAsync(TIMINGS.drainTimeoutMs - 100);
+    sink.full = false;
+    stream.onDrain();
+    await vi.advanceTimersByTimeAsync(TIMINGS.drainTimeoutMs);
+    expect(sink.ended).toBe(false);
   });
 
   it('writes keep-alive comments', async () => {
