@@ -17,6 +17,9 @@ describe('loadConfigFromEnv', () => {
       dataDir: '/data',
       fakeSpeed: 1,
       logLevel: 'info',
+      agentStartupTimeoutMs: 30_000,
+      agentCancelGraceMs: 2000,
+      agentStopGraceMs: 3000,
     });
   });
 
@@ -60,13 +63,16 @@ describe('loadConfigFromEnv', () => {
         ORCH_FAKE_SPEED: '-1',
         ORCH_LOG_LEVEL: 'loud',
         ORCH_DATA_DIR: 'relative',
+        ORCH_AGENT_STARTUP_TIMEOUT_MS: '0',
+        ORCH_AGENT_CANCEL_GRACE_MS: '1.5',
+        ORCH_AGENT_STOP_GRACE_MS: '2147483648',
       });
     } catch (caught) {
       error = caught;
     }
     expect(error).toBeInstanceOf(ConfigError);
     const { problems, message } = error as ConfigError;
-    expect(problems).toHaveLength(6);
+    expect(problems).toHaveLength(9);
     expect(message).toContain('ORCH_RUNNER_TOKEN is required');
     expect(message).not.toContain('ftp://nope');
     expect(message).not.toContain('not-a-uuid');

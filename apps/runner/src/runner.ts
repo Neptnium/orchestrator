@@ -177,6 +177,7 @@ export class Runner {
         fakeSpeed: this.options.config.fakeSpeed,
         dataDir: this.options.config.dataDir,
       },
+      agentDeadlines: this.options.config,
       log: this.log.child({ sessionId: store.sessionId }),
       onEvent: (sessionId) => {
         this.flush(sessionId);

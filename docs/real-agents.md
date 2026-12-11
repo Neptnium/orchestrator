@@ -13,6 +13,12 @@ Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
 `agents`, tag `orch-sandbox-agents:local`), which adds both CLIs at pinned
 versions to the default sandbox image. No credential is baked into any image.
 
+Both drivers use the [runner's startup and shutdown deadlines](../apps/runner/README.md#configuration).
+Cancel first requests a graceful interrupt through the agent protocol. If the
+turn exceeds the cancellation grace period, the runner closes the connection
+and stops the agent's process group in the sandbox. Startup timeout and detach
+during startup also close the connection and stop the process group.
+
 ## Run a real Claude Code session
 
 1. Create a long-lived subscription token on a machine with a browser (Claude

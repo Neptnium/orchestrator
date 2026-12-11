@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentDriverId, RunnerCommand, SessionEvent } from '@app/protocol';
 import { expect, vi } from 'vitest';
-import type { RunnerConfig } from '../src/config.js';
+import { DEFAULT_AGENT_DEADLINES, type RunnerConfig } from '../src/config.js';
 import { DriverUnavailableError } from '../src/drivers/agent-process.js';
 import { createDriver, type DriverFactory } from '../src/drivers/registry.js';
 import { createLogger, type LogLevel } from '../src/log.js';
@@ -112,6 +112,7 @@ export class Harness {
       dataDir: this.dataDir,
       fakeSpeed: TEST_SPEED,
       logLevel: 'silent',
+      ...DEFAULT_AGENT_DEADLINES,
       ...overrides,
     };
   }

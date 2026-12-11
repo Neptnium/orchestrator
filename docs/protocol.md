@@ -395,15 +395,21 @@ lists sessions the server considers terminal: the runner drops them.
 
 Every command has `commandId`, `sessionId` and `kind`.
 
-| Kind                    | Extra fields                                                                       | Effect                                                                                                                                                     |
-| ----------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session.attach`        | `name`, `driver`, `repoUrl`, `nextSeq`; optional `model`, `effort`, `approvalMode` | Prepare workspace, start driver with these settings, emit `session.ready`. Use `nextSeq` as the first seq.                                                 |
-| `session.prompt`        | `text`; optional `attachments`                                                     | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                     |
-| `session.permission`    | `requestId`, `decision`, `optionId`                                                | Resolve a pending permission request (see `choosePermissionOption`).                                                                                       |
-| `session.cancel`        | (none)                                                                             | Cancel the running turn only (`turn.completed` with `cancelled`); queued prompts stay queued and the next one starts.                                      |
-| `session.cancel_prompt` | `promptCommandId`                                                                  | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                 |
-| `session.configure`     | optional `model`, `effort`, `approvalMode`                                         | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                 |
-| `session.detach`        | `reason`                                                                           | Cancel, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver, emit `session.detached`. |
+| Kind                    | Extra fields                                                                       | Effect                                                                                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session.attach`        | `name`, `driver`, `repoUrl`, `nextSeq`; optional `model`, `effort`, `approvalMode` | Prepare workspace, start driver with these settings, emit `session.ready`. Use `nextSeq` as the first seq.                                                                                   |
+| `session.prompt`        | `text`; optional `attachments`                                                     | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                                                       |
+| `session.permission`    | `requestId`, `decision`, `optionId`                                                | Resolve a pending permission request (see `choosePermissionOption`).                                                                                                                         |
+| `session.cancel`        | (none)                                                                             | Cancel the running turn only (`turn.completed` with `cancelled`); queued prompts stay queued and the next one starts.                                                                        |
+| `session.cancel_prompt` | `promptCommandId`                                                                  | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
+| `session.configure`     | optional `model`, `effort`, `approvalMode`                                         | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
+| `session.detach`        | `reason`                                                                           | Abort startup or cancel the turn, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver and emit `session.detached` last. |
+
+When a cancelled turn exceeds the runner's cancellation grace period, the
+runner closes the driver before emitting `turn.completed` with `cancelled`.
+The runner reports `driver_unavailable` for later prompts until the driver
+is started again during restart recovery. See the [runner configuration](../apps/runner/README.md#configuration)
+for startup and shutdown deadlines.
 
 Permission answers follow one rule everywhere (`choosePermissionOption`): an
 explicit `optionId` must exist and agree with `decision`, otherwise the answer

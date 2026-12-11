@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import * as acp from '@agentclientprotocol/sdk';
 import { choosePermissionOption, type EventPayload } from '@app/protocol';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
@@ -94,25 +95,29 @@ export class ClaudeCodeDriver implements AgentDriver {
    *   example missing credentials: ACP error -32000).
    */
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
-    const { target, process } = this.options.connect?.(ctx.workdir) ?? this.spawn(ctx.workdir);
+    ctx.startupSignal?.throwIfAborted();
+    const { target, process } = this.options.connect?.(ctx.workdir) ?? this.spawn(ctx);
     const session = new ClaudeCodeSession(ctx, process);
     try {
       await session.open(target);
+      ctx.startupSignal?.throwIfAborted();
     } catch (error) {
       await session.close();
+      ctx.startupSignal?.throwIfAborted();
       throw error instanceof FatalDriverError ? error : agentFailure('claude-code', error, process);
     }
     return session;
   }
 
-  private spawn(workdir: string): { target: AcpTarget; process: AgentProcess } {
+  private spawn(ctx: DriverSessionContext): { target: AcpTarget; process: AgentProcess } {
     const process = new AgentProcess(
       CLAUDE_ACP_COMMAND,
       [],
-      workdir,
+      ctx.workdir,
       agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }, [
         'CLAUDE_CODE_OAUTH_TOKEN',
       ]),
+      ctx.agentStopGraceMs,
     );
     const { input, output } = process.streams();
     return { target: acp.ndJsonStream(input, output), process };
@@ -165,6 +170,13 @@ class ClaudeCodeSession implements AgentSession {
       );
     const connection = 'writable' in target ? app.connect(target) : app.connect(target);
     this.connection = connection;
+    const signal = this.ctx.startupSignal;
+    using _abort =
+      signal === undefined
+        ? undefined
+        : addAbortListener(signal, () => {
+            connection.close();
+          });
     await connection.agent.request(acp.methods.agent.initialize, {
       protocolVersion: acp.PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -218,6 +230,7 @@ class ClaudeCodeSession implements AgentSession {
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
     this.throwIfFatal();
+    if (turn.signal.aborted) return { stopReason: 'cancelled', usage: null };
     const connection = this.connection;
     const sessionId = this.acpSessionId;
     if (connection === null || sessionId === null)
@@ -225,7 +238,9 @@ class ClaudeCodeSession implements AgentSession {
     const state = new TurnState(turn);
     this.turn = state;
     const onAbort = (): void => {
-      void connection.agent.notify(acp.methods.agent.session.cancel, { sessionId });
+      void connection.agent
+        .notify(acp.methods.agent.session.cancel, { sessionId })
+        .catch(() => undefined);
     };
     turn.signal.addEventListener('abort', onAbort, { once: true });
     try {

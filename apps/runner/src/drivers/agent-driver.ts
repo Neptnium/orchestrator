@@ -144,6 +144,10 @@ export interface DriverSessionContext {
   workdir: string;
   /** Logger bound to the session. */
   log: Logger;
+  /** Aborts the handshake on startup timeout or session shutdown. */
+  startupSignal?: AbortSignal;
+  /** Time between SIGTERM and SIGKILL for the agent process group. */
+  agentStopGraceMs?: number;
   /**
    * Reports an error after which the driver must not run again (for example
    * the agent left the required permission mode between turns). The runtime
@@ -197,8 +201,9 @@ export interface AgentSession {
    */
   runTurn(turn: TurnContext): Promise<TurnResult>;
   /**
-   * Releases the agent (kills child processes, closes connections). Called
-   * once, after any running turn was aborted and has returned.
+   * Releases the agent (kills child processes, closes connections) within
+   * the shutdown grace period. May be called while an aborted turn is still
+   * waiting for the agent to respond.
    */
   close(): Promise<void>;
 }
@@ -215,6 +220,7 @@ export interface AgentDriver {
   readonly id: AgentDriverId;
   /**
    * Starts the agent for a session (spawn the CLI, create the agent session).
+   * On startup abort, closes any connection and process opened so far.
    *
    * @param ctx - Session id, working directory and logger.
    * @returns The agent session.
