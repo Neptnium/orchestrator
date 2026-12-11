@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 describe('commands this runner does not implement yet', () => {
-  it('rejects session.configure and session.cancel_prompt instead of leaving them unanswered', async () => {
+  it('rejects session.configure, session.cancel_prompt and session.stop_task instead of leaving them unanswered', async () => {
     harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }));
     const sessionId = harness.store.sessionId;
     const before = harness.store.eventsAfter(0).length;
@@ -33,6 +33,16 @@ describe('commands this runner does not implement yet', () => {
     expect(cancelPrompt).toEqual({
       acked: false,
       rejected: 'session.cancel_prompt is not supported by this runner',
+    });
+    const stopTask = await harness.command({
+      kind: 'session.stop_task',
+      commandId: randomUUID(),
+      sessionId,
+      taskId: 'bg-1',
+    });
+    expect(stopTask).toEqual({
+      acked: false,
+      rejected: 'session.stop_task is not supported by this runner',
     });
     expect(harness.store.eventsAfter(0)).toHaveLength(before);
   });

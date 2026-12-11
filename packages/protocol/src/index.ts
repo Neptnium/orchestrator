@@ -1,7 +1,8 @@
 /**
  * Shared protocol of the orchestrator: naming constants, session events,
  * session and sandbox statuses, runner ↔ server messages, REST DTOs,
- * projects, the board, the project stream and the composer's settings.
+ * projects, the board, the project stream, the composer's settings, the
+ * rich timeline, the workspace RPC and usage meters.
  *
  * @packageDocumentation
  */
@@ -22,3 +23,6 @@ export * from './redaction.js';
 export * from './runner.js';
 export * from './session-meta.js';
 export * from './status.js';
+export * from './timeline.js';
+export * from './usage.js';
+export * from './workspace.js';

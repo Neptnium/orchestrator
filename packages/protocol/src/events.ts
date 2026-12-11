@@ -7,7 +7,26 @@ import {
   ModelIdSchema,
 } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
-import { AgentDriverIdSchema, IdSchema, SeqSchema, TimestampSchema } from './common.js';
+import {
+  AgentDriverIdSchema,
+  IdSchema,
+  LocalIdSchema,
+  SeqSchema,
+  TimestampSchema,
+} from './common.js';
+import {
+  ChangedFileSchema,
+  consistentFilesChanged,
+  MAX_CHANGED_FILES,
+  MAX_PLAN_ENTRIES,
+  MAX_TOOL_PATHS,
+  PlanEntrySchema,
+  TaskEndStatusSchema,
+  TaskKindSchema,
+  ToolFileLinesSchema,
+  ToolPathSchema,
+} from './timeline.js';
+import { usageSnapshotShape } from './usage.js';
 
 /*
  * Session events: the append-only history of a session.
@@ -23,9 +42,6 @@ import { AgentDriverIdSchema, IdSchema, SeqSchema, TimestampSchema } from './com
  * is, and a default would make an event stored before the field existed
  * differ from its parsed resend (a false `seq_conflict`).
  */
-
-/** Schema of a non-empty identifier chosen by a runner or driver (turn, message, tool call, request). */
-export const LocalIdSchema = z.string().min(1).max(200);
 
 /**
  * Kinds of tool call (the ACP tool kinds). Approval modes decide by kind, see
@@ -153,14 +169,39 @@ export const EventPayloadSchemas = {
     messageId: LocalIdSchema,
     text: z.string(),
   }),
-  /** The agent started a tool call. */
+  /**
+   * The agent started a tool call. `title` may be a placeholder the agent
+   * replaces later (`tool.updated`).
+   */
   'tool.call': z.object({
     turnId: LocalIdSchema,
     toolCallId: LocalIdSchema,
+    /** The agent's own tool name (`Write`, `Bash`, `commandExecution`). */
     name: z.string(),
     title: z.string(),
     kind: ToolKindSchema,
     input: z.unknown(),
+    /** Shell command an `execute` tool runs; absent: none or not known yet. */
+    command: z.string().optional(),
+    /** The agent's short description of the call ("List sessions"); absent: none. */
+    description: z.string().optional(),
+    /** Files the call touches, as the agent reported them; absent: none known. */
+    paths: z.array(ToolPathSchema).max(MAX_TOOL_PATHS).optional(),
+  }),
+  /**
+   * A running tool call's display changed (the agent replaced a placeholder
+   * title, or completed the input it streams). Absent fields keep their
+   * value; a present field replaces it. The kind never changes: approval
+   * modes decide by the kind of the `tool.call`.
+   */
+  'tool.updated': z.object({
+    turnId: LocalIdSchema,
+    toolCallId: LocalIdSchema,
+    title: z.string().optional(),
+    input: z.unknown().optional(),
+    command: z.string().optional(),
+    description: z.string().optional(),
+    paths: z.array(ToolPathSchema).max(MAX_TOOL_PATHS).optional(),
   }),
   /** A tool call finished. `output` may be truncated; the full text is then in the blob store. */
   'tool.result': z.object({
@@ -170,7 +211,84 @@ export const EventPayloadSchemas = {
     output: z.string(),
     truncated: z.boolean().default(false),
     blobKey: z.string().nullable().default(null),
+    /** Exit code of a command; absent: not a command, or not reported. */
+    exitCode: z.int().optional(),
+    /** Lines the tool wrote, per file; absent: none known. */
+    files: z.array(ToolFileLinesSchema).max(MAX_TOOL_PATHS).optional(),
   }),
+  /**
+   * The agent's plan changed. Replaces the whole plan with this `planId`; an
+   * empty `entries` removes it. Written during a turn (`turnId`), or outside
+   * one when the agent reports it between turns (`null`).
+   */
+  'plan.updated': z.object({
+    turnId: LocalIdSchema.nullable(),
+    /** Which plan (`DEFAULT_PLAN_ID` for a driver with a single plan). */
+    planId: LocalIdSchema,
+    /** Steps in order, with their status. */
+    entries: z.array(PlanEntrySchema).max(MAX_PLAN_ENTRIES),
+    /** The agent's note about the plan (Codex), or null. */
+    explanation: z.string().nullable(),
+  }),
+  /**
+   * The agent left a task running in the background (a command, a
+   * sub-agent). It runs until `task.ended`, or until the session is
+   * detached or ends.
+   */
+  'task.started': z.object({
+    /** Task id, unique in the session (the driver's task or process id). */
+    taskId: LocalIdSchema,
+    /** Turn that started it, or null. */
+    turnId: LocalIdSchema.nullable(),
+    /** Tool call that started it, or null. */
+    toolCallId: LocalIdSchema.nullable(),
+    kind: TaskKindSchema,
+    /** What the task does, as the strip shows it. */
+    title: z.string(),
+    /** Command, for a `shell` task; else null. */
+    command: z.string().nullable(),
+    /** Whether `session.stop_task` can stop it. */
+    canStop: z.boolean(),
+  }),
+  /** A running background task reported progress. Absent fields keep their value. */
+  'task.updated': z.object({
+    taskId: LocalIdSchema,
+    title: z.string().optional(),
+    /** Latest progress line; null clears it. */
+    summary: z.string().nullable().optional(),
+  }),
+  /** A background task ended. */
+  'task.ended': z.object({
+    taskId: LocalIdSchema,
+    status: TaskEndStatusSchema,
+    /** Exit code of a `shell` task, when known. */
+    exitCode: z.int().nullable(),
+    /** Last progress line or result summary, or null. */
+    summary: z.string().nullable(),
+    /** The `session.stop_task` command that stopped it, or null. */
+    commandId: IdSchema.nullable(),
+  }),
+  /**
+   * The files a turn changed, computed by the runner from the workspace's git
+   * state, written just before `turn.completed` when at least one file
+   * changed. `totalFiles` and the line totals count every changed file, also
+   * those beyond the listed ones.
+   */
+  'files.changed': z
+    .object({
+      turnId: LocalIdSchema,
+      /** Changed files, by path. */
+      files: z.array(ChangedFileSchema).max(MAX_CHANGED_FILES),
+      totalFiles: z.int().min(0),
+      linesAdded: z.int().min(0),
+      linesRemoved: z.int().min(0),
+    })
+    .refine(consistentFilesChanged, 'Totals smaller than the listed files'),
+  /**
+   * The agent account's usage, as the driver reports it: the whole snapshot,
+   * written whenever it differs from the last one written for the session.
+   */
+  'usage.updated': z.object(usageSnapshotShape),
   /** The agent asks the user for permission. The turn waits for `permission.resolved`. */
   'permission.requested': z.object({
     turnId: LocalIdSchema,

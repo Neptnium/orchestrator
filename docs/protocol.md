@@ -4,7 +4,7 @@ The source of truth is `packages/protocol/src` (zod schemas); this document
 mirrors it. Every frame and body is JSON. Identifiers named `*Id` that are
 entity ids (`sessionId`, `sandboxId`, `commandId`) are UUIDs; ids chosen by a
 runner or driver (`turnId`, `messageId`, `toolCallId`, `requestId`,
-`optionId`) are opaque non-empty strings.
+`optionId`, `planId`, `taskId`, `meterId`) are opaque non-empty strings.
 
 Protocol version: `1` (`PROTOCOL_VERSION`).
 
@@ -71,6 +71,13 @@ A session's history is an append-only list of events, stored in
 | `reasoning.delta`            | runner | unchanged                              |
 | `tool.call`                  | runner | unchanged                              |
 | `tool.result`                | runner | unchanged                              |
+| `tool.updated`               | runner | unchanged                              |
+| `plan.updated`               | runner | unchanged                              |
+| `task.started`               | runner | unchanged                              |
+| `task.updated`               | runner | unchanged                              |
+| `task.ended`                 | runner | unchanged                              |
+| `files.changed`              | runner | unchanged                              |
+| `usage.updated`              | runner | unchanged                              |
 | `permission.requested`       | runner | waiting_permission                     |
 | `permission.resolved`        | runner | running                                |
 | `turn.completed`             | runner | ready                                  |
@@ -207,6 +214,137 @@ in the blob store under `blobKey`.
 { "turnId": "t-1", "toolCallId": "c-1", "status": "completed", "output": "{ \"name\": \"demo\" }", "truncated": false, "blobKey": null }
 ```
 
+Optional detail fields (added with the rich timeline; absent: none or not
+known): `tool.call` takes `command` (the shell command of an `execute`
+tool), `description` (the agent's short description of the call, such as
+Claude Code's Bash `description`) and `paths` (`{ path, line }`, the files
+the call touches as the agent reported them, absolute or relative to the
+workdir; at most 100). `tool.result` takes `exitCode` (of a command) and
+`files` (`{ path, added, removed }`, lines the tool wrote per file, `null`
+when unknown; at most 100). `name` is the agent's own tool name (`Write`,
+`Bash`, `commandExecution`).
+
+```json
+{ "turnId": "t-1", "toolCallId": "c-2", "name": "Bash", "title": "ao session ls --project cctf-2", "kind": "execute",
+  "input": { "command": "ao session ls --project cctf-2", "description": "List sessions" },
+  "command": "ao session ls --project cctf-2", "description": "List sessions" }
+{ "turnId": "t-1", "toolCallId": "c-2", "status": "completed", "output": "SESSION  BRANCH …", "truncated": false, "blobKey": null, "exitCode": 0 }
+```
+
+`tool.updated` (runner): a running tool's display changed. Absent fields
+keep their value, a present one replaces it: `title`, `input`, `command`,
+`description`, `paths`. The kind never changes (approval modes decide by
+the kind of the `tool.call`). Claude Code's first `tool.call` for a file
+write carries the adapter's placeholder title ("Preparing file…"); the
+real one arrives in a later ACP `tool_call_update`, written as:
+
+```json
+{
+  "turnId": "t-1",
+  "toolCallId": "c-1",
+  "title": "Write r5.md",
+  "paths": [{ "path": "/tmp/cctf-iot.zEx8/r5.md", "line": null }]
+}
+```
+
+`plan.updated` (runner): the agent's plan, whole. It replaces the plan
+with the same `planId`; empty `entries` remove it. Step `status` is
+`pending`, `in_progress` or `completed`; `priority` (`high`, `medium`,
+`low`) is `null` when the driver reports none; `explanation` is Codex's
+note about the plan, or `null`. `turnId` is `null` for an update outside a
+turn. A driver with a single unnamed plan uses `planId` `plan`
+(`DEFAULT_PLAN_ID`).
+
+```json
+{
+  "turnId": "t-1",
+  "planId": "plan",
+  "explanation": null,
+  "entries": [
+    { "content": "Scaffold challenge directory", "status": "completed", "priority": "medium" },
+    { "content": "Build the container image", "status": "in_progress", "priority": "medium" }
+  ]
+}
+```
+
+`task.started` / `task.updated` / `task.ended` (runner): a task the agent
+left running in the background (see "Background tasks"). `kind` is
+`shell`, `agent`, `monitor`, `workflow` or `other`; `command` is set for a
+`shell` task. `task.updated` changes `title` or `summary` (the latest
+progress line; `null` clears it). `task.ended.status` is `completed`,
+`failed`, `stopped` or `lost` (the runner can no longer follow it);
+`commandId` names the `session.stop_task` that stopped it, or is `null`.
+
+```json
+{ "taskId": "bg-1", "turnId": "t-1", "toolCallId": "c-3", "kind": "shell", "title": "Wait until every PR #95 check reaches a final state", "command": "gh pr checks 95 --watch", "canStop": true }
+{ "taskId": "bg-1", "summary": "3 of 5 checks done" }
+{ "taskId": "bg-1", "status": "stopped", "exitCode": null, "summary": null, "commandId": "9e6b…" }
+```
+
+`files.changed` (runner): the files the turn changed (see "Files changed"),
+written just before `turn.completed` when at least one file changed.
+`change` is `added`, `modified`, `deleted` or `renamed` (`previousPath` set);
+line counts are `null` for binary files. At most 500 files are listed;
+`totalFiles`, `linesAdded` and `linesRemoved` count all of them.
+
+```json
+{
+  "turnId": "t-1",
+  "totalFiles": 2,
+  "linesAdded": 4,
+  "linesRemoved": 1,
+  "files": [
+    {
+      "path": "osint_multi_speed-trap_qr/challenge.toml",
+      "change": "modified",
+      "previousPath": null,
+      "added": 3,
+      "removed": 0
+    },
+    {
+      "path": "osint_multi_speed-trap_qr/README.2.md",
+      "change": "modified",
+      "previousPath": null,
+      "added": 1,
+      "removed": 1
+    }
+  ]
+}
+```
+
+`usage.updated` (runner): the agent account's usage as the driver reports
+it, whole (see "Usage meters"), written whenever it differs from the last
+one written for the session. Every value is explicit: `null` means the
+driver did not report it.
+
+```json
+{
+  "driver": "claude-code",
+  "accountLabel": "you@example.com",
+  "planLabel": "Claude Max",
+  "meters": [
+    {
+      "meterId": "seven_day",
+      "label": "Weekly limit",
+      "model": null,
+      "windowSeconds": 604800,
+      "usedPercent": 10,
+      "resetsAt": "2026-12-18T19:00:00.000Z",
+      "status": "ok"
+    },
+    {
+      "meterId": "seven_day_fable",
+      "label": "Fable weekly",
+      "model": "Fable",
+      "windowSeconds": 604800,
+      "usedPercent": 5,
+      "resetsAt": "2026-12-18T19:00:00.000Z",
+      "status": null
+    }
+  ]
+}
+```
+
 `permission.requested` / `permission.resolved`: the turn blocks until the user
 answers. Option `kind` is one of `allow_once`, `allow_always`, `reject_once`,
 `reject_always`. `source` is `user`, `approval_mode` (allowed by the
@@ -231,7 +369,9 @@ be cloned; the session continues in an empty workspace), `driver_unavailable`
 permission mode at start, fatal) and `permission_mode_changed` (Claude Code
 left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driver event could not fit the
 delivery limit even with every string shortened; it was dropped, and a
-permission request in that case is denied). A fatal error stops the
+permission request in that case is denied). `attachment_unavailable` (an
+attachment of the prompt could not be downloaded or failed its check; the
+turn ends with `error` without running the agent, see "Attachments"). A fatal error stops the
 driver and later prompts fail with `driver_unavailable`; it does not change
 the session status. Known secret values in the free-form content of any
 event (text, titles, outputs, tool inputs with their property names) are
@@ -240,7 +380,10 @@ are never rewritten. A string with a maximum length (attachment names,
 model ids and labels) is cut back to that length after redaction, since
 `[redacted]` can be longer than the secret, so a redacted event always stays
 valid. An attachment media type that contains a secret becomes
-`application/octet-stream` (`REDACTED_MEDIA_TYPE`).
+`application/octet-stream` (`REDACTED_MEDIA_TYPE`). Timestamps and SHA-256
+digests are kept as they are. A workspace path is never rewritten (it would
+no longer name its file): a `files.changed` entry whose path or previous
+path holds a secret is left out, and only the totals still count it.
 
 ```json
 {
@@ -355,6 +498,27 @@ session); it is not resent.
 { "type": "command.reject", "commandId": "6f1c…", "message": "Unknown session" }
 ```
 
+`workspace.response`: the answer to a `workspace.request` (see "Workspace
+RPC"), echoing its `requestId`: `result` is `{ status: "ok", response }`
+or `{ status: "error", error: { code, message } }`.
+
+```json
+{
+  "type": "workspace.response",
+  "requestId": "5d1e…",
+  "sessionId": "0190…2e5f",
+  "result": {
+    "status": "ok",
+    "response": {
+      "op": "list",
+      "path": "",
+      "truncated": false,
+      "entries": [{ "name": "IDEAS.md", "type": "file", "size": 812, "git": "new" }]
+    }
+  }
+}
+```
+
 ### Server → runner
 
 `welcome`: answer to `hello`. `acked` gives the highest stored seq per session
@@ -391,6 +555,19 @@ lists sessions the server considers terminal: the runner drops them.
 { "type": "error", "code": "unauthorized", "message": "Invalid runner token" }
 ```
 
+`workspace.request`: asks for a directory listing, a file or the git
+summary of a session's workspace (see "Workspace RPC"). Sent only to a
+runner that announced `workspace.rpc`; never stored nor resent.
+
+```json
+{
+  "type": "workspace.request",
+  "requestId": "5d1e…",
+  "sessionId": "0190…2e5f",
+  "request": { "op": "read", "path": "README.md", "maxBytes": 524288 }
+}
+```
+
 ### Runner commands
 
 Every command has `commandId`, `sessionId` and `kind`.
@@ -404,6 +581,7 @@ Every command has `commandId`, `sessionId` and `kind`.
 | `session.cancel_prompt` | `promptCommandId`                                                                  | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
 | `session.configure`     | optional `model`, `effort`, `approvalMode`                                         | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
 | `session.detach`        | `reason`                                                                           | Abort startup or cancel the turn, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver and emit `session.detached` last. |
+| `session.stop_task`     | `taskId`                                                                           | Stop a running background task (`task.ended`, status `stopped`, naming the command). Rejected when unknown, ended or not stoppable.                                                          |
 
 When a `session.cancel` exceeds the runner's cancellation grace period,
 the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
@@ -428,6 +606,7 @@ the decided kind.
 { "type": "command", "command": { "kind": "session.cancel_prompt", "commandId": "9d5a…", "sessionId": "0190…2e5f", "promptCommandId": "7a2d…" } }
 { "type": "command", "command": { "kind": "session.configure", "commandId": "9e6b…", "sessionId": "0190…2e5f", "effort": "xhigh" } }
 { "type": "command", "command": { "kind": "session.detach", "commandId": "ad50…", "sessionId": "0190…2e5f", "reason": "stop_requested" } }
+{ "type": "command", "command": { "kind": "session.stop_task", "commandId": "9e6b…", "sessionId": "0190…2e5f", "taskId": "bg-1" } }
 ```
 
 ### Capabilities
@@ -442,13 +621,21 @@ resent on every connection):
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `session.configure`     | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach` |
 | `session.cancel_prompt` | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                    |
-| `prompt.attachments`    | handles `attachments` on `session.prompt`                                                                        |
+| `prompt.attachments`    | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")              |
 | `approval_modes`        | applies the session's approval mode to permission requests (`decideApproval`)                                    |
 | `agent.models`          | writes `agent.models`                                                                                            |
+| `plan.updated`          | writes `plan.updated`                                                                                            |
+| `tool.updated`          | writes `tool.updated`, and the detail fields of `tool.call` and `tool.result` its driver knows                   |
+| `tasks`                 | writes `task.started`, `task.updated`, `task.ended`, and handles `session.stop_task`                             |
+| `files.changed`         | writes `files.changed` at the end of turns                                                                       |
+| `usage.updated`         | writes `usage.updated` when its driver reports usage                                                             |
+| `workspace.rpc`         | answers `workspace.request`                                                                                      |
 
 The current runner announces none, and rejects (`command.reject`)
-`session.configure` and `session.cancel_prompt` if it receives them, so a
-stray one is not resent forever.
+`session.configure`, `session.cancel_prompt` and `session.stop_task` if it
+receives them, so a stray one is not resent forever. Event-only
+capabilities tell the UI whether a missing event means "not yet" or "this
+runner never writes it" (for example: usage unknown).
 
 ### Resend rules
 
@@ -524,19 +711,25 @@ of this version accept the new fields and ignore them until the PR named in
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                               | Body                                 | Response                                                      |
-| --------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
-| `GET /api/projects`                           |                                      | `Project[]` (`ProjectListSchema`), by name                    |
-| `POST /api/projects`                          | `CreateProjectRequest`               | 201 `Project`                                                 |
-| `GET /api/projects/:id`                       |                                      | `Project`                                                     |
-| `PATCH /api/projects/:id`                     | `UpdateProjectRequest`               | `Project`                                                     |
-| `GET /api/projects/:id/board`                 |                                      | `Board` (`buildBoard`)                                        |
-| `GET /api/projects/:scope/stream`             |                                      | SSE, see "Project stream"; `:scope` is a project id or `none` |
-| `GET /api/sessions?projectId=&archived=`      | query: `SessionListQuery`            | `SessionSummary[]`                                            |
-| `PATCH /api/sessions/:id`                     | `UpdateSessionRequest`               | `SessionDetail`                                               |
-| `POST /api/sessions/:id/config`               | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                     |
-| `DELETE /api/sessions/:id/prompts/:commandId` |                                      | 202 `{ commandId }`; 409 when the prompt is not queued        |
-| `POST /api/attachments`                       | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                           |
+| Method and path                                          | Body                                 | Response                                                      |
+| -------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
+| `GET /api/projects`                                      |                                      | `Project[]` (`ProjectListSchema`), by name                    |
+| `POST /api/projects`                                     | `CreateProjectRequest`               | 201 `Project`                                                 |
+| `GET /api/projects/:id`                                  |                                      | `Project`                                                     |
+| `PATCH /api/projects/:id`                                | `UpdateProjectRequest`               | `Project`                                                     |
+| `GET /api/projects/:id/board`                            |                                      | `Board` (`buildBoard`)                                        |
+| `GET /api/projects/:scope/stream`                        |                                      | SSE, see "Project stream"; `:scope` is a project id or `none` |
+| `GET /api/sessions?projectId=&archived=`                 | query: `SessionListQuery`            | `SessionSummary[]`                                            |
+| `PATCH /api/sessions/:id`                                | `UpdateSessionRequest`               | `SessionDetail`                                               |
+| `POST /api/sessions/:id/config`                          | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                     |
+| `DELETE /api/sessions/:id/prompts/:commandId`            |                                      | 202 `{ commandId }`; 409 when the prompt is not queued        |
+| `POST /api/attachments`                                  | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                           |
+| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                       |
+| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                               |
+| `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                         |
+| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below     |
+| `GET /api/usage`                                         |                                      | `UsageReport[]`: the last `usage.updated` per driver          |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments")     | the attachment's bytes, for runners only                      |
 
 Example `SessionDetail`:
 
@@ -858,10 +1051,13 @@ composer's stop button uses it.
 
 ### Attachments
 
-`AttachmentRef` is `{ id, name, mediaType, size }`: `id` assigned by the
-server, `name` for display only (no path), `mediaType` a lowercase
+`AttachmentRef` is `{ id, name, mediaType, size, sha256 }`: `id` assigned by
+the server, `name` for display only (no path), `mediaType` a lowercase
 `type/subtype` without parameters, `size` in bytes (at most 25 MiB, 10
-files per prompt). Upload is `POST /api/attachments` with the file's bytes
+files per prompt), `sha256` the lowercase hexadecimal SHA-256 of the bytes,
+computed by the server at upload (optional in the schema only so that
+references written before it keep parsing; a server that stores
+attachments always sets it). Upload is `POST /api/attachments` with the file's bytes
 (the bytes go to the BlobStore; the server derives name and media type from
 the request and normalizes them). A prompt names uploaded files by id
 (`attachmentIds`); the server checks they belong to the user and copies the
@@ -869,4 +1065,236 @@ references into `session.prompt.attachments`, which the runner copies into
 `user.message.attachments`. A media type that contains a known secret is
 replaced by `application/octet-stream`, and a redacted name is cut back to
 255 characters (see "Payload examples", `agent.error`), so the event stays
-valid.
+valid. Event redaction keeps `sha256` as it is.
+
+#### Downloading the bytes (runner)
+
+A runner fetches the bytes of an attachment over HTTP, authenticated with
+its runner token, not over the WebSocket:
+
+```
+GET /api/runner/sessions/:sessionId/attachments/:attachmentId     (runnerAttachmentPath)
+Authorization: Bearer <runner token>
+```
+
+- **Ownership.** The server answers only when the token's sandbox is the
+  session's sandbox and one of the session's `session.prompt` commands
+  (`runner_commands`) lists the attachment in its `attachments`. Anything
+  else answers `not_found`, whatever the reason, so a runner learns nothing
+  about other sandboxes; a session that ended answers `session_closed`. The
+  token travels only in the header, never in the URL.
+- **Response.** `200` with the bytes as `application/octet-stream`, and a
+  `Content-Length` equal to the reference's `size`. Errors are `AttachmentDownloadError` bodies (the API error plus
+  `code`, status from `ATTACHMENT_DOWNLOAD_HTTP_STATUS`): `unauthorized`
+  401, `not_found` 404, `session_closed` 410, `internal` 500.
+- **Integrity and limits.** The runner reads at most the reference's `size`
+  (at most 25 MiB, so at most 250 MiB per prompt,
+  `MAX_PROMPT_ATTACHMENT_BYTES`), hashes while reading, and keeps the bytes
+  only when `checkAttachmentDownload` answers `ok` (same size, same
+  digest); a reference without `sha256` is not used. It runs at most 3
+  downloads at once (`MAX_CONCURRENT_ATTACHMENT_DOWNLOADS`), gives each 5
+  minutes (`ATTACHMENT_DOWNLOAD_TIMEOUT_MS`), and tries one at most 3 times
+  (`MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS`, with backoff) after a network error,
+  a timeout, a 500 or a failed check; 401, 404 and 410 are final.
+- **When.** After acking the prompt and writing its `user.message`, before
+  its turn runs. When an attachment cannot be obtained, the turn still
+  starts (so the prompt leaves the queue), the runner writes a non-fatal
+  `agent.error` with code `attachment_unavailable` naming the file, and the
+  turn ends with `error` without running the agent.
+- **Where.** The runner keeps the bytes outside the workspace (under its
+  session directory on the volume, so they are never committed by
+  accident) and hands them to the driver: ACP `image` or `resource` content
+  blocks for Claude Code, file paths (`localImage` for images) for Codex.
+- **Capability.** `prompt.attachments`: a runner announcing it handles
+  `attachments` on `session.prompt` and downloads them this way. The server
+  sends attachments only to such runners, so no new capability is needed.
+
+Why HTTP rather than WebSocket requests: up to 250 MiB per prompt would be
+about 330 MiB of base64 in frames on the socket that carries events and
+acks (head-of-line blocking, and frames ignore the socket's backpressure,
+F09); an HTTP response streams the bytes with flow control, and the runner
+already dials out to the server with its token.
+
+## Rich timeline
+
+Contracts for the chat blocks of the design (`docs/design/v2/SPEC.md`,
+"Chat blocks"). All are runner events, written by runners that announce the
+matching capability; logs written before them simply have none.
+
+### Tool call labels
+
+The collapsed line of a tool call ("Wrote r5.md", "Ran sp", "Listed
+sessions") is computed by the web from the call, not stored. The ACP tool
+kinds stay the taxonomy (approval modes depend on them); the details are
+`title` (latest `tool.updated` wins), `description`, `command`, `paths`
+and the result's `files` and `exitCode`. Suggested rule: an `execute` call
+shows its `description` when there is one, else "Ran" and its `command`;
+`edit` "Wrote" and the file name of its first path (with `+added −removed`
+from `files`); `read` "Read", `delete` "Deleted", `move` "Moved" with the
+file name; `search`, `fetch`, `think` and `other` show the title. The
+expanded command block shows `command` and `output`.
+
+### Plan card
+
+`plan.updated` carries the whole plan. Sources: ACP `plan` (whole
+checklist) and `plan_update` / `plan_removed` (with a plan id, only for a
+client that announces plan operations), Claude Code's TodoWrite and Task
+tools behind them; Codex `turn/plan/updated` (steps `pending`,
+`inProgress`, `completed`, an optional `explanation`, no priority).
+Suggested fold: one card per `planId` and turn, at the position of the
+turn's first update of that plan, showing the entries of its latest one;
+`planProgress` gives the header's "2/5".
+
+### Background tasks
+
+A task runs from `task.started` to `task.ended`; `session.detached` and the
+terminal events end every task. `runningTasks(events)` lists the running
+ones for the strip above the composer (title, duration since
+`task.started.ts`, a "Stop task" button when `canStop`). The button posts
+`POST /api/sessions/:id/tasks/:taskId/stop`, which queues
+`session.stop_task` and answers 202 `{ commandId }`; it answers 409 when the
+task is not running or the session's runner did not announce `tasks`. The
+runner then writes `task.ended` with status `stopped` and that `commandId`.
+
+A task's output is not written to the log: a long-running command (a dev
+server, a watcher) would grow the append-only log without bound. Progress
+is the one-line `summary`; the agent's own reads of the output are ordinary
+tool calls.
+
+Driver sources: the Claude adapter reports tasks as `async_task_spawned`,
+`async_task_progress` and `async_task_state_update` session updates
+(states `running`, `completed`, `failed`, `stopped`) to a client that
+announces the `asyncTasks` extension capability, and stops one with
+`_session/async_task/stop`. Codex lists background terminals with
+`thread/backgroundTerminals/list` and stops one with
+`thread/backgroundTerminals/terminate` (experimental API).
+
+### Files changed
+
+At `turn.started` and again after the driver's last event of the turn, the
+runner snapshots the workspace into a tree object through a temporary index
+(`GIT_INDEX_FILE` set to a file outside the repository, `git add -A`,
+`git write-tree`): tracked and untracked files, ignored files excluded. It
+then diffs the two trees (`git diff --numstat -M` and `--name-status`) and
+writes `files.changed` before `turn.completed`, whatever the stop reason, if
+at least one file changed. The repository's own index, HEAD, refs and
+working tree are never touched (the snapshot only adds objects). So the
+event shows exactly what the turn changed, committed or not, and not what
+was already changed before it. A workspace that is not a git repository
+gets no `files.changed`. A path the schema cannot carry (it contains a
+backslash), or one that holds a known secret value (event redaction), is
+left out of `files` but counted in the totals.
+
+### Durations
+
+No duration is stored: event timestamps are enough.
+
+| Display                 | Computation                                                          |
+| ----------------------- | -------------------------------------------------------------------- |
+| "Worked for 52s"        | `turn.completed.ts − turn.started.ts` of the same `turnId`           |
+| "Thinking · 7m" (live)  | `now − turn.started.ts` while the turn is active and no text streams |
+| Tool call duration      | `tool.result.ts − tool.call.ts`                                      |
+| Background task (strip) | `(task.ended.ts, or now while running) − task.started.ts`            |
+
+`ts` is the runner's clock, which is the host's clock (as the server's).
+Only the live counters compare it with the browser's clock, so a browser
+clock error shifts them by that much; a negative result shows as 0.
+
+## Workspace RPC
+
+The files panel reads a session's workspace through the runner, over the
+runner WebSocket: `workspace.request` (server → runner) and
+`workspace.response` (runner → server), correlated by `requestId` (a UUID
+the server chooses). They are not events, never stored and never resent.
+The runner must announce `workspace.rpc`. The workspace root is the
+session's `workdir` (`session.ready`).
+
+**Paths.** A `WorkspacePath` is `""` (the root) or relative POSIX segments
+joined by single `/`: no leading or trailing `/`, no empty, `.` or `..`
+segment, no `.git` segment, no backslash or NUL, segments of at most 255
+and paths of at most 4,096 characters. The schema rejects anything else
+instead of normalizing it, so a path that leaves the workspace cannot be
+expressed, and equal paths name the same entry. The runner also refuses to
+follow a symbolic link that leads out of the workspace
+(`outside_workspace`), and never lists `.git`. `toWorkspacePath(path,
+workdir)` maps a tool call's absolute or relative path to a workspace path
+(or `null`), to link file chips to the panel.
+
+| `op`          | Request            | Response                                                                                                                                                                                                                     |
+| ------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`        | `path`             | `{ path, entries, truncated }`: entries `{ name, type, size, git }`, directories first then by name, at most 1,000 (`truncated: true` beyond)                                                                                |
+| `read`        | `path`, `maxBytes` | `{ path, size, kind, content, truncated, git }`: `kind` `text` (UTF-8 without NUL in the first 8,000 bytes) with `content` cut at a character boundary within `maxBytes` (at most 512 KiB), or `binary` with `content: null` |
+| `git_summary` | (none)             | `{ isRepository, branch, headCommit, upstream, ahead, behind, changes: { modified, new, deleted, conflicted }, changedFiles }`                                                                                               |
+
+Entry `type` is `file`, `directory`, `symlink` (not followed) or `other`.
+`git` is `clean`, `modified`, `new` (untracked or added), `conflicted` or
+`ignored`, `null` outside a repository; a directory is `ignored`, `new`
+(nothing in it tracked), `modified` (something below it changed) or
+`clean`. `ahead` and `behind` are `null` without an upstream; `branch` is
+`null` on a detached HEAD; `changedFiles` is the sum of `changes`.
+
+**Errors.** `{ status: "error", error: { code, message } }`. The REST routes
+answer the usual error body plus `code` (`WorkspaceApiError`) with the
+status of `WORKSPACE_ERROR_HTTP_STATUS`:
+
+| Code                    | From   | HTTP | Meaning                                                             |
+| ----------------------- | ------ | ---- | ------------------------------------------------------------------- |
+| `invalid_request`       | runner | 400  | the runner cannot handle the request                                |
+| `not_found`             | runner | 404  | no such entry                                                       |
+| `not_a_directory`       | runner | 409  | `list` on something else                                            |
+| `not_a_file`            | runner | 409  | `read` on something else                                            |
+| `outside_workspace`     | runner | 403  | a symbolic link leads out of the workspace                          |
+| `workspace_unavailable` | runner | 409  | session not attached, workspace not ready, or detached              |
+| `internal`              | both   | 500  | anything else (also a response whose `op` differs from the request) |
+| `unsupported`           | server | 501  | the runner did not announce `workspace.rpc`                         |
+| `runner_unavailable`    | server | 503  | no runner connection on this server instance                        |
+| `timeout`               | server | 504  | no answer within 10 s (`WORKSPACE_RPC_TIMEOUT_MS`)                  |
+| `busy`                  | server | 429  | already 8 requests waiting on this runner connection                |
+
+**Limits and routing.** The server waits 10 s for a response, then answers
+`timeout` and drops a late response; requests waiting on a connection that
+closes fail with `runner_unavailable`. The REST call is served by the
+server instance that holds the runner's socket; with several instances,
+forwarding it is future work (not over the EventBus, which carries signals
+only). As in events, a path or name is never rewritten: the runner leaves
+out of a listing an entry whose name holds a known secret value, answers
+`not_found` for a request whose path holds one, and replaces known secret
+values in `content` and messages, like any frame.
+
+## Usage meters
+
+`usage.updated` carries the account's usage as the driver reports it
+(`packages/protocol/src/usage.ts`). A meter is one rate-limit window of the
+account, or of one model (`model`, "Weekly · Fable"): `windowSeconds`,
+`usedPercent` (may exceed 100), `resetsAt`, the driver's `status` (`ok`,
+`warning`, `exceeded`) and its `label`. Every value is `null` when the
+driver did not report it, and the UI then shows "unknown", never a guess.
+`usageWindowLabel(windowSeconds)` names the window ("Weekly", "5-hour").
+`accountLabel` is the account as the driver names it (an email address when
+reported), `planLabel` its plan.
+
+Driver sources: the Claude adapter answers `quota/status` and pushes
+`quota/status_update` (pools of meters with `usedPercent`, `window` as an
+ISO 8601 duration, `resetsAt`, `status`; a weekly meter per model) and
+reports the account through `auth/status`; Codex answers
+`account/rateLimits/read` and pushes `account/rateLimits/updated`
+(`primary` and `secondary` windows with `usedPercent`,
+`windowDurationMins`, `resetsAt` in Unix seconds, per limit id with the
+model it applies to) and reports the account through `account/read`.
+
+`usageMeterView(meter, now)` gives everything the meter draws:
+
+- `fillPercent`: the used percentage, at most 100;
+- `nowPercent`: the "now" tick, the elapsed share of the window
+  (`windowSeconds` before `resetsAt`), clamped to 0..100;
+- `tone` and `color`: red at 90 % or more (`critical`), else orange when
+  used > elapsed (`ahead_of_pace`), else blue (`under_pace`); blue without
+  a tick (`unpaced`) when the window length or reset time is unknown;
+  nothing (`unknown`) without a used percentage, and nothing (`expired`)
+  once `resetsAt` has passed, since the reading then describes a window
+  that is over;
+- `period`: "day 6 of 7" (or "hour 3 of 5" for windows that are not whole
+  days);
+- `limitReachedAt`: when usage reaches 100 % at its average pace since the
+  window started, if that is before the reset ("At this pace you hit the
+  limit on Thursday").

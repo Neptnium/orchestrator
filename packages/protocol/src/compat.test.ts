@@ -8,8 +8,11 @@ import {
   parseRunnerMessage,
   parseServerMessage,
   parseSessionEvent,
+  planProgress,
   PromptRequestSchema,
   queuedPrompts,
+  runningTasks,
+  SecretRedactor,
   SESSION_EVENT_TYPES,
   SessionDetailSchema,
   type SessionEvent,
@@ -26,6 +29,12 @@ function fixture(name: string): unknown {
 }
 
 const stored = fixture('stored-events-v1.json') as { logs: Record<string, unknown[]> };
+const timeline = fixture('timeline-v1.json') as {
+  logs: Record<string, unknown[]>;
+  commands: unknown[];
+  serverMessages: unknown[];
+  runnerMessages: unknown[];
+};
 const legacy = fixture('legacy-wire-v1.json') as {
   runnerCommands: unknown[];
   hello: unknown;
@@ -134,6 +143,89 @@ describe('wire messages and bodies in their earlier shape', () => {
     });
     for (const driver of legacy.drivers) {
       expect(DriverInfoSchema.parse(driver)).toMatchObject({ models: [], modelsSource: 'static' });
+    }
+  });
+});
+
+describe('logs written before the rich timeline, workspace and usage additions', () => {
+  const logs = Object.values(stored.logs).map((events) => events.map((e) => parseSessionEvent(e)));
+
+  it('fold to no running task', () => {
+    for (const events of logs) expect(runningTasks(events)).toEqual([]);
+  });
+
+  it('keep tool calls and results without the new detail fields', () => {
+    const tools = logs.flat().filter((e) => e.type === 'tool.call' || e.type === 'tool.result');
+    expect(tools.length).toBeGreaterThan(0);
+    for (const event of tools) {
+      for (const key of ['command', 'description', 'paths', 'exitCode', 'files']) {
+        expect(event.payload).not.toHaveProperty(key);
+      }
+    }
+  });
+});
+
+describe('events and messages of the rich timeline, workspace and usage additions', () => {
+  const events = Object.values(timeline.logs).flat();
+
+  it('cover every event type they added', () => {
+    const types = new Set(events.map((e) => (e as SessionEvent).type));
+    for (const type of [
+      'tool.updated',
+      'plan.updated',
+      'task.started',
+      'task.updated',
+      'task.ended',
+      'files.changed',
+      'usage.updated',
+    ]) {
+      expect(types).toContain(type);
+    }
+  });
+
+  it('still parse, and parsing adds no field', () => {
+    for (const event of events) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('survive redaction of every value they hold as a known secret, still valid', () => {
+    const redactor = new SecretRedactor();
+    redactor.add('2026-12-18T19:00:00.000Z');
+    redactor.add('osint_multi_speed-trap_qr');
+    for (const event of events.map((e) => parseSessionEvent(e))) {
+      const payload = redactor.redactEventPayload(event.type, event.payload);
+      expect(parseSessionEvent({ ...event, payload })).toBeTruthy();
+    }
+  });
+
+  it('fold to the expected plan and tasks', () => {
+    const parsed = events.map((e) => parseSessionEvent(e));
+    const plans = parsed.filter((e) => e.type === 'plan.updated');
+    expect(plans.map((e) => planProgress(e.payload.entries))).toEqual([
+      { done: 0, total: 2 },
+      { done: 0, total: 0 },
+    ]);
+    const beforeEnd = parsed.slice(
+      0,
+      parsed.findIndex((e) => e.type === 'task.ended'),
+    );
+    expect(runningTasks(beforeEnd).map((t) => [t.taskId, t.summary])).toEqual([
+      ['bg-1', '3 of 5 checks done'],
+    ]);
+    expect(runningTasks(parsed)).toEqual([]);
+  });
+
+  it('parse the stop command and the workspace messages unchanged', () => {
+    for (const command of timeline.commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+    }
+    for (const message of timeline.serverMessages) {
+      expect(parseServerMessage(JSON.stringify(message))).toEqual(message);
+    }
+    for (const message of timeline.runnerMessages) {
+      expect(parseRunnerMessage(JSON.stringify(message))).toEqual(message);
     }
   });
 });

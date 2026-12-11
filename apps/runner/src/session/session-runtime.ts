@@ -266,6 +266,7 @@ export class SessionRuntime {
         return;
       case 'session.configure':
       case 'session.cancel_prompt':
+      case 'session.stop_task':
         // Not implemented yet (this runner does not announce the matching
         // capability): rejected so the server does not resend it forever.
         reply.reject(`${command.kind} is not supported by this runner`);
