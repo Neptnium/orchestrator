@@ -115,11 +115,11 @@ notification and approval fields it uses. Malformed notifications are ignored,
 malformed approval parameters get a JSON-RPC error, and invalid replies to
 outstanding requests fail those requests. Stream failures and oversized frames
 close the connection and reject pending requests. An unexpected disconnect
-stops the Codex process and reports a fatal driver error. Later prompts are
-refused for that session. Each JSON line is limited to
-8 MiB of UTF-8 before the newline, queued writes are bounded, and requests from
-the runner have a 30-second reply deadline. An approval can still wait for the
-user during an active turn.
+stops the Codex process and reports a fatal driver error with the available
+redacted stderr tail. Later prompts are refused for that session. Each JSON
+line is limited to 8 MiB of UTF-8 before the newline, queued writes are
+bounded, and requests from the runner have a 30-second reply deadline. An
+approval can still wait for the user during an active turn.
 
 Turn events and approvals must match the open thread and the turn ID returned
 by `turn/start`. The runner queues up to 256 messages and 8 MiB of turn traffic

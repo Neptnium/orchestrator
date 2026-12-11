@@ -253,10 +253,12 @@ class CodexSession implements AgentSession {
     void rpc.ended.then((error) => {
       this.turn?.finish(error);
       if (this.rpc !== rpc) return;
-      this.fatal = new FatalDriverError(
-        `Codex connection lost: ${error.message}`,
-        'codex_connection_lost',
+      const failure = agentFailure(
+        'codex',
+        new Error(`Codex connection lost: ${error.message}`),
+        this.process,
       );
+      this.fatal = new FatalDriverError(failure.message, 'codex_connection_lost');
       void this.close().catch((stopError: unknown) => {
         this.ctx.log.warn('Stopping Codex after connection loss failed', {
           error: String(stopError),
