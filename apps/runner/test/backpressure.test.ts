@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { secrets } from '../src/secrets.js';
 import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
-import { delay, expectCompleteLog, Harness, waitFor } from './helpers.js';
+import { delay, expectCompleteLog, Harness, promptCommand, waitFor } from './helpers.js';
 
 let h: Harness;
 
@@ -102,5 +102,30 @@ it('F09 (rest): bounds a stalled replay and resumes an interrupted chunked event
   );
   const events = expectCompleteLog(h.storage, sessionId);
   expect(events[2]).toMatchObject({ payload: { text: bigText } });
+  expect(h.storage.duplicateReceipts).toBe(0);
+});
+
+it('F09 (rest): resumes an uncommitted tail without reading the committed log from byte zero', async () => {
+  const sessionId = randomUUID();
+  const acks = vi.spyOn(SessionStore.prototype, 'ack');
+  await h.startRunner();
+  await h.attach(sessionId);
+  const committed = h.storage.lastContiguous(sessionId);
+  await waitFor(() => acks.mock.calls.some(([seq]) => seq === committed), 'ack of the prefix');
+
+  h.server.commitEvents = false;
+  h.server.sendCommand(promptCommand(sessionId));
+  await waitFor(
+    () => h.server.received.some((event) => event.type === 'permission.requested'),
+    'uncommitted tail',
+  );
+  expect(h.storage.lastContiguous(sessionId)).toBe(committed);
+
+  const reads = vi.spyOn(SessionStore.prototype, 'readPage');
+  h.server.commitEvents = true;
+  h.server.killConnections();
+  await h.nth(sessionId, 'permission.requested');
+  expect(reads.mock.calls[0]?.[0]).toBeGreaterThan(0);
+  expectCompleteLog(h.storage, sessionId);
   expect(h.storage.duplicateReceipts).toBe(0);
 });

@@ -67,6 +67,29 @@ describe('SessionStore', () => {
     await store.close();
   });
 
+  it('uses the newest page covered by the ack while later pages are in flight', async () => {
+    const store = await newStore();
+    try {
+      const offsets = [];
+      for (let index = 0; index < 70; index++) {
+        const event = await store.append(delta(String(index)));
+        offsets.push(store.logEnd);
+        store.rememberReplayOffset(event.seq, store.logEnd);
+      }
+
+      store.ack(2);
+      expect(store.replayOffset(2)).toBe(offsets[0]);
+      store.ack(70);
+      expect(store.replayOffset(70)).toBe(offsets[68]);
+      expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([71]);
+
+      await store.rewindAck(68);
+      expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([69, 70, 71]);
+    } finally {
+      await store.close();
+    }
+  });
+
   it('reloads nextSeq, ackedSeq and unacked events after a restart', async () => {
     const store = await newStore();
     for (const text of ['a', 'b', 'c']) await store.append(delta(text));
