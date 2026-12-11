@@ -7,8 +7,10 @@ export const BLOB_STORE = Symbol('BLOB_STORE');
  * @remarks
  * One of the four pluggable interfaces: local disk tonight, S3 later. Used for
  * content too large to keep inline in an event payload (full tool outputs).
- * Keys are slash-separated paths made of `[A-Za-z0-9._-]` segments, chosen by
- * the server, deterministic so that a resent event writes the same key.
+ * Keys are slash-separated paths made of `[A-Za-z0-9._-]` segments. Only the
+ * server creates them (`sessions/<session>/events/<seq>/...`), only for an
+ * event it is inserting for the first time; a runner can never supply one,
+ * and an output is served only from its own session's namespace.
  */
 export interface BlobStore {
   /** Writes (or overwrites) a blob. */

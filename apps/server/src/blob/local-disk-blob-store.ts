@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { assertBlobKey, type BlobStore } from './blob-store.js';
@@ -28,7 +29,8 @@ export class LocalDiskBlobStore implements BlobStore {
   async put(key: string, data: Buffer): Promise<void> {
     const path = this.pathOf(key);
     await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid.toString()}.tmp`;
+    // Unique per write: concurrent writes to one key never share a temporary file.
+    const tmp = `${path}.${randomUUID()}.tmp`;
     await writeFile(tmp, data);
     await rename(tmp, path);
   }

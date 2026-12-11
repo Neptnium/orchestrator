@@ -259,6 +259,10 @@ export class RunnerGateway {
     events: SessionEvent[],
   ): Promise<void> {
     const result = await this.eventLog.ingestRunnerEvents(connection.sandboxId, sessionId, events);
+    if (result.rejected !== null) {
+      this.closeWithError(connection, 'protocol_error', result.rejected);
+      return;
+    }
     if (result.closedReason !== null) {
       this.send(connection, { type: 'session.closed', sessionId, reason: result.closedReason });
       return;

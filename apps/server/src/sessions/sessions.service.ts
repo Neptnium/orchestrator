@@ -223,6 +223,11 @@ export class SessionsService {
     const event = await this.eventLog.getEvent(sessionId, seq);
     if (event?.type !== 'tool.result') throw new NotFoundException('No tool result at this seq');
     if (event.payload.blobKey === null) return event.payload.output;
+    // Only this session's own objects: a key from another namespace (older
+    // data, a forged reference) is never followed.
+    if (!event.payload.blobKey.startsWith(`sessions/${sessionId}/events/`)) {
+      throw new NotFoundException('Tool output blob is missing');
+    }
     const blob = await this.blobs.get(event.payload.blobKey);
     if (blob === null) throw new NotFoundException('Tool output blob is missing');
     return blob.toString('utf8');

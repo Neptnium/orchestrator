@@ -24,6 +24,8 @@ export interface IngestResult {
   closedReason: string | null;
   /** True when the batch skipped a seq: the runner must resynchronise. */
   gap: boolean;
+  /** Set when the batch breaks the protocol (nothing was stored): close the connection. */
+  rejected: string | null;
 }
 
 /**
@@ -98,9 +100,16 @@ export class EventLogService {
     sessionId: string,
     events: SessionEvent[],
   ): Promise<IngestResult> {
-    const prepared = await Promise.all(
-      events.map((event) => this.offloadLargePayloads(sessionId, event)),
-    );
+    // Blob references are created by the server only: a runner-supplied key
+    // could point at another session's blob.
+    if (events.some((event) => event.type === 'tool.result' && event.payload.blobKey !== null)) {
+      return {
+        upToSeq: 0,
+        closedReason: null,
+        gap: false,
+        rejected: 'Runners may not supply blob references',
+      };
+    }
     const result = await this.db.transaction().execute(async (tx) => {
       const session = await this.lockSession(tx, sessionId);
       if (session?.sandbox_id !== sandboxId) {
@@ -117,7 +126,7 @@ export class EventLogService {
       let lastSeq = session.last_seq;
       let status = session.status;
       let gap = false;
-      for (const event of prepared) {
+      for (const event of events) {
         if (event.seq <= lastSeq) continue;
         if (event.seq !== lastSeq + 1) {
           gap = true;
@@ -132,7 +141,10 @@ export class EventLogService {
           gap = true;
           break;
         }
-        await this.insert(tx, sessionId, event);
+        // Offloaded only now: the sandbox owns the session, the session is
+        // live and this seq is new, so no rejected or duplicate event can
+        // replace the bytes of a committed one.
+        await this.insert(tx, sessionId, await this.offloadLargePayloads(sessionId, event));
         lastSeq = event.seq;
         status = nextSessionStatus(status, event.type);
       }
@@ -141,7 +153,12 @@ export class EventLogService {
       return { upToSeq: lastSeq, closedReason: null, gap, changed };
     });
     if (result.changed) this.notifyAppended(sessionId);
-    return { upToSeq: result.upToSeq, closedReason: result.closedReason, gap: result.gap };
+    return {
+      upToSeq: result.upToSeq,
+      closedReason: result.closedReason,
+      gap: result.gap,
+      rejected: null,
+    };
   }
 
   /**
@@ -243,8 +260,8 @@ export class EventLogService {
 
   /**
    * Moves a large tool output to the blob store and keeps a truncated copy
-   * inline. The blob key depends only on (session, seq), so a resent event
-   * produces the same stored payload.
+   * inline. Called only for an event being inserted for the first time, so
+   * the blob of a committed event is never rewritten.
    *
    * @param sessionId - Session of the event.
    * @param event - Event to inspect.
