@@ -134,7 +134,9 @@ be cloned; the session continues in an empty workspace), `driver_unavailable`
 `codex_error` (a non-retried error reported by Codex),
 `permission_mode_unavailable` (Claude Code could not be put in its Manual
 permission mode at start, fatal) and `permission_mode_changed` (Claude Code
-left Manual mode later; the driver is stopped, fatal). A fatal error stops the
+left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driver event could not fit the
+delivery limit even with every string shortened; it was dropped, and a
+permission request in that case is denied). A fatal error stops the
 driver and later prompts fail with `driver_unavailable`; it does not change
 the session status. Known secret values in any event are replaced by
 `[redacted]` (runner and server).
@@ -200,7 +202,11 @@ runner holds for each session (0 if none yet).
 
 `events`: 1 to 500 consecutive events of one session, in seq order. Runners
 plan frames by encoded size (about 1 MiB, see `planEventFrames`); the server
-refuses frames over 8 MiB. A `tool.result` must not carry a `blobKey`: only the
+refuses frames over 8 MiB. Before an event is written, the runner shortens
+every string of a driver event above 16 Mi characters (marked
+`[truncated by the runner]`, and `truncated: true` where the payload has that
+flag), and more if the serialised event would still exceed what chunks can
+carry (128 Mi characters). A `tool.result` must not carry a `blobKey`: only the
 server creates blob references (a runner-supplied one closes the connection
 with `protocol_error`).
 

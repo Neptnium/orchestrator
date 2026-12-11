@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   choosePermissionOption,
-  MAX_EVENT_TEXT_CHARS,
+  type EventPayload,
   parseEventPayload,
   type EventBody,
   type RunnerCommand,
@@ -26,6 +26,7 @@ import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
+import { boundEventPayload, EventTooLargeError } from './event-bounds.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
 
 /** Message of the `agent.error` written for a turn interrupted by a runner restart. */
@@ -564,7 +565,15 @@ export class SessionRuntime {
         if (!(DRIVER_EVENT_TYPES as readonly string[]).includes(event.type)) {
           throw new Error(`Drivers may not emit "${event.type}" events`);
         }
-        const payload = boundEventText(parseEventPayload(event.type, event.payload));
+        const parsed = parseEventPayload(event.type, event.payload);
+        let payload: typeof parsed;
+        try {
+          payload = boundEventPayload(parsed);
+        } catch (error) {
+          if (!(error instanceof EventTooLargeError)) throw error;
+          this.reportOversized(active.turnId, event.type, error);
+          return;
+        }
         void this.emit({ type: event.type, payload } as EventBody);
       },
       requestPermission: (request) => this.requestPermission(active, request),
@@ -590,14 +599,24 @@ export class SessionRuntime {
     }
     const { turnId } = active;
     const requestId = `perm-${randomUUID()}`;
-    const payload = parseEventPayload('permission.requested', {
-      turnId,
-      requestId,
-      toolCallId: request.toolCallId,
-      title: request.title,
-      description: request.description,
-      options: request.options,
-    });
+    let payload: EventPayload<'permission.requested'>;
+    try {
+      payload = boundEventPayload(
+        parseEventPayload('permission.requested', {
+          turnId,
+          requestId,
+          toolCallId: request.toolCallId,
+          title: request.title,
+          description: request.description,
+          options: request.options,
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof EventTooLargeError)) throw error;
+      // The user could never see it: deny rather than wait forever.
+      this.reportOversized(turnId, 'permission.requested', error);
+      return Promise.resolve({ decision: 'deny', optionId: null });
+    }
     void this.emit({ type: 'permission.requested', payload });
     return new Promise((resolve) => {
       const onAbort = (): void => {
@@ -614,6 +633,27 @@ export class SessionRuntime {
       };
       active.permissions.set(requestId, { options: payload.options, settle });
       signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /**
+   * Records, instead of an event too large to deliver, a non-fatal
+   * `agent.error` saying it was dropped.
+   *
+   * @param turnId - Turn of the dropped event.
+   * @param type - Its type.
+   * @param error - Why it could not be bounded.
+   */
+  private reportOversized(turnId: string, type: string, error: EventTooLargeError): void {
+    this.deps.log.warn('Dropping an event too large to deliver', { type, size: error.size });
+    void this.emit({
+      type: 'agent.error',
+      payload: {
+        turnId,
+        message: `A ${type} event was too large to record (${String(error.size)} characters) and was dropped`,
+        code: 'event_too_large',
+        fatal: false,
+      },
     });
   }
 
@@ -749,28 +789,4 @@ function truncate(message: string): string {
   return redacted.length > MAX_ERROR_MESSAGE_LENGTH
     ? `${redacted.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
     : redacted;
-}
-
-/**
- * Caps the text an event carries at {@link MAX_EVENT_TEXT_CHARS}, so every
- * event can be delivered (in chunks if needed). A truncated tool output is
- * marked `truncated`.
- *
- * @param payload - A driver event payload.
- * @returns The payload, bounded.
- */
-function boundEventText<P extends object>(payload: P): P {
-  const record = payload as Record<string, unknown>;
-  for (const field of ['output', 'text', 'message']) {
-    const value = record[field];
-    if (typeof value === 'string' && value.length > MAX_EVENT_TEXT_CHARS) {
-      const bounded: Record<string, unknown> = {
-        ...record,
-        [field]: `${value.slice(0, MAX_EVENT_TEXT_CHARS)}\n[truncated by the runner]`,
-      };
-      if ('truncated' in record) bounded.truncated = true;
-      return bounded as P;
-    }
-  }
-  return payload;
 }
