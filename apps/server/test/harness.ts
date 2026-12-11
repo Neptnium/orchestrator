@@ -245,7 +245,10 @@ export class FakeRunner {
   ) {}
 
   /** Connects and completes hello/welcome. */
-  async connect(sessions: { sessionId: string; lastSeq: number }[] = []): Promise<void> {
+  async connect(
+    sessions: { sessionId: string; lastSeq: number }[] = [],
+    capabilities?: string[],
+  ): Promise<void> {
     this.welcome = null;
     const socket = new WebSocket(`${this.serverUrl.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
       headers: { authorization: `Bearer ${this.token}` },
@@ -276,6 +279,7 @@ export class FakeRunner {
       sandboxId: this.sandboxId,
       runnerVersion: 'test',
       sessions,
+      capabilities,
     });
     await waitFor(() => this.welcome ?? undefined, 'welcome');
   }

@@ -5,8 +5,7 @@ import type { AppConfig } from '../config/config.js';
  * Tells which agent drivers sessions can use on this server, and why not.
  *
  * @remarks
- * No model list yet: every driver reports an empty static list, so the
- * picker offers only the driver's default model.
+ * The fallback catalog is empty until a runner reports its real models.
  *
  * `claude-code` needs a Claude subscription token in the server environment
  * (`CLAUDE_CODE_OAUTH_TOKEN`), passed to its sandboxes at creation. `codex`

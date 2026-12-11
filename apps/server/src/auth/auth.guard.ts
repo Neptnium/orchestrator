@@ -17,6 +17,7 @@ import { AuthService, SESSION_COOKIE } from './auth.service.js';
 
 const PUBLIC_KEY = 'orch:public';
 const BODYLESS_MUTATION_KEY = 'orch:bodyless-mutation';
+const RAW_MUTATION_KEY = 'orch:raw-mutation';
 
 /** A request after the guard ran: carries the authenticated user. */
 export type AuthedRequest = Request & { user?: Me };
@@ -34,6 +35,12 @@ export const Public = (): MethodDecorator & ClassDecorator => SetMetadata(PUBLIC
  * @returns A route decorator.
  */
 export const BodylessMutation = (): MethodDecorator => SetMetadata(BODYLESS_MUTATION_KEY, true);
+
+/**
+ * Allows a route to validate and consume its own raw request body.
+ * @returns A route decorator.
+ */
+export const RawMutation = (): MethodDecorator => SetMetadata(RAW_MUTATION_KEY, true);
 
 /** Parameter decorator injecting the authenticated {@link Me}. */
 export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionContext): Me => {
@@ -76,7 +83,9 @@ export class AuthGuard implements CanActivate {
       assertSameOrigin(request, this.config.publicOrigin);
       const bodyless =
         this.reflector.get<boolean | undefined>(BODYLESS_MUTATION_KEY, handler) ?? false;
-      assertJson(request, bodyless);
+      if (!this.reflector.get<boolean>(RAW_MUTATION_KEY, handler)) {
+        assertJson(request, bodyless);
+      }
     }
     const isPublic = this.reflector.getAllAndOverride<boolean>(PUBLIC_KEY, [
       handler,

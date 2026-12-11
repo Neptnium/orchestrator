@@ -1,10 +1,20 @@
 import { addAbortListener } from 'node:events';
 import * as acp from '@agentclientprotocol/sdk';
-import { choosePermissionOption, type EventPayload } from '@app/protocol';
+import {
+  AGENT_EFFORTS,
+  AgentModelSchema,
+  choosePermissionOption,
+  MAX_AGENT_MODELS,
+  ModelIdSchema,
+  type AgentEffort,
+  type EventPayload,
+} from '@app/protocol';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
   type AgentDriver,
   type AgentSession,
+  type AgentModelCatalog,
+  type AgentSettings,
   type DriverSessionContext,
   type PermissionDecision,
   type StopReason,
@@ -129,6 +139,10 @@ class ClaudeCodeSession implements AgentSession {
   private connection: acp.ClientConnection | null = null;
   private acpSessionId: string | null = null;
   private turn: TurnState | null = null;
+  private configOptions: acp.SessionConfigOption[] = [];
+  private defaultModel: string | null = null;
+  private readonly modelEfforts = new Map<string, AgentEffort[]>();
+  private configuring = false;
   /** Mode last reported by the agent (session/new, then current_mode_update). */
   private currentMode: string | null = null;
   /** Number of current_mode_update notifications received. */
@@ -161,6 +175,10 @@ class ClaudeCodeSession implements AgentSession {
       .client({ name: 'orch-runner' })
       .onNotification(acp.methods.client.session.update, ({ params }) => {
         const update = params.update;
+        if (params.sessionId !== this.acpSessionId) return;
+        if (update.sessionUpdate === 'config_option_update') {
+          this.updateConfigOptions(update.configOptions);
+        }
         if (update.sessionUpdate === 'current_mode_update')
           this.onModeReported(update.currentModeId);
         this.turn?.onUpdate(update);
@@ -187,6 +205,11 @@ class ClaudeCodeSession implements AgentSession {
       mcpServers: [],
     });
     this.acpSessionId = created.sessionId;
+    this.updateConfigOptions(created.configOptions ?? []);
+    const model = this.modelOption('model');
+    this.defaultModel = selectRows(model).some(({ value }) => value === 'default')
+      ? 'default'
+      : (model?.currentValue ?? null);
     const modes = created.modes;
     if (
       modes === undefined ||
@@ -226,6 +249,93 @@ class ClaudeCodeSession implements AgentSession {
     }
     this.enforcing = true;
     this.ctx.log.info('claude code session started', { sessionId: this.ctx.sessionId });
+  }
+
+  modelCatalog(): AgentModelCatalog {
+    const model = this.modelOption('model');
+    const models = selectRows(model)
+      .flatMap(({ value, name }) => {
+        const row = AgentModelSchema.safeParse({
+          id: value,
+          label: name,
+          isDefault: value === this.defaultModel,
+          supportedEfforts: this.modelEfforts.get(value) ?? [],
+        });
+        return row.success ? [row.data] : [];
+      })
+      .slice(0, MAX_AGENT_MODELS);
+    const current = ModelIdSchema.safeParse(model?.currentValue);
+    return { models, currentModelId: current.success ? current.data : null };
+  }
+
+  async configure({ model, effort }: AgentSettings): Promise<void> {
+    this.throwIfFatal();
+    const previousModel = this.modelOption('model')?.currentValue;
+    const previousEffort = this.modelOption('thought_level')?.currentValue;
+    const targetModel = model ?? this.defaultModel;
+    this.configuring = true;
+    try {
+      if (targetModel !== null) await this.selectSetting('model', targetModel);
+      if (effort !== null || this.modelOption('thought_level') !== undefined) {
+        await this.selectSetting('thought_level', effort ?? 'default');
+      }
+    } catch (error) {
+      // The effort picker is model-specific. A refusal after a successful
+      // model switch must restore the previous pair before processing input.
+      try {
+        if (previousModel !== undefined) await this.selectSetting('model', previousModel);
+        if (previousEffort !== undefined) await this.selectSetting('thought_level', previousEffort);
+      } catch {
+        throw new FatalDriverError(
+          'Claude Code could not restore its previous model settings',
+          'model_restore_failed',
+        );
+      }
+      throw error;
+    } finally {
+      this.configuring = false;
+    }
+  }
+
+  private modelOption(category: 'model' | 'thought_level'): AcpSelect | undefined {
+    return this.configOptions.find(
+      (option): option is AcpSelect => option.type === 'select' && option.category === category,
+    );
+  }
+
+  private updateConfigOptions(options: acp.SessionConfigOption[]): void {
+    this.configOptions = options;
+    const model = this.modelOption('model')?.currentValue;
+    if (model !== undefined) {
+      const options = selectRows(this.modelOption('thought_level'));
+      this.modelEfforts.set(
+        model,
+        AGENT_EFFORTS.filter((effort) => options.some(({ value }) => value === effort)),
+      );
+    }
+    if (!this.configuring) this.ctx.onModelsChanged?.();
+  }
+
+  private async selectSetting(category: 'model' | 'thought_level', value: string): Promise<void> {
+    this.throwIfFatal();
+    const option = this.modelOption(category);
+    if (option?.currentValue === value) return;
+    if (option === undefined || !selectRows(option).some((row) => row.value === value)) {
+      throw new Error(`Claude Code does not offer ${category} value "${value}"`);
+    }
+    const sessionId = this.acpSessionId;
+    if (this.connection === null || sessionId === null)
+      throw new Error('Claude Code session is not open');
+    const result = await this.connection.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId,
+      configId: option.id,
+      value,
+    });
+    this.updateConfigOptions(result.configOptions);
+    this.throwIfFatal();
+    if (this.modelOption(category)?.currentValue !== value) {
+      throw new Error(`Claude Code did not select ${category} value "${value}"`);
+    }
   }
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
@@ -438,6 +548,12 @@ class TurnState {
     this.messageIndex += 1;
     return `${this.turn.turnId}-${prefix}${this.messageIndex.toString()}`;
   }
+}
+
+type AcpSelect = Extract<acp.SessionConfigOption, { type: 'select' }>;
+
+function selectRows(option: AcpSelect | undefined): acp.SessionConfigSelectOption[] {
+  return (option?.options ?? []).flatMap((row) => ('options' in row ? row.options : [row]));
 }
 
 function textOf(block: acp.ContentBlock): string {

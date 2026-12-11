@@ -1,0 +1,370 @@
+import { randomUUID } from 'node:crypto';
+import { queuedPrompts } from '@app/protocol';
+import { afterEach, expect, it, vi } from 'vitest';
+import { SessionStore } from '../src/store/session-store.js';
+import { attachCommand, Harness, promptCommand, readBufferedEvents, waitFor } from './helpers.js';
+import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
+
+let harness: Harness | undefined;
+let direct: RuntimeHarness | undefined;
+
+afterEach(async () => {
+  await harness?.cleanup();
+  await direct?.cleanup();
+  vi.restoreAllMocks();
+  harness = undefined;
+  direct = undefined;
+});
+
+it('cancels a queued prompt durably and processes remaining prompts once after restart', async () => {
+  const h = await Harness.create();
+  harness = h;
+  const runner = await h.startRunner();
+  expect(h.storage.hellos[0]?.capabilities).toEqual([
+    'session.configure',
+    'session.cancel_prompt',
+    'approval_modes',
+    'agent.models',
+  ]);
+  const sessionId = randomUUID();
+  await h.attach(sessionId);
+
+  const first = promptCommand(sessionId, 'hold in a permission request');
+  h.server.sendCommand(first);
+  await h.nth(sessionId, 'permission.requested');
+  const removed = promptCommand(sessionId, 'cancel me');
+  const remaining = {
+    ...promptCommand(sessionId, 'keep me'),
+    attachments: [{ id: randomUUID(), name: 'trace.csv', mediaType: 'text/csv', size: 12 }],
+  };
+  h.server.sendCommand(removed);
+  h.server.sendCommand(remaining);
+  await h.nth(sessionId, 'user.message', 3);
+  const cancel = {
+    kind: 'session.cancel_prompt' as const,
+    commandId: randomUUID(),
+    sessionId,
+    promptCommandId: removed.commandId,
+  };
+  h.server.sendCommand(cancel);
+  expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
+    commandId: removed.commandId,
+    reason: 'user',
+  });
+  expect(queuedPrompts(h.storage.list(sessionId)).map((prompt) => prompt.commandId)).toEqual([
+    remaining.commandId,
+  ]);
+
+  await h.stopRunner(runner);
+  h.storage.forgetAck(removed.commandId);
+  h.storage.forgetAck(remaining.commandId);
+  h.storage.forgetAck(cancel.commandId);
+  await h.restartServer(10);
+  await h.startRunner();
+  expect((await h.nth(sessionId, 'turn.started', 2)).payload.commandId).toBe(remaining.commandId);
+  expect((await h.nth(sessionId, 'user.message', 3)).payload.attachments).toEqual(
+    remaining.attachments,
+  );
+  await waitFor(
+    () => h.storage.commands.get(cancel.commandId)?.status === 'acked',
+    'resent cancellation ack',
+  );
+  expect(
+    h.storage.ofType(sessionId, 'turn.started').map((event) => event.payload.commandId),
+  ).toEqual([first.commandId, remaining.commandId]);
+  expect(h.storage.ofType(sessionId, 'user.message')).toHaveLength(3);
+  expect(h.storage.ofType(sessionId, 'prompt.cancelled')).toHaveLength(1);
+});
+
+it('replays a persisted configure command when its event write fails', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  await h.attach(sessionId);
+
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as this
+  const append = SessionStore.prototype.append;
+  let failed = false;
+  vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+    this: SessionStore,
+    event,
+  ) {
+    if (!failed && event.type === 'session.configured') {
+      failed = true;
+      return Promise.reject(new Error('synthetic ENOSPC'));
+    }
+    return append.call(this, event);
+  });
+  const commandId = randomUUID();
+  h.server.sendCommand({
+    kind: 'session.configure',
+    sessionId,
+    commandId,
+    model: 'fake-reasoning',
+    effort: 'high',
+  });
+  await h.nth(sessionId, 'session.configured');
+  await waitFor(
+    () => h.storage.commands.get(commandId)?.status === 'acked',
+    'configuration replay acknowledged',
+  );
+  expect(failed).toBe(true);
+  expect(h.storage.ofType(sessionId, 'session.configured')).toHaveLength(1);
+  expect((await h.nth(sessionId, 'agent.models', 2)).payload.currentModelId).toBe('fake-reasoning');
+});
+
+it('applies attach settings and changes model and effort at the next turn boundary', async () => {
+  const h = await Harness.create();
+  harness = h;
+  await h.startRunner();
+  const sessionId = randomUUID();
+  h.server.sendCommand({
+    ...attachCommand(sessionId),
+    model: 'fake-reasoning',
+    effort: 'high',
+  });
+  const firstReport = await h.nth(sessionId, 'agent.models');
+  expect(firstReport.payload.currentModelId).toBe('fake-reasoning');
+  expect(firstReport.seq).toBeGreaterThan((await h.nth(sessionId, 'session.ready')).seq);
+  h.server.sendCommand(promptCommand(sessionId));
+  const pending = await h.nth(sessionId, 'permission.requested');
+  const configure = {
+    kind: 'session.configure' as const,
+    sessionId,
+    commandId: randomUUID(),
+    model: null,
+    effort: 'low' as const,
+    approvalMode: 'auto_approve' as const,
+  };
+  h.server.sendCommand(configure);
+  expect((await h.nth(sessionId, 'session.configured')).payload).toEqual({
+    commandId: configure.commandId,
+    model: null,
+    effort: 'low',
+    approvalMode: 'auto_approve',
+  });
+  expect(h.storage.ofType(sessionId, 'agent.models')).toHaveLength(1);
+  expect(h.storage.ofType(sessionId, 'permission.resolved')).toHaveLength(0);
+  h.server.sendCommand(promptCommand(sessionId));
+  h.server.sendCommand({ kind: 'session.cancel', sessionId, commandId: randomUUID() });
+  expect((await h.nth(sessionId, 'permission.resolved')).payload).toMatchObject({
+    requestId: pending.payload.requestId,
+    source: 'cancelled',
+  });
+  expect((await h.nth(sessionId, 'turn.completed')).payload.stopReason).toBe('cancelled');
+  expect((await h.nth(sessionId, 'agent.models', 2)).payload.currentModelId).toBe('fake-default');
+  expect((await h.nth(sessionId, 'permission.resolved', 2)).payload).toMatchObject({
+    decision: 'allow',
+    optionId: 'allow',
+    source: 'approval_mode',
+  });
+  expect((await h.nth(sessionId, 'turn.completed', 2)).payload.stopReason).toBe('end_turn');
+
+  h.server.sendCommand({
+    kind: 'session.configure',
+    sessionId,
+    commandId: randomUUID(),
+    model: 'absent',
+  });
+  await h.nth(sessionId, 'session.configured', 2);
+  h.server.sendCommand(promptCommand(sessionId));
+  expect((await h.nth(sessionId, 'agent.error')).payload).toMatchObject({
+    fatal: false,
+    code: 'model_unavailable',
+  });
+  expect((await h.nth(sessionId, 'turn.completed', 3)).payload.stopReason).toBe('end_turn');
+  expect(h.storage.ofType(sessionId, 'agent.models')).toHaveLength(2);
+});
+
+it('enforces the startup deadline while the driver applies attach settings', async () => {
+  const h = await Harness.create();
+  harness = h;
+  const sessionId = randomUUID();
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const configure = vi.fn(() => stalled);
+  const close = vi.fn(() => Promise.resolve());
+  try {
+    await h.startRunner({
+      config: { agentStartupTimeoutMs: 200 },
+      driverFactory: () => ({
+        id: 'fake',
+        startSession: () =>
+          Promise.resolve({
+            configure,
+            close,
+            runTurn: () => Promise.resolve({ stopReason: 'end_turn', usage: null }),
+          }),
+      }),
+    });
+    h.server.sendCommand({ ...attachCommand(sessionId), model: 'stalled' });
+    const error = await h.nth(sessionId, 'agent.error');
+    expect(error.payload).toMatchObject({ fatal: true, code: 'driver_start_failed' });
+    expect(error.payload.message).toMatch(/startup timed out/i);
+    expect(configure).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.storage.ofType(sessionId, 'session.ready')).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
+it.each(['session.cancel', 'session.detach'] as const)(
+  'enforces the %s deadline during a model change with a queued prompt',
+  async (kind) => {
+    const h = await Harness.create();
+    harness = h;
+    const sessionId = randomUUID();
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const configure = vi.fn(() => stalled);
+    const close = vi.fn(() => Promise.resolve());
+    const runTurn = vi.fn(() => Promise.resolve({ stopReason: 'end_turn' as const, usage: null }));
+    try {
+      await h.startRunner({
+        config: {
+          agentCancelGraceMs: kind === 'session.cancel' ? 50 : 60_000,
+          agentDetachGraceMs: 50,
+        },
+        driverFactory: () => ({
+          id: 'fake',
+          startSession: () => Promise.resolve({ configure, runTurn, close }),
+        }),
+      });
+      await h.attach(sessionId);
+      h.server.sendCommand({
+        kind: 'session.configure',
+        sessionId,
+        commandId: randomUUID(),
+        model: 'stalled',
+      });
+      await h.nth(sessionId, 'session.configured');
+      h.server.sendCommand(promptCommand(sessionId));
+      await waitFor(() => configure.mock.calls.length === 1, 'settings requested');
+      const queued = promptCommand(sessionId);
+      h.server.sendCommand(queued);
+      await h.nth(sessionId, 'user.message', 2);
+      const command = { commandId: randomUUID(), sessionId };
+      h.server.sendCommand(
+        kind === 'session.cancel'
+          ? { ...command, kind }
+          : { ...command, kind, reason: 'stop_requested' },
+      );
+      const completed = await h.nth(sessionId, 'turn.completed');
+      expect(close).toHaveBeenCalledOnce();
+      expect(runTurn).not.toHaveBeenCalled();
+      if (kind === 'session.cancel') {
+        expect(completed.payload.stopReason).toBe('error');
+        expect((await h.nth(sessionId, 'agent.error')).payload).toMatchObject({
+          code: 'driver_cancel_timeout',
+          fatal: true,
+        });
+        expect((await h.nth(sessionId, 'turn.started', 2)).payload.commandId).toBe(
+          queued.commandId,
+        );
+        expect((await h.nth(sessionId, 'turn.completed', 2)).payload.stopReason).toBe('error');
+      } else {
+        expect(completed.payload.stopReason).toBe('cancelled');
+        expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
+          commandId: queued.commandId,
+          reason: 'detached',
+        });
+        await h.nth(sessionId, 'session.detached');
+        expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
+        expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
+      }
+    } finally {
+      release();
+    }
+  },
+);
+
+it.each([
+  [undefined, 'read', 'user'],
+  ['approve_for_me', 'read', 'approval_mode'],
+  ['approve_for_me', 'edit', 'user'],
+  ['auto', 'edit', 'approval_mode'],
+  ['auto', 'execute', 'user'],
+  ['auto_approve', 'execute', 'approval_mode'],
+] as const)('uses policy %s to handle %s from %s', async (approvalMode, kind, source) => {
+  const h = await runtimeHarness(async (turn) => {
+    turn.emit({
+      type: 'tool.call',
+      payload: {
+        turnId: turn.turnId,
+        toolCallId: 'tool',
+        kind,
+        name: kind,
+        title: kind,
+        input: null,
+      },
+    });
+    const answer = await turn.requestPermission({
+      toolCallId: 'tool',
+      title: 'permission',
+      description: null,
+      options: [
+        { optionId: 'lasting', kind: 'allow_always', label: 'Always' },
+        { optionId: 'once', kind: 'allow_once', label: 'Once' },
+      ],
+    });
+    expect(answer).toEqual({ decision: 'allow', optionId: 'once' });
+    return { stopReason: 'end_turn', usage: null };
+  });
+  direct = h;
+  const sessionId = h.store.sessionId;
+  if (approvalMode !== undefined) {
+    await h.command({
+      kind: 'session.configure',
+      sessionId,
+      commandId: randomUUID(),
+      approvalMode,
+    });
+  }
+  await h.prompt();
+  await waitFor(
+    async () =>
+      (await readBufferedEvents(h.store)).some(({ type }) => type === 'permission.requested'),
+    'permission requested',
+  );
+  const request = (await readBufferedEvents(h.store)).find(
+    (event) => event.type === 'permission.requested',
+  );
+  if (request === undefined) throw new Error('Missing permission request');
+  if (source === 'user') {
+    await h.command({
+      kind: 'session.permission',
+      sessionId,
+      commandId: randomUUID(),
+      requestId: request.payload.requestId,
+      decision: 'allow',
+      optionId: null,
+    });
+  }
+  await waitFor(
+    async () => (await readBufferedEvents(h.store)).some(({ type }) => type === 'turn.completed'),
+    'turn completed',
+  );
+  const resolved = (await readBufferedEvents(h.store)).find(
+    ({ type }) => type === 'permission.resolved',
+  );
+  expect(resolved).toMatchObject({ payload: { decision: 'allow', optionId: 'once', source } });
+  if (source === 'approval_mode') expect(resolved?.seq).toBe(request.seq + 1);
+});
+
+it('rejects cancelling an unknown prompt instead of leaving the command unanswered', async () => {
+  const h = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }));
+  direct = h;
+  const result = await h.command({
+    kind: 'session.cancel_prompt',
+    commandId: randomUUID(),
+    sessionId: h.store.sessionId,
+    promptCommandId: randomUUID(),
+  });
+  expect(result).toEqual({ acked: false, rejected: 'Prompt is not queued' });
+});

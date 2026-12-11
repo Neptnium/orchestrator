@@ -53,6 +53,7 @@ interface AgentOptions {
   modesThenEnd?: string[];
   /** The turn leaves plan mode the way adapter 0.117.0 does (ADAPTER_EXIT_PLAN_OPTIONS). */
   exitPlan?: boolean;
+  modelSettings?: boolean;
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -62,10 +63,37 @@ function scriptedAgent(options: AgentOptions = {}) {
     prompts: [] as string[],
     cwd: '',
     modes: [] as string[],
+    settings: [] as string[],
     /** Option selected for each permission request (null when cancelled). */
     selected: [] as (string | null)[],
   };
   let cancelled: (() => void) | null = null;
+  let model = 'default';
+  let effort = 'default';
+  const configOptions = (): acp.SessionConfigOption[] => [
+    {
+      type: 'select',
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      currentValue: model,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'reasoning', name: 'Reasoning' },
+      ],
+    },
+    {
+      type: 'select',
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      currentValue: effort,
+      options: ['default', ...(model === 'default' ? ['low'] : ['high', 'max'])].map((value) => ({
+        value,
+        name: value,
+      })),
+    },
+  ];
   const app = acp
     .agent({ name: 'scripted' })
     .onRequest(acp.methods.agent.initialize, () => {
@@ -92,6 +120,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       }
       return {
         sessionId: 'acp-1',
+        ...(options.modelSettings === true ? { configOptions: configOptions() } : {}),
         modes: {
           currentModeId: catalog === 'already-manual' ? 'default' : 'auto',
           availableModes:
@@ -114,6 +143,17 @@ function scriptedAgent(options: AgentOptions = {}) {
         });
       }
       return {};
+    })
+    .onRequest(acp.methods.agent.session.setConfigOption, ({ params }) => {
+      if (typeof params.value !== 'string') throw acp.RequestError.invalidParams();
+      seen.settings.push(`${params.configId}=${params.value}`);
+      if (params.configId === 'model') {
+        model = params.value;
+        effort = 'default';
+      } else {
+        effort = params.value;
+      }
+      return { configOptions: configOptions() };
     })
     .onNotification(acp.methods.agent.session.cancel, () => {
       seen.cancels += 1;
@@ -276,6 +316,42 @@ async function runTurn(
 }
 
 describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
+  it('uses the ACP model and thought-level selects while keeping Manual mode', async () => {
+    const agent = scriptedAgent({ modelSettings: true });
+    const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    try {
+      expect(session.modelCatalog?.()).toEqual({
+        currentModelId: 'default',
+        models: [
+          { id: 'default', label: 'Default', isDefault: true, supportedEfforts: ['low'] },
+          { id: 'reasoning', label: 'Reasoning', isDefault: false, supportedEfforts: [] },
+        ],
+      });
+      await expect(session.configure?.({ model: 'reasoning', effort: 'low' })).rejects.toThrow(
+        'thought_level',
+      );
+      expect(session.modelCatalog?.().currentModelId).toBe('default');
+      await session.configure?.({ model: 'reasoning', effort: 'high' });
+      expect(agent.seen.settings).toEqual([
+        'model=reasoning',
+        'model=default',
+        'model=reasoning',
+        'effort=high',
+      ]);
+      expect(session.modelCatalog?.().models[1]?.supportedEfforts).toEqual(['high']);
+      await session.configure?.({ model: null, effort: null });
+      expect(session.modelCatalog?.().currentModelId).toBe('default');
+      expect(agent.seen.modes).toEqual(['default']);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('maps streaming, tool calls and an allowed permission to protocol events', async () => {
     const agent = scriptedAgent();
     const run = await runTurn(agent, (request) =>

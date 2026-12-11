@@ -20,6 +20,7 @@ import {
   type Me,
   PermissionAnswerRequestSchema,
   PromptRequestSchema,
+  SessionConfigRequestSchema,
   type SessionDetail,
   type SessionSummary,
 } from '@app/protocol';
@@ -63,7 +64,10 @@ export class SessionsController {
    */
   @Post()
   create(@CurrentUser() user: Me, @Body() body: unknown): Promise<SessionDetail> {
-    return this.sessions.create(user, parseInput(CreateSessionRequestSchema, body));
+    const request = parseInput(CreateSessionRequestSchema, body);
+    const choseApprovalMode =
+      body !== null && typeof body === 'object' && Object.hasOwn(body, 'approvalMode');
+    return this.sessions.create(user, request, choseApprovalMode);
   }
 
   /**
@@ -167,7 +171,52 @@ export class SessionsController {
     return this.sessions.prompt(
       user,
       parseInput(IdSchema, id),
-      parseInput(PromptRequestSchema, body).text,
+      parseInput(PromptRequestSchema, body),
+    );
+  }
+
+  /**
+   * Changes the model, effort or approval mode of a live session.
+   *
+   * @param user - Authenticated owner.
+   * @param id - Session id.
+   * @param body - Settings to change.
+   * @returns The command id (202).
+   */
+  @Post(':id/config')
+  @HttpCode(202)
+  configure(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<CommandAccepted> {
+    return this.sessions.configure(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(SessionConfigRequestSchema, body),
+    );
+  }
+
+  /**
+   * Drops a prompt while it is still queued.
+   *
+   * @param user - Authenticated owner.
+   * @param id - Session id.
+   * @param commandId - Prompt command id.
+   * @returns The cancellation command id (202).
+   */
+  @BodylessMutation()
+  @Delete(':id/prompts/:commandId')
+  @HttpCode(202)
+  cancelPrompt(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('commandId') commandId: string,
+  ): Promise<CommandAccepted> {
+    return this.sessions.cancelPrompt(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(IdSchema, commandId),
     );
   }
 

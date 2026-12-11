@@ -3,6 +3,7 @@ import {
   planEventFrames,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
+  type RunnerCapability,
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
@@ -29,6 +30,13 @@ interface ReplayCursor {
   seq: number;
   offset: number;
 }
+
+const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
+  'session.configure',
+  'session.cancel_prompt',
+  'approval_modes',
+  'agent.models',
+];
 
 /** Everything a {@link Runner} needs; only `config` is required. */
 export interface RunnerOptions {
@@ -126,6 +134,7 @@ export class Runner {
     this.log.info('Runner starting', {
       sandboxId: config.sandboxId,
       runnerVersion: RUNNER_VERSION,
+      capabilities: SUPPORTED_CAPABILITIES,
       sessions: stores.length,
     });
     await Promise.all([...this.sessions.values()].map((runtime) => runtime.start()));
@@ -313,6 +322,7 @@ export class Runner {
       protocolVersion: PROTOCOL_VERSION,
       sandboxId: this.options.config.sandboxId,
       runnerVersion: RUNNER_VERSION,
+      capabilities: SUPPORTED_CAPABILITIES,
       sessions: [...this.sessions.values()].map((runtime) => ({
         sessionId: runtime.sessionId,
         lastSeq: runtime.store.lastSeq,
@@ -591,6 +601,9 @@ export class Runner {
           driver: command.driver,
           repoUrl: command.repoUrl,
           workdir: null,
+          model: command.model,
+          effort: command.effort,
+          approvalMode: command.approvalMode,
         },
         commandId,
       });

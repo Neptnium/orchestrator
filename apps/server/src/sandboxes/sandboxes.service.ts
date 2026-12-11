@@ -475,12 +475,14 @@ export class SandboxesService {
    * Records that a sandbox's runner connected (and completed its hello).
    *
    * @param sandboxId - Sandbox.
+   * @param capabilities - Features announced by this connection.
    */
-  async runnerConnected(sandboxId: string): Promise<void> {
+  async runnerConnected(sandboxId: string, capabilities: string[] = []): Promise<void> {
     await this.db
       .updateTable('sandboxes')
       .set({
         runner_connected: true,
+        runner_capabilities: capabilities,
         runner_last_seen_at: sql<Date>`now()`,
         updated_at: sql<Date>`now()`,
         status: sql<SandboxStatus>`case when status = 'starting' then 'running' else status end`,

@@ -101,8 +101,28 @@ class FakeAppServer {
         }, 20);
         return;
       case 'thread/start':
-        reply({ thread: { id: 'thr-1' } });
+        reply({ thread: { id: 'thr-1' }, model: 'test-default', reasoningEffort: 'medium' });
         return;
+      case 'model/list': {
+        const secondPage = (message.params as { cursor?: string }).cursor === 'next';
+        reply({
+          data: [
+            {
+              id: 'catalog-row',
+              model: secondPage ? 'test-reasoning' : 'test-default',
+              displayName: secondPage ? 'Reasoning' : 'Default',
+              isDefault: !secondPage,
+              hidden: false,
+              defaultReasoningEffort: secondPage ? 'high' : 'medium',
+              supportedReasoningEfforts: (secondPage ? ['none', 'high', 'xhigh'] : ['medium']).map(
+                (reasoningEffort) => ({ reasoningEffort }),
+              ),
+            },
+          ],
+          nextCursor: secondPage ? null : 'next',
+        });
+        return;
+      }
       case 'turn/interrupt':
         reply({});
         this.interrupted?.();
@@ -249,6 +269,56 @@ describe('CodexDriver (app-server, scripted)', () => {
       input: [{ type: 'text', text: 'create hello.txt containing hello' }],
     });
     await run.session.close();
+  });
+
+  it('reads all model pages and applies real model IDs and efforts to successive turns', async () => {
+    const server = new FakeAppServer();
+    const driver = new CodexDriver(dataDir, {
+      connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    });
+    const session = await driver.startSession({
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    });
+    const turn = {
+      turnId: 't-1',
+      text: 'test',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestPermission: () => Promise.resolve({ decision: 'deny' as const, optionId: null }),
+    };
+    try {
+      expect(session.modelCatalog?.()).toEqual({
+        currentModelId: 'test-default',
+        models: [
+          { id: 'test-default', label: 'Default', isDefault: true, supportedEfforts: ['medium'] },
+          {
+            id: 'test-reasoning',
+            label: 'Reasoning',
+            isDefault: false,
+            supportedEfforts: ['high', 'xhigh'],
+          },
+        ],
+      });
+      await expect(session.configure?.({ model: 'test-reasoning', effort: 'low' })).rejects.toThrow(
+        'reasoning effort',
+      );
+      await session.configure?.({ model: 'test-reasoning', effort: 'xhigh' });
+      await session.runTurn(turn);
+      expect(session.modelCatalog?.().currentModelId).toBe('test-reasoning');
+      await session.configure?.({ model: null, effort: null });
+      await session.runTurn(turn);
+      expect(session.modelCatalog?.().currentModelId).toBe('test-default');
+      expect(
+        server.received.filter(({ method }) => method === 'turn/start').map(({ params }) => params),
+      ).toMatchObject([
+        { model: 'test-reasoning', effort: 'xhigh' },
+        { model: 'test-default', effort: 'medium' },
+      ]);
+    } finally {
+      await session.close();
+    }
   });
 
   it('maps streaming, a command, its approval and the final message', async () => {

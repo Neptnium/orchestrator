@@ -37,7 +37,14 @@
  *
  * @packageDocumentation
  */
-import type { AgentDriverId, EventPayload, EventPayloadInput } from '@app/protocol';
+import type {
+  AgentDriverId,
+  AgentEffort,
+  AgentModel,
+  AttachmentRef,
+  EventPayload,
+  EventPayloadInput,
+} from '@app/protocol';
 import type { Logger } from '../log.js';
 
 /** Event types a driver may emit; every other type is written by the runner itself. */
@@ -111,6 +118,8 @@ export interface TurnContext {
   readonly turnId: string;
   /** The user's prompt. */
   readonly text: string;
+  /** Attachment metadata from the prompt command. Byte delivery needs the download capability. */
+  readonly attachments?: readonly AttachmentRef[];
   /**
    * Aborted when the user cancels the turn, the session is detached or the
    * runner stops. Pending {@link TurnContext.requestPermission} calls resolve
@@ -142,6 +151,10 @@ export interface DriverSessionContext {
   sessionId: string;
   /** Working directory of the agent: the cloned repository or the empty workspace. */
   workdir: string;
+  /** Selection requested at attach or recovered after restart. */
+  settings?: AgentSettings;
+  /** Triggers a new catalog report when the driver receives updated model information. */
+  onModelsChanged?: () => void;
   /** Logger bound to the session. */
   log: Logger;
   /** Aborts the handshake on startup timeout or session shutdown. */
@@ -182,6 +195,22 @@ export class FatalDriverError extends Error {
   }
 }
 
+/** Model and reasoning effort selected for the next turn. */
+export interface AgentSettings {
+  /** Null selects the driver's default model. */
+  model: string | null;
+  /** Null selects the default reasoning effort. */
+  effort: AgentEffort | null;
+}
+
+/** Model catalog reported by a running driver. */
+export interface AgentModelCatalog {
+  /** Available models and their supported efforts. */
+  models: AgentModel[];
+  /** Active model, when known. */
+  currentModelId: string | null;
+}
+
 /**
  * A running agent conversation for one session.
  *
@@ -190,6 +219,14 @@ export class FatalDriverError extends Error {
  * agent or `codex app-server`) and one agent-side session.
  */
 export interface AgentSession {
+  /** Latest model catalog, including the active model when known. */
+  modelCatalog?(): AgentModelCatalog;
+  /**
+   * Applies settings while no turn is running. Throws if the driver cannot
+   * apply them. The driver keeps its previous selection on failure.
+   */
+  configure?(settings: AgentSettings): Promise<void>;
+
   /**
    * Runs one prompt turn to completion. Never called concurrently for the
    * same session.

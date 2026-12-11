@@ -2,12 +2,22 @@ import { addAbortListener } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { choosePermissionOption, type EventPayload } from '@app/protocol';
+import {
+  AGENT_EFFORTS,
+  AgentModelSchema,
+  choosePermissionOption,
+  MAX_AGENT_MODELS,
+  ModelIdSchema,
+  type AgentModel,
+  type EventPayload,
+} from '@app/protocol';
 import { z } from 'zod';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
   type AgentDriver,
   type AgentSession,
+  type AgentModelCatalog,
+  type AgentSettings,
   type DriverSessionContext,
   FatalDriverError,
   type PermissionOption,
@@ -70,7 +80,24 @@ const AccountResult = z.object({
   account: z.object({ type: z.enum(['apiKey', 'chatgpt', 'amazonBedrock', 'gcp']) }).nullish(),
   requiresOpenaiAuth: z.boolean(),
 });
-const ThreadStartResult = z.object({ thread: z.object({ id: Id }) });
+const ThreadStartResult = z.object({
+  thread: z.object({ id: Id }),
+  model: Id.optional(),
+  reasoningEffort: Id.nullish(),
+});
+const ModelListResult = z.object({
+  data: z.array(
+    z.object({
+      model: Id,
+      displayName: Id,
+      hidden: z.boolean(),
+      isDefault: z.boolean(),
+      supportedReasoningEfforts: z.array(z.object({ reasoningEffort: Id })),
+      defaultReasoningEffort: Id,
+    }),
+  ),
+  nextCursor: Id.nullish(),
+});
 const TurnStartResult = z.object({
   turn: z.object({ id: Id, status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']) }),
 });
@@ -238,6 +265,12 @@ class CodexSession implements AgentSession {
   private threadId: string | null = null;
   private loggedIn = false;
   private turn: CodexTurn | null = null;
+  private models = new Map<string, { model: AgentModel; defaultEffort: string }>();
+  private defaultModel: string | null = null;
+  private defaultEffort: string | null = null;
+  private currentModel: string | null = null;
+  private settings: AgentSettings = { model: null, effort: null };
+  private appliedSettings = this.settings;
   private readonly loginWaiters = new Map<
     string,
     (success: boolean, error: string | null) => void
@@ -302,10 +335,156 @@ class CodexSession implements AgentSession {
       ThreadStartResult,
     );
     this.threadId = started.thread.id;
+    this.defaultModel = ModelIdSchema.safeParse(started.model).data ?? null;
+    this.currentModel = this.defaultModel;
+    this.defaultEffort = started.reasoningEffort ?? null;
+    await this.refreshModels(rpc);
     this.ctx.log.info('codex thread started', {
       sessionId: this.ctx.sessionId,
       loggedIn: this.loggedIn,
     });
+  }
+
+  modelCatalog(): AgentModelCatalog {
+    return {
+      models: [...this.models.values()].map(({ model }) => model),
+      currentModelId: this.currentModel,
+    };
+  }
+
+  async configure(settings: AgentSettings): Promise<void> {
+    if (this.rpc !== null && this.loggedIn) await this.refreshModels(this.rpc);
+    this.validateSettings(settings);
+    this.settings = settings;
+  }
+
+  private async refreshModels(rpc: JsonLineRpc): Promise<void> {
+    const models = new Map<string, { model: AgentModel; defaultEffort: string }>();
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    try {
+      do {
+        const response = await rpc.request(
+          'model/list',
+          {
+            cursor,
+            limit: MAX_AGENT_MODELS,
+          },
+          ModelListResult,
+        );
+        for (const row of response.data) {
+          if (row.hidden) continue;
+          const model = AgentModelSchema.safeParse({
+            id: row.model,
+            label: row.displayName,
+            isDefault: this.defaultModel === null ? row.isDefault : row.model === this.defaultModel,
+            supportedEfforts: AGENT_EFFORTS.filter((effort) =>
+              row.supportedReasoningEfforts.some(
+                ({ reasoningEffort }) => reasoningEffort === effort,
+              ),
+            ),
+          });
+          if (model.success)
+            models.set(model.data.id, {
+              model: model.data,
+              defaultEffort: row.defaultReasoningEffort,
+            });
+          if (models.size === MAX_AGENT_MODELS) break;
+        }
+        cursor = response.nextCursor ?? undefined;
+        if (cursor === undefined || cursors.has(cursor) || cursors.size >= MAX_AGENT_MODELS) break;
+        cursors.add(cursor);
+      } while (models.size < MAX_AGENT_MODELS);
+    } catch (error) {
+      // A server can be usable before login, even when its catalog is not.
+      this.ctx.log.debug('Could not read the Codex model catalog', {
+        error: agentFailure('codex', error, this.process).message,
+      });
+      return;
+    }
+    this.models = models;
+    this.ctx.onModelsChanged?.();
+  }
+
+  private validateSettings({ model, effort }: AgentSettings): void {
+    if (this.models.size === 0) return;
+    const id = model ?? this.defaultModel;
+    const available = id === null ? undefined : this.models.get(id);
+    if (
+      (model !== null && available === undefined) ||
+      (effort !== null &&
+        available !== undefined &&
+        !available.model.supportedEfforts.includes(effort))
+    ) {
+      throw new Error('Codex does not offer the requested model or reasoning effort');
+    }
+  }
+
+  private async startTurn(
+    rpc: JsonLineRpc,
+    threadId: string,
+    turn: TurnContext,
+  ): Promise<z.output<typeof TurnStartResult>> {
+    const params = { threadId, input: [{ type: 'text', text: turn.text }] };
+    const { model, effort } = this.settings;
+    const changed = this.settings !== this.appliedSettings;
+    if (!changed) return rpc.request('turn/start', params, TurnStartResult);
+    try {
+      this.validateSettings(this.settings);
+      const effectiveModel =
+        model ??
+        this.defaultModel ??
+        [...this.models.values()].find((row) => row.model.isDefault)?.model.id;
+      const modelOverride =
+        model ?? (this.appliedSettings.model === null ? undefined : effectiveModel);
+      const defaultEffort =
+        effectiveModel === this.defaultModel && this.defaultEffort !== null
+          ? this.defaultEffort
+          : effectiveModel === undefined
+            ? undefined
+            : this.models.get(effectiveModel)?.defaultEffort;
+      const effortOverride =
+        effort ??
+        (this.appliedSettings.effort !== null || modelOverride !== undefined
+          ? defaultEffort
+          : undefined);
+      if (
+        (this.appliedSettings.model !== null && !modelOverride) ||
+        (this.appliedSettings.effort !== null && !effortOverride)
+      ) {
+        throw new Error('Codex did not report the default model or reasoning effort');
+      }
+      turn.signal.throwIfAborted();
+      const started = await rpc.request(
+        'turn/start',
+        {
+          ...params,
+          model: modelOverride,
+          effort: effortOverride,
+        },
+        TurnStartResult,
+      );
+      this.appliedSettings = this.settings;
+      if (modelOverride !== undefined) this.currentModel = modelOverride;
+      this.ctx.onModelsChanged?.();
+      return started;
+    } catch (error) {
+      // Retry only after local validation or an explicit invalid-params
+      // response. Other RPC failures may have happened after the turn started.
+      if (error instanceof RpcRequestError && error.error.code !== -32602) throw error;
+      turn.signal.throwIfAborted();
+      this.settings = this.appliedSettings;
+      turn.emit({
+        type: 'agent.error',
+        payload: {
+          turnId: turn.turnId,
+          message: 'Codex could not apply the requested model settings',
+          code: 'model_unavailable',
+          fatal: false,
+        },
+      });
+      return rpc.request('turn/start', params, TurnStartResult);
+    }
   }
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
@@ -317,6 +496,9 @@ class CodexSession implements AgentSession {
     if (!this.loggedIn) {
       await this.login(rpc, turn);
       turn.signal.throwIfAborted();
+      await this.refreshModels(rpc);
+      turn.signal.throwIfAborted();
+      this.throwIfFatal();
     }
     const state = new CodexTurn(turn);
     this.turn = state;
@@ -329,14 +511,7 @@ class CodexSession implements AgentSession {
     };
     turn.signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const started = await rpc.request(
-        'turn/start',
-        {
-          threadId,
-          input: [{ type: 'text', text: turn.text }],
-        },
-        TurnStartResult,
-      );
+      const started = await this.startTurn(rpc, threadId, turn);
       state.codexTurnId = started.turn.id;
       state.flushEarlyMessages();
       if (turn.signal.aborted) onAbort();
