@@ -27,6 +27,15 @@ function optional<T extends z.ZodType>(schema: T) {
 /** Default REST API of github.com; GitHub Enterprise Server uses `https://HOST/api/v3`. */
 export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
 
+/** A GitHub App id (digits) or client id. */
+const GITHUB_APP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Shortest webhook secret accepted. A shorter one is easy to guess, and
+ * below 8 characters the redactor would not even hide it.
+ */
+const GITHUB_WEBHOOK_SECRET_MIN_LENGTH = 16;
+
 const ConfigSchema = z.object({
   ORCH_DATABASE_URL: z.string().min(1),
   ORCH_LISTEN_HOST: z.string().default('0.0.0.0'),
@@ -80,11 +89,13 @@ const ConfigSchema = z.object({
     .min(256)
     .default(16 * 1024),
   ORCH_GIT_HOST: optional(z.enum(['none', 'github'])),
-  ORCH_GITHUB_APP_ID: optional(z.string().regex(/^[A-Za-z0-9._-]+$/)),
+  // The GitHub settings are plain text here and checked by resolveGitHost, only
+  // once GitHub is selected: with ORCH_GIT_HOST=none they must not matter.
+  ORCH_GITHUB_APP_ID: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY_FILE: optional(z.string()),
   ORCH_GITHUB_API_URL: optional(z.string()),
-  ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string().min(16)),
+  ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string()),
 });
 
 /**
@@ -247,8 +258,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
  * @remarks
  * `ORCH_GIT_HOST` chooses; when it is absent, GitHub is selected as soon as a
  * GitHub App id or key is set, so configuring the App is enough. With `none`
- * the GitHub variables are ignored. Messages name variables only: the key and
- * the webhook secret never appear in an error.
+ * the GitHub variables are ignored, valid or not: none of them is checked
+ * before this decision. Messages name variables only: the key and the
+ * webhook secret never appear in an error.
  *
  * @param c - Parsed environment.
  * @returns The git host configuration.
@@ -265,6 +277,8 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
   const problems: string[] = [];
   if (c.ORCH_GITHUB_APP_ID === undefined) {
     problems.push('ORCH_GITHUB_APP_ID: required for the GitHub git host');
+  } else if (!GITHUB_APP_ID_PATTERN.test(c.ORCH_GITHUB_APP_ID)) {
+    problems.push('ORCH_GITHUB_APP_ID: must be an App id or a client id');
   }
   let privateKey = '';
   if (
@@ -297,6 +311,12 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
     );
   }
   const apiUrl = checkedApiUrl(c.ORCH_GITHUB_API_URL ?? DEFAULT_GITHUB_API_URL, problems);
+  const webhookSecret = c.ORCH_GITHUB_WEBHOOK_SECRET ?? null;
+  if (webhookSecret !== null && webhookSecret.length < GITHUB_WEBHOOK_SECRET_MIN_LENGTH) {
+    problems.push(
+      `ORCH_GITHUB_WEBHOOK_SECRET: must have ${GITHUB_WEBHOOK_SECRET_MIN_LENGTH} characters or more`,
+    );
+  }
   if (problems.length > 0 || c.ORCH_GITHUB_APP_ID === undefined) {
     throw new Error(`Invalid configuration: ${problems.join('; ')}`);
   }
@@ -306,7 +326,7 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
       appId: c.ORCH_GITHUB_APP_ID,
       privateKey,
       apiUrl,
-      webhookSecret: c.ORCH_GITHUB_WEBHOOK_SECRET ?? null,
+      webhookSecret,
     },
   };
 }

@@ -134,6 +134,27 @@ describe('config: git host', () => {
     ).toEqual({ provider: 'none' });
   });
 
+  it('ignores GitHub settings that would be refused, when the git host is none', () => {
+    const invalid = {
+      ORCH_GITHUB_APP_ID: 'a b/c',
+      ORCH_GITHUB_APP_PRIVATE_KEY: 'not a key',
+      ORCH_GITHUB_API_URL: 'nonsense',
+      ORCH_GITHUB_WEBHOOK_SECRET: 'short',
+    };
+    expect(loadConfig({ ...base, ...invalid, ORCH_GIT_HOST: 'none' }).gitHost).toEqual({
+      provider: 'none',
+    });
+    // The same settings are refused as soon as GitHub is selected.
+    const message = problem({ ...base, ...invalid, ORCH_GIT_HOST: 'github' });
+    for (const name of Object.keys(invalid)) expect(message).toContain(`${name}:`);
+    expect(message).not.toContain('short');
+    expect(message).not.toContain('a b/c');
+    // A webhook secret alone does not select GitHub, so it is not checked either.
+    expect(loadConfig({ ...base, ORCH_GITHUB_WEBHOOK_SECRET: 'short' }).gitHost).toEqual({
+      provider: 'none',
+    });
+  });
+
   it('accepts a key on one line with literal \\n, a client id, and a webhook secret', () => {
     const config = loadConfig({
       ...base,
