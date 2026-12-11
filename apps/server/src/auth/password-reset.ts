@@ -18,8 +18,10 @@ export interface PasswordResetResult {
  * The explicit way to change the seeded admin's password: `ORCH_ADMIN_PASSWORD`
  * only seeds the first boot and never overwrites a stored password. Revoking
  * sessions in the same transaction means a browser logged in with the old
- * password cannot keep acting after the reset. Shared by `AuthService` and the
- * `reset-admin-password` command.
+ * password cannot keep acting after the reset. A login in progress is
+ * serialized with it on the user row (`AuthService.login`), so it cannot
+ * open a session that outlives the reset either. Shared by `AuthService` and
+ * the `reset-admin-password` command.
  *
  * @param db - Database.
  * @param email - Account email (case-insensitive).

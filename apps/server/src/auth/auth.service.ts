@@ -108,6 +108,13 @@ export class AuthService {
   /**
    * Checks credentials and opens a login session.
    *
+   * @remarks
+   * The session is inserted in a transaction that holds a share lock on the
+   * user row and checks that the stored hash is still the one verified. A
+   * password reset (which updates that row, then revokes sessions, in one
+   * transaction) therefore either commits first, and this login is refused,
+   * or waits for this insert, and then revokes the new session too.
+   *
    * @param email - Email (case-insensitive).
    * @param password - Password.
    * @returns The session, or null when the credentials are wrong.
@@ -127,10 +134,22 @@ export class AuthService {
     if (password === PLACEHOLDER_ADMIN_PASSWORD) this.warnPlaceholder(user.email);
     const token = randomToken();
     const expiresAt = new Date(Date.now() + this.config.sessionTtlHours * 3600_000);
-    await this.db
-      .insertInto('auth_sessions')
-      .values({ token_hash: hashToken(token), user_id: user.id, expires_at: expiresAt })
-      .execute();
+    const opened = await this.db.transaction().execute(async (tx) => {
+      const current = await tx
+        .selectFrom('users')
+        .select('password_hash')
+        .where('id', '=', user.id)
+        .forShare()
+        .executeTakeFirst();
+      // Reset (or deleted) since it was verified: the password checked is no longer valid.
+      if (current?.password_hash !== user.password_hash) return false;
+      await tx
+        .insertInto('auth_sessions')
+        .values({ token_hash: hashToken(token), user_id: user.id, expires_at: expiresAt })
+        .execute();
+      return true;
+    });
+    if (!opened) return null;
     await this.db
       .deleteFrom('auth_sessions')
       .where('expires_at', '<', sql<Date>`now()`)
