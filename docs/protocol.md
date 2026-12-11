@@ -490,6 +490,11 @@ except login and health require the session cookie.
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
 
+Login returns `429 Too Many Requests` with `Retry-After: 60` when either
+quota is exhausted. The server admits five attempts per case-insensitive
+email and 30 attempts across the installation per fixed 60-second window.
+Both quotas apply before the password check, including for unknown emails.
+
 Bodies extended with the projects, board and composer contracts (servers
 of this version accept the new fields and ignore them until the PR named in
 "Planned routes" implements them):
@@ -584,6 +589,10 @@ data: {"seq":13,"type":"assistant.delta","payload":{…},"ts":"…"}
 - `status` frames carry a `SessionDetail` snapshot, sent on connect and on
   every change; they have no id and are not replayed.
 - A comment line is sent every 15 s to keep proxies from closing the stream.
+- The server revalidates the login session before each page of events and
+  status snapshot, and once a second while idle. It ends the response within
+  two seconds of revocation or expiry under normal event-loop scheduling.
+  A reconnect with the revoked or expired cookie returns 401.
 
 ## Projects
 

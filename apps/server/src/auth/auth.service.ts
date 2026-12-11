@@ -1,16 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Me } from '@app/protocol';
 import { sql } from 'kysely';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
 
 /** Name of the HTTP-only cookie that carries the login session token. */
 export const SESSION_COOKIE = 'orch_sid';
+
+/** Window for both login quotas and upper bound for the Retry-After header. */
+export const LOGIN_WINDOW_SECONDS = 60;
+
+const EMAIL_ATTEMPT_LIMIT = 5;
+const GLOBAL_ATTEMPT_LIMIT = 30;
+
+/** A login request exceeded a shared quota. */
+export class LoginThrottledException extends HttpException {
+  constructor() {
+    super('Too many login attempts', HttpStatus.TOO_MANY_REQUESTS);
+  }
+}
 
 /** Result of a successful login. */
 export interface LoginResult {
@@ -109,6 +122,9 @@ export class AuthService {
    * Checks credentials and opens a login session.
    *
    * @remarks
+   * Reserves both Postgres-backed quotas before password verification, even
+   * for an unknown email. Each bucket resets at the end of its fixed window.
+   *
    * The session is inserted in a transaction that holds a share lock on the
    * user row and checks that the stored hash is still the one verified. A
    * password reset (which updates that row, then revokes sessions, in one
@@ -118,12 +134,25 @@ export class AuthService {
    * @param email - Email (case-insensitive).
    * @param password - Password.
    * @returns The session, or null when the credentials are wrong.
+   * @throws LoginThrottledException when a login quota is exhausted.
    */
   async login(email: string, password: string): Promise<LoginResult | null> {
+    const normalizedEmail = email.toLowerCase();
+    await this.db.transaction().execute(async (tx) => {
+      // Take the global row first on every server. A rejected email reservation
+      // rolls back the global increment, and no transaction waits on scrypt.
+      await consumeAttempt(tx, 'global', GLOBAL_ATTEMPT_LIMIT);
+      await consumeAttempt(tx, hashToken(normalizedEmail), EMAIL_ATTEMPT_LIMIT);
+      await tx
+        .deleteFrom('login_attempts')
+        .where('expires_at', '<=', sql<Date>`statement_timestamp()`)
+        .execute();
+    });
+
     const user = await this.db
       .selectFrom('users')
       .select(['id', 'email', 'password_hash'])
-      .where('email', '=', email.toLowerCase())
+      .where('email', '=', normalizedEmail)
       .executeTakeFirst();
     if (user === undefined) {
       this.dummyHash ??= hashPassword(randomToken());
@@ -190,4 +219,18 @@ export class AuthService {
         `node dist/cli/reset-admin-password.js ${email} (new password on stdin). ***`,
     );
   }
+}
+
+async function consumeAttempt(tx: Tx, bucket: string, limit: number): Promise<void> {
+  const expired = sql<boolean>`login_attempts.expires_at <= statement_timestamp()`;
+  const result = await sql<{ bucket: string }>`
+    insert into login_attempts (bucket, attempts, expires_at)
+    values (${bucket}, 1, statement_timestamp() + ${LOGIN_WINDOW_SECONDS} * interval '1 second')
+    on conflict (bucket) do update set
+      attempts = case when ${expired} then 1 else login_attempts.attempts + 1 end,
+      expires_at = case when ${expired} then excluded.expires_at else login_attempts.expires_at end
+    where ${expired} or login_attempts.attempts < ${limit}
+    returning bucket
+  `.execute(tx);
+  if (result.rows.length === 0) throw new LoginThrottledException();
 }

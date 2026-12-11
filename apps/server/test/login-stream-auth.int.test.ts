@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,6 +26,7 @@ beforeEach(async () => {
   const database = await createTestDatabase();
   cleanups.push(database.drop);
   config = testConfig(database.url);
+  cleanups.push(() => rm(config.blob.dir, { recursive: true, force: true }));
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
   cleanups.push(() => server.close());

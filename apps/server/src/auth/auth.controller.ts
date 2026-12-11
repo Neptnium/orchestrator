@@ -14,7 +14,12 @@ import type { Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
-import { AuthService, SESSION_COOKIE } from './auth.service.js';
+import {
+  AuthService,
+  LOGIN_WINDOW_SECONDS,
+  LoginThrottledException,
+  SESSION_COOKIE,
+} from './auth.service.js';
 
 /** Login, logout and current user. */
 @Controller('api/auth')
@@ -31,13 +36,22 @@ export class AuthController {
    * @param response - Express response, to set the cookie.
    * @returns The user.
    * @throws UnauthorizedException for wrong credentials.
+   * @throws LoginThrottledException with status 429 and a Retry-After header.
    */
   @Public()
   @Post('login')
   @HttpCode(200)
   async login(@Body() body: unknown, @Res({ passthrough: true }) response: Response): Promise<Me> {
     const { email, password } = parseInput(LoginRequestSchema, body);
-    const result = await this.auth.login(email, password);
+    let result;
+    try {
+      result = await this.auth.login(email, password);
+    } catch (error) {
+      if (error instanceof LoginThrottledException) {
+        response.setHeader('Retry-After', LOGIN_WINDOW_SECONDS);
+      }
+      throw error;
+    }
     if (result === null) throw new UnauthorizedException('Invalid email or password');
     response.cookie(SESSION_COOKIE, result.token, {
       httpOnly: true,
