@@ -1,3 +1,5 @@
+import { secrets } from './secrets.js';
+
 /** Log levels, from most to least verbose. `silent` disables logging (tests). */
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error', 'silent'] as const;
 
@@ -48,7 +50,7 @@ export function createLogger(
   const emit = (lineLevel: Exclude<LogLevel, 'silent'>, msg: string, fields?: LogFields): void => {
     if (LOG_LEVELS.indexOf(lineLevel) < threshold) return;
     const line = { ts: new Date().toISOString(), level: lineLevel, msg, ...bindings, ...fields };
-    write(`${JSON.stringify(line, errorReplacer)}\n`);
+    write(`${secrets.redact(JSON.stringify(line, errorReplacer))}\n`);
   };
   return {
     debug: (msg, fields) => {

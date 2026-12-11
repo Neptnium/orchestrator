@@ -2,7 +2,9 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  EventChunkAssembler,
   isCompatibleProtocol,
+  MAX_FRAME_BYTES,
   isTerminalSessionStatus,
   parseRunnerMessage,
   PROTOCOL_VERSION,
@@ -25,8 +27,6 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 45_000;
 /** A runner must send `hello` within this delay after connecting. */
 const HELLO_TIMEOUT_MS = 10_000;
-/** Largest accepted frame (an `events` batch). */
-const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
 /** State of one runner connection. Connection-scoped only: losing it loses nothing. */
 interface Connection {
@@ -38,8 +38,12 @@ interface Connection {
   lastPersistedAt: number;
   /** Commands already sent on this connection (resent on the next connection if not acked). */
   sent: Set<string>;
+  /** Set when a newer connection of the same sandbox replaced this one: it may no longer write. */
+  superseded: boolean;
   /** Messages are handled one at a time, in order. */
   queue: Promise<void>;
+  /** Reassembles events sent as `event.chunk` parts. */
+  chunks: EventChunkAssembler;
 }
 
 /**
@@ -54,6 +58,11 @@ interface Connection {
 export class RunnerGateway {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   private readonly connections = new Map<string, Connection>();
+  /**
+   * Event ingests in progress per sandbox, whatever connection started them
+   * (one replaced, closed or still current): `hello` waits for them (F10).
+   */
+  private readonly writes = new Map<string, Set<Promise<unknown>>>();
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -76,7 +85,14 @@ export class RunnerGateway {
    */
   attach(server: Server): void {
     server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-      void this.handleUpgrade(request, socket, head);
+      // The whole handler is caught: any failure (a URL that does not parse,
+      // a database error during authentication) closes this socket only.
+      this.handleUpgrade(request, socket, head).catch((error: unknown) => {
+        this.logger.warn('runner upgrade failed', {
+          error: error instanceof Error ? error.message : 'unknown error',
+        });
+        socket.destroy();
+      });
     });
     this.unsubscribe = this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
       const connection = this.connections.get(sandboxId);
@@ -114,7 +130,7 @@ export class RunnerGateway {
       socket.destroy();
     };
     socket.on('error', onError);
-    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname;
     if (path !== RUNNER_WS_PATH) {
       socket.destroy();
       return;
@@ -137,7 +153,11 @@ export class RunnerGateway {
 
   private onConnection(socket: WebSocket, sandboxId: string): void {
     const previous = this.connections.get(sandboxId);
-    if (previous !== undefined) previous.socket.close(4000, 'replaced by a newer connection');
+    if (previous !== undefined) {
+      // Fence the old writer first: its queued messages are dropped (F10).
+      previous.superseded = true;
+      previous.socket.close(4000, 'replaced by a newer connection');
+    }
     const connection: Connection = {
       sandboxId,
       socket,
@@ -145,7 +165,9 @@ export class RunnerGateway {
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
       sent: new Set(),
+      superseded: false,
       queue: Promise.resolve(),
+      chunks: new EventChunkAssembler(),
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
@@ -184,6 +206,12 @@ export class RunnerGateway {
   }
 
   private async handleMessage(connection: Connection, raw: string): Promise<void> {
+    if (!this.isCurrent(connection)) {
+      this.logger.debug('dropping a message from a superseded runner connection', {
+        sandboxId: connection.sandboxId,
+      });
+      return;
+    }
     let message: RunnerMessage;
     try {
       message = parseRunnerMessage(raw);
@@ -203,29 +231,22 @@ export class RunnerGateway {
       case 'hello':
         await this.onHello(connection, message);
         return;
-      case 'events': {
-        const result = await this.eventLog.ingestRunnerEvents(
-          connection.sandboxId,
-          message.sessionId,
-          message.events as SessionEvent[],
-        );
-        if (result.closedReason !== null) {
-          this.send(connection, {
-            type: 'session.closed',
-            sessionId: message.sessionId,
-            reason: result.closedReason,
-          });
+      case 'events':
+        await this.ingest(connection, message.sessionId, message.events as SessionEvent[]);
+        return;
+      case 'event.chunk': {
+        let event: SessionEvent | null;
+        try {
+          event = connection.chunks.add(message);
+        } catch (error) {
+          this.closeWithError(
+            connection,
+            'protocol_error',
+            `Invalid event chunk: ${String(error).slice(0, 300)}`,
+          );
           return;
         }
-        this.send(connection, {
-          type: 'ack',
-          sessionId: message.sessionId,
-          upToSeq: result.upToSeq,
-        });
-        if (result.gap) {
-          // Lost events in the middle: force a hello/welcome resynchronisation.
-          this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
-        }
+        if (event !== null) await this.ingest(connection, message.sessionId, [event]);
         return;
       }
       case 'command.ack':
@@ -240,6 +261,90 @@ export class RunnerGateway {
         await this.commands.settle(connection.sandboxId, message.commandId, message.message);
         return;
     }
+  }
+
+  /**
+   * Stores events of a session and answers with an ack, a `session.closed`
+   * or, after a sequence gap, a forced resynchronisation.
+   *
+   * @param connection - The runner connection.
+   * @param sessionId - Session of the events.
+   * @param events - Consecutive events.
+   */
+  private async ingest(
+    connection: Connection,
+    sessionId: string,
+    events: SessionEvent[],
+  ): Promise<void> {
+    const result = await this.trackWrite(
+      connection.sandboxId,
+      this.eventLog.ingestRunnerEvents(connection.sandboxId, sessionId, events, () =>
+        this.isCurrent(connection),
+      ),
+    );
+    if (result.superseded || !this.isCurrent(connection)) return;
+    if (result.conflictSeq !== null) {
+      this.logger.error('two different events at the same seq; the runner must resynchronise', {
+        sandboxId: connection.sandboxId,
+        sessionId,
+        seq: result.conflictSeq,
+      });
+      this.closeWithError(
+        connection,
+        'seq_conflict',
+        `Seq ${String(result.conflictSeq)} differs from the stored event`,
+      );
+      return;
+    }
+    if (result.rejected !== null) {
+      this.closeWithError(connection, 'protocol_error', result.rejected);
+      return;
+    }
+    if (result.closedReason !== null) {
+      this.send(connection, { type: 'session.closed', sessionId, reason: result.closedReason });
+      return;
+    }
+    this.send(connection, { type: 'ack', sessionId, upToSeq: result.upToSeq });
+    if (result.gap) {
+      // Lost events in the middle: force a hello/welcome resynchronisation.
+      this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
+    }
+  }
+
+  /**
+   * Records an ingest in progress for its sandbox until it settles, so that
+   * a later `hello` of that sandbox can wait for it.
+   *
+   * @param sandboxId - Sandbox of the writing connection.
+   * @param write - The ingest, started synchronously by the caller (so a
+   *   message accepted before a replacement is always recorded).
+   * @returns The same promise.
+   */
+  private trackWrite<T>(sandboxId: string, write: Promise<T>): Promise<T> {
+    let pending = this.writes.get(sandboxId);
+    if (pending === undefined) {
+      pending = new Set();
+      this.writes.set(sandboxId, pending);
+    }
+    const set = pending;
+    set.add(write);
+    const settle = (): void => {
+      set.delete(write);
+      if (set.size === 0 && this.writes.get(sandboxId) === set) this.writes.delete(sandboxId);
+    };
+    write.then(settle, settle);
+    return write;
+  }
+
+  /**
+   * Tells whether a connection is still the sandbox's current runner
+   * connection (the only one allowed to write events and ack commands).
+   *
+   * @param connection - The connection.
+   * @returns True when current.
+   */
+  private isCurrent(connection: Connection): boolean {
+    return !connection.superseded && this.connections.get(connection.sandboxId) === connection;
   }
 
   private async onHello(
@@ -262,6 +367,13 @@ export class RunnerGateway {
       this.closeWithError(connection, 'unauthorized', 'Token does not belong to this sandbox');
       return;
     }
+    // An ingest started by an earlier connection of this sandbox (replaced,
+    // or already closed) may still be committing or rolling back: the
+    // watermarks are read once every one of them is done (F10). No new one
+    // can start meanwhile: only the current connection's messages are
+    // handled, and this hello is its first.
+    await Promise.allSettled([...(this.writes.get(connection.sandboxId) ?? [])]);
+    if (!this.isCurrent(connection)) return;
     const sessions = await this.db
       .selectFrom('sessions')
       .select(['id', 'status', 'last_seq'])

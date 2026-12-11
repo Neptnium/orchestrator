@@ -1,5 +1,14 @@
 import { connect } from 'node:net';
-import type { CommandAccepted, EventBody, Me, SessionDetail, SessionSummary } from '@app/protocol';
+import {
+  type CommandAccepted,
+  type EventBody,
+  MAX_FRAME_BYTES,
+  type Me,
+  planEventFrames,
+  type SessionDetail,
+  type SessionEvent,
+  type SessionSummary,
+} from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
 import type { RunningServer } from '../src/server.js';
@@ -44,7 +53,7 @@ afterAll(async () => {
 async function createAttachedSession(name = 'demo') {
   const created = await api.json<SessionDetail>('POST', '/api/sessions', { name });
   const sandboxId = created.sandboxId ?? '';
-  await waitFor(() => (provider.specs.has(sandboxId) ? true : undefined), 'provisioning');
+  await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
   const runner = new FakeRunner(api.baseUrl, sandboxId, provider.tokenOf(sandboxId));
   cleanups.push(() => runner.close());
   await runner.connect();
@@ -179,6 +188,45 @@ describe('sessions, event log and runner protocol', () => {
     expect(answer).toMatchObject({ requestId: 'p1', decision: 'deny', optionId: 'no' });
   });
 
+  it('F05: refuses a permission answer whose option contradicts its decision', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    await runner.emit(session.id, 4, [
+      { type: 'turn.started', payload: { turnId: 't1' } },
+      {
+        type: 'permission.requested',
+        payload: {
+          turnId: 't1',
+          requestId: 'p1',
+          toolCallId: null,
+          title: 'Run echo',
+          description: null,
+          options: [
+            { optionId: 'yes', label: 'Allow', kind: 'allow_once' },
+            { optionId: 'no', label: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      },
+    ]);
+    const path = `/api/sessions/${session.id}/permissions/p1`;
+    expect((await api.request('POST', path, { decision: 'deny', optionId: 'yes' })).status).toBe(
+      409,
+    );
+    expect((await api.request('POST', path, { decision: 'allow', optionId: 'no' })).status).toBe(
+      409,
+    );
+    expect((await api.request('POST', path, { decision: 'allow', optionId: 'zzz' })).status).toBe(
+      409,
+    );
+    // Nothing contradictory was queued for the runner; a consistent answer goes through.
+    await api.json('POST', path, { decision: 'deny', optionId: 'no' });
+    const answer = await runner.nextCommand('session.permission');
+    expect(answer).toMatchObject({ decision: 'deny', optionId: 'no' });
+    expect(
+      runner.received.some((m) => m.type === 'command' && m.command.kind === 'session.permission'),
+    ).toBe(false);
+  });
+
   it('streams history then live events over SSE and resumes after Last-Event-ID', async () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());
@@ -263,6 +311,34 @@ describe('sessions, event log and runner protocol', () => {
     expect(detail.lastSeq).toBe(1);
   });
 
+  it('F09: accepts an event larger than one frame, sent in chunks', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    const output = 'big output line\n'.repeat(Math.ceil((MAX_FRAME_BYTES * 1.2) / 16));
+    const event: SessionEvent = {
+      seq: 4,
+      type: 'tool.result',
+      payload: {
+        turnId: 't',
+        toolCallId: 'c',
+        status: 'completed',
+        output,
+        truncated: false,
+        blobKey: null,
+      },
+      ts: new Date().toISOString(),
+    };
+    for (const frame of planEventFrames(session.id, [event])) runner.send(frame);
+    await waitFor(
+      () => ((runner.acked.get(session.id) ?? 0) >= 4 ? true : undefined),
+      'ack of the chunked event',
+    );
+    const full = await api.request('GET', `/api/sessions/${session.id}/events/4/output`);
+    expect((await full.text()).length).toBe(output.length);
+    // The connection is still usable afterwards.
+    await runner.emit(session.id, 5, [{ type: 'turn.started', payload: { turnId: 't2' } }]);
+  });
+
   it('stores large tool outputs in the blob store and serves them in full', async () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());
@@ -335,6 +411,68 @@ describe('stop, crash and delete', () => {
       const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
       return detail.status === 'stopped' ? true : undefined;
     }, 'stopped after timeout');
+  });
+
+  it('F03: a drained stop records no loss marker; a forced stop does', async () => {
+    const drained = await createAttachedSession();
+    await drained.runner.emit(drained.session.id, 2, readyEvents());
+    await api.json('POST', `/api/sessions/${drained.session.id}/stop`);
+    await drained.runner.nextCommand('session.detach');
+    await drained.runner.emit(drained.session.id, 4, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    const forced = await createAttachedSession();
+    await forced.runner.emit(forced.session.id, 2, readyEvents());
+    await api.json('POST', `/api/sessions/${forced.session.id}/stop`);
+    for (const id of [drained.session.id, forced.session.id]) {
+      await waitFor(async () => {
+        const detail = await api.json<SessionDetail>('GET', `/api/sessions/${id}`);
+        return detail.status === 'stopped' ? true : undefined;
+      }, 'stopped');
+    }
+    const typesOf = async (id: string) =>
+      (
+        await api.json<{ events: { type: string }[] }>('GET', `/api/sessions/${id}/events`)
+      ).events.map((e) => e.type);
+    expect(await typesOf(drained.session.id)).not.toContain('session.history_incomplete');
+    expect((await typesOf(forced.session.id)).slice(-2)).toEqual([
+      'session.history_incomplete',
+      'session.stopped',
+    ]);
+  });
+
+  it('F03: no loss marker for a session that no runner ever held', async () => {
+    // No runner connects: the attach is never acknowledged, no runner event exists.
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'never held' });
+    await api.json('POST', `/api/sessions/${session.id}/stop`);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'stopped' ? true : undefined;
+    }, 'stopped');
+    const page = await api.json<{ events: { type: string }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.map((e) => e.type)).toEqual(['session.created', 'session.stopped']);
+  });
+
+  it('F03: a crash records a loss marker before session.crashed', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    provider.states.delete(runner.sandboxId);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'crashed' ? true : undefined;
+    }, 'crash');
+    const page = await api.json<{ events: { type: string; payload: Record<string, unknown> }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.at(-2)).toMatchObject({
+      type: 'session.history_incomplete',
+      payload: { reason: 'crash', lastStoredSeq: 3 },
+    });
+    expect(page.events.at(-1)?.type).toBe('session.crashed');
   });
 
   it('records an OOM kill as a crash with its reason', async () => {

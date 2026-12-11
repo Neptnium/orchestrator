@@ -130,6 +130,15 @@ export class StubSandboxProvider implements SandboxProvider {
     );
   }
 
+  /**
+   * True once the server started the sandbox. It stores the runner token
+   * only after creating the sandbox and before starting it, so a runner can
+   * authenticate from then on (not as soon as the spec exists).
+   */
+  started(sandboxId: string): boolean {
+    return this.states.get(sandboxId)?.status === 'running';
+  }
+
   /** Runner token passed to the sandbox at creation. */
   tokenOf(sandboxId: string): string {
     const token = this.specs.get(sandboxId)?.env.ORCH_RUNNER_TOKEN;

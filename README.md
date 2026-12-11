@@ -26,6 +26,18 @@ Open http://localhost:8080 and log in with `ORCH_ADMIN_EMAIL` /
 `ORCH_ADMIN_PASSWORD` from `deploy/compose/.env`. Change the placeholder
 password and secrets before exposing the server anywhere.
 
+`ORCH_ADMIN_PASSWORD` only seeds the account on the first boot of a database;
+changing it later has no effect. To change the admin password of an existing
+installation (this also logs out every browser), run:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml exec -T server node dist/cli/reset-admin-password.js admin@example.com
+```
+
+and type the new password followed by Enter (it is read from stdin, never
+from the command line). While the stored password is still the placeholder,
+the server logs a warning at every start and every login.
+
 ### Real agents
 
 Sessions can use Claude Code (with a Claude subscription token) or Codex

@@ -49,8 +49,16 @@ versions to the default sandbox image. No credential is baked into any image.
 
 4. In the web app, create a session with Agent = "Claude Code" (an empty
    workspace or a public repository), then prompt it. Every action that
-   changes something shows a permission card (the driver puts Claude Code in
-   its "Manual" permission mode).
+   changes something shows a permission card. The driver requires Claude
+   Code's "Manual" permission mode: if the adapter does not offer it, refuses
+   to switch, or reports any other mode later, the session's driver is
+   stopped with a fatal error instead of running without approvals. Plan
+   mode (read-only) is accepted: Claude Code enters it only after you allow
+   it, and Allow on its "leave plan mode" request returns to Manual (a plain
+   Allow always picks a one-time option when there is one, never "use auto
+   mode"). Choosing a lasting option through the API that switches Claude
+   Code to another mode ("auto-accept edits", "auto mode", "bypass
+   permissions") stops the session.
 
 To run the automated check instead (2 real turns: one allowed, one denied):
 
@@ -64,9 +72,14 @@ scripts/real-claude-check.sh
 server passes `CLAUDE_CODE_OAUTH_TOKEN` in the container environment of
 sandboxes whose session uses `claude-code`, and only those, at creation → the
 runner hands it to the adapter, which hands it to Claude Code. It is never
-stored in the database, never sent to the browser, never logged, never in an
-image. Fake and Codex sandboxes do not receive it. Anyone with access to the
-Docker host can read it with `docker inspect` on a Claude sandbox.
+stored in the database, never sent to the browser and never in an image. Fake
+and Codex sandboxes do not receive it, and inside a Claude sandbox git and
+shell commands run by the runner do not receive it either. The server and the
+runner replace its exact value by `[redacted]` in their logs, in every stored
+event and in what the runner sends; Claude Code itself can still read it (it
+needs it), so a tool the agent runs could print it in a form that is not
+recognised. Anyone with access to the Docker host can read it with
+`docker inspect` on a Claude sandbox.
 
 ## Plug in your Codex subscription
 
@@ -85,6 +98,10 @@ your ChatGPT account from inside the sandbox:
    the sandbox volume (`cli_auth_credentials_store = "file"`), so they survive
    container restarts but are deleted with the session (Delete removes the
    volume). A new session needs a new login.
+
+The verification URL and the code are shown as ordinary assistant text, so
+they stay in the session history (Postgres, SSE replay, backups). The code is
+short-lived and single-use, but it is not kept out of the history.
 
 Codex runs with `sandbox: danger-full-access` and `approvalPolicy:
 on-request`: the sandbox container is the security boundary (Codex's own
@@ -123,10 +140,19 @@ The first real run found that the adapter starts sessions in `auto` mode
   (accept/decline), interrupt, device-code login flow, final message without
   deltas. The real device-code login, real approvals and real file changes are
   untested.
-- Claude Code: cancel (`session/cancel`), tool kinds other than `edit`, long
-  outputs, reasoning chunks, and an expired or invalid token are only covered
-  by scripted-agent tests. The first `tool.call` title is the adapter's
-  placeholder ("Preparing file…"); the permission card has the real title.
+- Claude Code: cancel (`session/cancel`), tool kinds other than `edit`,
+  reasoning chunks, a generic authentication error at start, a missing
+  executable, contradictory permission answers and the Manual-mode checks
+  (no Manual, refused switch, mode reported after the switch, mode change
+  during a turn) are covered by scripted-agent tests only. There is no test
+  of a long Claude output or of an expired token's lifecycle. The Manual-mode
+  enforcement and the permission choice rule were added after the real check
+  above and have not been run against the real Claude Code. The "leave plan
+  mode" request is tested against a scripted agent that copies the pinned
+  adapter's options and the mode each one sets (read from the 0.117.0
+  package source, never run), not against the adapter itself. The first
+  `tool.call` title is the adapter's placeholder ("Preparing file…"); the
+  permission card has the real title.
 - Token usage is not reported (`usage: null`) for either real driver.
 - Several real sessions at once share one subscription's rate limits.
 

@@ -1,21 +1,69 @@
 import * as acp from '@agentclientprotocol/sdk';
 import { describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
-import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
+import {
+  type DriverEvent,
+  FatalDriverError,
+  type PermissionDecision,
+  type PermissionRequest,
+} from './agent-driver.js';
 import { ClaudeCodeDriver } from './claude-code-driver.js';
+
+/**
+ * How the pinned adapter, `@agentclientprotocol/claude-agent-acp` 0.117.0,
+ * asks to leave plan mode in a session that offers auto and bypass modes:
+ * the options of `buildExitPlanModePermissionOptions`
+ * (`dist/permissions/options/tools.js`), in its order, and the mode each
+ * selected option switches Claude Code to (`exitPlanMode`,
+ * `dist/permissions/effects.js`). Copied from the package source; it was
+ * read, never run.
+ */
+const ADAPTER_EXIT_PLAN_OPTIONS: acp.PermissionOption[] = [
+  { optionId: 'exit-plan-auto', name: 'Yes, and use auto mode', kind: 'allow_always' },
+  { optionId: 'exit-plan-bypass', name: 'Yes, and bypass permissions', kind: 'allow_always' },
+  { optionId: 'exit-plan-default', name: 'Yes, manually approve edits', kind: 'allow_once' },
+  { optionId: 'reject', name: 'No, keep planning', kind: 'reject_once' },
+];
+const ADAPTER_EXIT_PLAN_MODES: Record<string, string> = {
+  'exit-plan-auto': 'auto',
+  'exit-plan-bypass': 'bypassPermissions',
+  'exit-plan-default': 'default',
+};
 
 /**
  * A scripted ACP agent, in process, speaking the real protocol through the
  * real SDK: it streams text, reports a read tool, asks permission for a
  * command, and reports the command's outcome according to the answer.
  */
-function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: boolean } = {}) {
+interface AgentOptions {
+  failSessionNew?: boolean;
+  waitForCancel?: boolean;
+  /**
+   * Mode catalog returned by session/new (default: Auto current, Manual
+   * available; `adapter`: the five modes adapter 0.117.0 offers, Auto current).
+   */
+  modes?: 'auto-with-manual' | 'absent' | 'no-manual' | 'already-manual' | 'adapter';
+  /** session/set_mode answers with an error. */
+  setModeFails?: boolean;
+  /** session/set_mode succeeds but the agent then reports this mode. */
+  setModeReports?: string;
+  /** The agent reports this mode in the middle of a turn. */
+  modeDuringTurn?: string;
+  // Modes reported during a turn that then ends normally.
+  modesThenEnd?: string[];
+  /** The turn leaves plan mode the way adapter 0.117.0 does (ADAPTER_EXIT_PLAN_OPTIONS). */
+  exitPlan?: boolean;
+}
+
+function scriptedAgent(options: AgentOptions = {}) {
   const seen = {
     initialize: 0,
     cancels: 0,
     prompts: [] as string[],
     cwd: '',
     modes: [] as string[],
+    /** Option selected for each permission request (null when cancelled). */
+    selected: [] as (string | null)[],
   };
   let cancelled: (() => void) | null = null;
   const app = acp
@@ -29,19 +77,42 @@ function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: bool
         throw acp.RequestError.authRequired();
       }
       seen.cwd = params.cwd;
+      const catalog = options.modes ?? 'auto-with-manual';
+      if (catalog === 'absent') return { sessionId: 'acp-1' };
+      if (catalog === 'adapter') {
+        return {
+          sessionId: 'acp-1',
+          modes: {
+            currentModeId: 'auto',
+            availableModes: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].map(
+              (id) => ({ id, name: id }),
+            ),
+          },
+        };
+      }
       return {
         sessionId: 'acp-1',
         modes: {
-          currentModeId: 'auto',
-          availableModes: [
-            { id: 'auto', name: 'Auto' },
-            { id: 'default', name: 'Manual' },
-          ],
+          currentModeId: catalog === 'already-manual' ? 'default' : 'auto',
+          availableModes:
+            catalog === 'no-manual'
+              ? [{ id: 'auto', name: 'Auto' }]
+              : [
+                  { id: 'auto', name: 'Auto' },
+                  { id: 'default', name: 'Manual' },
+                ],
         },
       };
     })
-    .onRequest(acp.methods.agent.session.setMode, ({ params }) => {
+    .onRequest(acp.methods.agent.session.setMode, async ({ params, client }) => {
       seen.modes.push(params.modeId);
+      if (options.setModeFails === true) throw acp.RequestError.internalError();
+      if (options.setModeReports !== undefined) {
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'current_mode_update', currentModeId: options.setModeReports },
+        });
+      }
       return {};
     })
     .onNotification(acp.methods.agent.session.cancel, () => {
@@ -56,6 +127,60 @@ function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: bool
           sessionId: params.sessionId,
           update: u,
         });
+      if (options.exitPlan === true) {
+        // EnterPlanMode was approved earlier in the turn.
+        await update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+        const permission = await client.request(acp.methods.client.session.requestPermission, {
+          sessionId: params.sessionId,
+          toolCall: {
+            toolCallId: 'exit-plan-1',
+            title: 'Ready to code?',
+            kind: 'switch_mode',
+            rawInput: { plan: '1. Write hello.txt' },
+          },
+          options: ADAPTER_EXIT_PLAN_OPTIONS,
+        });
+        const selected =
+          permission.outcome.outcome === 'selected' ? permission.outcome.optionId : null;
+        seen.selected.push(selected);
+        const mode = selected === null ? undefined : ADAPTER_EXIT_PLAN_MODES[selected];
+        if (mode !== undefined) {
+          await update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
+        }
+        // Claude Code goes on in the new mode until the turn ends or is cancelled.
+        const wasCancelled = await Promise.race([
+          new Promise<boolean>((resolve) => {
+            cancelled = () => {
+              resolve(true);
+            };
+          }),
+          new Promise<boolean>((resolve) => {
+            setTimeout(() => {
+              resolve(false);
+            }, 100);
+          }),
+        ]);
+        return {
+          stopReason:
+            wasCancelled || selected === 'reject' ? ('cancelled' as const) : ('end_turn' as const),
+        };
+      }
+      if (options.modesThenEnd !== undefined) {
+        for (const mode of options.modesThenEnd) {
+          await update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
+        }
+        return { stopReason: 'end_turn' as const };
+      }
+      if (options.modeDuringTurn !== undefined) {
+        await update({
+          sessionUpdate: 'current_mode_update',
+          currentModeId: options.modeDuringTurn,
+        });
+        await new Promise<void>((resolve) => {
+          cancelled = resolve;
+        });
+        return { stopReason: 'cancelled' as const };
+      }
       if (options.waitForCancel === true) {
         await update({
           sessionUpdate: 'agent_message_chunk',
@@ -216,6 +341,20 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await run.session.close();
   });
 
+  it('F05: never selects an allow option for a deny decision', async () => {
+    const agent = scriptedAgent();
+    const run = await runTurn(agent, () =>
+      Promise.resolve({ decision: 'deny', optionId: 'allow-once' }),
+    );
+    await run.result;
+    expect(
+      run.events.find((e) => e.type === 'tool.result' && e.payload.toolCallId === 'bash-1'),
+    ).toMatchObject({
+      payload: { status: 'failed', output: 'denied by user' },
+    });
+    await run.session.close();
+  });
+
   it('sends session/cancel when the turn is aborted', async () => {
     const agent = scriptedAgent({ waitForCancel: true });
     const controller = new AbortController();
@@ -225,6 +364,147 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(agent.seen.cancels).toBe(1);
     await run.session.close();
+  });
+
+  describe('F06: Manual permission mode is enforced, not only requested', () => {
+    const start = (agent: ReturnType<typeof scriptedAgent>, onFatal?: (error: Error) => void) =>
+      new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) }).startSession({
+        sessionId: 's',
+        workdir: '/w',
+        log: createLogger('silent'),
+        ...(onFatal === undefined ? {} : { onFatal }),
+      });
+
+    it('refuses to start when the mode catalog is absent', async () => {
+      await expect(start(scriptedAgent({ modes: 'absent' }))).rejects.toThrow(FatalDriverError);
+    });
+
+    it('refuses to start when Manual is not offered', async () => {
+      await expect(start(scriptedAgent({ modes: 'no-manual' }))).rejects.toThrow(/Manual/);
+    });
+
+    it('refuses to start when the switch fails', async () => {
+      await expect(start(scriptedAgent({ setModeFails: true }))).rejects.toThrow(FatalDriverError);
+    });
+
+    it('refuses to start when the agent reports another mode after the switch', async () => {
+      const agent = scriptedAgent({ setModeReports: 'auto' });
+      await expect(start(agent)).rejects.toThrow(/auto/);
+      expect(agent.seen.modes).toEqual(['default']);
+    });
+
+    it('starts without a switch when the session is already in Manual', async () => {
+      const agent = scriptedAgent({ modes: 'already-manual' });
+      const session = await start(agent);
+      expect(agent.seen.modes).toEqual([]);
+      await session.close();
+    });
+
+    it('accepts plan mode (read-only, stricter than Manual) and the return to Manual', async () => {
+      const agent = scriptedAgent({ modesThenEnd: ['plan', 'default'] });
+      const fatal: Error[] = [];
+      const session = await start(agent, (error) => fatal.push(error));
+      const result = await session.runTurn({
+        turnId: 't-1',
+        text: 'plan first',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+      });
+      expect(result.stopReason).toBe('end_turn');
+      expect(fatal).toEqual([]);
+      expect(agent.seen.cancels).toBe(0);
+      await session.close();
+    });
+
+    describe('leaving plan mode, as adapter 0.117.0 asks it', () => {
+      const leavePlan = async (answer: PermissionDecision) => {
+        const agent = scriptedAgent({ modes: 'adapter', exitPlan: true });
+        const fatal: Error[] = [];
+        const session = await start(agent, (error) => fatal.push(error));
+        const requests: PermissionRequest[] = [];
+        const outcome = await session
+          .runTurn({
+            turnId: 't-1',
+            text: 'plan it, then do it',
+            signal: new AbortController().signal,
+            emit: () => undefined,
+            requestPermission: (request) => {
+              requests.push(request);
+              return Promise.resolve(answer);
+            },
+          })
+          .catch((error: unknown) => error);
+        await session.close();
+        return { agent, fatal, requests, outcome };
+      };
+
+      it('a plain Allow picks "manually approve edits": the session stays in Manual', async () => {
+        const run = await leavePlan({ decision: 'allow', optionId: null });
+        expect(run.agent.seen.modes).toEqual(['default']);
+        expect(run.requests[0]?.options.map((option) => option.optionId)).toEqual([
+          'exit-plan-auto',
+          'exit-plan-bypass',
+          'exit-plan-default',
+          'reject',
+        ]);
+        expect(run.agent.seen.selected).toEqual(['exit-plan-default']);
+        expect(run.outcome).toEqual({ stopReason: 'end_turn', usage: null });
+        expect(run.fatal).toEqual([]);
+        expect(run.agent.seen.cancels).toBe(0);
+      });
+
+      it('a deny picks "keep planning"', async () => {
+        const run = await leavePlan({ decision: 'deny', optionId: null });
+        expect(run.agent.seen.selected).toEqual(['reject']);
+        expect(run.outcome).toEqual({ stopReason: 'cancelled', usage: null });
+        expect(run.fatal).toEqual([]);
+      });
+
+      it('F05: a deny carrying "use auto mode" resolves to "keep planning"', async () => {
+        const run = await leavePlan({ decision: 'deny', optionId: 'exit-plan-auto' });
+        expect(run.agent.seen.selected).toEqual(['reject']);
+        expect(run.fatal).toEqual([]);
+      });
+
+      it('an explicit "use auto mode" stops the session', async () => {
+        const run = await leavePlan({ decision: 'allow', optionId: 'exit-plan-auto' });
+        expect(run.agent.seen.selected).toEqual(['exit-plan-auto']);
+        expect(run.outcome).toBeInstanceOf(FatalDriverError);
+        expect(run.fatal).toHaveLength(1);
+        expect((run.fatal[0] as FatalDriverError).code).toBe('permission_mode_changed');
+        expect(run.agent.seen.cancels).toBe(1);
+      });
+    });
+
+    it('stops the session when the mode changes during a turn', async () => {
+      const agent = scriptedAgent({ modeDuringTurn: 'bypassPermissions' });
+      const fatal: Error[] = [];
+      const session = await start(agent, (error) => fatal.push(error));
+      const turn = session.runTurn({
+        turnId: 't-1',
+        text: 'hi',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+      });
+      await expect(turn).rejects.toThrow(FatalDriverError);
+      expect(fatal).toHaveLength(1);
+      expect((fatal[0] as FatalDriverError).code).toBe('permission_mode_changed');
+      expect(agent.seen.cancels).toBe(1);
+      // The session stays unusable.
+      await expect(
+        session.runTurn({
+          turnId: 't-2',
+          text: 'again',
+          signal: new AbortController().signal,
+          emit: () => undefined,
+          requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+        }),
+      ).rejects.toThrow(FatalDriverError);
+      expect(agent.seen.prompts).toEqual(['hi']);
+      await session.close();
+    });
   });
 
   it('fails to start when the agent requires authentication', async () => {

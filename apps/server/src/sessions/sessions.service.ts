@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  choosePermissionOption,
   type CommandAccepted,
   type CreateSessionRequestSchema,
   type EventPayload,
@@ -222,6 +223,11 @@ export class SessionsService {
     const event = await this.eventLog.getEvent(sessionId, seq);
     if (event?.type !== 'tool.result') throw new NotFoundException('No tool result at this seq');
     if (event.payload.blobKey === null) return event.payload.output;
+    // Only this session's own objects: a key from another namespace (older
+    // data, a forged reference) is never followed.
+    if (!event.payload.blobKey.startsWith(`sessions/${sessionId}/events/`)) {
+      throw new NotFoundException('Tool output blob is missing');
+    }
     const blob = await this.blobs.get(event.payload.blobKey);
     if (blob === null) throw new NotFoundException('Tool output blob is missing');
     return blob.toString('utf8');
@@ -271,20 +277,20 @@ export class SessionsService {
     if (events.some((e) => e.type === 'permission.resolved')) {
       throw new ConflictException('Permission request already answered');
     }
-    const prefix = answer.decision === 'allow' ? 'allow_' : 'reject_';
-    const optionId =
-      answer.optionId ??
-      request.options.find((option) => option.kind.startsWith(prefix))?.optionId ??
-      null;
-    if (answer.optionId !== null && !request.options.some((o) => o.optionId === answer.optionId)) {
-      throw new ConflictException('Unknown option for this permission request');
+    // One authoritative choice: an explicit option must exist and agree with
+    // the decision. A contradictory answer is refused, never forwarded.
+    const choice = choosePermissionOption(request.options, answer.decision, answer.optionId);
+    if (choice.mismatch && answer.optionId !== null) {
+      throw new ConflictException(
+        'The option is unknown or contradicts the decision for this permission request',
+      );
     }
     return this.send(session, {
       kind: 'session.permission',
       sessionId,
       requestId,
-      decision: answer.decision,
-      optionId,
+      decision: choice.decision,
+      optionId: choice.optionId,
     });
   }
 

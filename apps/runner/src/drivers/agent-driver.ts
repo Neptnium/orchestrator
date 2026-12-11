@@ -144,6 +144,38 @@ export interface DriverSessionContext {
   workdir: string;
   /** Logger bound to the session. */
   log: Logger;
+  /**
+   * Reports an error after which the driver must not run again (for example
+   * the agent left the required permission mode between turns). The runtime
+   * records a fatal `agent.error`, aborts any running turn and closes the
+   * driver. Always provided by the runtime; optional for tests.
+   */
+  onFatal?: (error: FatalDriverError) => void;
+}
+
+/**
+ * An error after which the session's driver must stop for good.
+ *
+ * @remarks
+ * Thrown by `startSession` or `runTurn`, or passed to
+ * {@link DriverSessionContext.onFatal}. The runtime records it as a fatal
+ * `agent.error` with {@link FatalDriverError.code} and refuses later prompts,
+ * instead of reporting a recoverable `driver_error`.
+ */
+export class FatalDriverError extends Error {
+  /**
+   * Creates the error.
+   *
+   * @param message - What happened, for the user.
+   * @param code - Stable `agent.error` code, for example `permission_mode_changed`.
+   */
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = 'FatalDriverError';
+  }
 }
 
 /**

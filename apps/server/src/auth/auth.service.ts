@@ -7,6 +7,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { hashPassword, verifyPassword } from './password.js';
+import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
 
 /** Name of the HTTP-only cookie that carries the login session token. */
 export const SESSION_COOKIE = 'orch_sid';
@@ -44,35 +45,75 @@ export class AuthService {
   }
 
   /**
-   * Creates the admin account from the environment if it does not exist.
+   * Creates the admin account from the environment if it does not exist,
+   * then warns when the stored password is still the placeholder.
    *
    * @remarks
    * An existing account is left untouched: changing `ORCH_ADMIN_PASSWORD`
-   * later does not reset the password.
+   * later does not change the stored password (no silent overwrite on boot).
+   * The warning therefore checks the stored hash, not the configuration, and
+   * repeats on every boot and every placeholder login until the password is
+   * changed with {@link AuthService.resetPassword} (the
+   * `reset-admin-password` command).
    */
   async seedAdmin(): Promise<void> {
     const { email, password } = this.config.admin;
-    if (password === PLACEHOLDER_ADMIN_PASSWORD) {
-      this.logger.warn(
-        '*** ORCH_ADMIN_PASSWORD is the placeholder from .env.example. Change it before exposing this server. ***',
-      );
-    }
     const existing = await this.db
       .selectFrom('users')
       .select('id')
       .where('email', '=', email)
       .executeTakeFirst();
-    if (existing !== undefined) return;
-    await this.db
-      .insertInto('users')
-      .values({ id: randomUUID(), email, password_hash: await hashPassword(password) })
-      .onConflict((oc) => oc.column('email').doNothing())
-      .execute();
-    this.logger.info('admin account created', { email });
+    if (existing === undefined) {
+      await this.db
+        .insertInto('users')
+        .values({ id: randomUUID(), email, password_hash: await hashPassword(password) })
+        .onConflict((oc) => oc.column('email').doNothing())
+        .execute();
+      this.logger.info('admin account created', { email });
+    }
+    if (await this.storedPasswordIsPlaceholder(email)) this.warnPlaceholder(email);
+  }
+
+  /**
+   * Tells whether an account's stored password is the `.env.example` placeholder.
+   *
+   * @param email - Account email.
+   * @returns True when the placeholder logs in to that account.
+   */
+  async storedPasswordIsPlaceholder(email: string): Promise<boolean> {
+    const user = await this.db
+      .selectFrom('users')
+      .select('password_hash')
+      .where('email', '=', email.toLowerCase())
+      .executeTakeFirst();
+    return (
+      user !== undefined && (await verifyPassword(PLACEHOLDER_ADMIN_PASSWORD, user.password_hash))
+    );
+  }
+
+  /**
+   * Replaces an account's password and revokes all its login sessions.
+   *
+   * @param email - Account email.
+   * @param newPassword - New password.
+   * @returns How many sessions were revoked.
+   * @throws Error when the password is too short or the placeholder, or the account does not exist.
+   */
+  async resetPassword(email: string, newPassword: string): Promise<PasswordResetResult> {
+    const result = await resetUserPassword(this.db, email, newPassword);
+    this.logger.info('password reset', { email, revokedSessions: result.revokedSessions });
+    return result;
   }
 
   /**
    * Checks credentials and opens a login session.
+   *
+   * @remarks
+   * The session is inserted in a transaction that holds a share lock on the
+   * user row and checks that the stored hash is still the one verified. A
+   * password reset (which updates that row, then revokes sessions, in one
+   * transaction) therefore either commits first, and this login is refused,
+   * or waits for this insert, and then revokes the new session too.
    *
    * @param email - Email (case-insensitive).
    * @param password - Password.
@@ -90,12 +131,25 @@ export class AuthService {
       return null;
     }
     if (!(await verifyPassword(password, user.password_hash))) return null;
+    if (password === PLACEHOLDER_ADMIN_PASSWORD) this.warnPlaceholder(user.email);
     const token = randomToken();
     const expiresAt = new Date(Date.now() + this.config.sessionTtlHours * 3600_000);
-    await this.db
-      .insertInto('auth_sessions')
-      .values({ token_hash: hashToken(token), user_id: user.id, expires_at: expiresAt })
-      .execute();
+    const opened = await this.db.transaction().execute(async (tx) => {
+      const current = await tx
+        .selectFrom('users')
+        .select('password_hash')
+        .where('id', '=', user.id)
+        .forShare()
+        .executeTakeFirst();
+      // Reset (or deleted) since it was verified: the password checked is no longer valid.
+      if (current?.password_hash !== user.password_hash) return false;
+      await tx
+        .insertInto('auth_sessions')
+        .values({ token_hash: hashToken(token), user_id: user.id, expires_at: expiresAt })
+        .execute();
+      return true;
+    });
+    if (!opened) return null;
     await this.db
       .deleteFrom('auth_sessions')
       .where('expires_at', '<', sql<Date>`now()`)
@@ -127,5 +181,13 @@ export class AuthService {
    */
   async logout(token: string): Promise<void> {
     await this.db.deleteFrom('auth_sessions').where('token_hash', '=', hashToken(token)).execute();
+  }
+
+  private warnPlaceholder(email: string): void {
+    this.logger.warn(
+      `*** The password of ${email} is still the placeholder from .env.example. ` +
+        'Reset it: docker compose -f deploy/compose/docker-compose.yml exec -T server ' +
+        `node dist/cli/reset-admin-password.js ${email} (new password on stdin). ***`,
+    );
   }
 }

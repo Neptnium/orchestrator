@@ -30,26 +30,27 @@ A session's history is an append-only list of events, stored in
   runner owns the session (before attach, after a terminal event); see
   ARCHITECTURE.md.
 
-| Type                   | Writer | Status after (see `nextSessionStatus`) |
-| ---------------------- | ------ | -------------------------------------- |
-| `session.created`      | server | provisioning                           |
-| `session.ready`        | runner | ready                                  |
-| `workspace.cloning`    | runner | unchanged                              |
-| `workspace.ready`      | runner | unchanged                              |
-| `user.message`         | runner | unchanged                              |
-| `turn.started`         | runner | running                                |
-| `assistant.delta`      | runner | unchanged                              |
-| `reasoning.delta`      | runner | unchanged                              |
-| `tool.call`            | runner | unchanged                              |
-| `tool.result`          | runner | unchanged                              |
-| `permission.requested` | runner | waiting_permission                     |
-| `permission.resolved`  | runner | running                                |
-| `turn.completed`       | runner | ready                                  |
-| `agent.error`          | runner | unchanged                              |
-| `session.detached`     | runner | unchanged (stays stopping)             |
-| `session.stopped`      | server | stopped (terminal)                     |
-| `session.crashed`      | server | crashed (terminal)                     |
-| `session.failed`       | server | failed (terminal)                      |
+| Type                         | Writer | Status after (see `nextSessionStatus`) |
+| ---------------------------- | ------ | -------------------------------------- |
+| `session.created`            | server | provisioning                           |
+| `session.ready`              | runner | ready                                  |
+| `workspace.cloning`          | runner | unchanged                              |
+| `workspace.ready`            | runner | unchanged                              |
+| `user.message`               | runner | unchanged                              |
+| `turn.started`               | runner | running                                |
+| `assistant.delta`            | runner | unchanged                              |
+| `reasoning.delta`            | runner | unchanged                              |
+| `tool.call`                  | runner | unchanged                              |
+| `tool.result`                | runner | unchanged                              |
+| `permission.requested`       | runner | waiting_permission                     |
+| `permission.resolved`        | runner | running                                |
+| `turn.completed`             | runner | ready                                  |
+| `agent.error`                | runner | unchanged                              |
+| `session.detached`           | runner | unchanged (stays stopping)             |
+| `session.history_incomplete` | server | unchanged                              |
+| `session.stopped`            | server | stopped (terminal)                     |
+| `session.crashed`            | server | crashed (terminal)                     |
+| `session.failed`             | server | failed (terminal)                      |
 
 A terminal status never changes. While `stopping`, only a terminal event
 changes the status.
@@ -130,7 +131,17 @@ driver cannot continue. Codes in use: `clone_failed` (the repository could not
 be cloned; the session continues in an empty workspace), `driver_unavailable`
 (unknown or not yet implemented driver, fatal), `driver_start_failed` (fatal),
 `driver_error` (a turn failed), `runner_restarted` (the runner process restarted during a turn),
-`codex_error` (a non-retried error reported by Codex).
+`codex_error` (a non-retried error reported by Codex),
+`permission_mode_unavailable` (Claude Code could not be put in its Manual
+permission mode at start, fatal) and `permission_mode_changed` (Claude Code
+left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driver event could not fit the
+delivery limit even with every string shortened; it was dropped, and a
+permission request in that case is denied). A fatal error stops the
+driver and later prompts fail with `driver_unavailable`; it does not change
+the session status. Known secret values in the free-form content of any
+event (text, titles, outputs, tool inputs with their property names) are
+replaced by `[redacted]` (runner and server); enum values and identifiers
+are never rewritten.
 
 ```json
 {
@@ -146,6 +157,19 @@ be cloned; the session continues in an empty workspace), `driver_unavailable`
 
 ```json
 { "reason": "stop_requested" }
+```
+
+`session.history_incomplete`: server written just before a terminal event
+when events the runner still held may never arrive: a stop forced after the
+detach deadline (`forced_stop`) or a crash (`crash`). Nothing is recovered;
+history before it may have gaps the server cannot see.
+
+```json
+{
+  "reason": "crash",
+  "lastStoredSeq": 41,
+  "message": "The sandbox crashed; events it had not sent yet are lost."
+}
 ```
 
 `session.stopped` / `session.crashed` / `session.failed`: terminal, server
@@ -178,7 +202,15 @@ runner holds for each session (0 if none yet).
 }
 ```
 
-`events`: 1 to 500 consecutive events of one session, in seq order.
+`events`: 1 to 500 consecutive events of one session, in seq order. Runners
+plan frames by encoded size (about 1 MiB, see `planEventFrames`); the server
+refuses frames over 8 MiB. Before an event is written, the runner shortens
+every string of a driver event above 16 Mi characters (marked
+`[truncated by the runner]`, and `truncated: true` where the payload has that
+flag), and more if the serialised event would still exceed what chunks can
+carry (about 128 MiB of UTF-8). Cuts never split a surrogate pair. A `tool.result` must not carry a `blobKey`: only the
+server creates blob references (a runner-supplied one closes the connection
+with `protocol_error`).
 
 ```json
 {
@@ -192,6 +224,22 @@ runner holds for each session (0 if none yet).
       "ts": "2026-12-10T22:00:01.000Z"
     }
   ]
+}
+```
+
+`event.chunk`: one part of a single event too large for one frame. Parts
+`index` 0 to `count - 1` of the event's JSON text are sent in order, with no
+other frame of that session in between; the server joins them and ingests the
+event like any other. A part out of order closes the connection.
+
+```json
+{
+  "type": "event.chunk",
+  "sessionId": "0190…2e5f",
+  "seq": 44,
+  "index": 0,
+  "count": 12,
+  "data": "{\"seq\":44,\"type\":\"tool.result\",…"
 }
 ```
 
@@ -248,9 +296,15 @@ Every command has `commandId`, `sessionId` and `kind`.
 | -------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
 | `session.attach`     | `name`, `driver`, `repoUrl`, `nextSeq` | Prepare workspace, start driver, emit `session.ready`. Use `nextSeq` as the first seq. |
 | `session.prompt`     | `text`                                 | Emit `user.message`, run a turn. Queued if a turn is running.                          |
-| `session.permission` | `requestId`, `decision`, `optionId`    | Resolve a pending permission request.                                                  |
+| `session.permission` | `requestId`, `decision`, `optionId`    | Resolve a pending permission request (see `choosePermissionOption`).                   |
 | `session.cancel`     | (none)                                 | Cancel the running turn (`turn.completed` with `cancelled`).                           |
 | `session.detach`     | `reason`                               | Cancel, close the driver, emit `session.detached`.                                     |
+
+Permission answers follow one rule everywhere (`choosePermissionOption`): an
+explicit `optionId` must exist and agree with `decision`, otherwise the answer
+is a deny. With `optionId: null`, a one-time option (`allow_once` or
+`reject_once`) is chosen when the request offers one, else the first option of
+the decided kind.
 
 ```json
 { "type": "command", "command": { "kind": "session.attach", "commandId": "6f1c…", "sessionId": "0190…2e5f",
@@ -263,13 +317,26 @@ Every command has `commandId`, `sessionId` and `kind`.
 
 ### Resend rules
 
-1. The runner appends an event to its on-disk buffer before sending it.
-2. The server inserts with `ON CONFLICT (session_id, seq) DO NOTHING`, commits,
-   then sends `ack`.
+1. The runner appends an event to its on-disk buffer before sending it. If
+   the append fails, the runner stops that session's runtime instead of going
+   on without the event.
+2. The server inserts new events, commits, then sends `ack`. An identical
+   resend of a stored event is ignored; a different event at a stored seq is
+   refused with the error `seq_conflict` and the connection is closed.
 3. After any reconnect, the runner resends every buffered event with
    `seq > welcome.acked[sessionId]`, in order, before new ones.
-4. Commands are resent on every connection until `command.ack` or
-   `command.reject`; the runner ignores command ids it already processed.
+4. Only the current connection of a sandbox may write events or ack commands:
+   when a new connection replaces an older one, messages still queued from
+   the older one are dropped (one server instance).
+5. Commands are resent on every connection until `command.ack` or
+   `command.reject`; the runner ignores command ids it remembers having
+   processed (the last 1,000 only). A command is not resent within one
+   connection, so a lost wake-up can delay it until the next reconnection.
+
+These rules give one ordered, duplicate-free history while the runner's disk
+and volume are healthy. They do not recover events lost to a crash or a
+forced stop (a `session.history_incomplete` marker records the possibility)
+or to a lost or corrupt runner volume.
 
 ## REST API
 
@@ -277,24 +344,24 @@ All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
 except login and health require the session cookie.
 
-| Method and path                                  | Body                                | Response                                               |
-| ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------ |
-| `GET /api/health`                                |                                     | `{ "status": "ok" }`                                   |
-| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                  |
-| `POST /api/auth/logout`                          |                                     | 204                                                    |
-| `GET /api/auth/me`                               |                                     | `Me`                                                   |
-| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver |
-| `GET /api/sessions`                              |                                     | `SessionSummary[]`                                     |
-| `POST /api/sessions`                             | `{ name, repoUrl?, driver? }`       | 201 `SessionDetail`                                    |
-| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                        |
-| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                           |
-| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                    |
-| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                    |
-| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`                                    |
-| `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                                    |
-| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                    |
-| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)        |
-| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                       |
+| Method and path                                  | Body                                | Response                                                                      |
+| ------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------------------- |
+| `GET /api/health`                                |                                     | `{ "status": "ok" }`                                                          |
+| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                         |
+| `POST /api/auth/logout`                          |                                     | 204                                                                           |
+| `GET /api/auth/me`                               |                                     | `Me`                                                                          |
+| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                        |
+| `GET /api/sessions`                              |                                     | `SessionSummary[]`                                                            |
+| `POST /api/sessions`                             | `{ name, repoUrl?, driver? }`       | 201 `SessionDetail`                                                           |
+| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                               |
+| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                  |
+| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                           |
+| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                                           |
+| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`; 409 when `optionId` is unknown or contradicts `decision` |
+| `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                                                           |
+| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                           |
+| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
+| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
 
 Example `SessionDetail`:
 

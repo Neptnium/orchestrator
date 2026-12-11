@@ -1,9 +1,17 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import type { AgentDriverId } from '@app/protocol';
+import { secrets, withoutSecrets } from '../secrets.js';
+import { sliceText } from '../session/event-bounds.js';
 
 /** Lines of the agent's stderr kept to explain a crash. */
 const STDERR_TAIL_LINES = 20;
+
+/** Longest stderr line kept (after redaction). */
+const STDERR_LINE_CHARS = 500;
+
+/** Longest unterminated stderr line buffered before it is kept as is. */
+const STDERR_PENDING_CHARS = 64 * 1024;
 
 /** Byte streams of an agent process, as web streams (what JSON-RPC transports use). */
 export interface AgentStreams {
@@ -25,6 +33,10 @@ export interface AgentStreams {
 export class AgentProcess {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly stderrTail: string[] = [];
+  /** Start of a stderr line whose end has not arrived yet. */
+  private stderrPending = '';
+  /** True while dropping the rest of a line that overflowed. */
+  private stderrSkipping = false;
   /** True when the executable could not be started (typically not installed). */
   spawnFailed = false;
   /** Resolves with a description of how the process ended. */
@@ -41,12 +53,30 @@ export class AgentProcess {
   constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     this.child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child.stderr.setEncoding('utf8');
+    // Whole lines are redacted before they are shortened: a secret split
+    // across two reads, or across the length limit, is still caught (F07).
     this.child.stderr.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) {
-        if (line.trim() === '') continue;
-        this.stderrTail.push(line.slice(0, 500));
-        if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
+      let text = chunk;
+      if (this.stderrSkipping) {
+        const end = text.indexOf('\n');
+        if (end === -1) return;
+        this.stderrSkipping = false;
+        text = text.slice(end + 1);
       }
+      const lines = (this.stderrPending + text).split('\n');
+      this.stderrPending = lines.pop() ?? '';
+      for (const line of lines) this.keepStderrLine(line);
+      if (this.stderrPending.length > STDERR_PENDING_CHARS) {
+        // Only the start of a line is ever kept: keep it now (redacted as a
+        // whole) and drop the rest of the line, so nothing is cut mid-line.
+        this.keepStderrLine(this.stderrPending);
+        this.stderrPending = '';
+        this.stderrSkipping = true;
+      }
+    });
+    this.child.stderr.once('end', () => {
+      this.keepStderrLine(this.stderrPending);
+      this.stderrPending = '';
     });
     this.exited = new Promise((resolve) => {
       this.child.once('error', (error) => {
@@ -57,6 +87,17 @@ export class AgentProcess {
         resolve(`${command} exited (${signal ?? `code ${String(code)}`})`);
       });
     });
+  }
+
+  /**
+   * Keeps one stderr line in the bounded tail, redacted then shortened.
+   *
+   * @param line - A complete line.
+   */
+  private keepStderrLine(line: string): void {
+    if (line.trim() === '') return;
+    this.stderrTail.push(sliceText(secrets.redact(line), STDERR_LINE_CHARS));
+    if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
   }
 
   /**
@@ -86,7 +127,14 @@ export class AgentProcess {
    * @returns The tail, or an empty string.
    */
   stderr(): string {
-    return this.stderrTail.join('\n');
+    // The unterminated last line is often the error itself (a process that
+    // reports and keeps running, or whose 'end' comes after 'exit').
+    // Its end has not arrived: it may stop in the middle of a secret.
+    const pending =
+      this.stderrPending.trim() === ''
+        ? []
+        : [sliceText(secrets.redactPartialTail(this.stderrPending), STDERR_LINE_CHARS)];
+    return [...this.stderrTail, ...pending].join('\n');
   }
 
   /**
@@ -105,18 +153,21 @@ export class AgentProcess {
 
 /**
  * Environment for agent CLIs: the runner's environment minus runner
- * internals, plus settings that make CLIs behave in an unattended container.
+ * internals and minus every credential the CLI does not need, plus settings
+ * that make CLIs behave in an unattended container.
  *
  * @param base - The runner's environment.
  * @param extra - Driver-specific additions.
+ * @param keep - Secret variables this CLI needs (the Claude adapter keeps its token).
  * @returns The environment for the agent process.
  */
 export function agentEnvironment(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string> = {},
+  keep: readonly string[] = [],
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) {
+  for (const [key, value] of Object.entries(withoutSecrets(base, keep))) {
     // Runner configuration is not the agent's business.
     if (key.startsWith('ORCH_')) continue;
     env[key] = value;

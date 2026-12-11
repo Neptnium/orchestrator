@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseEventPayload, type EventBody, type RunnerCommand } from '@app/protocol';
+import {
+  choosePermissionOption,
+  type EventPayload,
+  parseEventPayload,
+  type EventBody,
+  type RunnerCommand,
+} from '@app/protocol';
 import {
   DRIVER_EVENT_TYPES,
+  FatalDriverError,
   type AgentSession,
   type DriverEvent,
   type PermissionDecision,
@@ -16,8 +23,10 @@ import {
 import { DriverUnavailableError } from '../drivers/agent-process.js';
 import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
+import { secrets } from '../secrets.js';
 import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
+import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
 
 /** Message of the `agent.error` written for a turn interrupted by a runner restart. */
@@ -40,6 +49,11 @@ export interface SessionRuntimeDeps {
   log: Logger;
   /** Called after every event is on disk, so the runner can send it. */
   onEvent: (sessionId: string) => void;
+  /**
+   * Called once when the runtime stops on a storage failure, so the runner
+   * can reload the session from disk (F01).
+   */
+  onStorageFailed?: (sessionId: string) => void;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -66,6 +80,8 @@ interface ActiveTurn {
   controller: AbortController;
   permissions: Map<string, PendingPermission>;
   finished: boolean;
+  /** Set when a fatal driver error stopped this turn: reported with stop reason `error`. */
+  fatal?: boolean;
 }
 
 /**
@@ -103,6 +119,8 @@ export class SessionRuntime {
   private turn: ActiveTurn | null = null;
   private loop: Promise<void> | null = null;
   private halted = false;
+  /** Set when an event or the state could not be persisted: the runtime then stops for good. */
+  private storageError: string | null = null;
   /** Aborts workspace preparation (detach, halt). */
   private readonly attachAbort = new AbortController();
   /** Resolves once the attach procedure (or the driver restart) finished. */
@@ -172,7 +190,7 @@ export class SessionRuntime {
     if (notStarted.length !== state.queuedPrompts.length) {
       state.queuedPrompts = notStarted;
       await this.store.save().catch((error: unknown) => {
-        this.deps.log.error('Could not save the session state', { error: errorMessage(error) });
+        this.failStorage(error);
       });
     }
     for (const prompt of notStarted) {
@@ -180,6 +198,10 @@ export class SessionRuntime {
         await this.emit({ type: 'user.message', payload: prompt });
       }
       this.queue.push(prompt);
+    }
+    if (this.halted) {
+      this.markReady();
+      return;
     }
 
     const preparing = state.attached
@@ -218,7 +240,7 @@ export class SessionRuntime {
         }
         const prompt = { commandId: command.commandId, text: command.text };
         state.queuedPrompts.push(prompt);
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         await this.emit({ type: 'user.message', payload: prompt });
         this.queue.push(prompt);
@@ -226,24 +248,24 @@ export class SessionRuntime {
         return;
       }
       case 'session.permission':
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         this.answerPermission(command.requestId, command.decision, command.optionId);
         return;
       case 'session.cancel':
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         this.cancelTurn();
         return;
       case 'session.detach': {
         if (state.detached) {
-          await this.store.recordCommand(command.commandId);
+          await this.recordCommand(command.commandId);
           reply.ack();
           return;
         }
         state.detached = { reason: command.reason };
         state.queuedPrompts = [];
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         void this.detach(command.reason).catch((error: unknown) => {
           this.deps.log.error('Detach failed', { error: errorMessage(error) });
@@ -251,6 +273,44 @@ export class SessionRuntime {
         return;
       }
     }
+  }
+
+  /**
+   * Persists a processed command id. A failure stops the runtime like any
+   * other persistence failure (the runner reloads the session from disk, so
+   * what was changed in memory for this command is dropped) and is rethrown:
+   * the command is not acked, and the server resends it after the reload.
+   *
+   * @param commandId - Command id.
+   * @throws Error when the state cannot be written.
+   */
+  private async recordCommand(commandId: string): Promise<void> {
+    try {
+      await this.store.recordCommand(commandId);
+    } catch (error) {
+      this.failStorage(error);
+      throw error;
+    }
+  }
+
+  /**
+   * Stops this runtime on a storage failure detected outside it (for
+   * example a failed rewind when the runner was welcomed), so that the
+   * runner reloads the session like after any other storage failure.
+   *
+   * @param error - The failure.
+   */
+  reportStorageFailure(error: unknown): void {
+    this.failStorage(error);
+  }
+
+  /**
+   * True once a persistence failure stopped this runtime (see `failStorage`).
+   *
+   * @returns Whether the runtime stopped on a storage failure.
+   */
+  get storageFailed(): boolean {
+    return this.storageError !== null;
   }
 
   /**
@@ -322,8 +382,11 @@ export class SessionRuntime {
         payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
       });
     }
+    if (this.halted) return;
     state.attached = true;
-    await this.store.save();
+    await this.store.save().catch((error: unknown) => {
+      this.failStorage(error);
+    });
   }
 
   /**
@@ -340,7 +403,15 @@ export class SessionRuntime {
         sessionId: this.sessionId,
         workdir,
         log: this.deps.log.child({ driver: session.driver }),
+        onFatal: (error) => {
+          void this.failAgent(error, this.turn?.turnId ?? null);
+        },
       });
+      if (this.halted) {
+        // Stopped while the driver was starting: do not keep it running.
+        await this.closeAgent();
+        return false;
+      }
       this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
       return true;
     } catch (error) {
@@ -355,12 +426,47 @@ export class SessionRuntime {
           turnId: null,
           message: truncate(this.agentFailure),
           code:
-            error instanceof DriverUnavailableError ? 'driver_unavailable' : 'driver_start_failed',
+            error instanceof DriverUnavailableError
+              ? 'driver_unavailable'
+              : error instanceof FatalDriverError
+                ? error.code
+                : 'driver_start_failed',
           fatal: true,
         },
       });
       return false;
     }
+  }
+
+  /**
+   * Stops the driver for good after a fatal driver error: records a fatal
+   * `agent.error`, aborts the running turn (reported with stop reason
+   * `error`) and closes the driver. Later prompts get `driver_unavailable`.
+   * Idempotent.
+   *
+   * @param error - The fatal error.
+   * @param turnId - Turn running when it happened, or null.
+   */
+  private async failAgent(error: FatalDriverError, turnId: string | null): Promise<void> {
+    const agent = this.agent;
+    if (agent === null) return;
+    this.agent = null;
+    this.agentFailure = error.message;
+    this.deps.log.error('Agent driver stopped by a fatal error', {
+      code: error.code,
+      error: error.message,
+    });
+    if (this.turn !== null) {
+      this.turn.fatal = true;
+      this.turn.controller.abort();
+    }
+    await this.emit({
+      type: 'agent.error',
+      payload: { turnId, message: truncate(error.message), code: error.code, fatal: true },
+    });
+    await agent.close().catch((closeError: unknown) => {
+      this.deps.log.warn('Closing the failed driver failed', { error: errorMessage(closeError) });
+    });
   }
 
   /** Starts the turn loop if prompts are waiting and it is not running. */
@@ -400,10 +506,24 @@ export class SessionRuntime {
       finished: false,
     };
     this.turn = active;
-    await this.emit({ type: 'turn.started', payload: { turnId } });
+    // The agent runs only once its turn is durable: turn.started on disk,
+    // then the prompt removed from the persisted queue. Either write failing
+    // stops the runtime first; the prompt then stays queued on disk.
+    if (!(await this.emit({ type: 'turn.started', payload: { turnId } }))) {
+      this.turn = null;
+      return;
+    }
     const { state } = this.store;
-    state.queuedPrompts = state.queuedPrompts.filter((p) => p.commandId !== prompt.commandId);
-    void this.store.save().catch(() => undefined);
+    const queued = state.queuedPrompts;
+    state.queuedPrompts = queued.filter((p) => p.commandId !== prompt.commandId);
+    try {
+      await this.store.save();
+    } catch (error) {
+      state.queuedPrompts = queued;
+      this.turn = null;
+      this.failStorage(error);
+      return;
+    }
 
     let stopReason: StopReason;
     let usage: TokenUsage | null = null;
@@ -426,7 +546,10 @@ export class SessionRuntime {
         usage = result.usage;
       }
     } catch (error) {
-      if (signal.aborted) {
+      if (error instanceof FatalDriverError) {
+        await this.failAgent(error, turnId);
+        stopReason = 'error';
+      } else if (signal.aborted) {
         stopReason = 'cancelled';
       } else {
         stopReason = 'error';
@@ -442,6 +565,7 @@ export class SessionRuntime {
         });
       }
     }
+    if (active.fatal === true) stopReason = 'error';
     active.finished = true;
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;
@@ -470,7 +594,16 @@ export class SessionRuntime {
         if (!(DRIVER_EVENT_TYPES as readonly string[]).includes(event.type)) {
           throw new Error(`Drivers may not emit "${event.type}" events`);
         }
-        const payload = parseEventPayload(event.type, event.payload);
+        const parsed = parseEventPayload(event.type, event.payload);
+        let payload: typeof parsed;
+        try {
+          // Redacted before any cut: a cut secret would not be recognised.
+          payload = boundEventPayload(secrets.redactEventPayload(event.type, parsed));
+        } catch (error) {
+          if (!(error instanceof EventTooLargeError)) throw error;
+          this.reportOversized(active.turnId, event.type, error);
+          return;
+        }
         void this.emit({ type: event.type, payload } as EventBody);
       },
       requestPermission: (request) => this.requestPermission(active, request),
@@ -496,14 +629,27 @@ export class SessionRuntime {
     }
     const { turnId } = active;
     const requestId = `perm-${randomUUID()}`;
-    const payload = parseEventPayload('permission.requested', {
-      turnId,
-      requestId,
-      toolCallId: request.toolCallId,
-      title: request.title,
-      description: request.description,
-      options: request.options,
-    });
+    let payload: EventPayload<'permission.requested'>;
+    try {
+      payload = boundEventPayload(
+        secrets.redactEventPayload(
+          'permission.requested',
+          parseEventPayload('permission.requested', {
+            turnId,
+            requestId,
+            toolCallId: request.toolCallId,
+            title: request.title,
+            description: request.description,
+            options: request.options,
+          }),
+        ),
+      );
+    } catch (error) {
+      if (!(error instanceof EventTooLargeError)) throw error;
+      // The user could never see it: deny rather than wait forever.
+      this.reportOversized(turnId, 'permission.requested', error);
+      return Promise.resolve({ decision: 'deny', optionId: null });
+    }
     void this.emit({ type: 'permission.requested', payload });
     return new Promise((resolve) => {
       const onAbort = (): void => {
@@ -524,12 +670,33 @@ export class SessionRuntime {
   }
 
   /**
+   * Records, instead of an event too large to deliver, a non-fatal
+   * `agent.error` saying it was dropped.
+   *
+   * @param turnId - Turn of the dropped event.
+   * @param type - Its type.
+   * @param error - Why it could not be bounded.
+   */
+  private reportOversized(turnId: string, type: string, error: EventTooLargeError): void {
+    this.deps.log.warn('Dropping an event too large to deliver', { type, size: error.size });
+    void this.emit({
+      type: 'agent.error',
+      payload: {
+        turnId,
+        message: `A ${type} event was too large to record (${String(error.size)} bytes) and was dropped`,
+        code: 'event_too_large',
+        fatal: false,
+      },
+    });
+  }
+
+  /**
    * Resolves a pending permission request with the user's answer.
    *
    * @remarks
-   * When `optionId` is null or not one of the request's options, the first
-   * option of the matching kind (`allow_*` or `reject_*`) is chosen, so the
-   * driver always gets an option it offered when one fits.
+   * Uses the protocol's single choice rule ({@link choosePermissionOption}):
+   * an option that is unknown or contradicts the decision resolves to deny,
+   * so a malformed or tampered answer can never let an action through.
    *
    * @param requestId - Request id from `permission.requested`.
    * @param decision - Allow or deny.
@@ -545,11 +712,15 @@ export class SessionRuntime {
       this.deps.log.warn('Permission answer for an unknown or finished request', { requestId });
       return;
     }
-    const prefix = decision === 'allow' ? 'allow_' : 'reject_';
-    const chosen =
-      pending.options.find((option) => option.optionId === optionId) ??
-      pending.options.find((option) => option.kind.startsWith(prefix));
-    pending.settle(decision, chosen?.optionId ?? null, 'user');
+    const choice = choosePermissionOption(pending.options, decision, optionId);
+    if (choice.mismatch) {
+      this.deps.log.warn('Contradictory permission answer resolved to deny', {
+        requestId,
+        decision,
+        optionId,
+      });
+    }
+    pending.settle(choice.decision, choice.optionId, 'user');
   }
 
   /** Aborts the running turn, if any. Queued prompts stay queued. */
@@ -591,33 +762,68 @@ export class SessionRuntime {
 
   /**
    * Appends an event to the buffer and notifies the runner. Does nothing once
-   * halted. A failed write is logged and the event dropped (its seq is not
-   * consumed, so the log stays contiguous).
+   * halted. A failed write stops the runtime (`failStorage`):
+   * the history would otherwise silently miss the event while the agent goes on.
    *
    * @param body - Event type and payload.
+   * @returns True when the event is on disk.
    */
-  private async emit(body: EventBody): Promise<void> {
-    if (this.halted) return;
+  private async emit(body: EventBody): Promise<boolean> {
+    if (this.halted) return false;
     try {
-      await this.store.append(body);
+      // Known secret values never enter the history (F07).
+      await this.store.append({
+        ...body,
+        payload: secrets.redactEventPayload(body.type, body.payload),
+      } as EventBody);
       this.deps.onEvent(this.sessionId);
+      return true;
     } catch (error) {
       this.deps.log.error('Could not write an event to the buffer', {
         type: body.type,
         error: errorMessage(error),
       });
+      this.failStorage(error);
+      return false;
     }
+  }
+
+  /**
+   * Stops the runtime after a persistence failure: no further event, turn or
+   * command is processed, the running turn is aborted and the driver closed.
+   * What is already on disk (queued prompts included) stays there: the runner
+   * reloads the session from disk, as a new process would (`onStorageFailed`).
+   * Idempotent.
+   *
+   * @param error - The write error.
+   */
+  private failStorage(error: unknown): void {
+    if (this.storageError !== null) return;
+    this.storageError = errorMessage(error);
+    this.store.markFailed(error);
+    this.deps.log.error('Session stopped: its buffer cannot be written', {
+      error: this.storageError,
+    });
+    this.halted = true;
+    this.queue.length = 0;
+    this.attachAbort.abort();
+    this.turn?.controller.abort();
+    void this.closeAgent();
+    this.deps.onStorageFailed?.(this.sessionId);
   }
 }
 
 /**
- * Shortens a message to {@link MAX_ERROR_MESSAGE_LENGTH} characters.
+ * Shortens a message to {@link MAX_ERROR_MESSAGE_LENGTH} characters, after
+ * redacting known secrets (a secret cut by the limit would not be
+ * recognised later).
  *
  * @param message - Message.
- * @returns The message, truncated with an ellipsis when too long.
+ * @returns The message, redacted, truncated with an ellipsis when too long.
  */
 function truncate(message: string): string {
-  return message.length > MAX_ERROR_MESSAGE_LENGTH
-    ? `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
-    : message;
+  const redacted = secrets.redact(message);
+  return redacted.length > MAX_ERROR_MESSAGE_LENGTH
+    ? `${sliceText(redacted, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
+    : redacted;
 }

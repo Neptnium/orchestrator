@@ -1,10 +1,12 @@
 import {
   isCompatibleProtocol,
+  planEventFrames,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
+  type SessionEvent,
 } from '@app/protocol';
 import type { RunnerConfig } from './config.js';
 import {
@@ -17,9 +19,7 @@ import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime } from './session/session-runtime.js';
 import { SessionStore, sessionsRoot } from './store/session-store.js';
 import { RUNNER_VERSION } from './version.js';
-
-/** Most events sent in one `events` frame (the protocol allows 500). */
-export const MAX_EVENTS_PER_FRAME = 100;
+import { secrets } from './secrets.js';
 
 /** Everything a {@link Runner} needs; only `config` is required. */
 export interface RunnerOptions {
@@ -31,6 +31,8 @@ export interface RunnerOptions {
   driverFactory?: DriverFactory;
   /** Connection timings, overriding {@link DEFAULT_CONNECTION_TIMINGS}. */
   timings?: Partial<ConnectionTimings>;
+  /** Delays between reloads of a session whose storage failed; 1 s doubling to 60 s by default. */
+  storageRetry?: { initialDelayMs?: number; maxDelayMs?: number };
 }
 
 /**
@@ -41,7 +43,8 @@ export interface RunnerOptions {
  * Protocol (see docs/protocol.md): on every connection it sends `hello` with
  * the last seq it holds per session, waits for `welcome`, drops the sessions
  * the server closed, resends every buffered event after the server's
- * `acked` seq in order (at most {@link MAX_EVENTS_PER_FRAME} per frame), then
+ * `acked` seq in order, in frames planned by encoded size (an event too
+ * large for one frame goes as `event.chunk` parts), then
  * sends live events as they are written. While disconnected, events only go
  * to disk. Commands are handled one at a time, idempotently by `commandId`.
  *
@@ -64,6 +67,16 @@ export class Runner {
   /** Tail of the command queue. */
   private commands: Promise<void> = Promise.resolve();
   private stopping = false;
+  /** Pending reloads of sessions whose storage failed. */
+  private readonly reloads = new Map<string, NodeJS.Timeout>();
+  /** Last storage failure of each session, to grow the reload delay while failures continue. */
+  private readonly storageFailures = new Map<string, { attempt: number; at: number }>();
+  /**
+   * Sessions that dropped a command (not acked) or could not rewind while
+   * their storage failed: after their reload, the runner reconnects so the
+   * server resends what it has not seen acked.
+   */
+  private readonly resendNeeded = new Set<string>();
 
   /**
    * Creates a stopped runner; call {@link Runner.start}.
@@ -72,6 +85,9 @@ export class Runner {
    */
   constructor(private readonly options: RunnerOptions) {
     this.log = options.log ?? createLogger(options.config.logLevel);
+    // Values that must never appear in logs, events or frames (F07).
+    secrets.add(options.config.runnerToken);
+    secrets.addFromEnv(process.env);
     this.driverFactory = options.driverFactory ?? createDriver;
     this.timings = { ...DEFAULT_CONNECTION_TIMINGS, ...options.timings };
   }
@@ -132,12 +148,16 @@ export class Runner {
     if (this.stopping) return;
     this.stopping = true;
     this.log.info('Runner stopping');
+    for (const timer of this.reloads.values()) clearTimeout(timer);
+    this.reloads.clear();
     await this.connection?.stop();
     this.welcomed = false;
     await this.commands;
     const runtimes = [...this.sessions.values()];
     await Promise.all(runtimes.map((runtime) => runtime.halt()));
-    await Promise.all(runtimes.map((runtime) => runtime.store.close()));
+    await Promise.all(
+      runtimes.map((runtime) => runtime.store.close({ save: !runtime.storageFailed })),
+    );
     await Promise.all(this.closing);
     this.log.info('Runner stopped');
   }
@@ -161,7 +181,105 @@ export class Runner {
       onEvent: (sessionId) => {
         this.flush(sessionId);
       },
+      onStorageFailed: (sessionId) => {
+        this.onStorageFailed(sessionId);
+      },
     });
+  }
+
+  /**
+   * Schedules a reload after a session's storage failed, or after a reload
+   * itself failed. The delay doubles while failures keep coming (a reloaded
+   * runtime that fails again on a full disk, a load that fails), and starts
+   * again from the initial delay after a quiet period of twice the maximum
+   * delay. One counter covers both kinds of failure.
+   *
+   * @param sessionId - Session id.
+   */
+  private onStorageFailed(sessionId: string): void {
+    if (this.stopping || !this.sessions.has(sessionId)) return;
+    const now = Date.now();
+    const quietMs = 2 * (this.options.storageRetry?.maxDelayMs ?? 60_000);
+    const previous = this.storageFailures.get(sessionId);
+    const attempt =
+      previous !== undefined && now - previous.at < quietMs ? previous.attempt + 1 : 0;
+    this.storageFailures.set(sessionId, { attempt, at: now });
+    this.scheduleReload(sessionId, attempt);
+  }
+
+  /**
+   * Reloads a session whose storage failed, the way a new runner process
+   * would: closes the halted runtime, loads the buffer from disk (the store
+   * repaired it), starts a new runtime (which closes an interrupted turn and
+   * resumes queued prompts), then reconnects so the server resends the
+   * commands it has not seen acked. Retries with backoff while loading fails.
+   *
+   * @param sessionId - Session id.
+   * @param attempt - Number of failed reloads so far.
+   */
+  private scheduleReload(sessionId: string, attempt: number): void {
+    if (this.stopping || this.reloads.has(sessionId)) return;
+    const initial = this.options.storageRetry?.initialDelayMs ?? 1_000;
+    const max = this.options.storageRetry?.maxDelayMs ?? 60_000;
+    const delayMs = Math.min(max, initial * 2 ** attempt);
+    this.log.warn('Reloading a session after a storage failure', { sessionId, delayMs, attempt });
+    const timer = setTimeout(() => {
+      this.commands = this.commands
+        .then(async () => {
+          this.reloads.delete(sessionId);
+          await this.reload(sessionId);
+        })
+        .catch((error: unknown) => {
+          this.log.error('Could not reload the session', {
+            sessionId,
+            error: errorMessage(error),
+          });
+          this.onStorageFailed(sessionId);
+        });
+    }, delayMs);
+    this.reloads.set(sessionId, timer);
+  }
+
+  /**
+   * Tells whether a runtime is still the session's and the runner is not stopping.
+   *
+   * @param sessionId - Session id.
+   * @param runtime - The runtime.
+   * @returns True when the runtime is still in use.
+   */
+  private isCurrent(sessionId: string, runtime: SessionRuntime): boolean {
+    return !this.stopping && this.sessions.get(sessionId) === runtime;
+  }
+
+  /**
+   * One reload attempt; see {@link Runner.scheduleReload}. Runs on the
+   * command queue, so no command of the session is handled meanwhile.
+   *
+   * @param sessionId - Session id.
+   * @throws Error when the buffer cannot be loaded or the session restarted.
+   */
+  private async reload(sessionId: string): Promise<void> {
+    const old = this.sessions.get(sessionId);
+    if (old === undefined || !this.isCurrent(sessionId, old)) return;
+    await old.halt();
+    // Not saved: after a failure the in-memory state may disagree with the
+    // event log; the last state saved successfully is the consistent one.
+    await old.store.close({ save: false });
+    const store = await SessionStore.load(old.store.dir, this.log);
+    if (!this.isCurrent(sessionId, old)) {
+      // Closed (and being deleted) meanwhile: write nothing into it.
+      await store.close({ save: false });
+      return;
+    }
+    const runtime = this.createRuntime(store);
+    this.sessions.set(sessionId, runtime);
+    await runtime.start();
+    // Failed again while starting: its own failure scheduled the next reload.
+    if (runtime.storageFailed) return;
+    this.log.info('Session reloaded after a storage failure', { sessionId });
+    // Reconnecting drops the socket every session shares: only when the
+    // server must resend something this session dropped.
+    if (this.resendNeeded.delete(sessionId)) this.connection?.reconnect();
   }
 
   /** New socket: forget what was sent on the previous one and say hello. */
@@ -237,7 +355,24 @@ export class Runner {
           serverSeq,
           ackedSeq: store.state.ackedSeq,
         });
-        await store.rewindAck(serverSeq, this.log);
+        try {
+          await store.rewindAck(serverSeq, this.log);
+        } catch (error) {
+          // One session must not stop the others. Treated as a storage
+          // failure of that session: it is reloaded from disk, then resent
+          // on a new connection.
+          this.log.error('Could not rewind a session; it is resent after its reload', {
+            sessionId: store.sessionId,
+            error: errorMessage(error),
+          });
+          this.resendNeeded.add(store.sessionId);
+          // A runtime that already failed has a reload pending or running,
+          // which consumes the mark; scheduling another could reload (and
+          // interrupt) the healthy runtime that reload is about to start.
+          if (!runtime.storageFailed) runtime.reportStorageFailure(error);
+          if (epoch !== this.epoch) return;
+          continue;
+        }
         if (epoch !== this.epoch) return;
       } else {
         store.ack(serverSeq);
@@ -260,12 +395,20 @@ export class Runner {
     const sent = this.sentSeq.get(sessionId);
     const runtime = this.sessions.get(sessionId);
     if (sent === undefined || runtime === undefined) return;
-    const pending = runtime.store.eventsAfter(sent);
-    for (let i = 0; i < pending.length; i += MAX_EVENTS_PER_FRAME) {
-      const events = pending.slice(i, i + MAX_EVENTS_PER_FRAME);
-      const last = events.at(-1);
-      if (last === undefined || !this.send({ type: 'events', sessionId, events })) return;
-      this.sentSeq.set(sessionId, last.seq);
+    // Redacted before planning: an `event.chunk` part is a slice of the
+    // serialised event, which cannot be redacted afterwards (F07).
+    const pending = runtime.store.eventsAfter(sent).map((event) => ({
+      ...event,
+      payload: secrets.redactEventPayload(event.type, event.payload),
+    }));
+    for (const frame of planEventFrames(sessionId, pending as SessionEvent[])) {
+      if (!this.send(frame)) return;
+      if (frame.type === 'events') {
+        const last = frame.events.at(-1);
+        if (last !== undefined) this.sentSeq.set(sessionId, last.seq);
+      } else if (frame.index === frame.count - 1) {
+        this.sentSeq.set(sessionId, frame.seq);
+      }
     }
   }
 
@@ -340,7 +483,19 @@ export class Runner {
       ack();
       return;
     }
-    await runtime.handleCommand(command, { ack, reject });
+    if (runtime.storageFailed) {
+      // Not acked; the server resends it on the connection after the reload.
+      this.resendNeeded.add(sessionId);
+      return;
+    }
+    try {
+      await runtime.handleCommand(command, { ack, reject });
+    } catch (error) {
+      // Not acked. Used only if the session is then reloaded (a storage
+      // failure); otherwise the next connection resends it anyway.
+      this.resendNeeded.add(sessionId);
+      throw error;
+    }
   }
 
   /**
@@ -355,6 +510,11 @@ export class Runner {
     if (runtime === undefined) return;
     this.sessions.delete(sessionId);
     this.sentSeq.delete(sessionId);
+    this.storageFailures.delete(sessionId);
+    this.resendNeeded.delete(sessionId);
+    const reload = this.reloads.get(sessionId);
+    if (reload !== undefined) clearTimeout(reload);
+    this.reloads.delete(sessionId);
     this.log.info('Session closed by the server', { sessionId, reason });
     const teardown = runtime
       .halt()

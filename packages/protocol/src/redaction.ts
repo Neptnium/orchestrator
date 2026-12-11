@@ -1,0 +1,197 @@
+import { z } from 'zod';
+import { IdSchema } from './common.js';
+import { EventPayloadSchemas, LocalIdSchema, type SessionEventType } from './events.js';
+
+/** Text that replaces a redacted secret. */
+export const REDACTED = '[redacted]';
+
+/**
+ * Schemas of identifiers in event payloads. Their values are kept as they are
+ * by {@link SecretRedactor.redactEventPayload}.
+ */
+const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([IdSchema, LocalIdSchema]);
+
+/**
+ * Environment variables that hold credentials. Their values are registered
+ * for redaction, and child processes only get the ones they need.
+ */
+export const SECRET_ENV_NAMES = [
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'CODEX_API_KEY',
+  'ORCH_RUNNER_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+] as const;
+
+/** Values shorter than this are not treated as secrets (too likely to match ordinary text). */
+const MIN_SECRET_LENGTH = 8;
+
+/**
+ * Removes known secret values from text and structured data.
+ *
+ * @remarks
+ * The single place where redaction rules live (F07). The runner and the
+ * server each keep one process-wide instance, fill it with the values they
+ * hold (tokens, passwords), and apply it where data leaves the process: log
+ * lines, event payloads, outbound frames. It only knows exact values; it does
+ * not guess at credential-shaped text.
+ */
+export class SecretRedactor {
+  private values: string[] = [];
+
+  /**
+   * Registers a secret value. Empty or short values are ignored.
+   *
+   * @remarks
+   * Its JSON-escaped form is registered too (when it differs), so text that
+   * was already serialised (a log line, a frame) is redacted as well as the
+   * raw value.
+   *
+   * @param value - The secret.
+   */
+  add(value: string | null | undefined): void {
+    if (value === undefined || value === null || value.length < MIN_SECRET_LENGTH) return;
+    const forms = [value, JSON.stringify(value).slice(1, -1)];
+    const added = forms.filter((form, index) => forms.indexOf(form) === index);
+    const fresh = added.filter((form) => !this.values.includes(form));
+    if (fresh.length === 0) return;
+    // Longest first, so a secret that contains another is replaced whole.
+    this.values = [...this.values, ...fresh].sort((a, b) => b.length - a.length);
+  }
+
+  /**
+   * Registers the values of the known secret variables of an environment.
+   *
+   * @param env - Environment, usually `process.env`.
+   */
+  addFromEnv(env: Record<string, string | undefined>): void {
+    for (const name of SECRET_ENV_NAMES) this.add(env[name]);
+  }
+
+  /**
+   * Replaces every registered secret in a string.
+   *
+   * @param text - Text.
+   * @returns The text with each secret replaced by {@link REDACTED}.
+   */
+  redact(text: string): string {
+    let result = text;
+    for (const value of this.values) {
+      if (result.includes(value)) result = result.split(value).join(REDACTED);
+    }
+    return result;
+  }
+
+  /**
+   * Like {@link SecretRedactor.redact}, for text whose end may not have
+   * arrived yet (an unterminated stream line): a tail that is the start of a
+   * registered secret (4 characters or more) is replaced too, since the rest
+   * of the secret would follow in the next read.
+   *
+   * @param text - Text that may end in the middle of a secret.
+   * @returns The text with whole secrets and a partial trailing one replaced.
+   */
+  redactPartialTail(text: string): string {
+    const result = this.redact(text);
+    for (const value of this.values) {
+      for (let length = Math.min(value.length - 1, result.length); length >= 4; length -= 1) {
+        if (result.endsWith(value.slice(0, length))) {
+          return `${result.slice(0, result.length - length)}${REDACTED}`;
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Returns a copy of a JSON-like value with every string redacted, property
+   * names included: in data without a schema (a tool's arguments) a key is
+   * as free-form as a value.
+   *
+   * @param value - Value (objects, arrays, strings, numbers, booleans, null).
+   * @returns The redacted copy; the input is not modified. Two keys that
+   *   become equal once redacted keep only the last one's value.
+   */
+  redactDeep<T>(value: T): T {
+    if (this.values.length === 0) return value;
+    if (typeof value === 'string') return this.redact(value) as T;
+    if (Array.isArray(value)) return value.map((item: unknown) => this.redactDeep(item)) as T;
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [
+          this.redact(key),
+          this.redactDeep(item as unknown),
+        ]),
+      ) as T;
+    }
+    return value;
+  }
+
+  /**
+   * Returns a copy of an event payload with every secret removed from its
+   * free-form content, guided by the payload schema of its type.
+   *
+   * @remarks
+   * {@link SecretRedactor.redactDeep} would also rewrite protocol values: a
+   * secret equal to (or inside) an enum value such as a tool status, or an
+   * identifier, would leave an event that no longer matches its schema, or
+   * a permission answer that no longer names its request. So:
+   * - enum and literal values are kept: they are protocol constants, public
+   *   by definition;
+   * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
+   *   are opaque correlation keys (a permission answer names its request and
+   *   option by them);
+   * - free-form strings (text, titles, outputs, messages) are redacted;
+   * - arbitrary JSON (a tool's `input`) and anything else is redacted in
+   *   full with {@link SecretRedactor.redactDeep}, property names included;
+   * - the field names the schema defines are kept.
+   *
+   * @param type - Event type, which selects the payload schema.
+   * @param payload - A payload valid for `type`; not modified.
+   * @returns The redacted copy, still valid for `type`.
+   */
+  redactEventPayload<P>(type: SessionEventType, payload: P): P {
+    if (this.values.length === 0) return payload;
+    return this.redactBySchema(EventPayloadSchemas[type], payload) as P;
+  }
+
+  /**
+   * Redacts a value according to its schema; see
+   * {@link SecretRedactor.redactEventPayload}.
+   *
+   * @param schema - Schema the value matches.
+   * @param value - The value.
+   * @returns The redacted copy.
+   */
+  private redactBySchema(schema: z.ZodType, value: unknown): unknown {
+    if (IDENTIFIER_SCHEMAS.has(schema)) return value;
+    if (schema instanceof z.ZodEnum || schema instanceof z.ZodLiteral) return value;
+    if (
+      schema instanceof z.ZodNullable ||
+      schema instanceof z.ZodOptional ||
+      schema instanceof z.ZodDefault
+    ) {
+      if (value === null || value === undefined) return value;
+      return this.redactBySchema(schema.unwrap() as z.ZodType, value);
+    }
+    if (schema instanceof z.ZodObject && value !== null && typeof value === 'object') {
+      const shape = schema.shape as Record<string, z.ZodType>;
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => {
+          const field = Object.hasOwn(shape, key) ? shape[key] : undefined;
+          return field === undefined
+            ? [this.redact(key), this.redactDeep(item)]
+            : [key, this.redactBySchema(field, item)];
+        }),
+      );
+    }
+    if (schema instanceof z.ZodArray && Array.isArray(value)) {
+      const element = schema.element as z.ZodType;
+      return value.map((item: unknown) => this.redactBySchema(element, item));
+    }
+    return this.redactDeep(value);
+  }
+}

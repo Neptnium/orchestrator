@@ -274,6 +274,16 @@ describe('CodexDriver (app-server, scripted)', () => {
     await run.session.close();
   });
 
+  it('F05: never accepts for a deny decision', async () => {
+    const server = new FakeAppServer();
+    const run = await runTurn(server, () =>
+      Promise.resolve({ decision: 'deny', optionId: 'accept' }),
+    );
+    await run.result;
+    expect(server.approvalDecision).toBe('decline');
+    await run.session.close();
+  });
+
   it('interrupts the turn on cancel', async () => {
     const server = new FakeAppServer('slow');
     const controller = new AbortController();

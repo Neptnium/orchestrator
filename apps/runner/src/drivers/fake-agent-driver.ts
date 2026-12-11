@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { withoutSecrets } from '../secrets.js';
 import type {
   AgentDriver,
   AgentSession,
@@ -157,7 +158,11 @@ class FakeAgentSession implements AgentSession {
     if (answer.decision === 'allow') {
       await wait(1000);
       const [file, ...args] = FAKE_COMMAND;
-      const { stdout } = await execFileAsync(file, args, { cwd: this.workdir, signal });
+      const { stdout } = await execFileAsync(file, args, {
+        cwd: this.workdir,
+        signal,
+        env: withoutSecrets(process.env),
+      });
       turn.emit({
         type: 'tool.result',
         payload: { turnId, toolCallId: runId, status: 'completed', output: stdout },

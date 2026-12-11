@@ -1,9 +1,13 @@
+import { MAX_FRAME_BYTES } from '@app/protocol';
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDriver } from '../src/drivers/registry.js';
 import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
-import { sessionsRoot } from '../src/store/session-store.js';
+import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import {
   delay,
   expectCompleteLog,
@@ -154,8 +158,31 @@ describe('attach and turns', () => {
   });
 
   it('reports an unavailable driver as a fatal agent.error, and fails prompts', async () => {
+    // F24: independent of what is installed. The production driver factory is
+    // used, so the real Codex driver tries to start `codex`; the test setup
+    // redirects that spawn to a missing path (the "not installed" case). As a
+    // second guard, a `codex` first on PATH records any start in a marker
+    // file: if the redirect ever broke, the test fails instead of running the
+    // real CLI.
+    const bin = await mkdtemp(join(tmpdir(), 'orch-fake-cli-'));
+    const marker = join(bin, 'started');
+    await writeFile(join(bin, 'codex'), `#!/bin/sh\ntouch "${marker}"\nsleep 30\n`, {
+      mode: 0o755,
+    });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      await checkUnavailableDriver();
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      process.env.PATH = previousPath;
+      await rm(bin, { recursive: true, force: true });
+    }
+  });
+
+  async function checkUnavailableDriver(): Promise<void> {
     const sessionId = randomUUID();
-    await h.startRunner();
+    await h.startRunner({ driverFactory: createDriver });
     h.server.sendCommand({
       kind: 'session.attach',
       commandId: randomUUID(),
@@ -171,6 +198,51 @@ describe('attach and turns', () => {
     const completed = await h.nth(sessionId, 'turn.completed');
     expect(completed.payload.stopReason).toBe('error');
     expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(0);
+    expectCompleteLog(h.storage, sessionId);
+  }
+});
+
+describe('F09: large events', () => {
+  it('delivers an output larger than the server frame limit, then later events', async () => {
+    const sessionId = randomUUID();
+    const output = 'line of tool output\n'.repeat(Math.ceil((MAX_FRAME_BYTES * 1.2) / 20));
+    await h.startRunner({
+      driverFactory: () => ({
+        id: 'fake',
+        startSession: () =>
+          Promise.resolve({
+            runTurn: (turn) => {
+              turn.emit({
+                type: 'tool.call',
+                payload: {
+                  turnId: turn.turnId,
+                  toolCallId: 'c',
+                  name: 'cat',
+                  title: 'Read a big file',
+                  kind: 'read',
+                  input: null,
+                },
+              });
+              turn.emit({
+                type: 'tool.result',
+                payload: { turnId: turn.turnId, toolCallId: 'c', status: 'completed', output },
+              });
+              turn.emit({
+                type: 'assistant.delta',
+                payload: { turnId: turn.turnId, messageId: 'm', text: 'done' },
+              });
+              return Promise.resolve({ stopReason: 'end_turn', usage: null });
+            },
+            close: () => Promise.resolve(),
+          }),
+      }),
+    });
+    await h.attach(sessionId);
+    h.server.sendCommand(promptCommand(sessionId));
+    await h.nth(sessionId, 'turn.completed');
+    const stored = h.storage.ofType(sessionId, 'tool.result')[0]!;
+    expect(stored.payload.output.length).toBe(output.length);
+    expect(h.storage.protocolErrors).toEqual([]);
     expectCompleteLog(h.storage, sessionId);
   });
 });
@@ -506,5 +578,198 @@ describe('cancel, detach and close', () => {
     h.server.killConnections();
     await waitFor(() => h.storage.hellos.length >= 3, 'third hello');
     expect(h.storage.hellos.at(-1)!.sessions).toEqual([]);
+  });
+});
+
+describe('F01: recovery after a storage failure', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reloads the session from disk and runs the prompt that was kept queued', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const append = SessionStore.prototype.append;
+    let failures = 0;
+    vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+      this: SessionStore,
+      body,
+    ) {
+      if (failures === 0 && body.type === 'turn.started') {
+        failures += 1;
+        return Promise.reject(new Error('synthetic ENOSPC'));
+      }
+      return append.call(this, body);
+    });
+    await runTurn(sessionId, 'allow');
+    expect(failures).toBe(1);
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.duplicateReceipts).toBe(0);
+    const types = typesOf(h.storage, sessionId);
+    expect(types.filter((type) => type === 'turn.started')).toHaveLength(1);
+    expect(types).not.toContain('agent.error');
+    expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('end_turn');
+  });
+
+  it('backs off while the storage keeps failing, instead of reloading every second', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    const connectionsBefore = h.server.connections;
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const append = SessionStore.prototype.append;
+    vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+      this: SessionStore,
+      body,
+    ) {
+      return body.type === 'turn.started'
+        ? Promise.reject(new Error('synthetic ENOSPC'))
+        : append.call(this, body);
+    });
+    const load = vi.spyOn(SessionStore, 'load');
+    h.server.sendCommand(promptCommand(sessionId));
+    await delay(1500);
+    // 20 ms doubling to 200 ms: about 8 reloads in 1.5 s; without backoff, dozens.
+    expect(load.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(load.mock.calls.length).toBeLessThanOrEqual(12);
+    // No command was dropped (the prompt was acked first): the shared socket stays up.
+    expect(h.server.connections).toBe(connectionsBefore);
+  });
+
+  it('a failed save while recording a command: the command still runs after the reload', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const record = SessionStore.prototype.recordCommand;
+    let failures = 0;
+    vi.spyOn(SessionStore.prototype, 'recordCommand').mockImplementation(function (
+      this: SessionStore,
+      commandId,
+    ) {
+      if (failures === 0 && this.state.queuedPrompts.length > 0) {
+        failures += 1;
+        return Promise.reject(new Error('synthetic ENOSPC'));
+      }
+      return record.call(this, commandId);
+    });
+    await runTurn(sessionId, 'allow');
+    expect(failures).toBe(1);
+    expectCompleteLog(h.storage, sessionId);
+    expect(typesOf(h.storage, sessionId).filter((type) => type === 'user.message')).toHaveLength(1);
+  });
+
+  it('one session that cannot rewind does not stop the welcome for the others', async () => {
+    const broken = randomUUID();
+    const healthy = randomUUID();
+    await h.startRunner();
+    await h.attach(broken);
+    await h.attach(healthy);
+    await runTurn(broken, 'allow');
+    const total = h.storage.list(healthy).length;
+    const totalBroken = h.storage.list(broken).length;
+    // Database restored from an older backup: both sessions must be rewound.
+    h.storage.truncate(broken, 3);
+    h.storage.truncate(healthy, 2);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const rewind = SessionStore.prototype.rewindAck;
+    let failures = 0;
+    vi.spyOn(SessionStore.prototype, 'rewindAck').mockImplementation(function (
+      this: SessionStore,
+      ...args
+    ) {
+      // Fails once on a healthy store (a read error, or a full disk on save).
+      if (this.sessionId === broken && failures === 0) {
+        failures += 1;
+        return Promise.reject(new Error('synthetic EIO'));
+      }
+      return rewind.apply(this, args);
+    });
+    h.server.killConnections();
+    await waitFor(() => h.storage.list(healthy).length === total, 'healthy session resent');
+    await runTurn(healthy, 'allow');
+    expectCompleteLog(h.storage, healthy);
+    // The failed session is reloaded, then resent on a new connection.
+    await waitFor(() => h.storage.list(broken).length === totalBroken, 'failed session resent');
+    expectCompleteLog(h.storage, broken);
+  });
+
+  it('a welcome that needs a rewind mid-reload does not reload the session a second time', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    await runTurn(sessionId, 'allow');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const append = SessionStore.prototype.append;
+    let appendFailures = 0;
+    vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+      this: SessionStore,
+      body,
+    ) {
+      if (appendFailures === 0 && body.type === 'turn.started') {
+        appendFailures += 1;
+        return Promise.reject(new Error('synthetic ENOSPC'));
+      }
+      return append.call(this, body);
+    });
+    // Holds the reload after it closed the failed runtime's store and before
+    // the new runtime replaces it: the window where a welcome still sees the
+    // failed runtime.
+    const load = SessionStore.load.bind(SessionStore);
+    let held = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loads = vi.spyOn(SessionStore, 'load').mockImplementation(async (...args) => {
+      if (!held) {
+        held = true;
+        await gate;
+      }
+      return load(...args);
+    });
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const rewind = SessionStore.prototype.rewindAck;
+    let refusedRewinds = 0;
+    vi.spyOn(SessionStore.prototype, 'rewindAck').mockImplementation(function (
+      this: SessionStore,
+      ...args
+    ) {
+      return rewind.apply(this, args).catch((error: unknown) => {
+        refusedRewinds += 1;
+        throw error;
+      });
+    });
+
+    h.server.sendCommand(promptCommand(sessionId));
+    await waitFor(() => held, 'reload in progress');
+    // Database restored from an older backup, and the socket drops: the
+    // welcome asks the session being reloaded to rewind, on its closed store.
+    h.storage.truncate(sessionId, 3);
+    h.server.killConnections();
+    await waitFor(() => refusedRewinds === 1, 'rewind refused by the closed store');
+    release();
+
+    await waitFor(
+      () =>
+        h.storage.ofType(sessionId, 'permission.requested').length >= 2 ||
+        h.storage.ofType(sessionId, 'turn.completed').length >= 2,
+      'the resumed turn',
+    );
+    const requested = h.storage.ofType(sessionId, 'permission.requested')[1];
+    if (requested !== undefined) {
+      h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    }
+    const completed = await h.nth(sessionId, 'turn.completed', 2);
+    // Longer than any reload delay (200 ms at most here): a second reload
+    // would have halted the resumed runtime by now.
+    await delay(400);
+    expect(appendFailures).toBe(1);
+    expect(loads).toHaveBeenCalledTimes(1);
+    expect(completed.payload.stopReason).toBe('end_turn');
+    expect(typesOf(h.storage, sessionId)).not.toContain('agent.error');
+    expectCompleteLog(h.storage, sessionId);
   });
 });

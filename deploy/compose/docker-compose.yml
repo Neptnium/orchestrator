@@ -71,6 +71,9 @@ services:
     build:
       context: ../..
       dockerfile: images/sandbox/Dockerfile
+      # Explicit: the Dockerfile's last stage is `agents`, which only the
+      # agents profile may build.
+      target: runtime
     image: ${ORCH_SANDBOX_IMAGE:-orch-sandbox:local}
     entrypoint: ['true']
     restart: 'no'

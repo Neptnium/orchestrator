@@ -87,6 +87,18 @@ describe('buildTimeline', () => {
     expect(buildTimeline([empty]).items[0]).toMatchObject({ detail: '/data/workspace' });
   });
 
+  it('F03: shows a possible loss of history as a note', () => {
+    const marker = makeEvent(7, 'session.history_incomplete', {
+      reason: 'crash',
+      lastStoredSeq: 6,
+      message: 'The sandbox crashed; events it had not sent yet are lost.',
+    });
+    expect(buildTimeline([...preamble, marker]).items.at(-1)).toMatchObject({
+      kind: 'note',
+      text: 'History may be incomplete',
+    });
+  });
+
   it('concatenates assistant deltas per message and marks the last one streaming', () => {
     const timeline = buildTimeline([
       ...preamble,

@@ -1,16 +1,19 @@
 import * as acp from '@agentclientprotocol/sdk';
-import type { EventPayload } from '@app/protocol';
+import { choosePermissionOption, type EventPayload } from '@app/protocol';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
-import type {
-  AgentDriver,
-  AgentSession,
-  DriverSessionContext,
-  PermissionDecision,
-  StopReason,
-  TurnContext,
-  TurnResult,
+import {
+  type AgentDriver,
+  type AgentSession,
+  type DriverSessionContext,
+  type PermissionDecision,
+  type StopReason,
+  type TurnContext,
+  type TurnResult,
+  FatalDriverError,
 } from './agent-driver.js';
 import { RUNNER_VERSION } from '../version.js';
+import { secrets } from '../secrets.js';
+import { sliceText } from '../session/event-bounds.js';
 
 /** Executable of the Claude Code ACP adapter installed in the agents image. */
 export const CLAUDE_ACP_COMMAND = 'claude-agent-acp';
@@ -34,6 +37,14 @@ export const CLAUDE_CONTAINER_ENV: Readonly<Record<string, string>> = {
  * changes something asks for permission).
  */
 export const CLAUDE_PERMISSION_MODE = 'default';
+
+/**
+ * Modes a running session may be in: Manual, and plan (read-only, stricter
+ * than Manual; Claude Code enters it after the user approves EnterPlanMode
+ * and leaves it through an ExitPlanMode request). Any other mode would let
+ * actions run without approval.
+ */
+const ACCEPTED_MODES: ReadonlySet<string> = new Set([CLAUDE_PERMISSION_MODE, 'plan']);
 
 /** Where the ACP connection of a session comes from. */
 export type AcpTarget = acp.Stream | acp.AgentApp;
@@ -89,7 +100,7 @@ export class ClaudeCodeDriver implements AgentDriver {
       await session.open(target);
     } catch (error) {
       await session.close();
-      throw agentFailure('claude-code', error, process);
+      throw error instanceof FatalDriverError ? error : agentFailure('claude-code', error, process);
     }
     return session;
   }
@@ -99,7 +110,9 @@ export class ClaudeCodeDriver implements AgentDriver {
       CLAUDE_ACP_COMMAND,
       [],
       workdir,
-      agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }),
+      agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }, [
+        'CLAUDE_CODE_OAUTH_TOKEN',
+      ]),
     );
     const { input, output } = process.streams();
     return { target: acp.ndJsonStream(input, output), process };
@@ -111,17 +124,41 @@ class ClaudeCodeSession implements AgentSession {
   private connection: acp.ClientConnection | null = null;
   private acpSessionId: string | null = null;
   private turn: TurnState | null = null;
+  /** Mode last reported by the agent (session/new, then current_mode_update). */
+  private currentMode: string | null = null;
+  /** Number of current_mode_update notifications received. */
+  private modeReports = 0;
+  /** Set once the session is open and Manual verified: from then on, any other mode is fatal. */
+  private enforcing = false;
+  /** The error that stopped this session for good, if any. */
+  private fatal: FatalDriverError | null = null;
 
   constructor(
     private readonly ctx: DriverSessionContext,
     private readonly process: AgentProcess | null,
   ) {}
 
+  /**
+   * Initializes ACP, opens the session and puts it in Manual mode.
+   *
+   * @remarks
+   * Manual is enforced, not only requested: the mode catalog must offer it,
+   * the switch must succeed, and the mode the agent reports afterwards must
+   * be Manual. A later report of any other mode stops the session (see
+   * {@link ClaudeCodeSession.onModeReported}).
+   *
+   * @param target - ACP stream or in-process agent.
+   * @throws FatalDriverError when Manual is not offered, the switch fails or
+   *   another mode is in effect after it.
+   */
   async open(target: AcpTarget): Promise<void> {
     const app = acp
       .client({ name: 'orch-runner' })
       .onNotification(acp.methods.client.session.update, ({ params }) => {
-        this.turn?.onUpdate(params.update);
+        const update = params.update;
+        if (update.sessionUpdate === 'current_mode_update')
+          this.onModeReported(update.currentModeId);
+        this.turn?.onUpdate(update);
       })
       .onRequest(acp.methods.client.session.requestPermission, ({ params }) =>
         this.onPermission(params),
@@ -140,20 +177,47 @@ class ClaudeCodeSession implements AgentSession {
     this.acpSessionId = created.sessionId;
     const modes = created.modes;
     if (
-      modes !== undefined &&
-      modes !== null &&
-      modes.currentModeId !== CLAUDE_PERMISSION_MODE &&
-      modes.availableModes.some((mode) => mode.id === CLAUDE_PERMISSION_MODE)
+      modes === undefined ||
+      modes === null ||
+      !modes.availableModes.some((mode) => mode.id === CLAUDE_PERMISSION_MODE)
     ) {
-      await connection.agent.request(acp.methods.agent.session.setMode, {
-        sessionId: created.sessionId,
-        modeId: CLAUDE_PERMISSION_MODE,
-      });
+      throw new FatalDriverError(
+        'Claude Code does not offer the Manual permission mode; refusing to run without it',
+        'permission_mode_unavailable',
+      );
     }
+    this.currentMode = modes.currentModeId;
+    if (this.currentMode !== CLAUDE_PERMISSION_MODE) {
+      const reportsBefore = this.modeReports;
+      try {
+        await connection.agent.request(acp.methods.agent.session.setMode, {
+          sessionId: created.sessionId,
+          modeId: CLAUDE_PERMISSION_MODE,
+        });
+      } catch (error) {
+        throw new FatalDriverError(
+          `Claude Code refused to switch to the Manual permission mode: ${errorText(error)}`,
+          'permission_mode_unavailable',
+        );
+      }
+      // Let notifications sent with the response be dispatched first: the
+      // adapter may accept the request yet report another mode.
+      await new Promise((resolve) => setImmediate(resolve));
+      // No report: the successful response is the switch. A report wins.
+      if (this.modeReports === reportsBefore) this.currentMode = CLAUDE_PERMISSION_MODE;
+    }
+    if (this.currentMode !== CLAUDE_PERMISSION_MODE) {
+      throw new FatalDriverError(
+        `Claude Code is in the "${this.currentMode}" permission mode after switching to Manual`,
+        'permission_mode_unavailable',
+      );
+    }
+    this.enforcing = true;
     this.ctx.log.info('claude code session started', { sessionId: this.ctx.sessionId });
   }
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    this.throwIfFatal();
     const connection = this.connection;
     const sessionId = this.acpSessionId;
     if (connection === null || sessionId === null)
@@ -169,15 +233,53 @@ class ClaudeCodeSession implements AgentSession {
         sessionId,
         prompt: [{ type: 'text', text: turn.text }],
       });
+      this.throwIfFatal();
       state.finishOpenTools('completed');
       return { stopReason: mapStopReason(response.stopReason), usage: null };
     } catch (error) {
       state.finishOpenTools('failed');
+      this.throwIfFatal();
       throw agentFailure('claude-code', error, this.process);
     } finally {
       turn.signal.removeEventListener('abort', onAbort);
       this.turn = null;
     }
+  }
+
+  /**
+   * Throws the error that stopped this session, if any. A method rather than
+   * an inline check: the field changes from notification handlers while a
+   * turn is awaited.
+   *
+   * @throws FatalDriverError when the session was stopped.
+   */
+  private throwIfFatal(): void {
+    if (this.fatal !== null) throw this.fatal;
+  }
+
+  /**
+   * Records a mode reported by the agent. Once the session is open, any
+   * mode other than Manual or plan (read-only, entered after the user
+   * approved it) stops it: the running turn is cancelled, the
+   * runtime is told through `onFatal`, and every later turn fails.
+   *
+   * @param modeId - Reported mode.
+   */
+  private onModeReported(modeId: string): void {
+    this.currentMode = modeId;
+    this.modeReports += 1;
+    if (!this.enforcing || ACCEPTED_MODES.has(modeId) || this.fatal !== null) return;
+    this.fatal = new FatalDriverError(
+      `Claude Code left the Manual permission mode (now "${modeId}"); the session was stopped`,
+      'permission_mode_changed',
+    );
+    const sessionId = this.acpSessionId;
+    if (this.turn !== null && this.connection !== null && sessionId !== null) {
+      void this.connection.agent
+        .notify(acp.methods.agent.session.cancel, { sessionId })
+        .catch(() => undefined);
+    }
+    this.ctx.onFatal?.(this.fatal);
   }
 
   async close(): Promise<void> {
@@ -207,13 +309,11 @@ class ClaudeCodeSession implements AgentSession {
     } catch {
       return { outcome: { outcome: 'cancelled' } };
     }
-    const optionId =
-      answer.optionId ??
-      params.options.find((o) =>
-        o.kind.startsWith(answer.decision === 'allow' ? 'allow' : 'reject'),
-      )?.optionId;
-    if (optionId === undefined) return { outcome: { outcome: 'cancelled' } };
-    return { outcome: { outcome: 'selected', optionId } };
+    // Re-check against the options the agent offered: a contradictory answer
+    // selects a reject option (or cancels), never an allow option.
+    const choice = choosePermissionOption(params.options, answer.decision, answer.optionId);
+    if (choice.optionId === null) return { outcome: { outcome: 'cancelled' } };
+    return { outcome: { outcome: 'selected', optionId: choice.optionId } };
   }
 }
 
@@ -353,10 +453,19 @@ function outputOf(update: acp.ToolCallUpdate): string {
     : JSON.stringify(update.rawOutput, null, 2);
 }
 
-function describeInput(input: unknown): string | null {
+/**
+ * Describes a tool's raw input for a permission card: the input as text,
+ * with known secrets redacted, shortened to 2,000 characters.
+ *
+ * @param input - Raw input from the agent.
+ * @returns The description, or null without input.
+ */
+export function describeInput(input: unknown): string | null {
   if (input === undefined || input === null) return null;
-  const text = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
-  return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+  const raw = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+  // Redacted before it is shortened: a cut secret would not be recognised.
+  const text = secrets.redact(raw);
+  return text.length > 2000 ? `${sliceText(text, 2000)}…` : text;
 }
 
 function mapStopReason(reason: acp.StopReason): StopReason {
@@ -369,4 +478,8 @@ function mapStopReason(reason: acp.StopReason): StopReason {
     case 'max_turn_requests':
       return 'max_tokens';
   }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : JSON.stringify(error);
 }

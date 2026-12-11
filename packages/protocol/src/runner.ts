@@ -7,6 +7,7 @@ import {
   SeqSchema,
 } from './common.js';
 import { SessionEventSchema } from './events.js';
+import { EventChunkMessageSchema } from './frames.js';
 
 /*
  * Runner ↔ server WebSocket messages and runner commands.
@@ -76,6 +77,7 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     /** Consecutive events in increasing seq order. */
     events: z.array(SessionEventSchema).min(1).max(500),
   }),
+  EventChunkMessageSchema,
   z.object({ type: z.literal('command.ack'), commandId: IdSchema }),
   z.object({
     type: z.literal('command.reject'),

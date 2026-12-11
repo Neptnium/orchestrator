@@ -11,7 +11,7 @@ import { AgentDriverIdSchema, IdSchema, SeqSchema, TimestampSchema } from './com
  */
 
 /** Schema of a non-empty identifier chosen by a runner or driver (turn, message, tool call, request). */
-const LocalIdSchema = z.string().min(1).max(200);
+export const LocalIdSchema = z.string().min(1).max(200);
 
 /** Payload schemas, one per event type. */
 export const EventPayloadSchemas = {
@@ -123,6 +123,17 @@ export const EventPayloadSchemas = {
   }),
   /** Last event the runner writes for a session, after a `session.detach` command. */
   'session.detached': z.object({ reason: z.string() }),
+  /**
+   * Written by the server just before a terminal event when events the runner
+   * still held may never arrive: a stop forced after the detach deadline, or a
+   * crash. History before it may be incomplete; nothing is recovered.
+   */
+  'session.history_incomplete': z.object({
+    reason: z.enum(['forced_stop', 'crash']),
+    /** Highest seq the server had stored at that point. */
+    lastStoredSeq: z.int().min(0),
+    message: z.string(),
+  }),
   /** Written by the server after the sandbox was stopped on user request. Terminal. */
   'session.stopped': z.object({ reason: z.enum(['user', 'deleted', 'shutdown']) }),
   /** Written by the server when the sandbox died (exit, OOM kill, disappeared). Terminal. */
@@ -154,6 +165,7 @@ export const SESSION_EVENT_TYPES = Object.keys(EventPayloadSchemas) as SessionEv
  */
 export const SERVER_EVENT_TYPES = [
   'session.created',
+  'session.history_incomplete',
   'session.stopped',
   'session.crashed',
   'session.failed',

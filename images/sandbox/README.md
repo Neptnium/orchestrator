@@ -10,8 +10,19 @@ From the repository root (the build context; the root `.dockerignore` keeps
 `.env*`, `.git`, `node_modules` and `dist` out of it):
 
 ```bash
-docker build -f images/sandbox/Dockerfile -t orch-sandbox:<tag> .
+docker build -f images/sandbox/Dockerfile --target runtime -t orch-sandbox:<tag> .
 ```
+
+`--target runtime` matters: the Dockerfile's last stage, `agents`, adds the
+real agent CLIs (Claude Code adapter, Codex). Build that image only for real
+agents, under its own name (compose builds it with the `agents` profile):
+
+```bash
+docker build -f images/sandbox/Dockerfile --target agents -t orch-sandbox-agents:<tag> .
+```
+
+`scripts/check-sandbox-image.sh <image>` verifies that an image contains no
+agent CLI.
 
 Optional build arguments: `VERSION` and `REVISION` (OCI labels).
 

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -23,5 +23,17 @@ describe('blob store', () => {
     expect(await store.get('sessions/s1/missing')).toBeNull();
     await store.deletePrefix('sessions/s1');
     expect(await store.get('sessions/s1/b/c.txt')).toBeNull();
+  });
+
+  it('F02: concurrent writes to one key use their own temporary files', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orch-blob-race-'));
+    const store = new LocalDiskBlobStore(root);
+    const values = Array.from({ length: 20 }, (_, i) => `value-${String(i)}-`.repeat(5000));
+    const results = await Promise.allSettled(
+      values.map((value) => store.put('sessions/s/out.txt', Buffer.from(value))),
+    );
+    expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
+    expect(values).toContain((await store.get('sessions/s/out.txt'))?.toString());
+    expect(readdirSync(join(root, 'sessions', 's'))).toEqual(['out.txt']);
   });
 });

@@ -1,6 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
-import { isTerminalSessionStatus, type SandboxStatus, type SessionEvent } from '@app/protocol';
+import {
+  isTerminalSessionStatus,
+  SERVER_EVENT_TYPES,
+  type SandboxStatus,
+  type SessionEvent,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import type { Job } from 'pg-boss';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -162,19 +167,32 @@ export class SandboxesService {
   /**
    * Marks a sandbox failed and ends its sessions with `session.failed`.
    *
+   * @remarks
+   * The decision is re-checked under the row lock, on the current row: a
+   * runner timeout only applies to a sandbox that is still `starting` and
+   * still past its deadline (a hello may have won the race while the monitor
+   * awaited Docker), a provisioning failure only to one still provisioning or
+   * starting. The container is removed only when this call made the
+   * transition, so a healthy sandbox is never torn down by a stale decision.
+   *
    * @param sandboxId - Sandbox.
    * @param reason - Failure reason recorded in the events.
    * @param message - Human-readable detail.
+   * @returns True when the sandbox was failed by this call.
    */
   async fail(
     sandboxId: string,
     reason: 'provision_failed' | 'runner_timeout',
     message: string,
-  ): Promise<void> {
-    const ended = await this.db.transaction().execute(async (tx) => {
+  ): Promise<boolean> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox === undefined || ['stopped', 'crashed', 'failed'].includes(sandbox.status))
-        return [];
+      const applies =
+        sandbox !== undefined &&
+        (reason === 'runner_timeout'
+          ? sandbox.status === 'starting' && this.connectTimedOut(sandbox)
+          : sandbox.status === 'provisioning' || sandbox.status === 'starting');
+      if (!applies) return { won: false, ended: [] as string[] };
       await tx
         .updateTable('sandboxes')
         .set({
@@ -185,19 +203,25 @@ export class SandboxesService {
         })
         .where('id', '=', sandboxId)
         .execute();
-      return this.endSessions(tx, sandboxId, (sessionId) =>
+      const ended = await this.endSessions(tx, sandboxId, (sessionId) =>
         this.eventLog.appendServerEvent(tx, sessionId, {
           type: 'session.failed',
           payload: { reason, message },
         }),
       );
+      return { won: true, ended };
     });
-    ended.forEach((sessionId) => {
+    if (!outcome.won) {
+      this.logger.info('sandbox failure skipped: its state changed', { sandboxId, reason });
+      return false;
+    }
+    outcome.ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
     await this.provider.remove(sandboxId, { removeVolume: false }).catch((error: unknown) => {
       this.logger.warn('cleanup after failure failed', { sandboxId, error: String(error) });
     });
+    return true;
   }
 
   /**
@@ -208,7 +232,7 @@ export class SandboxesService {
    */
   async stopForSession(data: JobPayloads['sandbox.stop']): Promise<void> {
     const { sandboxId, sessionId, reason } = data;
-    await this.waitForDetach(sandboxId, sessionId);
+    const drained = await this.waitForDetach(sandboxId, sessionId);
     const others = await this.db
       .selectFrom('sessions')
       .select('id')
@@ -227,6 +251,14 @@ export class SandboxesService {
       await this.provider.remove(sandboxId, { removeVolume: false });
     }
     await this.db.transaction().execute(async (tx) => {
+      if (!drained) {
+        await this.recordPossibleLoss(
+          tx,
+          sessionId,
+          'forced_stop',
+          'The session was stopped before the runner confirmed it had sent everything; events may be missing.',
+        );
+      }
       await this.eventLog.appendServerEvent(tx, sessionId, {
         type: 'session.stopped',
         payload: { reason },
@@ -388,12 +420,19 @@ export class SandboxesService {
         })
         .where('id', '=', sandboxId)
         .execute();
-      return this.endSessions(tx, sandboxId, (sessionId) =>
-        this.eventLog.appendServerEvent(tx, sessionId, {
+      return this.endSessions(tx, sandboxId, async (sessionId) => {
+        // The runner may have held events the server never received.
+        await this.recordPossibleLoss(
+          tx,
+          sessionId,
+          'crash',
+          'The sandbox crashed; events it had not sent yet are lost.',
+        );
+        return this.eventLog.appendServerEvent(tx, sessionId, {
           type: 'session.crashed',
           payload: { reason, exitCode: state.exitCode, oomKilled: state.oomKilled, message },
-        }),
-      );
+        });
+      });
     });
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
@@ -422,7 +461,7 @@ export class SandboxesService {
     return ended;
   }
 
-  private async waitForDetach(sandboxId: string, sessionId: string): Promise<void> {
+  private async waitForDetach(sandboxId: string, sessionId: string): Promise<boolean> {
     const deadline = Date.now() + this.config.sandbox.stopTimeoutSeconds * 1000;
     while (Date.now() < deadline) {
       const detached = await this.db
@@ -431,15 +470,16 @@ export class SandboxesService {
         .where('session_id', '=', sessionId)
         .where('type', '=', 'session.detached')
         .executeTakeFirst();
-      if (detached !== undefined) return;
+      if (detached !== undefined) return true;
       const sandbox = await this.find(sandboxId);
       if (sandbox === undefined || !sandbox.runner_connected) {
         // Nobody to wait for (never connected, or gone): give a reconnecting runner a moment.
-        if (sandbox?.status !== 'running') return;
+        if (sandbox?.status !== 'running') return false;
       }
       await sleep(250);
     }
     this.logger.warn('runner did not detach in time; stopping anyway', { sandboxId, sessionId });
+    return false;
   }
 
   /**
@@ -461,6 +501,82 @@ export class SandboxesService {
       env.CLAUDE_CODE_OAUTH_TOKEN = token;
     }
     return env;
+  }
+
+  /**
+   * Records that a session's history may be incomplete (F03), just before its
+   * terminal event. Nothing is recovered: the marker makes the possible loss
+   * visible instead of silent.
+   *
+   * @param tx - Open transaction.
+   * @param sessionId - Session.
+   * @param reason - Why events may be missing.
+   * @param message - Human-readable explanation.
+   */
+  private async recordPossibleLoss(
+    tx: Tx,
+    sessionId: string,
+    reason: 'forced_stop' | 'crash',
+    message: string,
+  ): Promise<void> {
+    // Locked first: a concurrent ingest cannot move last_seq past the value
+    // the marker reports.
+    const row = await tx
+      .selectFrom('sessions')
+      .select('last_seq')
+      .where('id', '=', sessionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (row === undefined || !(await this.runnerMayHoldEvents(tx, sessionId, row.last_seq))) {
+      return;
+    }
+    await this.eventLog.appendServerEvent(tx, sessionId, {
+      type: 'session.history_incomplete',
+      payload: { reason, lastStoredSeq: row.last_seq, message },
+    });
+  }
+
+  /**
+   * Tells whether a runner may hold events of a session that the server
+   * never received.
+   *
+   * @remarks
+   * No when the runner's last event, `session.detached`, is stored (events
+   * are stored in seq order, so nothing before it is missing). No when no
+   * runner ever acknowledged the attach and no runner event is stored: no
+   * runner held the session. (A runner that crashed right after sending its
+   * ack, before the ack and any event arrived, is not covered.)
+   *
+   * @param tx - Open transaction.
+   * @param sessionId - Session.
+   * @param lastSeq - Its highest stored seq.
+   * @returns True when events may be missing.
+   */
+  private async runnerMayHoldEvents(tx: Tx, sessionId: string, lastSeq: number): Promise<boolean> {
+    const detached = await tx
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'session.detached')
+      .executeTakeFirst();
+    if (detached !== undefined) return false;
+    const runnerEvents = await tx
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', sessionId)
+      .where('seq', '<=', lastSeq)
+      .where('type', 'not in', [...SERVER_EVENT_TYPES])
+      .limit(1)
+      .executeTakeFirst();
+    if (runnerEvents !== undefined) return true;
+    const attachAcked = await tx
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', sessionId)
+      .where('kind', '=', 'session.attach')
+      .where('status', '=', 'acked')
+      .executeTakeFirst();
+    return attachAcked !== undefined;
   }
 
   private connectTimedOut(sandbox: SandboxRow): boolean {
