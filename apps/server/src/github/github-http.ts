@@ -275,7 +275,8 @@ export class GitHubHttp {
    * once more without `If-None-Match`. That costs a request only for a list
    * that ends exactly on a page boundary. Pages that are objects (check
    * runs, combined status) repeat the total count, so a new item always
-   * changes them.
+   * changes them. For the same reason the last page allowed by `maxPages`
+   * is asked once more before a cached next link makes the list too long.
    *
    * @param request - The call for the first page.
    * @returns The body of each page, in order.
@@ -288,12 +289,16 @@ export class GitHubHttp {
     let next = request;
     for (;;) {
       let response = await this.request(next);
-      if (
-        response.nextUrl === null &&
-        !response.nextUrlConfirmed &&
-        this.isFullPage(next, response.body)
-      ) {
-        response = await this.request({ ...next, conditional: false });
+      if (!response.nextUrlConfirmed) {
+        // A 304 without a Link header: the cached one may be out of date. It
+        // matters in two places. A full page without a next link: a page may
+        // have appeared. A next link on the last page allowed: the page that
+        // made the list too long may be gone.
+        const doubtful =
+          response.nextUrl === null
+            ? this.isFullPage(next, response.body)
+            : pages.length + 1 >= this.maxPages;
+        if (doubtful) response = await this.request({ ...next, conditional: false });
       }
       pages.push(response.body);
       if (response.nextUrl === null) return pages;

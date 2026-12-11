@@ -420,6 +420,34 @@ describe('GitHubHttp: pagination', () => {
     expect(fake.requests).toHaveLength(2);
   });
 
+  it('accepts a list that shrank back to the page limit, behind a stale next link', async () => {
+    // A host whose 304 confirms the items of a page and says nothing of the next one.
+    fake.etagCoversLink = false;
+    fake.linkOn304 = false;
+    const pull = repository.pulls[0]!;
+    const list = { ...commits, query: { per_page: 100 }, auth: auth() };
+    const { http } = client({ maxPages: 2 });
+    await failure(http.requestAllPages(list), 'server');
+
+    // 250 commits become 200: exactly two pages, whose items did not change.
+    pull.commits.length = 200;
+    fake.requests.length = 0;
+    const pages = await http.requestAllPages(list);
+    expect(pages.map((page) => (page as unknown[]).length)).toEqual([100, 100]);
+    // The second page is asked again, for real, before the limit is applied.
+    expect(fake.requests.map((request) => [request.query.page, request.status])).toEqual([
+      [undefined, 304],
+      ['2', 304],
+      ['2', 200],
+    ]);
+
+    // A list that is still too long is still refused.
+    pull.commits.length = 200;
+    for (let index = 0; index < 5; index += 1) fake.addCommit(pull, { message: `again ${index}` });
+    const error = await failure(http.requestAllPages(list), 'server');
+    expect(error.message).toContain('more than 2 pages');
+  });
+
   it('never follows a next page outside the API (the token stays home)', async () => {
     const elsewhere = await FakeGitHub.start();
     try {
