@@ -15,7 +15,10 @@ COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
 
 # Compose gives shell variables precedence over --env-file. Remove any
 # deployment settings inherited from the shell before supplying test settings.
-while IFS= read -r name; do unset "$name"; done < <(compgen -e ORCH_; compgen -e COMPOSE_)
+# The Docker socket's group is a host setting shared by deployments and tests.
+while IFS= read -r name; do
+  [[ "$name" == ORCH_DOCKER_GID ]] || unset "$name"
+done < <(compgen -e ORCH_; compgen -e COMPOSE_)
 export ORCH_APP_SLUG="$PROJECT"
 export ORCH_SANDBOX_IMAGE_PREFIX="$PROJECT"
 export ORCH_HTTP_PORT="$PORT"
