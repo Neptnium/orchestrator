@@ -7,13 +7,16 @@ import {
   Injectable,
   SetMetadata,
   UnauthorizedException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Me } from '@app/protocol';
 import type { Request } from 'express';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { AuthService, SESSION_COOKIE } from './auth.service.js';
 
 const PUBLIC_KEY = 'orch:public';
+const BODYLESS_MUTATION_KEY = 'orch:bodyless-mutation';
 
 /** A request after the guard ran: carries the authenticated user. */
 export type AuthedRequest = Request & { user?: Me };
@@ -25,6 +28,13 @@ export type AuthedRequest = Request & { user?: Me };
  */
 export const Public = (): MethodDecorator & ClassDecorator => SetMetadata(PUBLIC_KEY, true);
 
+/**
+ * Allows a mutating route to be called with an empty body and no JSON content type.
+ *
+ * @returns A route decorator.
+ */
+export const BodylessMutation = (): MethodDecorator => SetMetadata(BODYLESS_MUTATION_KEY, true);
+
 /** Parameter decorator injecting the authenticated {@link Me}. */
 export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionContext): Me => {
   const user = ctx.switchToHttp().getRequest<AuthedRequest>().user;
@@ -33,19 +43,20 @@ export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionC
 });
 
 /**
- * Global guard: requires a valid session cookie on every route not marked
- * {@link Public}, and blocks cross-site state-changing requests.
+ * Requires a session cookie on protected routes and checks the origin and media
+ * type on every state-changing request, including {@link Public} routes.
  *
  * @remarks
- * CSRF defence in depth on top of `SameSite=Lax`: unsafe methods are refused
- * when the browser says the request is cross-site (`Sec-Fetch-Site`) or when
- * `Origin` does not match `Host`.
+ * Compares a supplied origin against the configured browser-facing origin or
+ * the direct request's scheme, host and port. Cross-site fetch metadata is
+ * refused even without an origin.
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
     @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /**
@@ -53,14 +64,22 @@ export class AuthGuard implements CanActivate {
    *
    * @param context - Nest execution context.
    * @returns True to proceed.
-   * @throws UnauthorizedException without a valid session; ForbiddenException for cross-site writes.
+   * @throws UnauthorizedException without a valid session.
+   * @throws ForbiddenException for cross-origin writes.
+   * @throws UnsupportedMediaTypeException for mutations that require JSON.
    */
   async canActivate(context: ExecutionContext): Promise<boolean> {
     if (context.getType() !== 'http') return true;
     const request = context.switchToHttp().getRequest<AuthedRequest>();
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) assertSameOrigin(request);
+    const handler = context.getHandler();
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+      assertSameOrigin(request, this.config.publicOrigin);
+      const bodyless =
+        this.reflector.get<boolean | undefined>(BODYLESS_MUTATION_KEY, handler) ?? false;
+      assertJson(request, bodyless);
+    }
     const isPublic = this.reflector.getAllAndOverride<boolean>(PUBLIC_KEY, [
-      context.getHandler(),
+      handler,
       context.getClass(),
     ]);
     if (isPublic) return true;
@@ -73,18 +92,30 @@ export class AuthGuard implements CanActivate {
   }
 }
 
-function assertSameOrigin(request: Request): void {
+function assertSameOrigin(request: Request, publicOrigin: string | null): void {
   if (request.headers['sec-fetch-site'] === 'cross-site') {
     throw new ForbiddenException('Cross-site request refused');
   }
   const origin = request.headers.origin;
   if (origin === undefined) return;
-  const host = request.headers['x-forwarded-host'] ?? request.headers.host;
-  let originHost: string;
-  try {
-    originHost = new URL(origin).host;
-  } catch {
-    throw new ForbiddenException('Invalid Origin');
+  if (origin !== (publicOrigin ?? directOrigin(request))) {
+    throw new ForbiddenException('Cross-origin request refused');
   }
-  if (originHost !== host) throw new ForbiddenException('Cross-origin request refused');
+}
+
+function directOrigin(request: Request): string | undefined {
+  const host = request.headers.host;
+  if (host === undefined || /[/\\?#@,\s]/.test(host)) return undefined;
+  // Express derives protocol from the socket with its default proxy trust disabled.
+  return URL.parse(`${request.protocol}://${host}`)?.origin;
+}
+
+function assertJson(request: Request, bodyless: boolean): void {
+  const hasBody =
+    request.headers['transfer-encoding'] !== undefined ||
+    Number(request.headers['content-length'] ?? 0) > 0;
+  if (bodyless && !hasBody) return;
+  if (request.is('application/json') !== 'application/json') {
+    throw new UnsupportedMediaTypeException('Expected Content-Type: application/json');
+  }
 }

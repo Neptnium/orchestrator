@@ -117,6 +117,7 @@ services:
       ORCH_ADMIN_EMAIL: ${ORCH_ADMIN_EMAIL:-admin@example.com}
       ORCH_ADMIN_PASSWORD: ${ORCH_ADMIN_PASSWORD:-change-me-now}
       ORCH_COOKIE_SECURE: ${ORCH_COOKIE_SECURE:-false}
+      ORCH_PUBLIC_ORIGIN: ${ORCH_PUBLIC_ORIGIN:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
       ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-orchestrator}
       ORCH_DOCKER_HOST: tcp://socket-proxy:2375

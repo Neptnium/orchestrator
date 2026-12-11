@@ -25,7 +25,7 @@ import {
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { CurrentUser } from '../auth/auth.guard.js';
+import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { SessionStreamService } from './session-stream.service.js';
 import { SessionsService } from './sessions.service.js';
@@ -203,6 +203,7 @@ export class SessionsController {
    * @param id - Session id.
    * @returns The command id (202).
    */
+  @BodylessMutation()
   @Post(':id/cancel')
   @HttpCode(202)
   cancel(@CurrentUser() user: Me, @Param('id') id: string): Promise<CommandAccepted> {
@@ -216,6 +217,7 @@ export class SessionsController {
    * @param id - Session id.
    * @returns The session (202).
    */
+  @BodylessMutation()
   @Post(':id/stop')
   @HttpCode(202)
   stop(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionDetail> {
@@ -228,6 +230,7 @@ export class SessionsController {
    * @param user - Authenticated user.
    * @param id - Session id.
    */
+  @BodylessMutation()
   @Delete(':id')
   @HttpCode(204)
   async remove(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {

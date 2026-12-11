@@ -13,7 +13,7 @@ import { LoginRequestSchema, type Me } from '@app/protocol';
 import type { Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
-import { type AuthedRequest, CurrentUser, Public } from './auth.guard.js';
+import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
 import { AuthService, SESSION_COOKIE } from './auth.service.js';
 
 /** Login, logout and current user. */
@@ -56,6 +56,7 @@ export class AuthController {
    * @param response - Express response, to clear the cookie.
    */
   @Public()
+  @BodylessMutation()
   @Post('logout')
   @HttpCode(204)
   async logout(
