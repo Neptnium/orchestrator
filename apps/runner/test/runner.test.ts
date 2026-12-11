@@ -5,6 +5,7 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDriver } from '../src/drivers/registry.js';
 import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
 import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import {
@@ -157,8 +158,12 @@ describe('attach and turns', () => {
   });
 
   it('reports an unavailable driver as a fatal agent.error, and fails prompts', async () => {
-    // F24: independent of what is installed. A `codex` executable is put first
-    // on PATH; it records any start in a marker file. It must never run.
+    // F24: independent of what is installed. The production driver factory is
+    // used, so the real Codex driver tries to start `codex`; the test setup
+    // redirects that spawn to a missing path (the "not installed" case). As a
+    // second guard, a `codex` first on PATH records any start in a marker
+    // file: if the redirect ever broke, the test fails instead of running the
+    // real CLI.
     const bin = await mkdtemp(join(tmpdir(), 'orch-fake-cli-'));
     const marker = join(bin, 'started');
     await writeFile(join(bin, 'codex'), `#!/bin/sh\ntouch "${marker}"\nsleep 30\n`, {
@@ -168,16 +173,16 @@ describe('attach and turns', () => {
     process.env.PATH = `${bin}:${previousPath ?? ''}`;
     try {
       await checkUnavailableDriver();
+      expect(existsSync(marker)).toBe(false);
     } finally {
       process.env.PATH = previousPath;
+      await rm(bin, { recursive: true, force: true });
     }
-    expect(existsSync(marker)).toBe(false);
-    await rm(bin, { recursive: true, force: true });
   });
 
   async function checkUnavailableDriver(): Promise<void> {
     const sessionId = randomUUID();
-    await h.startRunner();
+    await h.startRunner({ driverFactory: createDriver });
     h.server.sendCommand({
       kind: 'session.attach',
       commandId: randomUUID(),
