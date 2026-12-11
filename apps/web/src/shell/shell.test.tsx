@@ -2,9 +2,9 @@
 import { APP_DISPLAY_NAME } from '@app/protocol';
 import { linkOptions } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hasText, named, renderApp, waitFor } from '../../test/app';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../test/app';
 import { cleanup, click, focused, press } from '../../test/dom';
-import { workerBySlug } from '../../test/fixtures/v2';
+import { CREATED_SESSION_ID, workerBySlug } from '../../test/fixtures/v2';
 import { shellExtensions } from '../app/registry';
 import type { ShellExtensions, TopBarActionProps } from './extensions';
 
@@ -124,7 +124,62 @@ describe('screen shell', () => {
   });
 });
 
+describe('side panel width', () => {
+  it('opens the panel as a sheet when the window is too narrow for both columns', async () => {
+    // Saved as open: at 700px it must neither squeeze the chat nor open a dialog by itself.
+    localStorage.setItem('shell.sidePanelOpen', 'true');
+    await renderApp({ route: ELF_RUN, width: 700 });
+    await waitFor(() => hasText('Le checker valide le flag.'));
+    expect(document.querySelector('aside')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const info = named<HTMLButtonElement>('header button', 'Info')!;
+    expect(info.getAttribute('aria-pressed')).toBe('false');
+    info.focus();
+    click(info);
+    const sheet = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Session panel"]'),
+    );
+    expect(hasText('Session controls', sheet)).toBe(true);
+    expect(info.getAttribute('aria-pressed')).toBe('true');
+    press(focused()!, 'Escape');
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(focused()).toBe(info);
+    expect(localStorage.getItem('shell.sidePanelOpen')).toBe('true');
+  });
+
+  it('keeps the panel inline when hiding the sidebar leaves room for the chat', async () => {
+    localStorage.setItem('shell.sidePanelOpen', 'true');
+    localStorage.setItem('shell.sidebarOpen', 'false');
+    await renderApp({ route: ELF_RUN, width: 1000 });
+    await waitFor(() => document.querySelector('aside'));
+    click(named<HTMLButtonElement>('button', 'Show sidebar')!);
+    // 1000px minus the 248px sidebar is too narrow for the chat and the panel.
+    await waitFor(() => document.querySelector('aside') === null);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
 describe('phone layout', () => {
+  it('closes the drawer when a task started from it opens its session', async () => {
+    const { router } = await renderApp({ route: '/', mobile: true });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    const drawer = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Navigation"]'),
+    );
+    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'New task')!);
+    const dialog = await waitFor(() =>
+      Array.from(document.querySelectorAll('[role="dialog"]')).find((element) =>
+        element.textContent.includes('Start task'),
+      ),
+    );
+    typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
+    click(named<HTMLButtonElement>('button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    await waitFor(() => !drawer.isConnected && !dialog.isConnected);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('turns the sidebar into a drawer that traps focus, closes on Escape and on navigation', async () => {
     const { router } = await renderApp({ route: '/', mobile: true });
     expect(document.querySelector('nav')).toBeNull();

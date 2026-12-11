@@ -34,20 +34,26 @@ export function useSidePanelTabs(): SidePanelTabs {
 /**
  * Desktop top-bar controls of the side panel (SPEC.md "Top bar", session
  * pages): one switch per registered tab (pressed when it is shown; pressing
- * the shown one closes the panel), then, 16px apart, the panel toggle.
+ * the shown one closes the panel), then, 16px apart, the panel toggle. They
+ * drive the inline panel when it fits beside the chat, else the sheet.
  *
  * @returns The controls, or nothing when no tab is registered.
  */
 export function SidePanelSwitches() {
-  const { panelOpen, setPanelOpen, setPanelTab } = useShellLayout();
+  const { panelInline, panelOpen, setPanelOpen, sheetOpen, setSheetOpen, setPanelTab } =
+    useShellLayout();
   const { tabs, active } = useSidePanelTabs();
   if (active === undefined) return null;
-  const toggleLabel = panelOpen ? 'Hide side panel' : 'Show side panel';
+  const open = panelInline ? panelOpen : sheetOpen;
+  const setOpen = panelInline ? setPanelOpen : setSheetOpen;
+  const controls = panelInline && open ? SIDE_PANEL_ID : undefined;
+  const popup = panelInline ? undefined : 'dialog';
+  const toggleLabel = open ? 'Hide side panel' : 'Show side panel';
   return (
     <div className="flex items-center gap-4">
       <div role="group" aria-label="Side panel view" className="flex items-center gap-0.5">
         {tabs.map((tab) => {
-          const shown = panelOpen && tab.id === active.id;
+          const shown = open && tab.id === active.id;
           return (
             <Tooltip key={tab.id} content={tab.label}>
               {(tooltip) => (
@@ -56,10 +62,11 @@ export function SidePanelSwitches() {
                   icon={tab.icon}
                   label={tab.label}
                   pressed={shown}
-                  aria-controls={panelOpen ? SIDE_PANEL_ID : undefined}
+                  aria-controls={controls}
+                  aria-haspopup={popup}
                   onClick={() => {
                     setPanelTab(tab.id);
-                    setPanelOpen(!shown);
+                    setOpen(!shown);
                   }}
                 />
               )}
@@ -73,10 +80,11 @@ export function SidePanelSwitches() {
             {...tooltip}
             icon="panel-right"
             label="Side panel"
-            pressed={panelOpen}
-            aria-controls={panelOpen ? SIDE_PANEL_ID : undefined}
+            pressed={open}
+            aria-controls={controls}
+            aria-haspopup={popup}
             onClick={() => {
-              setPanelOpen(!panelOpen);
+              setOpen(!open);
             }}
           />
         )}
@@ -93,15 +101,16 @@ export interface SidePanelProps {
 
 /**
  * Desktop side panel of SPEC.md: a 400px column at the right of the content
- * panel, after a vertical hairline, showing the chosen tab. Hidden when closed.
+ * panel, after a vertical hairline, showing the chosen tab. Only when it fits
+ * beside a usable chat column (else the switches open the sheet) and is open.
  *
  * @param props - Session id.
  * @returns The `aside` landmark, or nothing.
  */
 export function SidePanel({ sessionId }: SidePanelProps) {
-  const { panelOpen } = useShellLayout();
+  const { panelInline, panelOpen } = useShellLayout();
   const { active } = useSidePanelTabs();
-  if (!panelOpen || active === undefined) return null;
+  if (!panelInline || !panelOpen || active === undefined) return null;
   const { Component } = active;
   return (
     <aside
@@ -118,29 +127,29 @@ export function SidePanel({ sessionId }: SidePanelProps) {
 export interface SidePanelSheetProps {
   /** Session the panel shows. */
   sessionId: string;
-  /** Whether the sheet is open. */
-  open: boolean;
-  /** Closes it. */
-  onClose: () => void;
-  /** The button that opened it, to give focus back to. */
+  /** Element to focus on close when nothing had focus before (the phone's panel button). */
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
 /**
- * Phone side panel (V2MobilePanel.html): a bottom sheet with a 44px tab bar
- * over the chosen tab's content.
+ * The side panel as a sheet (V2MobilePanel.html), on phones and in windows
+ * too narrow for the panel beside the chat: a bottom sheet with a 44px tab
+ * bar over the chosen tab's content. Open state from the shell layout.
  *
- * @param props - Session id, open state, close handler and focus target.
- * @returns The sheet.
+ * @param props - Session id and focus fallback.
+ * @returns The sheet, or nothing while the panel fits inline.
  */
-export function SidePanelSheet({ sessionId, open, onClose, returnFocusRef }: SidePanelSheetProps) {
-  const { setPanelTab } = useShellLayout();
+export function SidePanelSheet({ sessionId, returnFocusRef }: SidePanelSheetProps) {
+  const { panelInline, sheetOpen, setSheetOpen, setPanelTab } = useShellLayout();
   const { tabs, active } = useSidePanelTabs();
   const panelId = useId();
-  if (active === undefined) return null;
+  if (panelInline || active === undefined) return null;
   const { Component } = active;
+  const close = (): void => {
+    setSheetOpen(false);
+  };
   return (
-    <Sheet open={open} onClose={onClose} label="Session panel" returnFocusRef={returnFocusRef}>
+    <Sheet open={sheetOpen} onClose={close} label="Session panel" returnFocusRef={returnFocusRef}>
       <div className="flex-none px-4 pb-3">
         <SegmentedControl
           label="Panel"

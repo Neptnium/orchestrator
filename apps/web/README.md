@@ -91,7 +91,11 @@ AppShell (h-dvh, on the ambient ground)
   switches).
 - Layout preferences are kept in `localStorage` under `shell.*`
   (`sidebarOpen`, `sidePanelOpen`, `sidePanelTab`, `group.<id>.open`): never
-  data. The side panel starts open at 1200px wide and above.
+  data. The side panel starts open at 1200px wide and above. It sits beside
+  the chat only when the window leaves room for both (1140px with the
+  sidebar, 902px without); otherwise its switches open it as the sheet.
+- The phone drawer and the panel sheet close whenever the page changes,
+  including navigation from code (a task created from the drawer).
 - **Phones (640px and below)**, as in the three mobile mockups: the sidebar
   becomes a modal drawer opened from the top bar's sidebar button; the top bar
   is compact (44px buttons, title over a status line on session pages, a back

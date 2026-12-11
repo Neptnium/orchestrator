@@ -1,39 +1,38 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 /** Media query of the phone layout; the `mobile:` CSS variant (index.css) uses the same. */
 export const MOBILE_QUERY = '(max-width: 640px)';
 
 /**
- * The media query list of {@link MOBILE_QUERY}, or null where `matchMedia`
- * does not exist (tests without a stub).
+ * The media query list of a query, or null where `matchMedia` does not exist
+ * (tests without a stub).
  *
+ * @param query - Media query.
  * @returns The list, or null.
  */
-function mobileQuery(): MediaQueryList | null {
-  return typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_QUERY) : null;
+function mediaQueryList(query: string): MediaQueryList | null {
+  return typeof window.matchMedia === 'function' ? window.matchMedia(query) : null;
 }
 
 /**
- * Subscribes to changes of the phone layout query.
+ * Tells whether a media query matches, and re-renders when that changes.
  *
- * @param onChange - Called when the viewport crosses 640px.
- * @returns The unsubscribe function.
+ * @param query - Media query, such as `(min-width: 1140px)`.
+ * @returns True while it matches; false where `matchMedia` does not exist.
  */
-function subscribe(onChange: () => void): () => void {
-  const query = mobileQuery();
-  query?.addEventListener('change', onChange);
-  return () => {
-    query?.removeEventListener('change', onChange);
-  };
-}
-
-/**
- * Current value of the phone layout query.
- *
- * @returns True at 640px wide and below.
- */
-function snapshot(): boolean {
-  return mobileQuery()?.matches ?? false;
+export function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const list = mediaQueryList(query);
+      list?.addEventListener('change', onChange);
+      return () => {
+        list?.removeEventListener('change', onChange);
+      };
+    },
+    [query],
+  );
+  const snapshot = useCallback(() => mediaQueryList(query)?.matches ?? false, [query]);
+  return useSyncExternalStore(subscribe, snapshot, () => false);
 }
 
 /**
@@ -43,5 +42,5 @@ function snapshot(): boolean {
  * @returns True on phones.
  */
 export function useIsMobile(): boolean {
-  return useSyncExternalStore(subscribe, snapshot, () => false);
+  return useMediaQuery(MOBILE_QUERY);
 }

@@ -169,9 +169,8 @@ export interface SessionPageProps {
  */
 export function SessionPage({ sessionId }: SessionPageProps) {
   const { session, error, timeline, status, activity, streamState } = useLiveSession(sessionId);
-  const { isMobile } = useShellLayout();
+  const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const [sent, setSent] = useState<QueuedPrompt[]>([]);
-  const [sheetOpen, setSheetOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
   const onSent = useCallback((commandId: string, text: string) => {
@@ -254,18 +253,12 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             </div>
           </div>
         </div>
-        {!isMobile && <SidePanel sessionId={sessionId} />}
+        <SidePanel sessionId={sessionId} />
       </ContentPanel>
-      {isMobile && (
-        <SidePanelSheet
-          sessionId={sessionId}
-          open={sheetOpen}
-          onClose={() => {
-            setSheetOpen(false);
-          }}
-          returnFocusRef={panelButtonRef}
-        />
-      )}
+      <SidePanelSheet
+        sessionId={sessionId}
+        returnFocusRef={isMobile ? panelButtonRef : undefined}
+      />
     </>
   );
 }

@@ -6,7 +6,6 @@ import { vi } from 'vitest';
 import { shellExtensions } from '../src/app/registry';
 import { createAppQueryClient, createAppRouter, type AppRouter } from '../src/router';
 import { ShellExtensionsContext, type ShellExtensions } from '../src/shell/extensions';
-import { MOBILE_QUERY } from '../src/shell/use-is-mobile';
 import { render } from './dom';
 import {
   mockApiResponse,
@@ -51,8 +50,10 @@ export interface RenderAppOptions {
   route: string;
   /** Whether the user starts logged in; true by default. */
   authenticated?: boolean;
-  /** Phone layout (matchMedia reports 640px or less). */
+  /** Phone layout: a 390px wide window, unless `width` says otherwise. */
   mobile?: boolean;
+  /** Window width the `matchMedia` stub answers width queries with; 1440 by default. */
+  width?: number;
   /** Shell extensions; the app's registry by default. */
   extensions?: ShellExtensions;
   /** Answers some requests before the mock API does (return undefined to fall through). */
@@ -141,6 +142,22 @@ function installEventSource(
 }
 
 /**
+ * Answers a media query for a window width: `(max-width: Npx)` and
+ * `(min-width: Npx)`; anything else (pointer, colour scheme) does not match.
+ *
+ * @param query - Media query.
+ * @param width - Window width in pixels.
+ * @returns Whether it matches.
+ */
+function matchesWidth(query: string, width: number): boolean {
+  const max = /\(max-width:\s*(\d+)px\)/.exec(query);
+  if (max !== null) return width <= Number(max[1]);
+  const min = /\(min-width:\s*(\d+)px\)/.exec(query);
+  if (min !== null) return width >= Number(min[1]);
+  return false;
+}
+
+/**
  * Renders the app at a route and waits for the first page to settle.
  *
  * @param options - Route, login state, layout and overrides.
@@ -176,9 +193,10 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
       }),
     );
   });
+  const width = options.width ?? (options.mobile === true ? 390 : 1440);
   vi.stubGlobal('matchMedia', (query: string) => ({
     media: query,
-    matches: options.mobile === true && query === MOBILE_QUERY,
+    matches: matchesWidth(query, width),
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
