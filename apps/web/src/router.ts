@@ -2,6 +2,7 @@ import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import { createRouter } from '@tanstack/react-router';
 import { ApiRequestError, isUnauthorized } from './lib/http';
 import { authedRoute } from './routes/authed';
+import { devUiRoute } from './routes/dev-ui';
 import { loginRoute } from './routes/login';
 import { rootRoute } from './routes/root';
 import { sessionListRoute } from './routes/session-list';
@@ -11,6 +12,7 @@ import { sessionViewRoute } from './routes/session-view';
 const routeTree = rootRoute.addChildren([
   loginRoute,
   authedRoute.addChildren([sessionListRoute, sessionViewRoute]),
+  devUiRoute,
 ]);
 
 /**

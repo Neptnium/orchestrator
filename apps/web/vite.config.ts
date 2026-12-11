@@ -7,8 +7,15 @@ import { webManifestPlugin } from './vite-plugins/web-manifest.ts';
 /** URL of the API server the dev server proxies `/api` to. */
 const API_TARGET = process.env.ORCH_WEB_API_TARGET ?? 'http://localhost:3000';
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react(), tailwindcss(), webManifestPlugin()],
+  define: {
+    // Dev-only routes (/dev/ui): in the dev server, and in a production build
+    // only when ORCH_WEB_DEV_ROUTES=1 (never for a deployed build).
+    __ORCH_DEV_ROUTES__: JSON.stringify(
+      command === 'serve' || process.env.ORCH_WEB_DEV_ROUTES === '1',
+    ),
+  },
   resolve: {
     alias: {
       '@app/protocol': fileURLToPath(
@@ -31,4 +38,4 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
   },
-});
+}));

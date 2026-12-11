@@ -1,0 +1,21 @@
+/*
+ * V2 sample content (docs/design/v2/SPEC.md): the account, the cctf-2 project
+ * and its board, the worker sessions of SPEC's table and their events, and a
+ * mock of the API built on them. Every object goes through its protocol
+ * schema, so defaults apply and a protocol change that breaks them fails at
+ * load. The screenshot harness (scripts/screenshots.mjs) loads them with
+ * Vite's module runner, which resolves `@app/protocol` like the app does.
+ */
+export { account } from './account.ts';
+export { FIXTURE_NOW, fixtureId, fixtureTime } from './ids.ts';
+export { drivers, mockApiResponse, sessionStreams } from './mock-api.ts';
+export type {
+  MockApiOptions,
+  MockRequest,
+  MockResponse,
+  SessionStreamFixture,
+} from './mock-api.ts';
+export { project, projectRecord } from './project.ts';
+export type { V2ProjectFixture } from './project.ts';
+export { board, sessionDetail, sessionEvents, workerBySlug, workers } from './sessions.ts';
+export type { V2Stage, V2WorkerFixture } from './sessions.ts';

@@ -11,5 +11,5 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": ["src", "test", "vite-plugins", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "scripts", "vite-plugins", "vite.config.ts", "vitest.config.ts"]
 }
