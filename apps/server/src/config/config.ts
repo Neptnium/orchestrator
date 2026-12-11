@@ -19,6 +19,13 @@ const ConfigSchema = z.object({
   ORCH_ADMIN_EMAIL: z.email(),
   ORCH_ADMIN_PASSWORD: z.string().min(8),
   ORCH_COOKIE_SECURE: bool.default(false),
+  ORCH_PUBLIC_ORIGIN: z
+    .string()
+    .regex(/^https?:\/\/[^/\\?#@,\s]+\/?$/i, 'Expected an HTTP(S) origin')
+    .pipe(z.url())
+    .transform((value) => new URL(value).origin)
+    .or(z.literal('').transform(() => null))
+    .default(null),
   ORCH_SESSION_TTL_HOURS: z.coerce
     .number()
     .int()
@@ -74,6 +81,8 @@ export interface AppConfig {
   admin: { email: string; password: string };
   /** Whether the session cookie gets the `Secure` attribute (enable behind HTTPS). */
   cookieSecure: boolean;
+  /** Browser-facing origin for proxied requests, or null to use the direct request origin. */
+  publicOrigin: string | null;
   /** Lifetime of a login session. */
   sessionTtlHours: number;
   /** Identifies this installation in resource labels, so installations never touch each other. */
@@ -139,6 +148,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     logLevel: c.ORCH_LOG_LEVEL,
     admin: { email: c.ORCH_ADMIN_EMAIL.toLowerCase(), password: c.ORCH_ADMIN_PASSWORD },
     cookieSecure: c.ORCH_COOKIE_SECURE,
+    publicOrigin: c.ORCH_PUBLIC_ORIGIN,
     sessionTtlHours: c.ORCH_SESSION_TTL_HOURS,
     instanceId: c.ORCH_INSTANCE_ID,
     sandbox: {

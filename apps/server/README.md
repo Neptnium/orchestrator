@@ -35,6 +35,24 @@ Integration tests start a labeled Postgres container (or use
 `ORCH_TEST_DATABASE_URL`). `ORCH_SKIP_DOCKER_TESTS=1` skips the Docker
 provider suite.
 
+## HTTP request policy
+
+Mutations, including login and logout, reject cross-site fetch metadata and
+require any supplied `Origin` to match the server's expected origin. For
+direct access the expected origin uses the connection scheme and `Host`,
+including its port. Requests without `Origin`, such as CLI requests, can
+proceed if the other checks pass.
+
+Set `ORCH_PUBLIC_ORIGIN` to the browser-facing HTTP(S) origin when a reverse
+proxy terminates TLS or rewrites `Host`. With this setting, browser mutations
+use that one origin. The server ignores forwarded host and scheme headers.
+Set `ORCH_COOKIE_SECURE=true` when serving the application over HTTPS.
+
+Login, session creation, prompts and permission answers require
+`Content-Type: application/json`. Logout, cancel, stop and delete also accept
+an empty request without a content type. A body sent to any mutation must use
+`application/json` or the server responds with 415.
+
 ## Running outside Docker
 
 ```bash

@@ -22,6 +22,24 @@ describe('config', () => {
     );
   });
 
+  it('F16: normalises the public HTTP origin and allows the setting to be empty', () => {
+    expect(loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: 'https://APP.example:443/' })).toMatchObject({
+      publicOrigin: 'https://app.example',
+    });
+    expect(loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: '' })).toMatchObject({ publicOrigin: null });
+  });
+
+  it.each([
+    'null',
+    'ftp://app.example',
+    'https://app.example/path',
+    'https://app.example/?',
+    'https://user@app.example',
+    'https://app.example,https://other.example',
+  ])('F16: rejects a public origin of %s', (origin) => {
+    expect(() => loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: origin })).toThrow(/ORCH_PUBLIC_ORIGIN/);
+  });
+
   it('lists every invalid variable', () => {
     expect(() => loadConfig({ ORCH_ADMIN_PASSWORD: 'short' })).toThrow(
       /ORCH_DATABASE_URL.*ORCH_ADMIN_EMAIL.*ORCH_ADMIN_PASSWORD/,

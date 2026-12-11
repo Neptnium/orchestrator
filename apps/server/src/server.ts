@@ -51,9 +51,11 @@ export async function startServer(
   const app = await NestFactory.create(AppModule.forRoot({ config, logger, sandboxProvider }), {
     logger,
     abortOnError: false,
+    bodyParser: false,
   });
   app.use(cookieParser());
   serveWebApp(app, config.webDist, logger);
+  app.use(express.json());
 
   await migrateToLatest(app.get<Db>(DATABASE));
   await app.get(AuthService).seedAdmin();

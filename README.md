@@ -26,6 +26,11 @@ Open http://localhost:8080 and log in with `ORCH_ADMIN_EMAIL` /
 `ORCH_ADMIN_PASSWORD` from `deploy/compose/.env`. Change the placeholder
 password and secrets before exposing the server anywhere.
 
+For an HTTPS reverse proxy, set `ORCH_PUBLIC_ORIGIN` to the browser-facing
+origin (for example `https://app.example.com`) and `ORCH_COOKIE_SECURE=true`
+in `deploy/compose/.env`. Leave `ORCH_PUBLIC_ORIGIN` empty for direct access
+on the published port. See the [server's request policy](apps/server/README.md#http-request-policy).
+
 `ORCH_ADMIN_PASSWORD` only seeds the account on the first boot of a database;
 changing it later has no effect. To change the admin password of an existing
 installation (this also logs out every browser), run:

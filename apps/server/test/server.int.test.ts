@@ -94,6 +94,111 @@ describe('auth', () => {
     expect(response.status).toBe(403);
   });
 
+  it.each([
+    '/api/auth/login',
+    '/api/sessions',
+    '/api/sessions/00000000-0000-4000-8000-000000000001/prompts',
+    '/api/sessions/00000000-0000-4000-8000-000000000001/permissions/p1',
+  ])('F16: requires JSON for POST %s', async (path) => {
+    const form = await fetch(`${server.url}${path}`, {
+      method: 'POST',
+      headers: { cookie: api.cookieHeader },
+      body: new URLSearchParams({ unexpected: 'field' }),
+    });
+    expect(form.status).toBe(415);
+  });
+
+  it('F16: requires a JSON content type even when a body-required route gets no body', async () => {
+    const response = await api.request('POST', '/api/auth/login');
+    expect(response.status).toBe(415);
+  });
+
+  it('F16: lets bodyless actions omit the content type and accepts a JSON body', async () => {
+    const anonymous = new ApiClient(server.url);
+    const headers = { origin: server.url };
+    expect((await anonymous.request('POST', '/api/auth/logout', undefined, headers)).status).toBe(
+      204,
+    );
+    expect(
+      (
+        await anonymous.request(
+          'POST',
+          '/api/auth/logout',
+          {},
+          {
+            ...headers,
+            'content-type': 'application/json; charset=utf-8',
+          },
+        )
+      ).status,
+    ).toBe(204);
+  });
+
+  it('F16: rejects a non-JSON body on a bodyless action', async () => {
+    const response = await fetch(`${server.url}/api/auth/logout`, {
+      method: 'POST',
+      body: 'unexpected',
+    });
+    expect(response.status).toBe(415);
+  });
+
+  it('F16: checks the full origin and ignores forwarded headers on direct requests', async () => {
+    const anonymous = new ApiClient(server.url);
+    const otherScheme = server.url.replace('http:', 'https:');
+    const host = new URL(server.url).host;
+    const rejected: Record<string, string>[] = [
+      { origin: otherScheme },
+      { origin: `${server.url}/path` },
+      { origin: 'null' },
+      { origin: server.url, 'sec-fetch-site': 'cross-site' },
+      {
+        origin: otherScheme,
+        'x-forwarded-host': host,
+        'x-forwarded-proto': 'https',
+      },
+      { origin: 'http://other.example', 'x-forwarded-host': 'other.example' },
+    ];
+    for (const headers of rejected) {
+      expect(
+        (await anonymous.request('POST', '/api/auth/logout', undefined, headers)).status,
+        JSON.stringify(headers),
+      ).toBe(403);
+    }
+    const response = await anonymous.request('POST', '/api/auth/logout', undefined, {
+      origin: server.url,
+      'x-forwarded-host': 'other.example',
+      'x-forwarded-proto': 'https',
+    });
+    expect(response.status).toBe(204);
+  });
+
+  it('F16: uses the configured public origin behind a reverse proxy', async () => {
+    const proxyDb = await createTestDatabase();
+    let proxyServer: RunningServer | undefined;
+    try {
+      const origin = 'https://app.example:8443';
+      proxyServer = await startTestServer(
+        testConfig(proxyDb.url, { ORCH_PUBLIC_ORIGIN: origin }),
+        new StubSandboxProvider(),
+      );
+      const anonymous = new ApiClient(proxyServer.url);
+      for (const [candidate, status] of [
+        [origin, 204],
+        ['https://app.example', 403],
+        ['http://app.example:8443', 403],
+        [proxyServer.url, 403],
+      ] as const) {
+        const response = await anonymous.request('POST', '/api/auth/logout', undefined, {
+          origin: candidate,
+        });
+        expect(response.status, candidate).toBe(status);
+      }
+    } finally {
+      await proxyServer?.close();
+      await proxyDb.drop();
+    }
+  });
+
   it('validates input', async () => {
     const response = await api.request('POST', '/api/sessions', { name: '', repoUrl: 'ftp://x' });
     expect(response.status).toBe(400);
