@@ -1,7 +1,8 @@
 # Decisions
 
 One entry per decision that the project brief did not fix. Newest last.
-Format: date, decision, alternatives considered, reason.
+For entries written from 2026-12-11 22:25 onward, the format gives the date and
+time (Europe/Paris), context, options, choice, reason, and how to revert.
 
 ## 2026-12-10 — Phase 1 answers from the project owner
 
@@ -377,3 +378,329 @@ more than the code does. Corrections first, then the decisions of this pass.
 - **Commits without the pre-commit hook in this pass.** The hook reads
   `.env.secrets`, which this pass may not read; each commit's staged diff was
   instead scanned for token patterns.
+
+## Unattended run, 2026-12-11 to 12: decisions of the orchestrator and its workers
+
+The owner left the orchestrator to run alone for about 24 hours. Workers
+recorded their decisions in PR descriptions and the orchestrator copied them
+here in batches.
+
+### 2026-12-11 22:25 CET — Cross-review runs through the built-in reviewer, with the model chosen per pass
+
+- Context: every PR written by Claude must be reviewed by Codex (GPT-6.2-Sol,
+  high) and every PR written by Codex by Claude (Opus 5.5, xhigh).
+- Options: (a) a separate review-only worker session per PR; (b) the
+  orchestration tool's built-in reviewer, started per PR with an explicit
+  agent, model and effort.
+- Choice: (b).
+- Reason: its inline comments are forwarded to the author's session
+  automatically and the verdict comes back to the orchestrator, so the
+  fix-and-review loop needs no manual relaying. The reviewer is still an
+  isolated agent of the other vendor.
+- Revert: start review-only worker sessions instead.
+
+### 2026-12-11 22:25 CET — Workers record decisions in the PR description; DECISIONS.md and PROGRESS.md are updated in batches
+
+- Context: 6 to 8 PRs are open in parallel; each appending to the end of
+  DECISIONS.md and PROGRESS.md would conflict on every rebase.
+- Options: (a) each PR edits both files; (b) per-PR fragment files; (c) PR
+  descriptions hold the decisions and small `docs:` PRs copy them into the two
+  files.
+- Choice: (c).
+- Reason: no rebase conflicts, and the owner asked for exactly these two
+  files, which rules out (b).
+- Revert: let PRs edit the files directly again.
+
+### 2026-12-11 22:25 CET — One e2e at a time through a lock; a gate script records exit statuses
+
+- Context: `scripts/e2e.sh` uses a fixed compose project and port, so two runs
+  collide. The merge gate has seven commands whose exit statuses must each be
+  checked.
+- Options: (a) the orchestrator runs every e2e itself; (b) a machine-wide lock
+  that every worker goes through.
+- Choice: (b): `lockf -k /tmp/orch-e2e.lock` (kernel lock, released when the
+  process dies, so no stale lock), wrapped by `/tmp/orch-run/gate.sh`, which
+  runs the gate in order, stops at the first failure and writes each exit
+  status with the commit SHA to `/tmp/orch-run/gates/`.
+- Reason: workers can verify their own e2e changes without waiting for the
+  orchestrator, and the orchestrator can check a PASS line for the exact head
+  before merging. Neither helper is committed to the repository.
+- Revert: nothing to revert in the repository; delete `/tmp/orch-run`.
+
+### 2026-12-11 22:25 CET — PR #1 continues from a differently named local branch
+
+- Context: `fix/review-1` is checked out in the owner's checkout
+  (`/Users/quentin/orchestrator`), which must not be touched; git refuses to
+  check a branch out twice.
+- Choice: the worker uses a local branch `wk/fix-review-1` at the PR head and
+  pushes with `git push origin HEAD:fix/review-1` (no force).
+- Consequence: the owner's checkout stays at the old head of `fix/review-1`
+  and is behind `origin/fix/review-1` after the merge.
+- Revert: none needed; `git pull` in the owner's checkout.
+
+### 2026-12-11 22:25 CET — Model identifiers
+
+- Builders: Claude Code `claude-opus-5-5[1m]`, effort xhigh. Hardest pieces
+  (orchestrator agent, live browser, GitHub integration): `claude-fable-5-2`,
+  xhigh. About a third of building tasks: Codex `gpt-6.2-sol`, effort high.
+- Reviewers: the other vendor's model, as above.
+
+### 2026-12-11 22:25 CET — Merges are serialized; a clean rebase does not need a new review
+
+- Context: each merge moves `main`; other PRs must rebase, which changes their
+  head commit after they were reviewed.
+- Choice: one PR at a time goes through "rebase on `origin/main` → gate
+  (+ e2e when it touches server, runner, protocol, images or compose) →
+  squash-merge". A rebase without conflicts, or with trivial ones, keeps the
+  approval; a rebase with real conflict resolution gets a new review pass.
+- Reason: re-reviewing after every rebase would never converge with 6 to 8
+  parallel PRs, while re-running the gate on the rebased head keeps `main`
+  green.
+- Revert: require a review on every final head.
+
+### 2026-12-11 22:25 CET — The orchestrator does not use its agent memory directory
+
+- Context: the orchestrator's own memory lives under `~/.claude`, which the
+  owner listed as never to be read.
+- Choice: no memory reads or writes for this run; the durable record is this
+  log, PR descriptions and the report.
+
+### 2026-12-11 22:25 CET — "docs: add V2 design" starts after PR #1 merges
+
+- Context: Step 0 says everything else starts from `main` after PR #1.
+- Choice: follow it literally, even though the docs PR is independent. The
+  waiting time is used for planning.
+
+### 2026-12-11 22:45 CET — Protocol-first track, then parallel feature PRs
+
+- Context: tasks that touch `packages/protocol` must go first, one at a time,
+  yet almost every feature needs new schemas.
+- Options: (a) each feature PR edits the protocol, serialized end to end;
+  (b) five small protocol-only PRs in backlog order (projects/composer,
+  timeline/files/usage, GitHub/review/notifications, orchestrator/browser,
+  settings/automations), each merged before the feature PRs that build on it.
+- Choice: (b). Feature PRs do not edit `packages/protocol`; a missing field
+  becomes a small follow-up PR in the same serialized track.
+- Reason: keeps 6 to 8 workers in parallel on server, runner and web.
+- Risk: schemas designed before their implementation may need follow-ups.
+- Revert: fold protocol edits back into feature PRs and serialize them.
+
+### 2026-12-11 22:45 CET — Known-limitation fixes (backlog P) fill free slots from the start, on Codex
+
+- Context: right after PR #1 only a few feature tasks can start (UI
+  foundations, the first protocol PR, the GitHub client); the rest wait for
+  them. P is last in priority but independent.
+- Choice: free slots take P findings that need no protocol change, written by
+  Codex (its share of the building tasks) and reviewed by Claude.
+- Reason: keeps workers busy without spending Claude building quota on the
+  lowest-priority items; the fixes land before features touch the same files.
+- Revert: none needed; stop spawning P tasks.
+
+### 2026-12-11 22:45 CET — Screenshots are attached through an orphan branch
+
+- Context: every web PR must attach desktop (1440) and mobile (390)
+  screenshots next to the mockups; GitHub has no API to upload images to a PR.
+- Options: (a) commit PNGs to `main`; (b) keep them only on this machine;
+  (c) an orphan branch `pr-screenshots`, never merged, with links pinned to a
+  commit in the PR description.
+- Choice: (c), through `/tmp/orch-run/publish-screenshots.sh`.
+- Reason: images render in the PR for anyone with access to the private
+  repository, and `main` stays free of binaries.
+- Revert: `git push origin --delete pr-screenshots` (the PR images then break).
+
+### 2026-12-11 22:45 CET — Migration numbers are assigned by the orchestrator
+
+- Context: parallel server PRs would each add `0002-…`.
+- Choice: numbers are pre-assigned per PR (0002 projects, 0003 GitHub sync,
+  0004 orchestrator tools, 0005 review, 0006 composer, 0007 notifications,
+  0008 settings, 0009 automations, 0010 git credentials).
+- Consequence: migrations can merge out of numeric order; a database that
+  already ran a higher number would refuse a lower one (Kysely's default).
+  Only fresh databases exist today (tests, e2e); the owner's running instance
+  is at 0001 and will apply all of them in order when upgraded.
+- Revert: renumber in one PR before the first release.
+- Superseded at 23:42, see below.
+
+### 2026-12-11 23:06 CET — PR #1 merged after three review rounds and a test-only CI fix
+
+- Context: Codex (GPT-6.2-Sol, high) reviewed PR #1 three times: 4 findings
+  (login vs password-reset race; redaction rewriting protocol enums; writes of
+  a superseded runner; resend check comparing only a prefix of offloaded
+  output), then 2 (pending writes lost from the handoff when a socket closes;
+  credential-shaped property names kept in schema-free tool input, a
+  regression of the round-1 redaction fix), then approval at `915d2a7`. All
+  six were real and fixed with a failing test first.
+- After the approval GitHub CI failed once on `915d2a7`
+  (`server.int.test.ts`, HTTP 401 on the fake runner socket). Root cause: the
+  integration helpers connected the fake runner as soon as the stub provider
+  had the sandbox spec, before the server stored the runner token hash.
+  Fixed in `f24d78e` (six files under `apps/server/test/` only).
+- Options: (a) a fourth review round for `f24d78e`; (b) keep the approval
+  because no product code changed.
+- Choice: (b). Merged as `ff3fcbe` once the gate (with e2e) and GitHub CI
+  were green on `f24d78e`.
+- Not verified (from the PR): Manual mode and the permission choice rule
+  never ran against a real Claude Code; the F10 fence holds for one server
+  instance only (rest of F10 is in "Known limitations").
+- Revert: `git revert ff3fcbe`.
+
+### 2026-12-11 23:06 CET — Merges use `gh pr merge --squash --match-head-commit`
+
+- Context: the orchestration tool's own merge command does not document its
+  merge method; the repository allows merge commits, squash and rebase.
+- Choice: merge through GitHub with `--squash` and the head pinned to the
+  commit whose gate and CI were checked, with a Conventional Commits subject.
+- Reason: guarantees a squash of exactly the verified commit.
+- Revert: none needed.
+
+### 2026-12-11 23:08 CET — No ESLint or TypeDoc exclusion for the design folder (PR #2, worker decision)
+
+- ESLint only matches TS/JS files and TypeDoc reads package entry points, so
+  only `.prettierignore` needed `docs/design/`. Add a scoped exclusion if a
+  future configuration starts including the folder.
+
+### 2026-12-11 23:09 CET — F16: one optional `ORCH_PUBLIC_ORIGIN` instead of a trusted-proxy allowlist (PR #3, worker decision)
+
+- Context: behind a reverse proxy the origin check needs the browser-facing
+  origin.
+- Options: a trusted-IP allowlist for forwarded headers, or a configured
+  public origin.
+- Choice: `ORCH_PUBLIC_ORIGIN`; forwarded headers stay outside the trust
+  boundary. Works with TLS termination and Host rewriting.
+- Revert: clear the setting to return to direct-origin mode.
+
+### 2026-12-11 23:09 CET — F16: bodyless actions are allowed on explicitly marked routes (PR #3, worker decision)
+
+- Options: require `{}` on every mutation, or mark the routes that take no
+  input.
+- Choice: explicit bodyless routes, so existing CLI calls and the web
+  client's `{}` both work.
+- Revert: remove the bodyless markers and the guard exception, update callers.
+
+### 2026-12-11 23:11 CET — F16: only the JSON body parser is registered (PR #3, worker decision)
+
+- Choice: Express's JSON parser only, so form posts are rejected without
+  being parsed.
+- Revert: remove the explicit JSON middleware and let Nest register its
+  defaults.
+- Not verified: a deployed reverse proxy or TLS termination.
+
+### 2026-12-11 23:11 CET — F13: row lock plus the pg-boss claim as the fence; absolute Docker deadlines; reconciliation in the monitor (PR #5, worker decisions)
+
+- Provision and stop are serialized by a PostgreSQL row lock on the sandbox
+  combined with the existing pg-boss claim, instead of a persisted lease
+  column. Revert: restore the previous handler flow and remove the claim
+  checks together.
+- Every Docker request gets an absolute 15 s abort signal combined with the
+  job's signal (not the socket inactivity timeout). Revert: remove the
+  provider deadline helper and its signal plumbing.
+- A stop whose retries are exhausted is recovered by the sandbox monitor from
+  persisted state, using the original detach command time for the grace
+  period; a cleanup marker lets restarts retry failed containers. Revert:
+  restore queue-only stop handling and roll back the migration.
+- The worker also ran the e2e with a temporary compose override (separate
+  project, port and sandbox image tag, labelled resources) because the stock
+  e2e shares the sandbox image tag with the deployment.
+- Remaining: **F13 (rest)** Docker can complete an already accepted mutation
+  after its client request is cancelled; a late mutation can race with
+  reconciliation because container names are reused across provision attempts.
+- Not verified: a prolonged Docker daemon outage; real agent sessions.
+
+### 2026-12-11 23:15 CET — The design folder stays byte-identical; the scratchpad path is corrected in the agent guides (PR #2)
+
+- Context: the reviewer found that "Canvas file rules" in
+  `docs/design/v2/SPEC.md` names the design tool's temporary scratchpad as the
+  place where boards live, which could send an agent to write outside the
+  repository.
+- Options: (a) fix the path in SPEC.md; (b) keep the folder exactly as
+  provided and add the clarification to the pointer in CLAUDE.md / AGENTS.md.
+- Choice: (b), on the orchestrator's instruction, because the owner asked for
+  the folder committed as it is.
+- Revert: remove the two clarification sentences from both guides (or edit
+  SPEC.md and drop them).
+
+### 2026-12-11 23:17 CET — Workers may not load every core, and stop when their PR is merged
+
+- Context: after PR #1's fix, its worker ran a 30-run stress loop with 14 CPU
+  burners while eight other workers were building; the "merged" message was
+  queued behind that turn.
+- Choice: steered it to stop and clean up; added two rules to every brief
+  (stress loops use at most 3 cores for 3 minutes; stop when told the PR is
+  merged).
+
+### 2026-12-11 23:20 CET — A PR that is behind `main` only by docs commits merges without a rebase
+
+- Context: PR #3 was approved one commit behind `main` (the design docs PR).
+- Choice: refine the merge rule: a rebase and a new gate are required when
+  `main` gained code commits; not when it only gained docs.
+- Reason: a docs-only commit cannot change the PR's build or tests.
+- Safety net: the orchestrator runs the full gate with e2e on `main` itself
+  after each batch of merges.
+
+### 2026-12-11 23:25 CET — Health check of `main` after the first three merges
+
+- `main` at `f080ae1` passes install, lint, typecheck, test, build, docs,
+  integration and the e2e (run by the orchestrator in its own worktree).
+
+### 2026-12-11 23:32 CET — Routine review steps are automated by a small script
+
+- Context: with eight workers, each PR needs a review started when its gate
+  passes and again after each fix; relaying those by hand costs a turn each.
+- Choice: `/tmp/orch-run/autopilot.py` starts the cross-model review when a
+  PR's pushed head has `GATE PASS` and no review yet, at most 3 rounds per
+  PR, and wakes the orchestrator only for decisions (approval to merge, a
+  third-round disagreement, red CI on a gate-passed head, a stuck session).
+  PRs in the merge train are "held" so a rebase does not start a new review.
+- Reason: shorter latency and fewer orchestrator turns; nothing is merged by
+  the script.
+- Revert: stop the script; trigger reviews by hand.
+
+### 2026-12-11 23:34 CET — PR #4 (F25): base image digest requested after approval; hook bypass checked
+
+- Context: the reviewer approved PR #4 and noted, as optional, that exact apt
+  pins on a dated Debian snapshot combined with a mutable Node base tag would
+  stop the sandbox image from building if the tag is republished.
+- Choice: asked the worker to pin the Node base image by digest in the same
+  push as the rebase, and to make the pin check require it. The approval is
+  kept if the change stays limited to that.
+- Also: the worker had committed with `--no-verify`, believing the secret
+  hook reads a credential file. It does not in a worktree (no `.env.secrets`
+  there). The orchestrator ran the hook's checks on the whole PR diff: clean.
+  Every brief now says never to bypass the hook.
+- Worker decisions recorded in the PR: parent-scoped minimatch overrides to
+  11.0.12 plus a pnpm patch on TypeDoc 0.28.20 (it called a method removed in
+  minimatch 11; remove the patch when TypeDoc supports it); CI actions pinned
+  by commit SHA; apt packages pinned on a signed dated Debian snapshot; agent
+  CLIs installed with `npm ci` from a lockfile in the agents image only.
+- Not verified: amd64 image builds (arm64 only); no real agent session.
+
+### 2026-12-11 23:40 CET — The orchestrator verifies the merge result itself instead of asking for a rebase each time
+
+- Context: six PRs were open at once; rebasing every one after every merge
+  would cascade (each rebase needs a new gate and e2e in the worker).
+- Options: (a) worker rebases, gates and reports before each merge;
+  (b) the orchestrator merges the approved head into the current `main`
+  locally (throwaway commit on a detached HEAD, never pushed) and runs the
+  full gate, with e2e when required, on exactly the tree the squash-merge
+  will produce.
+- Choice: (b), through `/tmp/orch-run/trial-merge.sh`. The worker's own gate
+  on the PR head, in the PR's worktree, is still required first. A worker
+  rebases only on a real conflict or to renumber a migration.
+- Reason: `main` is checked against its real future content before every
+  merge, with no extra worker round-trip.
+- Revert: go back to (a).
+
+### 2026-12-11 23:42 CET — Migration numbers are assigned at merge time (replaces the 22:45 decision)
+
+- Context: the reviewer of PR #5 pointed out that Kysely's Migrator rejects a
+  new migration that sorts before one already applied. With numbers
+  pre-assigned per PR, `0011` would have merged before `0002`, and a database
+  deployed in between (for example the owner's running instance, if upgraded
+  mid-way) would then refuse to start.
+- Options: (a) `allowUnorderedMigrations`; (b) rename each migration to the
+  next free number on `main` at the final rebase of the merge train.
+- Choice: (b). Pre-assigned or temporary numbers only avoid collisions while
+  PRs are open. Merges are serialized, so the sequence on `main` is always
+  append-only: any commit of `main` can be upgraded to any later one.
+- Applied first to PR #5 (F13): `0011-sandbox-cleanup` becomes `0002`.
+- Revert: none needed.
