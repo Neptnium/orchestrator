@@ -17,6 +17,8 @@ const AUTH_POLL_MS = 1_000;
 const STATUS_DEBOUNCE_MS = 100;
 /** Events per database read while catching up. */
 const PAGE = 500;
+/** Maximum time a write may wait for the response buffer to drain. */
+const DRAIN_TIMEOUT_MS = 30_000;
 
 /**
  * Server-sent event stream of one session: history replay, then live events,
@@ -25,6 +27,8 @@ const PAGE = 500;
  * @remarks
  * Events and status come from fresh Postgres reads triggered by a bus signal
  * or timer. A reconnecting client can catch up with `Last-Event-ID`.
+ * One page is replayed at a time. When the response buffer fills, all writes
+ * and further replay reads wait for drain, with a deadline for slow readers.
  * Postgres also revalidates the login session before data writes and once
  * per second while idle. The stream closes if that check fails or stalls.
  */
@@ -43,8 +47,9 @@ export class SessionStreamService {
   }
 
   /**
-   * Serves the stream until the client disconnects or its login session is
-   * invalid. The caller has checked that the user owns the session.
+   * Starts replay and keeps the response open for live events until the client
+   * disconnects, a write stalls, or the login session is invalid. The caller
+   * has checked that the user owns the session.
    *
    * @param request - Express request with the authenticated session cookie.
    * @param response - Express response, written directly.
@@ -66,18 +71,32 @@ export class SessionStreamService {
     response.setHeader('Cache-Control', 'no-cache, no-transform');
     response.setHeader('Connection', 'keep-alive');
     response.setHeader('X-Accel-Buffering', 'no');
-    response.flushHeaders();
 
     let cursor = after;
-    // Mutated from callbacks; an object keeps TypeScript from narrowing the flags.
-    const state = { closed: false, drainAgain: false };
-    let draining = false;
+    const state = { closed: false, eventsPending: true, statusPending: true };
+    let started = false;
+    let pumping = false;
+    let finishDrain: (() => void) | null = null;
     let statusTimer: NodeJS.Timeout | null = null;
+    // Close callbacks can run while the pump awaits a read or drain.
+    const isClosed = (): boolean => state.closed;
 
-    const pendingDrain = (): boolean => state.drainAgain;
-
-    const write = (chunk: string): void => {
-      if (!state.closed) response.write(chunk);
+    const write = (chunk: string): Promise<void> | undefined => {
+      if (state.closed || response.write(chunk)) return;
+      // A false return still queues this frame. Resume at the next frame.
+      return new Promise<void>((resolve) => {
+        const onDrain = (): void => {
+          clearTimeout(deadline);
+          response.off('drain', onDrain);
+          finishDrain = null;
+          resolve();
+        };
+        const deadline = setTimeout(() => {
+          closeStream(true);
+        }, DRAIN_TIMEOUT_MS);
+        finishDrain = onDrain;
+        response.once('drain', onDrain);
+      });
     };
 
     const checkAuth = async (): Promise<boolean> => {
@@ -94,58 +113,67 @@ export class SessionStreamService {
     const sendStatus = async (): Promise<void> => {
       const detail = await this.sessions.detailById(sessionId);
       if (detail !== null && (await checkAuth()))
-        write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${JSON.stringify(detail)}\n\n`);
+        await write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${JSON.stringify(detail)}\n\n`);
     };
 
-    const scheduleStatus = (): void => {
-      if (statusTimer !== null) return;
-      statusTimer = setTimeout(() => {
-        statusTimer = null;
-        sendStatus().catch((error: unknown) => {
-          this.logger.warn('status snapshot failed', { sessionId, error: String(error) });
-        });
-      }, STATUS_DEBOUNCE_MS);
-    };
-
-    const drain = async (): Promise<void> => {
-      if (draining) {
-        state.drainAgain = true;
-        return;
-      }
-      draining = true;
+    const pump = async (keepAlive = false): Promise<void> => {
+      if (pumping || isClosed()) return;
+      pumping = true;
       try {
-        do {
-          state.drainAgain = false;
-          for (;;) {
-            if (state.closed) return;
-            const events = await this.eventLog.listEvents(sessionId, cursor, PAGE);
-            if (events.length > 0 && !(await checkAuth())) return;
-            for (const event of events) {
-              write(
-                `id: ${event.seq.toString()}\nevent: ${SSE_EVENT_NAMES.sessionEvent}\ndata: ${JSON.stringify(event)}\n\n`,
-              );
-              cursor = event.seq;
-            }
-            if (events.length < PAGE) break;
+        if (!started) {
+          started = true;
+          response.flushHeaders();
+          await write('retry: 2000\n\n');
+        }
+        if (keepAlive) await write(': keep-alive\n\n');
+        while (!isClosed() && (state.statusPending || state.eventsPending)) {
+          if (state.statusPending) {
+            state.statusPending = false;
+            await sendStatus();
           }
-        } while (pendingDrain());
+          if (isClosed() || !state.eventsPending) continue;
+          state.eventsPending = false;
+          const events = await this.eventLog.listEvents(sessionId, cursor, PAGE);
+          if (events.length > 0 && !(await checkAuth())) return;
+          for (const event of events) {
+            if (isClosed()) return;
+            await write(
+              `id: ${event.seq.toString()}\nevent: ${SSE_EVENT_NAMES.sessionEvent}\ndata: ${JSON.stringify(event)}\n\n`,
+            );
+            cursor = event.seq;
+          }
+          if (events.length === PAGE) state.eventsPending = true;
+        }
       } catch (error) {
-        this.logger.warn('event replay failed', { sessionId, error: String(error) });
+        onError(error);
       } finally {
-        draining = false;
+        pumping = false;
       }
     };
 
+    const requestReplay = (): void => {
+      state.eventsPending = true;
+      void pump();
+    };
     const unsubscribeEvents = this.bus.subscribe('session.events', (message) => {
-      if (message.sessionId === sessionId) void drain();
+      if (message.sessionId === sessionId) requestReplay();
     });
     const unsubscribeChanged = this.bus.subscribe('session.changed', (message) => {
-      if (message.sessionId === sessionId) scheduleStatus();
+      if (
+        message.sessionId !== sessionId ||
+        state.closed ||
+        state.statusPending ||
+        statusTimer !== null
+      )
+        return;
+      statusTimer = setTimeout(() => {
+        statusTimer = null;
+        state.statusPending = true;
+        void pump();
+      }, STATUS_DEBOUNCE_MS);
     });
-    const heartbeat = setInterval(() => {
-      write(': keep-alive\n\n');
-    }, HEARTBEAT_MS);
-    const safety = setInterval(() => void drain(), SAFETY_POLL_MS);
+    const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
+    const safety = setInterval(requestReplay, SAFETY_POLL_MS);
     let authPending = false;
     const authPoll = setInterval(() => {
       if (authPending) {
@@ -159,8 +187,11 @@ export class SessionStreamService {
     }, AUTH_POLL_MS);
 
     const cleanup = (): void => {
+      if (state.closed) return;
       state.closed = true;
       response.off('close', cleanup);
+      response.off('error', onError);
+      finishDrain?.();
       unsubscribeEvents();
       unsubscribeChanged();
       clearInterval(heartbeat);
@@ -168,15 +199,21 @@ export class SessionStreamService {
       clearInterval(authPoll);
       if (statusTimer !== null) clearTimeout(statusTimer);
     };
-    const closeStream = (): void => {
+    const closeStream = (abort = false): void => {
       if (state.closed) return;
+      const destroy = abort || finishDrain !== null;
       cleanup();
-      response.end();
+      if (destroy) response.destroy();
+      else response.end();
+    };
+    const onError = (error: unknown): void => {
+      if (state.closed) return;
+      this.logger.warn('session stream failed', { sessionId, error: String(error) });
+      closeStream(true);
     };
     response.once('close', cleanup);
+    response.once('error', onError);
 
-    write('retry: 2000\n\n');
-    await sendStatus();
-    await drain();
+    await pump();
   }
 }

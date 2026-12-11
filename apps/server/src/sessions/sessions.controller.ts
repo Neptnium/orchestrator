@@ -125,8 +125,8 @@ export class SessionsController {
   }
 
   /**
-   * Streams history then live events as SSE. Resumes after `Last-Event-ID`
-   * (or `?after=`).
+   * Streams history then live events as SSE. A stalled write closes the
+   * connection. Reconnecting clients resume after `Last-Event-ID` (or `?after=`).
    *
    * @param user - Authenticated user.
    * @param id - Session id.

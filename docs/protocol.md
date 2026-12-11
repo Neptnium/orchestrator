@@ -587,9 +587,15 @@ data: {"seq":13,"type":"assistant.delta","payload":{…},"ts":"…"}
 - `session-event` frames have `id: <seq>`. A client that reconnects with
   `Last-Event-ID: 13` (browsers do this automatically) or `?after=13` gets
   every event with `seq > 13`, then live events.
-- `status` frames carry a `SessionDetail` snapshot, sent on connect and on
-  every change; they have no id and are not replayed.
-- A comment line is sent every 15 s to keep proxies from closing the stream.
+- The server reads one page of up to 500 events from Postgres at a time.
+  When the response buffer fills, the server waits for it to drain before
+  writing another frame or reading another page. After 30 s without drain,
+  it closes the connection so the client can reconnect from its last event id.
+- `status` frames carry a `SessionDetail` snapshot on connect and after
+  changes. Updates are coalesced during bursts and while the response is
+  blocked. Status frames have no id and are not replayed.
+- A comment line is sent every 15 s when the stream is idle to keep proxies
+  from closing it.
 - The server revalidates the login session before each page of events and
   status snapshot, and once a second while idle. It ends the response within
   two seconds of revocation or expiry under normal event-loop scheduling.
