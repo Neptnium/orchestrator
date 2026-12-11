@@ -695,4 +695,81 @@ describe('F01: recovery after a storage failure', () => {
     await waitFor(() => h.storage.list(broken).length === totalBroken, 'failed session resent');
     expectCompleteLog(h.storage, broken);
   });
+
+  it('a welcome that needs a rewind mid-reload does not reload the session a second time', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    await runTurn(sessionId, 'allow');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const append = SessionStore.prototype.append;
+    let appendFailures = 0;
+    vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+      this: SessionStore,
+      body,
+    ) {
+      if (appendFailures === 0 && body.type === 'turn.started') {
+        appendFailures += 1;
+        return Promise.reject(new Error('synthetic ENOSPC'));
+      }
+      return append.call(this, body);
+    });
+    // Holds the reload after it closed the failed runtime's store and before
+    // the new runtime replaces it: the window where a welcome still sees the
+    // failed runtime.
+    const load = SessionStore.load.bind(SessionStore);
+    let held = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loads = vi.spyOn(SessionStore, 'load').mockImplementation(async (...args) => {
+      if (!held) {
+        held = true;
+        await gate;
+      }
+      return load(...args);
+    });
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const rewind = SessionStore.prototype.rewindAck;
+    let refusedRewinds = 0;
+    vi.spyOn(SessionStore.prototype, 'rewindAck').mockImplementation(function (
+      this: SessionStore,
+      ...args
+    ) {
+      return rewind.apply(this, args).catch((error: unknown) => {
+        refusedRewinds += 1;
+        throw error;
+      });
+    });
+
+    h.server.sendCommand(promptCommand(sessionId));
+    await waitFor(() => held, 'reload in progress');
+    // Database restored from an older backup, and the socket drops: the
+    // welcome asks the session being reloaded to rewind, on its closed store.
+    h.storage.truncate(sessionId, 3);
+    h.server.killConnections();
+    await waitFor(() => refusedRewinds === 1, 'rewind refused by the closed store');
+    release();
+
+    await waitFor(
+      () =>
+        h.storage.ofType(sessionId, 'permission.requested').length >= 2 ||
+        h.storage.ofType(sessionId, 'turn.completed').length >= 2,
+      'the resumed turn',
+    );
+    const requested = h.storage.ofType(sessionId, 'permission.requested')[1];
+    if (requested !== undefined) {
+      h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'allow'));
+    }
+    const completed = await h.nth(sessionId, 'turn.completed', 2);
+    // Longer than any reload delay (200 ms at most here): a second reload
+    // would have halted the resumed runtime by now.
+    await delay(400);
+    expect(appendFailures).toBe(1);
+    expect(loads).toHaveBeenCalledTimes(1);
+    expect(completed.payload.stopReason).toBe('end_turn');
+    expect(typesOf(h.storage, sessionId)).not.toContain('agent.error');
+    expectCompleteLog(h.storage, sessionId);
+  });
 });
