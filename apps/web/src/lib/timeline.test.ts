@@ -48,6 +48,7 @@ describe('buildTimeline', () => {
       items: [],
       status: 'provisioning',
       activeTurnId: null,
+      activeTurnStartedAt: null,
       terminal: null,
       lastSeq: 0,
     });
@@ -152,9 +153,20 @@ describe('buildTimeline', () => {
       turnId: 't-1',
       stopReason: 'end_turn',
       usage: { inputTokens: 1200, outputTokens: 340 },
+      // Timestamp of turn.started, for "Worked for 52s".
+      startedAt: turnStarted.ts,
     });
     expect(timeline.status).toBe('ready');
     expect(timeline.activeTurnId).toBeNull();
+    expect(timeline.activeTurnStartedAt).toBeNull();
+  });
+
+  it('reports when the running turn started and what each note is about', () => {
+    const timeline = buildTimeline(preamble);
+    expect(timeline.activeTurnStartedAt).toBe(turnStarted.ts);
+    expect(timeline.items.flatMap((item) => (item.kind === 'note' ? [item.noteKind] : []))).toEqual(
+      ['created', 'cloning', 'workspace', 'ready'],
+    );
   });
 
   it('marks streaming reasoning when it is the latest item of the running turn', () => {

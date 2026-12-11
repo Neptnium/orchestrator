@@ -1,39 +1,46 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
-/** Distance from the bottom, in pixels, under which the page follows new content. */
+/** Distance from the bottom, in pixels, under which the view follows new content. */
 const NEAR_BOTTOM_PX = 120;
 
 /**
- * Tells whether the window is scrolled near the bottom of the page.
+ * Tells whether a scroll container is scrolled near its bottom.
  *
+ * @param element - The scroll container.
  * @returns True when within {@link NEAR_BOTTOM_PX} of the bottom.
  */
-function isNearBottom(): boolean {
-  const root = document.documentElement;
-  return root.scrollHeight - (window.scrollY + window.innerHeight) <= NEAR_BOTTOM_PX;
+function isNearBottom(element: HTMLElement): boolean {
+  return element.scrollHeight - (element.scrollTop + element.clientHeight) <= NEAR_BOTTOM_PX;
 }
 
 /**
- * Keeps the page scrolled to the bottom when content changes, but only if
- * the user was already near the bottom (so reading older content is not
- * interrupted).
+ * Keeps a scroll container scrolled to the bottom when its content changes,
+ * but only if the user was already near the bottom (so reading older content
+ * is not interrupted). The first content is shown from the bottom.
  *
+ * @param containerRef - The scrolling element (the chat column).
  * @param content - Any value that changes when the content grows.
  */
-export function useStickToBottom(content: unknown): void {
+export function useStickToBottom(
+  containerRef: RefObject<HTMLElement | null>,
+  content: unknown,
+): void {
   const follow = useRef(true);
 
   useEffect(() => {
-    const onScroll = () => {
-      follow.current = isNearBottom();
+    const element = containerRef.current;
+    if (element === null) return;
+    const onScroll = (): void => {
+      follow.current = isNearBottom(element);
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
+    element.addEventListener('scroll', onScroll, { passive: true });
     return () => {
-      window.removeEventListener('scroll', onScroll);
+      element.removeEventListener('scroll', onScroll);
     };
-  }, []);
+  }, [containerRef]);
 
   useLayoutEffect(() => {
-    if (follow.current) window.scrollTo({ top: document.documentElement.scrollHeight });
-  }, [content]);
+    const element = containerRef.current;
+    if (element !== null && follow.current) element.scrollTop = element.scrollHeight;
+  }, [containerRef, content]);
 }

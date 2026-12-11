@@ -8,7 +8,13 @@
  */
 export { account } from './account.ts';
 export { FIXTURE_NOW, fixtureId, fixtureTime } from './ids.ts';
-export { drivers, mockApiResponse, sessionStreams } from './mock-api.ts';
+export {
+  CREATED_SESSION_ID,
+  createdSession,
+  drivers,
+  mockApiResponse,
+  sessionStreams,
+} from './mock-api.ts';
 export type {
   MockApiOptions,
   MockRequest,

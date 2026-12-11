@@ -1,5 +1,7 @@
 import {
   DriverInfoSchema,
+  SessionDetailSchema,
+  type AgentDriverId,
   type AgentEffort,
   type ApiError,
   type CommandAccepted,
@@ -9,7 +11,7 @@ import {
   type SessionEvent,
 } from '@app/protocol';
 import { account } from './account.ts';
-import { fixtureId } from './ids.ts';
+import { FIXTURE_NOW, fixtureId } from './ids.ts';
 import { project, projectRecord } from './project.ts';
 import { board, sessionDetail, sessionEvents, workers } from './sessions.ts';
 
@@ -27,6 +29,8 @@ export interface MockRequest {
   pathname: string;
   /** Query string parameters. */
   searchParams: URLSearchParams;
+  /** Decoded JSON body of a mutation, if any. */
+  body?: unknown;
 }
 
 /** The mock's answer. */
@@ -110,6 +114,50 @@ function error(status: number, reason: string, message: string): MockResponse {
   return json(status, body);
 }
 
+/** Id given to the session `POST /api/sessions` creates. */
+export const CREATED_SESSION_ID = fixtureId(2, 100);
+
+/**
+ * What `POST /api/sessions` answers: a new session, starting, with its
+ * sandbox being provisioned. The mock keeps no state: the new id is not
+ * known to the other routes.
+ *
+ * @param body - Request body (`name`, `repoUrl`, `driver`).
+ * @returns The new session, parsed (schema defaults applied).
+ */
+export function createdSession(body: unknown): SessionDetail {
+  const input = (typeof body === 'object' && body !== null ? body : {}) as {
+    name?: unknown;
+    repoUrl?: unknown;
+    driver?: unknown;
+  };
+  const driver: AgentDriverId =
+    input.driver === 'claude-code' || input.driver === 'codex' ? input.driver : 'fake';
+  return SessionDetailSchema.parse({
+    id: CREATED_SESSION_ID,
+    name: typeof input.name === 'string' ? input.name.trim() : 'New session',
+    status: 'provisioning',
+    driver,
+    repoUrl: typeof input.repoUrl === 'string' ? input.repoUrl : null,
+    sandboxId: fixtureId(3, 100),
+    lastSeq: 1,
+    createdAt: FIXTURE_NOW,
+    updatedAt: FIXTURE_NOW,
+    activity: 'starting',
+    lastActivityAt: FIXTURE_NOW,
+    sandbox: {
+      id: fixtureId(3, 100),
+      status: 'provisioning',
+      provider: 'docker',
+      providerRef: null,
+      runnerConnected: false,
+      statusReason: null,
+      createdAt: FIXTURE_NOW,
+      updatedAt: FIXTURE_NOW,
+    },
+  });
+}
+
 /**
  * Finds the detail and events of a session id.
  *
@@ -128,8 +176,8 @@ function findSession(
  * Answers a REST request from the fixtures, like `@app/server` would.
  *
  * @remarks
- * Mutations (prompts, permissions, cancel, stop) are accepted and change
- * nothing: screenshots show a fixed state. The session streams are not
+ * Mutations (create, prompts, permissions, cancel, stop, delete) are
+ * accepted and change nothing: screenshots show a fixed state. The session streams are not
  * served here (see {@link sessionStreams}), nor is the project stream yet.
  *
  * @param request - Method, path and query.
@@ -151,6 +199,9 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
     return json(200, projectRecord());
   }
   if (method === 'GET' && pathname === `/api/projects/${project.id}/board`) return json(200, board);
+  if (method === 'POST' && pathname === '/api/sessions') {
+    return json(201, createdSession(request.body));
+  }
   if (method === 'GET' && pathname === '/api/sessions') {
     // `projectId` is a project id or `none` (project-less sessions); none archived.
     const scope = searchParams.get('projectId');
@@ -189,7 +240,16 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
     const accepted: CommandAccepted = { commandId: fixtureId(4, 98) };
     return json(202, accepted);
   }
-  if (method === 'POST' && suffix === '/stop') return json(202, session.detail);
+  if (method === 'POST' && suffix === '/stop') {
+    return json(202, { ...session.detail, status: 'stopping', activity: 'stopping' });
+  }
+  if (method === 'DELETE' && suffix === '') {
+    // Like the server: only a session that has ended can be deleted.
+    if (!['stopped', 'crashed', 'failed'].includes(session.detail.status)) {
+      return error(409, 'Conflict', 'Stop the session before deleting it');
+    }
+    return { status: 204, contentType: 'text/plain', body: '' };
+  }
   return error(404, 'Not Found', `No route ${method} ${pathname}`);
 }
 

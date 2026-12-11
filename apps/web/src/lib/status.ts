@@ -1,41 +1,78 @@
-import type { SandboxStatus, SessionStatus } from '@app/protocol';
+import type { SandboxStatus, SessionActivity, SessionStatus } from '@app/protocol';
+import type { StatusTone } from '../ui/tone';
 
-/** Color family of a status badge. */
-export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+/**
+ * Label of each sidebar activity state (the protocol's `SessionActivity`,
+ * derived from the status and the events), in the V2 wording.
+ */
+export const SESSION_ACTIVITY_LABELS: Record<SessionActivity, string> = {
+  starting: 'Starting',
+  working: 'Working',
+  needs_input: 'Needs your input',
+  idle: 'Idle',
+  failed: 'Failed',
+  stopping: 'Stopping',
+  stopped: 'Stopped',
+};
 
-/** Human-readable label of each session status. */
+/** Status hue of each activity state (SPEC.md "Status colours"). */
+export const SESSION_ACTIVITY_TONES: Record<SessionActivity, StatusTone> = {
+  starting: 'idle',
+  working: 'blue',
+  needs_input: 'orange',
+  idle: 'idle',
+  failed: 'red',
+  stopping: 'idle',
+  stopped: 'idle',
+};
+
+/**
+ * Label of each session status, in the V2 wording (docs/design/v2/SPEC.md:
+ * "Working", "Needs your input", "Idle").
+ */
 export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
-  provisioning: 'Provisioning',
-  ready: 'Ready',
-  running: 'Running',
-  waiting_permission: 'Waiting for permission',
+  provisioning: 'Starting',
+  ready: 'Idle',
+  running: 'Working',
+  waiting_permission: 'Needs your input',
   stopping: 'Stopping',
   stopped: 'Stopped',
   crashed: 'Crashed',
   failed: 'Failed',
 };
 
-/** Badge tone of each session status: crashed and failed are red. */
+/** Status hue of each session status (SPEC.md "Status colours"). */
 export const SESSION_STATUS_TONES: Record<SessionStatus, StatusTone> = {
-  provisioning: 'neutral',
-  ready: 'success',
-  running: 'info',
-  waiting_permission: 'warning',
-  stopping: 'neutral',
-  stopped: 'neutral',
-  crashed: 'danger',
-  failed: 'danger',
+  provisioning: 'idle',
+  ready: 'idle',
+  running: 'blue',
+  waiting_permission: 'orange',
+  stopping: 'idle',
+  stopped: 'idle',
+  crashed: 'red',
+  failed: 'red',
 };
 
-/** Badge tone of each sandbox status. */
+/** Label of each sandbox status. */
+export const SANDBOX_STATUS_LABELS: Record<SandboxStatus, string> = {
+  provisioning: 'Provisioning',
+  starting: 'Starting',
+  running: 'Running',
+  stopping: 'Stopping',
+  stopped: 'Stopped',
+  crashed: 'Crashed',
+  failed: 'Failed',
+};
+
+/** Status hue of each sandbox status. */
 export const SANDBOX_STATUS_TONES: Record<SandboxStatus, StatusTone> = {
-  provisioning: 'neutral',
-  starting: 'neutral',
-  running: 'success',
-  stopping: 'neutral',
-  stopped: 'neutral',
-  crashed: 'danger',
-  failed: 'danger',
+  provisioning: 'idle',
+  starting: 'idle',
+  running: 'green',
+  stopping: 'idle',
+  stopped: 'idle',
+  crashed: 'red',
+  failed: 'red',
 };
 
 /**

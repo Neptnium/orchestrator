@@ -1,11 +1,45 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { createRootRouteWithContext, Link, Outlet } from '@tanstack/react-router';
+import type { ReactNode } from 'react';
 import { errorMessage } from '../lib/http';
+import { Wordmark } from '../ui/Wordmark';
 
 /** Context available to every route's `beforeLoad` and loaders. */
 export interface RouterContext {
   /** The app's query client, to prefetch or check data before rendering. */
   queryClient: QueryClient;
+}
+
+/** Classes of the V2 page root: base styles, ground colour and its ambient light. */
+const PAGE_CLASSES = 'v2 v2-page min-h-dvh bg-ambient';
+
+/**
+ * A centred message page (404, error) in the V2 look.
+ *
+ * @param props - Heading, body and action.
+ * @returns The page.
+ */
+function MessagePage({
+  title,
+  children,
+  role,
+}: {
+  title: string;
+  children: ReactNode;
+  role?: 'alert';
+}) {
+  return (
+    <div className={PAGE_CLASSES}>
+      <main
+        role={role}
+        className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center gap-5 px-6 text-center"
+      >
+        <Wordmark />
+        <h1 className="m-0 text-title">{title}</h1>
+        {children}
+      </main>
+    </div>
+  );
 }
 
 /**
@@ -15,12 +49,9 @@ export interface RouterContext {
  */
 function NotFoundPage() {
   return (
-    <main className="mx-auto max-w-xl p-6">
-      <h1 className="text-lg font-semibold">Page not found</h1>
-      <Link to="/" className="mt-4 inline-block underline">
-        Back to sessions
-      </Link>
-    </main>
+    <MessagePage title="Page not found">
+      <Link to="/">Back to sessions</Link>
+    </MessagePage>
   );
 }
 
@@ -32,19 +63,29 @@ function NotFoundPage() {
  */
 function ErrorPage({ error }: { error: unknown }) {
   return (
-    <main className="mx-auto max-w-xl p-6" role="alert">
-      <h1 className="text-lg font-semibold">Something went wrong</h1>
-      <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{errorMessage(error)}</p>
-      <a href="/" className="mt-4 inline-block underline">
-        Reload
-      </a>
-    </main>
+    <MessagePage title="Something went wrong" role="alert">
+      <p className="m-0 text-ink-3">{errorMessage(error)}</p>
+      <a href="/">Reload</a>
+    </MessagePage>
+  );
+}
+
+/**
+ * Root layout: every page renders inside a V2 page root.
+ *
+ * @returns The layout.
+ */
+function RootLayout() {
+  return (
+    <div className={PAGE_CLASSES}>
+      <Outlet />
+    </div>
   );
 }
 
 /** Root route: renders the matched child, plus fallbacks for errors and unknown URLs. */
 export const rootRoute = createRootRouteWithContext<RouterContext>()({
-  component: Outlet,
+  component: RootLayout,
   notFoundComponent: NotFoundPage,
   errorComponent: ErrorPage,
 });

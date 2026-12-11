@@ -1,0 +1,55 @@
+import { Outlet } from '@tanstack/react-router';
+import { focusWhenRendered, MAIN_CONTENT_ID, SIDEBAR_SHOW_BUTTON_ID } from './focus-targets';
+import { ShellLayoutProvider, useShellLayout } from './layout';
+import { MobileDrawer } from './MobileDrawer';
+import { Sidebar } from './Sidebar';
+
+/**
+ * The screen shell's frame: the sidebar column on the ambient ground (a
+ * drawer on phones), and the page column where the matched route renders its
+ * `TopBar` and `ContentPanel`.
+ *
+ * @returns The frame.
+ */
+function ShellFrame() {
+  const { isMobile, sidebarOpen, setSidebarOpen } = useShellLayout();
+  return (
+    <div className="flex h-dvh min-h-0 overflow-hidden">
+      <a
+        href={`#${MAIN_CONTENT_ID}`}
+        className="sr-only rounded-control bg-surface-2 px-3 py-2 text-ink focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50"
+      >
+        Skip to content
+      </a>
+      {!isMobile && sidebarOpen && (
+        <Sidebar
+          variant="rail"
+          onToggle={() => {
+            setSidebarOpen(false);
+            focusWhenRendered(SIDEBAR_SHOW_BUTTON_ID);
+          }}
+        />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Outlet />
+      </div>
+      <MobileDrawer />
+    </div>
+  );
+}
+
+/**
+ * Layout of every signed-in page (SPEC.md "Screen shell"): 248px sidebar,
+ * 52px top bar and the inset content panel; on phones a drawer, a compact top
+ * bar and a full-bleed panel. Pages render `TopBar` and `ContentPanel`; the
+ * rest comes from the extensions registered in `src/app/registry.ts`.
+ *
+ * @returns The shell.
+ */
+export function AppShell() {
+  return (
+    <ShellLayoutProvider>
+      <ShellFrame />
+    </ShellLayoutProvider>
+  );
+}

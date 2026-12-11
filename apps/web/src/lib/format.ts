@@ -28,6 +28,44 @@ export function formatRelativeTime(iso: string, now: number = Date.now()): strin
 }
 
 /**
+ * Formats how long ago a timestamp was, in the compact form of the sidebar
+ * rows ("now", "5m", "2h", "3d", "6w").
+ *
+ * @param iso - ISO 8601 timestamp.
+ * @param now - Current time in milliseconds, for tests.
+ * @returns The age, "now" under a minute (and for future times), or "" for an invalid date.
+ */
+export function formatAge(iso: string, now: number = Date.now()): string {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return '';
+  const minutes = Math.floor((now - time) / 60_000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days}d`;
+  return `${Math.floor(days / 7)}w`;
+}
+
+/**
+ * Formats a duration the way the chat shows it ("52s", "4m 12s", "7m", "1h 5m").
+ *
+ * @param ms - Duration in milliseconds; negative values count as 0.
+ * @returns The duration: seconds under a minute, minutes and seconds under
+ *   ten minutes, whole minutes under an hour, then hours and minutes.
+ */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 10) return seconds % 60 === 0 ? `${minutes}m` : `${minutes}m ${seconds % 60}s`;
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+}
+
+/**
  * Formats a timestamp as a local date and time, for tooltips.
  *
  * @param iso - ISO 8601 timestamp.
@@ -41,8 +79,8 @@ export function formatDateTime(iso: string): string {
 }
 
 /**
- * Formats a tool call input for display: strings as is, anything else as
- * indented JSON.
+ * Formats a tool call input for display: strings as is, a `{ command }`
+ * object as its command, anything else as indented JSON.
  *
  * @param input - Tool input from a `tool.call` event.
  * @returns Display text.
@@ -50,6 +88,11 @@ export function formatDateTime(iso: string): string {
 export function formatToolInput(input: unknown): string {
   if (typeof input === 'string') return input;
   if (input === undefined) return '';
+  // A shell tool's input is usually `{ command }`: show the command itself.
+  if (typeof input === 'object' && input !== null && Object.keys(input).length === 1) {
+    const { command } = input as { command?: unknown };
+    if (typeof command === 'string') return command;
+  }
   return JSON.stringify(input, null, 2);
 }
 
