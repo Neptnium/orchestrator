@@ -356,6 +356,50 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     });
   });
 
+  it('F13: aborts a Docker response that stalls after its headers', async () => {
+    let onClose!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      onClose = resolve;
+    });
+    const stalling = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{');
+      res.on('close', onClose);
+    });
+    await new Promise<void>((resolve) => stalling.listen(0, '127.0.0.1', resolve));
+    const { port } = stalling.address() as AddressInfo;
+    const deadline = { requestTimeoutMs: 50 };
+    const bounded = new DockerSandboxProvider({
+      dockerHost: `tcp://127.0.0.1:${port}`,
+      network: 'test',
+      instanceId: INSTANCE,
+      ...deadline,
+    });
+    let guard: NodeJS.Timeout | undefined;
+    const watchdog = new Promise<never>((_resolve, reject) => {
+      guard = setTimeout(() => {
+        reject(new Error('Docker request or connection remained open'));
+      }, 1000);
+    });
+    try {
+      await Promise.race([
+        watchdog,
+        (async () => {
+          await expect(bounded.inspect(SANDBOX_ID)).rejects.toThrow(/deadline/i);
+          await closed;
+        })(),
+      ]);
+    } finally {
+      clearTimeout(guard);
+      stalling.closeAllConnections();
+      await new Promise<void>((resolve) =>
+        stalling.close(() => {
+          resolve();
+        }),
+      );
+    }
+  });
+
   it('wraps connection errors', async () => {
     const offline = new DockerSandboxProvider({
       dockerHost: 'tcp://127.0.0.1:1',
