@@ -1,5 +1,15 @@
+import { z } from 'zod';
+import { IdSchema } from './common.js';
+import { EventPayloadSchemas, LocalIdSchema, type SessionEventType } from './events.js';
+
 /** Text that replaces a redacted secret. */
 export const REDACTED = '[redacted]';
+
+/**
+ * Schemas of identifiers in event payloads. Their values are kept as they are
+ * by {@link SecretRedactor.redactEventPayload}.
+ */
+const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([IdSchema, LocalIdSchema]);
 
 /**
  * Environment variables that hold credentials. Their values are registered
@@ -112,5 +122,70 @@ export class SecretRedactor {
       ) as T;
     }
     return value;
+  }
+
+  /**
+   * Returns a copy of an event payload with every secret removed from its
+   * free-form content, guided by the payload schema of its type.
+   *
+   * @remarks
+   * {@link SecretRedactor.redactDeep} would also rewrite protocol values: a
+   * secret equal to (or inside) an enum value such as a tool status, or an
+   * identifier, would leave an event that no longer matches its schema, or
+   * a permission answer that no longer names its request. So:
+   * - enum and literal values are kept: they are protocol constants, public
+   *   by definition;
+   * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
+   *   are opaque correlation keys (a permission answer names its request and
+   *   option by them);
+   * - free-form strings (text, titles, outputs, messages) are redacted;
+   * - arbitrary JSON (a tool's `input`) and anything else is redacted in
+   *   full with {@link SecretRedactor.redactDeep}, whatever its keys.
+   *
+   * @param type - Event type, which selects the payload schema.
+   * @param payload - A payload valid for `type`; not modified.
+   * @returns The redacted copy, still valid for `type`.
+   */
+  redactEventPayload<P>(type: SessionEventType, payload: P): P {
+    if (this.values.length === 0) return payload;
+    return this.redactBySchema(EventPayloadSchemas[type], payload) as P;
+  }
+
+  /**
+   * Redacts a value according to its schema; see
+   * {@link SecretRedactor.redactEventPayload}.
+   *
+   * @param schema - Schema the value matches.
+   * @param value - The value.
+   * @returns The redacted copy.
+   */
+  private redactBySchema(schema: z.ZodType, value: unknown): unknown {
+    if (IDENTIFIER_SCHEMAS.has(schema)) return value;
+    if (schema instanceof z.ZodEnum || schema instanceof z.ZodLiteral) return value;
+    if (
+      schema instanceof z.ZodNullable ||
+      schema instanceof z.ZodOptional ||
+      schema instanceof z.ZodDefault
+    ) {
+      if (value === null || value === undefined) return value;
+      return this.redactBySchema(schema.unwrap() as z.ZodType, value);
+    }
+    if (schema instanceof z.ZodObject && value !== null && typeof value === 'object') {
+      const shape = schema.shape as Record<string, z.ZodType>;
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => {
+          const field = Object.hasOwn(shape, key) ? shape[key] : undefined;
+          return [
+            key,
+            field === undefined ? this.redactDeep(item) : this.redactBySchema(field, item),
+          ];
+        }),
+      );
+    }
+    if (schema instanceof z.ZodArray && Array.isArray(value)) {
+      const element = schema.element as z.ZodType;
+      return value.map((item: unknown) => this.redactBySchema(element, item));
+    }
+    return this.redactDeep(value);
   }
 }

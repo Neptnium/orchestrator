@@ -138,8 +138,9 @@ left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driv
 delivery limit even with every string shortened; it was dropped, and a
 permission request in that case is denied). A fatal error stops the
 driver and later prompts fail with `driver_unavailable`; it does not change
-the session status. Known secret values in any event are replaced by
-`[redacted]` (runner and server).
+the session status. Known secret values in the free-form content of any
+event (text, titles, outputs, tool inputs) are replaced by `[redacted]`
+(runner and server); enum values and identifiers are never rewritten.
 
 ```json
 {

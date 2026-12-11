@@ -163,7 +163,10 @@ export class EventLogService {
         // live and this seq is new, so no rejected or duplicate event can
         // replace the bytes of a committed one.
         // Known secret values never enter the history (F07).
-        const clean = { ...event, payload: secrets.redactDeep(event.payload) } as SessionEvent;
+        const clean = {
+          ...event,
+          payload: secrets.redactEventPayload(event.type, event.payload),
+        } as SessionEvent;
         await this.insert(tx, sessionId, await this.offloadLargePayloads(sessionId, clean));
         lastSeq = event.seq;
         status = nextSessionStatus(status, event.type);
@@ -283,7 +286,7 @@ export class EventLogService {
     const stored = new Map(rows.map((row) => [row.seq, row]));
     for (const event of seen) {
       const row = stored.get(event.seq);
-      const incoming = secrets.redactDeep(event.payload) as unknown;
+      const incoming = secrets.redactEventPayload(event.type, event.payload) as unknown;
       if (row === undefined || !(await this.sameStoredEvent(row, event.type, event.ts, incoming)))
         return event.seq;
     }

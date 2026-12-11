@@ -233,9 +233,11 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
 - **Redaction**: the exact values of known secrets (runner token, credential
   environment variables, the admin and database passwords) are replaced by
   `[redacted]` in runner and server log lines, in every stored event and in
-  frames the runner sends. Only known values are caught: a credential the
-  server and runner never held (for example one a tool prints from a file)
-  is not.
+  frames the runner sends. In events, only free-form content is rewritten
+  (text, titles, outputs, tool inputs): enum values and identifiers stay as
+  they are, so an event stays valid even when a secret equals a protocol
+  value. Only known values are caught: a credential the server and runner
+  never held (for example one a tool prints from a file) is not.
 
 ## Known limitations
 

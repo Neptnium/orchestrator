@@ -11,7 +11,7 @@ import { AgentDriverIdSchema, IdSchema, SeqSchema, TimestampSchema } from './com
  */
 
 /** Schema of a non-empty identifier chosen by a runner or driver (turn, message, tool call, request). */
-const LocalIdSchema = z.string().min(1).max(200);
+export const LocalIdSchema = z.string().min(1).max(200);
 
 /** Payload schemas, one per event type. */
 export const EventPayloadSchemas = {

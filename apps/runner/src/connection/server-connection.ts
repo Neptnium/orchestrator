@@ -105,7 +105,7 @@ export class ServerConnection {
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) return false;
     // Last line of defence for anything that leaves the runner (F07).
-    socket.send(secrets.redact(JSON.stringify(message)));
+    socket.send(JSON.stringify(redactMessage(message)));
     return true;
   }
 
@@ -228,6 +228,37 @@ export class ServerConnection {
  * @param data - Frame data as delivered by `ws`.
  * @returns The UTF-8 text.
  */
+/**
+ * Removes known secrets from what a message carries, keeping it valid.
+ *
+ * @remarks
+ * Redacting the serialised frame as text would also rewrite protocol values
+ * (an enum value or an identifier equal to a secret) and break the frame.
+ * Events are redacted by their payload schema; a rejection's message is
+ * free text. `event.chunk` parts are slices of an event serialised by
+ * `Runner.flush`, which redacts events before it plans frames; the other
+ * messages carry only protocol values.
+ *
+ * @param message - Message to send.
+ * @returns The message to serialise.
+ */
+function redactMessage(message: RunnerMessage): RunnerMessage {
+  switch (message.type) {
+    case 'events':
+      return {
+        ...message,
+        events: message.events.map((event) => ({
+          ...event,
+          payload: secrets.redactEventPayload(event.type, event.payload),
+        })),
+      };
+    case 'command.reject':
+      return { ...message, message: secrets.redact(message.message) };
+    default:
+      return message;
+  }
+}
+
 function rawDataToString(data: WebSocket.RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8');

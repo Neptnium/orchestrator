@@ -6,6 +6,7 @@ import {
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
+  type SessionEvent,
 } from '@app/protocol';
 import type { RunnerConfig } from './config.js';
 import {
@@ -394,8 +395,13 @@ export class Runner {
     const sent = this.sentSeq.get(sessionId);
     const runtime = this.sessions.get(sessionId);
     if (sent === undefined || runtime === undefined) return;
-    const pending = runtime.store.eventsAfter(sent);
-    for (const frame of planEventFrames(sessionId, pending)) {
+    // Redacted before planning: an `event.chunk` part is a slice of the
+    // serialised event, which cannot be redacted afterwards (F07).
+    const pending = runtime.store.eventsAfter(sent).map((event) => ({
+      ...event,
+      payload: secrets.redactEventPayload(event.type, event.payload),
+    }));
+    for (const frame of planEventFrames(sessionId, pending as SessionEvent[])) {
       if (!this.send(frame)) return;
       if (frame.type === 'events') {
         const last = frame.events.at(-1);

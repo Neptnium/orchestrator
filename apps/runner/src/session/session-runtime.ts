@@ -598,7 +598,7 @@ export class SessionRuntime {
         let payload: typeof parsed;
         try {
           // Redacted before any cut: a cut secret would not be recognised.
-          payload = boundEventPayload(secrets.redactDeep(parsed));
+          payload = boundEventPayload(secrets.redactEventPayload(event.type, parsed));
         } catch (error) {
           if (!(error instanceof EventTooLargeError)) throw error;
           this.reportOversized(active.turnId, event.type, error);
@@ -632,7 +632,8 @@ export class SessionRuntime {
     let payload: EventPayload<'permission.requested'>;
     try {
       payload = boundEventPayload(
-        secrets.redactDeep(
+        secrets.redactEventPayload(
+          'permission.requested',
           parseEventPayload('permission.requested', {
             turnId,
             requestId,
@@ -771,7 +772,10 @@ export class SessionRuntime {
     if (this.halted) return false;
     try {
       // Known secret values never enter the history (F07).
-      await this.store.append({ ...body, payload: secrets.redactDeep(body.payload) } as EventBody);
+      await this.store.append({
+        ...body,
+        payload: secrets.redactEventPayload(body.type, body.payload),
+      } as EventBody);
       this.deps.onEvent(this.sessionId);
       return true;
     } catch (error) {
