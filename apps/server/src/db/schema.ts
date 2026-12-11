@@ -26,6 +26,13 @@ export interface AuthSessionsTable {
   expires_at: Timestamp;
 }
 
+/** Table `login_attempts`: shared fixed-window login quotas. */
+export interface LoginAttemptsTable {
+  bucket: string;
+  attempts: number;
+  expires_at: Timestamp;
+}
+
 /** Table `sandboxes`. */
 export interface SandboxesTable {
   id: string;
@@ -94,6 +101,7 @@ export interface RunnerCommandsTable {
 export interface Database {
   users: UsersTable;
   auth_sessions: AuthSessionsTable;
+  login_attempts: LoginAttemptsTable;
   sandboxes: SandboxesTable;
   sessions: SessionsTable;
   session_events: SessionEventsTable;

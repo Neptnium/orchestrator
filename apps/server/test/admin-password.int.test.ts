@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../src/auth/auth.service.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { PLACEHOLDER_ADMIN_PASSWORD } from '../src/config/config.js';
@@ -22,18 +22,15 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let server: RunningServer;
 let config: ReturnType<typeof testConfig>;
 
-beforeAll(async () => {
+beforeEach(async () => {
   database = await createTestDatabase();
   // First boot with the placeholder from .env.example.
   config = testConfig(database.url, { ORCH_ADMIN_PASSWORD: PLACEHOLDER_ADMIN_PASSWORD });
   server = await startTestServer(config, new StubSandboxProvider());
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-});
-
-afterAll(async () => {
   await server.close();
   await database.drop();
   await rm(config.blob.dir, { recursive: true, force: true });
