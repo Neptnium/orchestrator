@@ -380,7 +380,10 @@ are never rewritten. A string with a maximum length (attachment names,
 model ids and labels) is cut back to that length after redaction, since
 `[redacted]` can be longer than the secret, so a redacted event always stays
 valid. An attachment media type that contains a secret becomes
-`application/octet-stream` (`REDACTED_MEDIA_TYPE`).
+`application/octet-stream` (`REDACTED_MEDIA_TYPE`). Timestamps and SHA-256
+digests are kept as they are. A workspace path is never rewritten (it would
+no longer name its file): a `files.changed` entry whose path or previous
+path holds a secret is left out, and only the totals still count it.
 
 ```json
 {
@@ -1179,7 +1182,8 @@ working tree are never touched (the snapshot only adds objects). So the
 event shows exactly what the turn changed, committed or not, and not what
 was already changed before it. A workspace that is not a git repository
 gets no `files.changed`. A path the schema cannot carry (it contains a
-backslash) is left out of `files` but counted in the totals.
+backslash), or one that holds a known secret value (event redaction), is
+left out of `files` but counted in the totals.
 
 ### Durations
 
@@ -1252,8 +1256,10 @@ status of `WORKSPACE_ERROR_HTTP_STATUS`:
 closes fail with `runner_unavailable`. The REST call is served by the
 server instance that holds the runner's socket; with several instances,
 forwarding it is future work (not over the EventBus, which carries signals
-only). The runner replaces known secret values in `content` and messages
-before sending, like any frame; names and paths are kept, as in events.
+only). As in events, a path or name is never rewritten: the runner leaves
+out of a listing an entry whose name holds a known secret value, answers
+`not_found` for a request whose path holds one, and replaces known secret
+values in `content` and messages, like any frame.
 
 ## Usage meters
 

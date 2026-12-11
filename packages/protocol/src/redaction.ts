@@ -9,17 +9,44 @@ export const REDACTED = '[redacted]';
 
 /**
  * Schemas of identifiers and other checked keys in event payloads: ids,
- * timestamps, workspace paths and digests. Their values are kept as they are by
+ * timestamps and digests. Their values are kept as they are by
  * {@link SecretRedactor.redactEventPayload}.
  */
 const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
   IdSchema,
   LocalIdSchema,
   TimestampSchema,
-  WorkspacePathSchema,
-  WorkspaceEntryPathSchema,
   Sha256HexSchema,
 ]);
+
+/**
+ * Schemas of workspace paths. A list element (a changed file) naming a path
+ * that holds a secret is left out by
+ * {@link SecretRedactor.redactEventPayload}: a rewritten path would no
+ * longer name its file.
+ */
+const PATH_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
+  WorkspacePathSchema,
+  WorkspaceEntryPathSchema,
+]);
+
+/**
+ * Removes the nullable, optional and default wrappers of a schema.
+ *
+ * @param schema - A schema.
+ * @returns The innermost wrapped schema.
+ */
+function unwrapSchema(schema: z.ZodType): z.ZodType {
+  let inner = schema;
+  while (
+    inner instanceof z.ZodNullable ||
+    inner instanceof z.ZodOptional ||
+    inner instanceof z.ZodDefault
+  ) {
+    inner = inner.unwrap() as z.ZodType;
+  }
+  return inner;
+}
 
 /**
  * Media type that replaces an attachment media type containing a secret: a
@@ -173,10 +200,12 @@ export class SecretRedactor {
    *   by definition;
    * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
    *   are opaque correlation keys (a permission answer names its request and
-   *   option by them); so are timestamps ({@link TimestampSchema}),
-   *   workspace paths ({@link WorkspacePathSchema}) and digests
-   *   ({@link Sha256HexSchema}): a rewritten one would no longer be valid or
-   *   name its file;
+   *   option by them); so are timestamps ({@link TimestampSchema}) and
+   *   digests ({@link Sha256HexSchema}), which a rewrite would make invalid;
+   * - a list element with a workspace path ({@link WorkspacePathSchema})
+   *   that holds a secret is left out (a rewritten path would no longer
+   *   name its file): a `files.changed` entry then only counts in the
+   *   totals;
    * - free-form strings (text, titles, outputs, messages) are redacted, then
    *   cut back to their schema's maximum length when they have one (the
    *   replacement can be longer than the secret);
@@ -234,8 +263,34 @@ export class SecretRedactor {
     }
     if (schema instanceof z.ZodArray && Array.isArray(value)) {
       const element = schema.element as z.ZodType;
-      return value.map((item: unknown) => this.redactBySchema(element, item));
+      return value
+        .filter((item: unknown) => !this.namesSecretPath(element, item))
+        .map((item: unknown) => this.redactBySchema(element, item));
     }
     return this.redactDeep(value);
+  }
+
+  /**
+   * Tells whether a list element has a workspace path field that holds a
+   * registered secret.
+   *
+   * @param schema - Schema of the list's elements.
+   * @param value - The element.
+   * @returns True when the element must be left out.
+   */
+  private namesSecretPath(schema: z.ZodType, value: unknown): boolean {
+    if (!(schema instanceof z.ZodObject) || value === null || typeof value !== 'object') {
+      return false;
+    }
+    const shape = schema.shape as Record<string, z.ZodType>;
+    return Object.entries(value).some(([key, item]) => {
+      const field = Object.hasOwn(shape, key) ? shape[key] : undefined;
+      return (
+        field !== undefined &&
+        PATH_SCHEMAS.has(unwrapSchema(field)) &&
+        typeof item === 'string' &&
+        this.redact(item) !== item
+      );
+    });
   }
 }
