@@ -53,6 +53,29 @@ if (process.argv[2] === 'upgrade') {
   const after = await db.executeQuery(CompiledQuery.raw('select 1 as ok'));
   await db.destroy();
   process.exit(after.rows[0].ok === 1 ? 0 : 3);
+} else if (process.argv[2] === 'busy') {
+  // The database terminates a connection while a transaction holds it, between
+  // two queries (no query active): pg emits 'error' on the checked-out client.
+  const url = process.env.FAULT_TEST_DATABASE_URL;
+  if (!url) throw new Error('FAULT_TEST_DATABASE_URL required');
+  const db = createDatabase(url, 1, logger);
+  const control = new pg.Client({ connectionString: url });
+  await control.connect();
+  let failed = false;
+  try {
+    await db.transaction().execute(async (tx) => {
+      const result = await tx.executeQuery(CompiledQuery.raw('select pg_backend_pid() as pid'));
+      await control.query('select pg_terminate_backend($1)', [result.rows[0].pid]);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await tx.executeQuery(CompiledQuery.raw('select 1'));
+    });
+  } catch {
+    failed = true;
+  }
+  await control.end();
+  const after = await db.executeQuery(CompiledQuery.raw('select 1 as ok'));
+  await db.destroy();
+  process.exit(failed && after.rows[0].ok === 1 ? 0 : 3);
 } else {
   throw new Error('Unknown fault mode');
 }

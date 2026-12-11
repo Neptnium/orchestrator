@@ -18,7 +18,9 @@ afterAll(async () => {
   await database.drop();
 });
 
-function runChild(mode: 'upgrade' | 'pool'): Promise<{ code: number | null; stderr: string }> {
+function runChild(
+  mode: 'upgrade' | 'pool' | 'busy',
+): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -46,6 +48,12 @@ describe('F04: faults that used to terminate the server', () => {
 
   it('survives the loss of an idle database connection and recovers', async () => {
     const result = await runChild('pool');
+    expect(result.stderr).not.toContain("Unhandled 'error' event");
+    expect(result.code).toBe(0);
+  });
+
+  it('survives the loss of a connection held by a transaction and recovers', async () => {
+    const result = await runChild('busy');
     expect(result.stderr).not.toContain("Unhandled 'error' event");
     expect(result.code).toBe(0);
   });

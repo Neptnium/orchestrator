@@ -37,11 +37,15 @@ export interface PoolErrorLogger {
  * Creates the Kysely instance and its connection pool.
  *
  * @remarks
- * pg's pool emits `error` when an idle connection dies (database restart,
+ * A pg client emits `error` when its connection dies (database restart,
  * network cut, `pg_terminate_backend`). Without a listener Node treats it as
- * an uncaught exception and the server exits. The listener logs it; pg has
- * already dropped the broken client, so the next query opens a new
- * connection, and `/api/health` reports the database again once it answers.
+ * an uncaught exception and the server exits. The pool listens only while a
+ * client is idle (and then re-emits on the pool); a client checked out by a
+ * transaction has no listener between two queries. So every client gets its
+ * own listener when it connects, and the pool's re-emitted copy is ignored
+ * (already logged). The query in flight fails; the pool discards the dead
+ * client on release, so the next query opens a new connection, and
+ * `/api/health` reports the database again once it answers.
  *
  * @param connectionString - Postgres connection string.
  * @param maxConnections - Pool size.
@@ -54,10 +58,15 @@ export function createDatabase(
   logger?: PoolErrorLogger,
 ): Db {
   const pool = new pg.Pool({ connectionString, max: maxConnections });
-  pool.on('error', (error) => {
-    logger?.warn('idle database connection failed; it will be replaced', {
-      error: error.message,
+  pool.on('connect', (client) => {
+    client.on('error', (error) => {
+      logger?.warn('database connection failed; it will be replaced', {
+        error: error.message,
+      });
     });
+  });
+  pool.on('error', () => {
+    // Re-emitted from an idle client, whose own listener logged it.
   });
   return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
 }
