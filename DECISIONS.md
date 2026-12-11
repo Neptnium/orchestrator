@@ -704,3 +704,289 @@ here in batches.
   append-only: any commit of `main` can be upgraded to any later one.
 - Applied first to PR #5 (F13): `0011-sandbox-cleanup` becomes `0002`.
 - Revert: none needed.
+
+### 2026-12-11 23:05 CET — E1: GitHub client design (PR #13, worker decisions; full list of 12+ in the PR description)
+
+- The neutral interface lives in `apps/server/src/git-host`, GitHub in
+  `apps/server/src/github`; `ORCH_GIT_HOST` is `none` or `github`
+  (GitHub is selected as soon as the App id or key is set; `none` ignores
+  the GitHub variables).
+- Incomplete GitHub configuration refuses to start, naming the variable and
+  never its value. The GitHub variables go in the secrets file; no compose
+  change.
+- No SDK: plain `fetch` and zod, about 550 lines owned by the project.
+- Rate limits: wait at most 20 s per wait, at most 3 retries, otherwise fail
+  with a retry time; transient failures are retried for reads only.
+- The ETag cache is in memory and invisible to callers (reads always return
+  data), so nobody skips a database write because of a per-process flag.
+- A list longer than 50 pages is an error, not a truncation (a truncated
+  list of check runs would read as "all green").
+- One permission per call (least privilege); GitHub's answer is checked: a
+  token whose repositories or permissions differ from the request is refused
+  and not cached.
+- Tokens are renewed five minutes before expiry and cached per repository
+  and permission set: two sandboxes of one repository share a token (to
+  review for D: per-sandbox tokens may be preferable).
+- After review: redirects are checked per hop against the configured API
+  (an http:// API URL that redirects to https:// now fails with a clear
+  message); a cached credential is checked against the repository id before
+  hand-out.
+- Not verified: nothing ran against github.com or GitHub Enterprise.
+
+### 2026-12-11 23:12 CET — F20: Codex transport validation, limits and disconnect handling (PR #6, worker decisions)
+
+- Validation scope: Zod projections of the pinned Codex 0.176.0 schemas for
+  the fields the runner reads, not the full generated schema (no new
+  dependency). Revert: replace with generated validators if the runner starts
+  consuming more of the protocol.
+- Framing and deadlines: UTF-8 size is measured before a line is complete;
+  frames and queued writes are capped at 8 MiB; the connection closes after
+  30 s without an RPC reply. Revert: adjust the two constants.
+- Turn admission: up to 256 messages / 8 MiB are kept until the `turn/start`
+  reply identifies the turn, instead of dropping or guessing.
+- Disconnect ownership (review round 1): the driver starts the shutdown of
+  the Codex process itself before reporting the fatal error, and the runtime
+  reuses that shutdown.
+- Crash diagnostics (review round 2): fatal disconnects go through
+  `agentFailure`, so the bounded, redacted stderr tail is in the error.
+- Not verified: a live Codex run.
+
+### 2026-12-11 23:23 CET — F17: login throttling and SSE revalidation (PR #7, worker decisions)
+
+- Quotas live in Postgres, keyed by normalized email, with fixed windows (no
+  per-IP limit: forwarded addresses are not trusted). A slot is reserved
+  before the password is verified, so concurrent calls cannot exceed the
+  quota or exhaust scrypt.
+- After review: the installation-wide bucket (any client could lock everyone
+  out) was replaced by a cap of four concurrent verifications per server.
+- An open SSE stream re-checks its login session in Postgres every second and
+  before each write batch; it covers expiry, logout on another server and
+  password-reset revocation without a new protocol message. Revert: restore
+  the connection-time check only.
+- An expiry index was added in migration `0003` for cleanup.
+- The worker's first commits used `--no-verify` (it believed the secret hook
+  reads a credential file). See the next entry.
+- Not verified: sustained load; a separate open-stream password-reset test.
+
+### 2026-12-11 23:42 CET — X1: how the e2e is isolated (PR #12, worker decisions)
+
+- A unique `orch-e2e-<run>` compose project per run instead of the fixed
+  `orch-e2e`, so a run proves it owns what it removes and never deletes
+  resources left by older runs. Revert: restore the fixed project.
+- The e2e requires the pinned Postgres and socket-proxy images to be present
+  locally and starts with pulling disabled (a pull would create shared
+  third-party tags). Consequence: on a cold host the images must be pulled
+  once before the first e2e. Revert: add an isolated labelled build or pull.
+- `ORCH_SANDBOX_IMAGE_PREFIX` lets an isolated stack use its own sandbox
+  image names; the default deployment keeps its names.
+- After review: `ORCH_DOCKER_GID` is kept across the e2e's environment
+  reset; the global "deployment tag unchanged" comparison was dropped from
+  the teardown because deployment builds can retag independently (the compose
+  and live label audits already enforce the run's image namespace).
+- Not verified: a native Linux host with a non-zero Docker group id.
+- Left as is: resources from e2e runs before this change have no label and
+  are not removed by the new teardown (inventory at the end of the run).
+
+### 2026-12-11 23:47 CET — A review round on an intermediate head does not count (PR #8)
+
+- Context: the worker of PR #8 pushed the fix for one of three findings with
+  a passing gate; the automation started a new round on that head, which only
+  repeated the two findings still open.
+- Choice: that round is not counted against the limit of three, and the
+  automation now waits until every review thread is resolved before starting
+  the next round.
+
+### 2026-12-11 23:52 CET — The shell (A2) starts stacked on the unmerged foundations PR (#10)
+
+- Context: about a dozen web PRs depend on the shell, which depends on the
+  primitives of PR #10 (7,600 lines, in review). Waiting for #10 to merge
+  would idle the web track for the length of its review.
+- Options: (a) wait for #10; (b) start the shell from #10's branch and rebase
+  onto `main` when #10 merges.
+- Choice: (b). The shell's PR is opened against `main` only after #10 merges.
+- Risk: review changes to the primitives' APIs need adapting in the shell.
+- The orchestrator looked at #10's gallery screenshot next to the
+  `V2Foundations.html` mockup at 1440 px before deciding: same sections,
+  tokens, type scale, frosted surfaces, controls, icons and badges.
+- Revert: none needed.
+
+### 2026-12-11 23:54 CET — PR #7 (F17) merges without a third review round
+
+- Context: round 1 found that an installation-wide login bucket let any
+  client lock everyone out (fixed: four in-flight login verifications per
+  server plus the per-email quota). Round 2 found only the migration number
+  (`0012` after `0002` would later break startup), which the orchestrator had
+  already asked to change in the rebase.
+- Choice: the orchestrator checked that the rebased head renames the
+  migration to `0003-login-attempts` and merges after a trial merge with the
+  full gate, without another review round.
+- Revert: `git revert` the squash commit.
+
+### 2026-12-11 23:55 CET — Several approved PRs are verified in one batch trial
+
+- Context: #6 and #7 were ready at the same time as #8.
+- Choice: `/tmp/orch-run/trial-batch.sh` merges several approved heads onto
+  `main` in one throwaway tree and gates it once; they are then squash-merged
+  back to back. On failure, fall back to one trial per PR.
+- Consequence: the intermediate commits of `main` inside a batch are not
+  gated individually; the last one is.
+
+### 2026-12-11 23:56 CET — Protocol PR #8 merged; its 14 design decisions
+
+Worker decisions recorded in the PR description (full text there), in short:
+
+1. Compatibility: fields added to event payloads and runner commands are
+   `.optional()` (a default would make a resent stored event look different);
+   REST requests and responses use `.default()`.
+2. `hello.capabilities` instead of a protocol version bump: new command kinds
+   only go to runners that announce them.
+3. Activity states: `starting`, `working`, `needs_input`, `idle`, `failed`,
+   `stopped`…; no "ready" activity (the sidebar's green check comes from the
+   PR state, not from read tracking).
+4. Board derivation takes the activity plus PR inputs:
+   `deriveBoardPlacement({ role, archived, activity, pullRequest })`.
+5. On the board: only non-archived workers of the project. Orchestrator and
+   reviewer sessions have their own views; stopped workers stay.
+6. Stage from the PR alone (none/draft/closed → building; failing checks or
+   conflicts → validating; pending checks, review required or changes
+   requested → in review; approved or no review needed, or merged → ready).
+   State precedence: needs input > failed > automatic fix running >
+   working/starting > PR state > stopped/idle.
+7. Approval modes: "approve for me" auto-allows read, search, think; "auto"
+   also edit and move; execute, delete, fetch, other and unknown kinds ask;
+   "auto-approve" never asks.
+8. `null` means the driver's default model / effort; changes apply from the
+   next turn; the driver cannot change on a running session.
+9. Real model lists arrive in a dedicated `agent.models` event; the static
+   fallback list lives in the server and is empty for now.
+10. Prompt queue: `user.message` on accept, `turn.started` on dequeue (now
+    with an optional `commandId`), `session.cancel_prompt` and
+    `prompt.cancelled`.
+11. Attachments: user-level upload (`POST /api/attachments`), at most 10
+    files of 25 MiB, prompts reference ids; a media type containing a known
+    secret becomes `application/octet-stream`.
+12. Project stream: a snapshot on connect, then upserts and removals, at most
+    one frame per session per second; clients rebuild the board with
+    `buildBoard`.
+13. Names: `name` is the short slug source, `title` the display title;
+    default branch prefix `orch`; branches `<prefix>/<slug>/root`; a
+    project's repository is immutable.
+14. Until the feature PRs land the server returns defaults for the new
+    fields and the runner rejects the two new commands.
+
+To review first: 6 and 7 (they decide what the board shows and what runs
+without asking). Revert: each has its revert path in the PR description.
+
+### 2026-12-12 00:00 CET — Trial merges run in their own worktree (orchestrator mistake corrected)
+
+- What happened: while the trial gate of PR #6 was running in the
+  orchestrator's worktree, the orchestrator switched that worktree's checkout
+  to inspect another PR's conflict. The remaining gate steps then ran against
+  plain `main`, so the result was invalid.
+- Action: the result was discarded, nothing was merged on it, and the trial
+  was run again. Trials now use a dedicated worktree
+  (`/tmp/orch-run/trial-wt`, to be removed at the end of the run) that
+  nothing else touches.
+
+### 2026-12-12 00:06 CET — Merge order follows file overlap; one area at a time when PRs collide
+
+- Context: PR #9 (F14) had to rebase three times because the F13, protocol
+  and F20 merges each landed while its gate ran, each touching a file it
+  also touches.
+- Choice: when two approved PRs touch the same files, the queue holds the
+  others of that area until the first is merged; the protocol PRs, which
+  touch shared files, merge when few other PRs are close to done.
+- Revert: none needed.
+
+### 2026-12-12 00:12 CET — Secret check re-run over everything merged so far
+
+- Context: two Codex workers (F25, F17) bypassed the pre-commit secret hook
+  on their first commits before the briefs said it is safe in a worktree.
+- Action: the orchestrator ran the hook's checks (token patterns, staged
+  `.env` files) plus a private-key header search over the whole diff
+  `ff3fcbe..ab6de01` of `main` (design folder excluded): nothing found.
+- To repeat at the end of the run on the final `main`.
+
+### 2026-12-12 00:13 CET — The intermittent "command ran twice" test was a test race, not a product bug (PR #14)
+
+- Context: a runner test intermittently saw two `user.message` events for one
+  prompt after a simulated storage failure.
+- Finding (worker, confirmed by the Codex review): the test's fault injection
+  rejected `recordCommand` before the command id was recorded, a state the
+  real runner cannot hold because the prompt is queued and its id recorded in
+  one synchronous step. New deterministic tests reproduce the flaky order and
+  show the real write path runs the prompt exactly once.
+- Choice: test-only fix; no product change; not finding F12.
+
+### 2026-12-12 00:13 CET — F18: one shared write loop with drain waits for the session stream (PR #17, worker decisions)
+
+- One shared loop writes replayed events, status frames and keep-alives, so
+  they cannot race to enqueue more frames; each write waits for the response
+  to drain. Revert: the fix commit.
+- The 500-event Postgres page is kept; memory is bounded per frame, so the
+  bound still scales with the size of individual events.
+- A write blocked for 30 s closes the stream (`DRAIN_TIMEOUT_MS`); the
+  client reconnects with its resume cursor.
+- A failed read closes the response and relies on SSE resume instead of
+  retrying inside it.
+- Not verified: production proxy buffering; exceptionally large single
+  events (measurements used a fixture source).
+
+### 2026-12-12 00:14 CET — F14: cancel grace raised from 2 s to 15 s; one extra review round for PR #9
+
+- Context: F14 adds a deadline to cancel: if the agent has not ended the turn
+  after `agentCancelGraceMs`, the runner closes the driver for good. The
+  worker chose 2 s. The third review found that this close was recorded only
+  as a normal cancelled turn, so the session looked healthy until the next
+  prompt failed.
+- Decision 1 (orchestrator): the default grace becomes 15 s. A Stop on an
+  agent that needs a few seconds to interrupt a tool must not end the
+  session's agent. The value stays configurable.
+- Decision 2: the close is reported at once as a fatal `agent.error`
+  (reviewer's fix).
+- Follow-up to plan: restart the driver and resume the agent session when a
+  cancel times out, instead of failing the session.
+- Decision 3: the third review round ran on a head from before the rebase
+  over F20 (the orchestrator released the PR to the automation too early).
+  The final head, which resolves real conflicts in `codex-driver.ts` and
+  `json-line-rpc.ts`, gets one more review: four rounds in total.
+- Revert: set `agentCancelGraceMs` back to 2000.
+
+### 2026-12-12 00:18 CET — F14: separate grace for turn cancel (15 s) and for detach (2 s)
+
+- Context: the 15 s cancel grace would also apply when a session is stopped,
+  and with the 3 s cleanup it exceeds the server's 10 s wait for
+  `session.detached`. The worker proposed raising the server wait to 20 s.
+- Options: (a) raise the server's stop wait to 20 s and expose it in
+  Compose; (b) two values: a patient grace for a turn cancel, where the
+  session continues, and a short one for detach, where the driver is closed
+  anyway.
+- Choice: (b). Stop stays fast and the server default is unchanged. A test
+  checks that detach grace + cleanup stays under the server's stop wait.
+- Revert: use one value again and raise `ORCH_STOP_TIMEOUT_SECONDS`.
+
+### 2026-12-12 00:24 CET — The deployment's sandbox image tag is not rebuilt by the orchestrator
+
+- Context: before PR #12 every e2e run rebuilt `orch-sandbox:local`, the
+  tag the owner's running instance uses for new default sandboxes. After
+  PR #12 a controlled run (image id read before and after, inside the e2e
+  lock) left it untouched, but the tag now points at an image built from
+  some PR branch earlier in the run.
+- Options: (a) rebuild the tag from `main`; (b) leave it and tell the owner.
+- Choice: (b): it is an unlabelled deployment resource, which the
+  orchestrator was told not to touch. The rebuild command goes in the final
+  report.
+
+### 2026-12-12 00:27 CET — PR #10 (UI foundations): decision after three review rounds
+
+- Context: Codex reviewed PR #10 three times (4, 3, then 2 findings). The
+  last two are small: the screenshot harness fails on a fresh install where
+  `packages/protocol/dist` does not exist yet, and wheel scrolling in the
+  dev gallery's demo notification popover is clipped at 320 × 240.
+- Options: (a) merge as is and file follow-ups; (b) fix both and merge
+  without a fourth round; (c) a fourth round.
+- Choice: (b). Both fixes are small and the first one matters to every later
+  web PR; the orchestrator checks that the final diff is limited to them.
+- Reason: the findings were converging on edge cases of dev-only gallery
+  code, and the whole web track waits on this PR.
+- Revert: none needed.
