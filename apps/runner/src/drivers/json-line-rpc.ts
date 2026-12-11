@@ -286,11 +286,12 @@ export class JsonLineRpc {
     this.input.pause();
     this.output.off('close', this.onClose).off('finish', this.onClose);
     this.line = '';
+    // Let the driver act on connection loss before rejected requests resume.
+    this.resolveEnded(error);
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(new RpcRequestError(pending.method, error));
     }
     this.pending.clear();
-    this.resolveEnded(error);
   }
 }

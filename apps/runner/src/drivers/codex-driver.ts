@@ -4,13 +4,14 @@ import type { Readable, Writable } from 'node:stream';
 import { choosePermissionOption, type EventPayload } from '@app/protocol';
 import { z } from 'zod';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
-import type {
-  AgentDriver,
-  AgentSession,
-  DriverSessionContext,
-  PermissionOption,
-  TurnContext,
-  TurnResult,
+import {
+  type AgentDriver,
+  type AgentSession,
+  type DriverSessionContext,
+  FatalDriverError,
+  type PermissionOption,
+  type TurnContext,
+  type TurnResult,
 } from './agent-driver.js';
 import { JsonLineRpc, RpcRequestError, type RpcError } from './json-line-rpc.js';
 import { RUNNER_VERSION } from '../version.js';
@@ -154,7 +155,8 @@ const APPROVAL_OPTIONS: PermissionOption[] = [
  * continues once the login completes. Credentials are stored as a file in
  * `CODEX_HOME` on the sandbox volume. See docs/real-agents.md.
  * Turn notifications and approvals are scoped to the thread and the turn
- * returned by `turn/start`.
+ * returned by `turn/start`. An unexpected connection loss stops the child
+ * and reports a fatal driver error.
  */
 export class CodexDriver implements AgentDriver {
   readonly id = 'codex' as const;
@@ -196,9 +198,12 @@ export class CodexDriver implements AgentDriver {
     const session = new CodexSession(ctx, connection.process);
     try {
       await session.open(connection.input, connection.output);
+      session.throwIfFatal();
     } catch (error) {
       await session.close();
-      throw agentFailure('codex', error, connection.process);
+      throw error instanceof FatalDriverError
+        ? error
+        : agentFailure('codex', error, connection.process);
     }
     return session;
   }
@@ -222,6 +227,8 @@ async function prepareCodexHome(codexHome: string): Promise<void> {
 /** One Codex thread; at most one turn runs at a time. */
 class CodexSession implements AgentSession {
   private rpc: JsonLineRpc | null = null;
+  private fatal: FatalDriverError | null = null;
+  private stopping: Promise<void> | null = null;
   private threadId: string | null = null;
   private loggedIn = false;
   private turn: CodexTurn | null = null;
@@ -243,7 +250,21 @@ class CodexSession implements AgentSession {
       },
     });
     this.rpc = rpc;
-    void rpc.ended.then((error) => this.turn?.finish(error));
+    void rpc.ended.then((error) => {
+      this.turn?.finish(error);
+      if (this.rpc !== rpc) return;
+      this.fatal = new FatalDriverError(
+        `Codex connection lost: ${error.message}`,
+        'codex_connection_lost',
+      );
+      void this.close().catch((stopError: unknown) => {
+        this.ctx.log.warn('Stopping Codex after connection loss failed', {
+          error: String(stopError),
+        });
+      });
+      // Startup failures are reported by startSession before the runtime owns the driver.
+      if (this.threadId !== null) this.ctx.onFatal?.(this.fatal);
+    });
     await rpc.request(
       'initialize',
       {
@@ -271,6 +292,7 @@ class CodexSession implements AgentSession {
   }
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    this.throwIfFatal();
     const rpc = this.rpc;
     const threadId = this.threadId;
     if (rpc === null || threadId === null) throw new Error('Codex session is not open');
@@ -310,7 +332,7 @@ class CodexSession implements AgentSession {
       }
     } catch (error) {
       state.finishOpenTools();
-      throw agentFailure('codex', error, this.process);
+      throw this.fatal ?? agentFailure('codex', error, this.process);
     } finally {
       turn.signal.removeEventListener('abort', onAbort);
       this.turn = null;
@@ -319,9 +341,20 @@ class CodexSession implements AgentSession {
   }
 
   async close(): Promise<void> {
-    this.rpc?.close();
+    const rpc = this.rpc;
     this.rpc = null;
-    await this.process?.stop();
+    rpc?.close();
+    this.stopping ??= this.process?.stop() ?? Promise.resolve();
+    await this.stopping;
+  }
+
+  /**
+   * Checks for a disconnect racing startup or happening between turns.
+   *
+   * @throws FatalDriverError when the app-server connection was lost.
+   */
+  throwIfFatal(): void {
+    if (this.fatal !== null) throw this.fatal;
   }
 
   /**
