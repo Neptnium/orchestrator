@@ -136,8 +136,9 @@ than one commit. The follow-ups are listed under "Found while fixing".
 - **F10.** A connection replaced by a newer one is fenced: its queued
   messages are dropped, and the ingest checks again, under the session lock,
   that it is the current writer, before writing and just before commit. The
-  replacement is welcomed once the replaced connection's work in progress
-  has committed or rolled back (review round 1). A different event at a
+  replacement is welcomed once every ingest in progress for the sandbox,
+  from a replaced or already closed connection, has committed or rolled
+  back (review rounds 1 and 2). A different event at a
   stored seq closes the connection with `seq_conflict`; a resent output that
   was moved to the blob store is compared with the blob. The fence lives in
   server memory, so it holds for one instance only.

@@ -141,10 +141,11 @@ Who assigns `seq`:
 - Only the sandbox's current runner connection writes: a connection replaced
   by a newer one has its queued messages dropped, and the ingest re-checks
   this under the session lock, before writing and again just before commit
-  (a replaced writer's transaction rolls back). The replacement's `welcome`
-  waits until the replaced connection's work in progress has committed or
-  rolled back, so its watermarks include it. The fence lives in server
-  memory, so it holds for one server instance only.
+  (a replaced writer's transaction rolls back). A `welcome` waits until
+  every ingest in progress for the sandbox, from a replaced or already
+  closed connection, has committed or rolled back, so its watermarks
+  include it. The fence lives in server memory, so it holds for one server
+  instance only.
 
 Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
 

@@ -42,12 +42,6 @@ interface Connection {
   superseded: boolean;
   /** Messages are handled one at a time, in order. */
   queue: Promise<void>;
-  /**
-   * Settles once the connection this one replaced has finished the work it
-   * had started (an ingest that passed the writer check before the
-   * replacement): `hello` waits for it before reading the watermarks.
-   */
-  handoff: Promise<void>;
   /** Reassembles events sent as `event.chunk` parts. */
   chunks: EventChunkAssembler;
 }
@@ -64,6 +58,11 @@ interface Connection {
 export class RunnerGateway {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   private readonly connections = new Map<string, Connection>();
+  /**
+   * Event ingests in progress per sandbox, whatever connection started them
+   * (one replaced, closed or still current): `hello` waits for them (F10).
+   */
+  private readonly writes = new Map<string, Set<Promise<unknown>>>();
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -168,9 +167,6 @@ export class RunnerGateway {
       sent: new Set(),
       superseded: false,
       queue: Promise.resolve(),
-      // The previous queue never rejects (see `enqueue`); later messages on
-      // the superseded socket are dropped without writing.
-      handoff: previous?.queue ?? Promise.resolve(),
       chunks: new EventChunkAssembler(),
     };
     this.connections.set(sandboxId, connection);
@@ -280,11 +276,11 @@ export class RunnerGateway {
     sessionId: string,
     events: SessionEvent[],
   ): Promise<void> {
-    const result = await this.eventLog.ingestRunnerEvents(
+    const result = await this.trackWrite(
       connection.sandboxId,
-      sessionId,
-      events,
-      () => this.isCurrent(connection),
+      this.eventLog.ingestRunnerEvents(connection.sandboxId, sessionId, events, () =>
+        this.isCurrent(connection),
+      ),
     );
     if (result.superseded || !this.isCurrent(connection)) return;
     if (result.conflictSeq !== null) {
@@ -313,6 +309,31 @@ export class RunnerGateway {
       // Lost events in the middle: force a hello/welcome resynchronisation.
       this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
     }
+  }
+
+  /**
+   * Records an ingest in progress for its sandbox until it settles, so that
+   * a later `hello` of that sandbox can wait for it.
+   *
+   * @param sandboxId - Sandbox of the writing connection.
+   * @param write - The ingest, started synchronously by the caller (so a
+   *   message accepted before a replacement is always recorded).
+   * @returns The same promise.
+   */
+  private trackWrite<T>(sandboxId: string, write: Promise<T>): Promise<T> {
+    let pending = this.writes.get(sandboxId);
+    if (pending === undefined) {
+      pending = new Set();
+      this.writes.set(sandboxId, pending);
+    }
+    const set = pending;
+    set.add(write);
+    const settle = (): void => {
+      set.delete(write);
+      if (set.size === 0 && this.writes.get(sandboxId) === set) this.writes.delete(sandboxId);
+    };
+    write.then(settle, settle);
+    return write;
   }
 
   /**
@@ -346,9 +367,12 @@ export class RunnerGateway {
       this.closeWithError(connection, 'unauthorized', 'Token does not belong to this sandbox');
       return;
     }
-    // An ingest of the replaced connection may still be committing (or
-    // rolling back): the watermarks are read once it is done (F10).
-    await connection.handoff;
+    // An ingest started by an earlier connection of this sandbox (replaced,
+    // or already closed) may still be committing or rolling back: the
+    // watermarks are read once every one of them is done (F10). No new one
+    // can start meanwhile: only the current connection's messages are
+    // handled, and this hello is its first.
+    await Promise.allSettled([...(this.writes.get(connection.sandboxId) ?? [])]);
     if (!this.isCurrent(connection)) return;
     const sessions = await this.db
       .selectFrom('sessions')

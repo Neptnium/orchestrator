@@ -1,8 +1,9 @@
 // F10: only the current runner connection of a sandbox may write events or
 // acknowledge commands, and two different events at one seq are reported.
 import { rm } from 'node:fs/promises';
-import type { SessionDetail } from '@app/protocol';
+import { RUNNER_WS_PATH, type SessionDetail } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
@@ -244,11 +245,10 @@ describe('F10: superseded runner sockets are fenced', () => {
     expect(replacement.received.some((m) => m.type === 'error')).toBe(false);
   });
 
-  it('a replacement registered during the old commit reads its watermark after it', async () => {
-    const { session, runner: old, sandboxId } = await attached();
+  // Sends seq 2 on `old` and holds its ingest transaction after its last
+  // writer check, just before COMMIT; resolves once it is held.
+  async function holdOldCommit(old: FakeRunner, sessionId: string) {
     const db = server.app.get<Db>(DATABASE);
-    // Hold the old connection's transaction after its last writer check,
-    // just before COMMIT.
     const eventLog = server.app.get(EventLogService);
     const ingest = eventLog.ingestRunnerEvents.bind(eventLog);
     const transaction = db.transaction.bind(db);
@@ -285,29 +285,87 @@ describe('F10: superseded runner sockets are fenced', () => {
     });
     old.send({
       type: 'events',
-      sessionId: session.id,
+      sessionId,
       events: [
         { seq: 2, type: 'turn.started', payload: { turnId: 'old' }, ts: new Date().toISOString() },
       ],
     });
     await checked;
+    return { release };
+  }
 
+  // Releases the held commit after giving the server time to answer the
+  // hello (if it does not wait), then checks the watermark includes it.
+  async function expectWatermarkAfterCommit(
+    replacement: FakeRunner,
+    connecting: Promise<void>,
+    held: { release: () => void },
+    sessionId: string,
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    held.release();
+    await connecting;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // Committed by a connection that was current at its last check; the
+    // replacement's watermark includes it.
+    const stored = await events(server.app.get<Db>(DATABASE), sessionId);
+    expect(stored.map((e) => e.seq)).toEqual([1, 2]);
+    const watermark = replacement.welcome?.acked.find((a) => a.sessionId === sessionId);
+    expect(watermark?.lastSeq).toBe(2);
+  }
+
+  it('a replacement registered during the old commit reads its watermark after it', async () => {
+    const { session, runner: old, sandboxId } = await attached();
+    const held = await holdOldCommit(old, session.id);
     const replacement = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
     cleanups.push(() => replacement.close());
     const connecting = replacement.connect([{ sessionId: session.id, lastSeq: 1 }]);
     await waitFor(() => (old.socket?.readyState === 3 ? true : undefined), 'old socket closed');
-    // Time for the server to answer the hello, if it does not wait.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    release();
-    await connecting;
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expectWatermarkAfterCommit(replacement, connecting, held, session.id);
+  });
 
-    // Committed by a connection that was current at its last check; the
-    // replacement's watermark includes it.
-    const stored = await events(db, session.id);
-    expect(stored.map((e) => e.seq)).toEqual([1, 2]);
-    const watermark = replacement.welcome?.acked.find((a) => a.sessionId === session.id);
-    expect(watermark?.lastSeq).toBe(2);
+  it('a reconnect after the old socket closed during its commit reads its watermark after it', async () => {
+    const { session, runner: old, sandboxId } = await attached();
+    const held = await holdOldCommit(old, session.id);
+    // The old socket is gone before the runner reconnects: the server no
+    // longer has a connection for this sandbox.
+    await old.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const replacement = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => replacement.close());
+    const connecting = replacement.connect([{ sessionId: session.id, lastSeq: 1 }]);
+    await expectWatermarkAfterCommit(replacement, connecting, held, session.id);
+  });
+
+  it('a hello waits for the work of every replaced connection, not only the last one', async () => {
+    const { session, runner: first, sandboxId } = await attached();
+    const held = await holdOldCommit(first, session.id);
+    // A second socket replaces the first and never says hello.
+    const silent = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
+      headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+    });
+    cleanups.push(async () => {
+      if (silent.readyState !== WebSocket.CLOSED) {
+        await new Promise((resolve) => {
+          silent.once('close', resolve);
+          silent.close();
+        });
+      }
+    });
+    await new Promise((resolve, reject) => {
+      silent.once('open', resolve);
+      silent.once('error', reject);
+    });
+    await waitFor(() => (first.socket?.readyState === 3 ? true : undefined), 'first socket closed');
+    // A third one replaces the second.
+    const replacement = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => replacement.close());
+    const connecting = replacement.connect([{ sessionId: session.id, lastSeq: 1 }]);
+    await waitFor(
+      () => (silent.readyState === WebSocket.CLOSED ? true : undefined),
+      'second socket closed',
+    );
+    await expectWatermarkAfterCommit(replacement, connecting, held, session.id);
   });
 
   it('still accepts an identical resend as a harmless duplicate', async () => {
