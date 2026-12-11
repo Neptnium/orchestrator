@@ -262,6 +262,11 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
 
 ## Known limitations
 
+- Workspace previews require the server instance holding the runner WebSocket.
+  Another instance returns `runner_unavailable` (503). Pending requests are
+  lost on restart and clients can retry. Preview data never goes through the
+  EventBus or the event log.
+
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
 - **F12** Command receipts are recorded in memory before the state save, the 1,000-id cache can evict ids the server has not settled, delivery has no ack deadline or periodic re-read, and input accepted just before a stop can be cancelled after a 202.

@@ -14,6 +14,8 @@ import {
   type RunnerMessage,
   type ServerMessage,
   type SessionEvent,
+  type WorkspaceRequest,
+  type WorkspaceRpcResult,
 } from '@app/protocol';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -22,6 +24,7 @@ import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { WorkspaceRequests } from './workspace-requests.js';
 
 /** The server pings every runner this often. */
 const PING_INTERVAL_MS = 15_000;
@@ -36,6 +39,7 @@ interface Connection {
   socket: WebSocket;
   ready: boolean;
   capabilities: Set<string>;
+  workspace: WorkspaceRequests;
   lastSeenAt: number;
   /** Last time liveness was written to the database. */
   lastPersistedAt: number;
@@ -107,6 +111,39 @@ export class RunnerGateway {
   }
 
   /**
+   * Makes an ephemeral request to the session's runner on this server instance.
+   *
+   * @param sandboxId - Sandbox of the authorized session.
+   * @param sessionId - Session id.
+   * @param request - Validated workspace operation.
+   * @returns The correlated result or a local routing error.
+   */
+  requestWorkspace(
+    sandboxId: string | null,
+    sessionId: string,
+    request: WorkspaceRequest,
+  ): Promise<WorkspaceRpcResult> {
+    const connection = sandboxId === null ? undefined : this.connections.get(sandboxId);
+    if (!connection?.ready || connection.socket.readyState !== connection.socket.OPEN) {
+      return Promise.resolve({
+        status: 'error',
+        error: { code: 'runner_unavailable', message: 'No connected runner for this session' },
+      });
+    }
+    if (!connection.capabilities.has('workspace.rpc')) {
+      return Promise.resolve({
+        status: 'error',
+        error: { code: 'unsupported', message: 'Runner does not support workspace requests' },
+      });
+    }
+    return connection.workspace.request(sessionId, request, (message, onError) => {
+      connection.socket.send(JSON.stringify(message), (error) => {
+        if (error) onError();
+      });
+    });
+  }
+
+  /**
    * Closes every runner connection (runners reconnect to another instance or
    * after the restart) and stops timers.
    */
@@ -114,6 +151,7 @@ export class RunnerGateway {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
     this.unsubscribe?.();
     for (const connection of this.connections.values()) {
+      connection.workspace.close();
       connection.socket.close(1001, 'server shutting down');
     }
     this.connections.clear();
@@ -159,6 +197,7 @@ export class RunnerGateway {
     if (previous !== undefined) {
       // Fence the old writer first: its queued messages are dropped (F10).
       previous.superseded = true;
+      previous.workspace.close();
       previous.socket.close(4000, 'replaced by a newer connection');
     }
     const connection: Connection = {
@@ -166,6 +205,7 @@ export class RunnerGateway {
       socket,
       ready: false,
       capabilities: new Set(),
+      workspace: new WorkspaceRequests(),
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
       sent: new Set(),
@@ -195,6 +235,7 @@ export class RunnerGateway {
       this.enqueue(connection, () => this.handleMessage(connection, raw));
     });
     socket.on('close', () => {
+      connection.workspace.close();
       clearTimeout(helloTimer);
       if (this.connections.get(sandboxId) === connection) {
         this.connections.delete(sandboxId);
@@ -219,12 +260,9 @@ export class RunnerGateway {
     let message: RunnerMessage;
     try {
       message = parseRunnerMessage(raw);
-    } catch (error) {
-      this.closeWithError(
-        connection,
-        'protocol_error',
-        `Invalid message: ${String(error).slice(0, 500)}`,
-      );
+    } catch {
+      // Validation errors can include the raw value of a malformed field.
+      this.closeWithError(connection, 'protocol_error', 'Invalid runner message');
       return;
     }
     if (!connection.ready && message.type !== 'hello') {
@@ -253,6 +291,9 @@ export class RunnerGateway {
         if (event !== null) await this.ingest(connection, message.sessionId, [event]);
         return;
       }
+      case 'workspace.response':
+        connection.workspace.receive(message);
+        return;
       case 'command.ack':
         await this.commands.settle(connection.sandboxId, message.commandId, null);
         return;

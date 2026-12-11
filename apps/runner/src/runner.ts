@@ -8,6 +8,7 @@ import {
   type RunnerMessage,
   type ServerMessage,
   type SessionEvent,
+  type WorkspaceRequestMessage,
 } from '@app/protocol';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { RunnerConfig } from './config.js';
@@ -22,6 +23,7 @@ import { SessionRuntime } from './session/session-runtime.js';
 import { SessionStore, sessionsRoot } from './store/session-store.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
+import { workspaceRpc } from './workspace/rpc.js';
 
 const EVENT_BUFFER_POLL_MS = 25;
 
@@ -36,6 +38,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'session.cancel_prompt',
   'approval_modes',
   'agent.models',
+  'workspace.rpc',
 ];
 
 /** Everything a {@link Runner} needs; only `config` is required. */
@@ -348,6 +351,9 @@ export class Runner {
       case 'command':
         this.enqueueCommand(message.command);
         return;
+      case 'workspace.request':
+        void this.inspectWorkspace(message, this.epoch);
+        return;
       case 'session.closed':
         this.closeSession(message.sessionId, message.reason);
         return;
@@ -355,6 +361,40 @@ export class Runner {
         this.log.warn('Server reported an error', { code: message.code, message: message.message });
         return;
     }
+  }
+
+  /**
+   * Answers an ephemeral workspace request on the socket that received it.
+   *
+   * @param message - The workspace request.
+   * @param epoch - Connection epoch at receipt.
+   */
+  private async inspectWorkspace(message: WorkspaceRequestMessage, epoch: number): Promise<void> {
+    const { requestId, sessionId, request } = message;
+    const runtime = this.sessions.get(sessionId);
+    const state = runtime?.store.state;
+    const workdir =
+      runtime && state?.attached && !state.detached && !runtime.storageFailed
+        ? state.session.workdir
+        : null;
+    const result = await workspaceRpc(this.options.config.dataDir, workdir, request);
+    if (epoch !== this.epoch || this.stopping) return;
+    if (
+      runtime &&
+      (!this.isCurrent(sessionId, runtime) || state?.detached || runtime.storageFailed)
+    ) {
+      this.send({
+        type: 'workspace.response',
+        requestId,
+        sessionId,
+        result: {
+          status: 'error',
+          error: { code: 'workspace_unavailable', message: 'Session workspace is unavailable' },
+        },
+      });
+      return;
+    }
+    this.send({ type: 'workspace.response', requestId, sessionId, result });
   }
 
   /**
