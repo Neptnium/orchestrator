@@ -47,6 +47,9 @@ const ConfigSchema = z.object({
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: z.string().default('ws://server:3000'),
   ORCH_FAKE_SPEED: z.string().optional(),
+  ORCH_AGENT_STARTUP_TIMEOUT_MS: z.string().optional(),
+  ORCH_AGENT_CANCEL_GRACE_MS: z.string().optional(),
+  ORCH_AGENT_STOP_GRACE_MS: z.string().optional(),
   ORCH_EVENT_BUS: z.enum(['memory']).default('memory'),
   ORCH_BLOB_STORE: z.enum(['local']).default('local'),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
@@ -138,9 +141,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
-  const runnerEnv: Record<string, string> = {};
-  if (c.ORCH_FAKE_SPEED !== undefined) runnerEnv.ORCH_FAKE_SPEED = c.ORCH_FAKE_SPEED;
-  runnerEnv.ORCH_LOG_LEVEL = c.ORCH_LOG_LEVEL;
+  const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
+  for (const key of [
+    'ORCH_FAKE_SPEED',
+    'ORCH_AGENT_STARTUP_TIMEOUT_MS',
+    'ORCH_AGENT_CANCEL_GRACE_MS',
+    'ORCH_AGENT_STOP_GRACE_MS',
+  ] as const) {
+    const value = c[key];
+    if (value !== undefined) runnerEnv[key] = value;
+  }
   return {
     databaseUrl: c.ORCH_DATABASE_URL,
     listenHost: c.ORCH_LISTEN_HOST,

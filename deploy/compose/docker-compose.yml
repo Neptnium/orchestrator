@@ -129,6 +129,9 @@ services:
       ORCH_SANDBOX_PIDS_LIMIT: ${ORCH_SANDBOX_PIDS_LIMIT:-512}
       ORCH_MAX_SANDBOXES: ${ORCH_MAX_SANDBOXES:-5}
       ORCH_FAKE_SPEED: ${ORCH_FAKE_SPEED:-1}
+      ORCH_AGENT_STARTUP_TIMEOUT_MS: ${ORCH_AGENT_STARTUP_TIMEOUT_MS:-}
+      ORCH_AGENT_CANCEL_GRACE_MS: ${ORCH_AGENT_CANCEL_GRACE_MS:-}
+      ORCH_AGENT_STOP_GRACE_MS: ${ORCH_AGENT_STOP_GRACE_MS:-}
       # How runners in sandboxes reach this server (alias on the sandbox network).
       ORCH_RUNNER_SERVER_URL: ws://server:3000
     # Agent credentials (CLAUDE_CODE_OAUTH_TOKEN), passed by the server to

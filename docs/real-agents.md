@@ -14,6 +14,7 @@ Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
 versions to the default sandbox image. No credential is baked into any image.
 
 Both drivers use the [runner's startup and shutdown deadlines](../apps/runner/README.md#configuration).
+Set these in `deploy/compose/.env` before creating a sandbox.
 Cancel first requests a graceful interrupt through the agent protocol. If the
 turn exceeds the cancellation grace period, the runner closes the connection
 and stops the agent's process group in the sandbox. Startup timeout and detach
