@@ -312,6 +312,14 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
         oomKilled: false,
       });
       return;
+    case 'session.history_incomplete':
+      items.push({
+        ...base,
+        kind: 'note',
+        text: 'History may be incomplete',
+        detail: event.payload.message,
+      });
+      return;
     case 'session.crashed':
       pushTerminal(state, { ...base, kind: 'terminal', status: 'crashed', ...event.payload });
       return;

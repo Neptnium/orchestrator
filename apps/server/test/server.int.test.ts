@@ -413,6 +413,53 @@ describe('stop, crash and delete', () => {
     }, 'stopped after timeout');
   });
 
+  it('F03: a drained stop records no loss marker; a forced stop does', async () => {
+    const drained = await createAttachedSession();
+    await drained.runner.emit(drained.session.id, 2, readyEvents());
+    await api.json('POST', `/api/sessions/${drained.session.id}/stop`);
+    await drained.runner.nextCommand('session.detach');
+    await drained.runner.emit(drained.session.id, 4, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    const forced = await createAttachedSession();
+    await forced.runner.emit(forced.session.id, 2, readyEvents());
+    await api.json('POST', `/api/sessions/${forced.session.id}/stop`);
+    for (const id of [drained.session.id, forced.session.id]) {
+      await waitFor(async () => {
+        const detail = await api.json<SessionDetail>('GET', `/api/sessions/${id}`);
+        return detail.status === 'stopped' ? true : undefined;
+      }, 'stopped');
+    }
+    const typesOf = async (id: string) =>
+      (
+        await api.json<{ events: { type: string }[] }>('GET', `/api/sessions/${id}/events`)
+      ).events.map((e) => e.type);
+    expect(await typesOf(drained.session.id)).not.toContain('session.history_incomplete');
+    expect((await typesOf(forced.session.id)).slice(-2)).toEqual([
+      'session.history_incomplete',
+      'session.stopped',
+    ]);
+  });
+
+  it('F03: a crash records a loss marker before session.crashed', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    provider.states.delete(runner.sandboxId);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'crashed' ? true : undefined;
+    }, 'crash');
+    const page = await api.json<{ events: { type: string; payload: Record<string, unknown> }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.at(-2)).toMatchObject({
+      type: 'session.history_incomplete',
+      payload: { reason: 'crash', lastStoredSeq: 3 },
+    });
+    expect(page.events.at(-1)?.type).toBe('session.crashed');
+  });
+
   it('records an OOM kill as a crash with its reason', async () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());

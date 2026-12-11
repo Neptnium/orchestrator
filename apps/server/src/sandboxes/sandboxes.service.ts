@@ -227,7 +227,7 @@ export class SandboxesService {
    */
   async stopForSession(data: JobPayloads['sandbox.stop']): Promise<void> {
     const { sandboxId, sessionId, reason } = data;
-    await this.waitForDetach(sandboxId, sessionId);
+    const drained = await this.waitForDetach(sandboxId, sessionId);
     const others = await this.db
       .selectFrom('sessions')
       .select('id')
@@ -246,6 +246,14 @@ export class SandboxesService {
       await this.provider.remove(sandboxId, { removeVolume: false });
     }
     await this.db.transaction().execute(async (tx) => {
+      if (!drained) {
+        await this.recordPossibleLoss(
+          tx,
+          sessionId,
+          'forced_stop',
+          'The session was stopped before the runner confirmed it had sent everything; events may be missing.',
+        );
+      }
       await this.eventLog.appendServerEvent(tx, sessionId, {
         type: 'session.stopped',
         payload: { reason },
@@ -407,12 +415,19 @@ export class SandboxesService {
         })
         .where('id', '=', sandboxId)
         .execute();
-      return this.endSessions(tx, sandboxId, (sessionId) =>
-        this.eventLog.appendServerEvent(tx, sessionId, {
+      return this.endSessions(tx, sandboxId, async (sessionId) => {
+        // The runner may have held events the server never received.
+        await this.recordPossibleLoss(
+          tx,
+          sessionId,
+          'crash',
+          'The sandbox crashed; events it had not sent yet are lost.',
+        );
+        return this.eventLog.appendServerEvent(tx, sessionId, {
           type: 'session.crashed',
           payload: { reason, exitCode: state.exitCode, oomKilled: state.oomKilled, message },
-        }),
-      );
+        });
+      });
     });
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
@@ -441,7 +456,7 @@ export class SandboxesService {
     return ended;
   }
 
-  private async waitForDetach(sandboxId: string, sessionId: string): Promise<void> {
+  private async waitForDetach(sandboxId: string, sessionId: string): Promise<boolean> {
     const deadline = Date.now() + this.config.sandbox.stopTimeoutSeconds * 1000;
     while (Date.now() < deadline) {
       const detached = await this.db
@@ -450,15 +465,16 @@ export class SandboxesService {
         .where('session_id', '=', sessionId)
         .where('type', '=', 'session.detached')
         .executeTakeFirst();
-      if (detached !== undefined) return;
+      if (detached !== undefined) return true;
       const sandbox = await this.find(sandboxId);
       if (sandbox === undefined || !sandbox.runner_connected) {
         // Nobody to wait for (never connected, or gone): give a reconnecting runner a moment.
-        if (sandbox?.status !== 'running') return;
+        if (sandbox?.status !== 'running') return false;
       }
       await sleep(250);
     }
     this.logger.warn('runner did not detach in time; stopping anyway', { sandboxId, sessionId });
+    return false;
   }
 
   /**
@@ -480,6 +496,33 @@ export class SandboxesService {
       env.CLAUDE_CODE_OAUTH_TOKEN = token;
     }
     return env;
+  }
+
+  /**
+   * Records that a session's history may be incomplete (F03), just before its
+   * terminal event. Nothing is recovered: the marker makes the possible loss
+   * visible instead of silent.
+   *
+   * @param tx - Open transaction.
+   * @param sessionId - Session.
+   * @param reason - Why events may be missing.
+   * @param message - Human-readable explanation.
+   */
+  private async recordPossibleLoss(
+    tx: Tx,
+    sessionId: string,
+    reason: 'forced_stop' | 'crash',
+    message: string,
+  ): Promise<void> {
+    const row = await tx
+      .selectFrom('sessions')
+      .select('last_seq')
+      .where('id', '=', sessionId)
+      .executeTakeFirst();
+    await this.eventLog.appendServerEvent(tx, sessionId, {
+      type: 'session.history_incomplete',
+      payload: { reason, lastStoredSeq: row?.last_seq ?? 0, message },
+    });
   }
 
   private connectTimedOut(sandbox: SandboxRow): boolean {
