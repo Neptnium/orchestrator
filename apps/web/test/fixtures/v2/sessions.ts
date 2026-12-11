@@ -1,25 +1,40 @@
-import type {
-  AgentDriverId,
-  ChecksState,
-  Mergeability,
-  ReviewState,
-  SessionActivity,
-  SessionDetail,
-  SessionEvent,
-  SessionStatus,
-  SessionSummary,
+import {
+  BoardSchema,
+  SessionDetailSchema,
+  SessionSummarySchema,
+  buildBoard,
+  foldSessionActivity,
+  parseSessionEvent,
+  sessionSlug,
+  workerBranchName,
+  type AgentDriverId,
+  type Board,
+  type ChecksState,
+  type Mergeability,
+  type ReviewState,
+  type SessionDetail,
+  type SessionEvent,
+  type SessionStatus,
+  type SessionSummary,
 } from '@app/protocol';
 import type { StatusTone } from '../../../src/ui/tone.ts';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
 import { project } from './project.ts';
+
+/*
+ * Every object here goes through its protocol schema (`parse`), so the
+ * schemas' defaults fill what the fixtures leave out and a protocol change
+ * that breaks them fails here. Status and activity are folded from each
+ * session's events with the protocol's own projection.
+ */
 
 /** Board column of a worker (the protocol's `BoardStage`); null when it is not on the board. */
 export type V2Stage = 'building' | 'validating' | 'in_review' | 'ready';
 
 /**
  * A worker session of SPEC.md's sample table: what the API returns for it
- * (`summary`), plus SPEC's table columns as written there, which the tests
- * check against the protocol's own derivation (`deriveBoardPlacement`).
+ * (`summary`, `events`), plus SPEC's table columns as written there, which the
+ * tests check against the protocol's own derivation (`buildBoard`).
  */
 export interface V2WorkerFixture {
   /** Short name in the title's parentheses (`elf-run`). */
@@ -40,6 +55,8 @@ export interface V2WorkerFixture {
   idleMinutes: number;
   /** What `GET /api/sessions` returns for it. */
   summary: SessionSummary;
+  /** Its history, as the stream and `GET .../events` return it. */
+  events: readonly SessionEvent[];
 }
 
 /** Pull request of a worker: number and the states the board reads. */
@@ -51,7 +68,7 @@ interface PullRequestInput {
   autoFixInProgress?: boolean;
 }
 
-/** Inputs of {@link worker}. */
+/** A row of SPEC.md's table, and what the session does now. */
 interface WorkerInput {
   slug: string;
   title: string;
@@ -61,87 +78,209 @@ interface WorkerInput {
   stage: V2Stage | null;
   tone: StatusTone;
   driver: AgentDriverId;
+  /** Status the events must fold to (checked when the fixture is built). */
   status: SessionStatus;
   idleMinutes: number;
   /** A chat outside any project (not on the board). */
   projectless?: boolean;
 }
 
-/** Activity the server stores with each status these fixtures use. */
-const ACTIVITY: Partial<Record<SessionStatus, SessionActivity>> = {
-  running: 'working',
-  waiting_permission: 'needs_input',
-  ready: 'idle',
-};
-
-/** Last seq of a session with only its opening events. */
-const OPENING_LAST_SEQ = 4;
-/** Last seq of a working session with only a prompt and a turn start after them. */
-const WORKING_LAST_SEQ = 6;
-/** Last seq of elf-run: a turn in progress, French agent text. */
-const ELF_RUN_LAST_SEQ = 10;
-/** Last seq of toy-debug-port: waiting for a permission answer. */
-const UART_LAST_SEQ = 7;
+/** What {@link historyOf} needs to know about a session. */
+interface HistoryInput {
+  slug: string;
+  name: string;
+  driver: AgentDriverId;
+  status: SessionStatus;
+  sandboxId: string;
+  createdAt: string;
+  /** Distinguishes the command ids of different sessions. */
+  index: number;
+}
 
 /**
- * Last seq {@link sessionEvents} returns for a session, so the summary's
- * `lastSeq` matches the stream.
- */
-const LAST_SEQ: Record<string, number> = {
-  'elf-run': ELF_RUN_LAST_SEQ,
-  'toy-debug-port': UART_LAST_SEQ,
-};
-
-/**
- * Builds a worker fixture.
+ * Builds and parses a session's events (schema defaults applied).
  *
- * @param index - Position in SPEC.md's table, from 1.
- * @param input - Table row.
+ * @remarks
+ * Every session is created, clones the project and starts its agent.
+ * elf-run then has a turn in progress (French agent text, a tool call),
+ * toy-debug-port waits for a permission, other running sessions have a
+ * prompt and a started turn; the rest stop there (ready).
+ *
+ * @param input - The session.
+ * @returns The events, seq 1 upwards.
+ */
+function historyOf(input: HistoryInput): SessionEvent[] {
+  const at = (seconds: number): string =>
+    new Date(Date.parse(input.createdAt) + seconds * 1000).toISOString();
+  const bodies: { type: string; payload: unknown; after: number }[] = [
+    {
+      type: 'session.created',
+      after: 0,
+      payload: {
+        name: input.name,
+        repoUrl: project.repoUrl,
+        driver: input.driver,
+        sandboxId: input.sandboxId,
+      },
+    },
+    { type: 'workspace.cloning', after: 2, payload: { repoUrl: project.repoUrl } },
+    {
+      type: 'workspace.ready',
+      after: 5,
+      payload: { path: project.path, repoUrl: project.repoUrl, commit: '4f1c2ab' },
+    },
+    {
+      type: 'session.ready',
+      after: 6,
+      payload: { workdir: project.path, driver: input.driver, runnerVersion: '0.1.0' },
+    },
+  ];
+  const prompt = (text: string): void => {
+    bodies.push(
+      {
+        type: 'user.message',
+        after: 20,
+        payload: { commandId: fixtureId(4, input.index), text },
+      },
+      { type: 'turn.started', after: 21, payload: { turnId: 'turn-1' } },
+    );
+  };
+  if (input.slug === 'elf-run') {
+    prompt(
+      "Crée le challenge OSINT easy « footing de l'elfe » : une trace GPX autour du pôle Nord, le flag est le nom de la rue de départ.",
+    );
+    bodies.push(
+      {
+        type: 'assistant.delta',
+        after: 40,
+        payload: {
+          turnId: 'turn-1',
+          messageId: 'msg-1',
+          text: "Je génère d'abord la trace GPX, puis j'écris le checker.",
+        },
+      },
+      {
+        type: 'tool.call',
+        after: 55,
+        payload: {
+          turnId: 'turn-1',
+          toolCallId: 'call-1',
+          name: 'Bash',
+          title: 'pnpm --filter elf-run test',
+          kind: 'execute',
+          input: { command: 'pnpm --filter elf-run test' },
+        },
+      },
+      {
+        type: 'tool.result',
+        after: 58,
+        payload: {
+          turnId: 'turn-1',
+          toolCallId: 'call-1',
+          status: 'completed',
+          output: '✓ flag accepted by checker (412 ms)',
+        },
+      },
+      {
+        type: 'assistant.delta',
+        after: 64,
+        payload: {
+          turnId: 'turn-1',
+          messageId: 'msg-2',
+          text: "Le checker valide le flag. J'ai ajouté la trace GPX et le README du challenge, il reste à relire l'énoncé.",
+        },
+      },
+    );
+  } else if (input.status === 'waiting_permission') {
+    prompt('Capture la sortie du port UART du jouet et propose un challenge easy.');
+    bodies.push({
+      type: 'permission.requested',
+      after: 48,
+      payload: {
+        turnId: 'turn-1',
+        requestId: 'perm-1',
+        toolCallId: null,
+        title: 'Ouvrir /dev/ttyUSB0 à 115200 bauds',
+        description: 'Lecture seule, pendant 30 secondes.',
+        options: [
+          { optionId: 'allow', label: 'Autoriser', kind: 'allow_once' },
+          { optionId: 'deny', label: 'Refuser', kind: 'reject_once' },
+        ],
+      },
+    });
+  } else if (input.status === 'running') {
+    prompt(`Avance sur le challenge ${input.slug} et pousse la branche.`);
+  }
+  return bodies.map((body, index) =>
+    parseSessionEvent({
+      seq: index + 1,
+      ts: at(body.after),
+      type: body.type,
+      payload: body.payload,
+    }),
+  );
+}
+
+/**
+ * Builds a worker fixture from its row of SPEC.md's table.
+ *
+ * @param index - Position in the table, from 1.
+ * @param input - The row.
  * @returns The fixture.
+ * @throws Error when the events do not fold to the row's status (a protocol
+ *   change in the status projection).
  */
 function worker(index: number, input: WorkerInput): V2WorkerFixture {
-  const { driver, status, pr, projectless = false, ...board } = input;
+  const { driver, status: expected, pr, projectless = false, ...board } = input;
+  const id = fixtureId(2, index);
+  const sandboxId = fixtureId(3, index);
+  const createdAt = fixtureTime(index * 3);
   const updatedAt = fixtureTime(FIXTURE_NOW_MINUTES - input.idleMinutes);
-  return {
-    ...board,
-    pr: pr?.number ?? null,
-    summary: {
-      id: fixtureId(2, index),
-      // The session name gives the branch slug (sessionSlug); the title is what lists show.
-      name: input.branch ?? input.title,
-      status,
-      driver,
-      repoUrl: project.repoUrl,
-      sandboxId: fixtureId(3, index),
-      lastSeq: LAST_SEQ[input.slug] ?? (status === 'running' ? WORKING_LAST_SEQ : OPENING_LAST_SEQ),
-      createdAt: fixtureTime(index * 3),
-      updatedAt,
-      projectId: projectless ? null : project.id,
-      role: 'worker',
-      title: input.branch === null ? null : input.title,
-      branch: input.branch === null ? null : `${project.branchPrefix}/${input.branch}/root`,
-      parentSessionId: null,
-      pinnedAt: null,
-      archivedAt: null,
-      model: null,
-      effort: null,
-      approvalMode: 'approve_for_me',
-      activity: ACTIVITY[status] ?? 'idle',
-      lastActivityAt: updatedAt,
-      pullRequest:
-        pr === null
-          ? null
-          : {
-              number: pr.number,
-              url: `https://git.example.com/you/cctf-2/pull/${pr.number}`,
-              state: 'open',
-              checks: pr.checks,
-              review: pr.review,
-              mergeable: pr.mergeable,
-              autoFixInProgress: pr.autoFixInProgress ?? false,
-            },
-    },
-  };
+  // The session name gives the branch slug (sessionSlug); the title is what lists show.
+  const name = input.branch ?? input.title;
+  const events = historyOf({
+    slug: input.slug,
+    name,
+    driver,
+    status: expected,
+    sandboxId,
+    createdAt,
+    index,
+  });
+  const { status, activity } = foldSessionActivity(events);
+  if (status !== expected) {
+    throw new Error(`V2 fixture ${input.slug}: events fold to ${status}, expected ${expected}`);
+  }
+  const summary = SessionSummarySchema.parse({
+    id,
+    name,
+    status,
+    driver,
+    repoUrl: project.repoUrl,
+    sandboxId,
+    lastSeq: events.length,
+    createdAt,
+    updatedAt,
+    projectId: projectless ? null : project.id,
+    title: input.branch === null ? null : input.title,
+    branch:
+      input.branch === null ? null : workerBranchName(project.branchPrefix, sessionSlug(name)),
+    activity,
+    lastActivityAt: updatedAt,
+    pullRequest:
+      pr === null
+        ? null
+        : {
+            number: pr.number,
+            url: `https://git.example.com/you/cctf-2/pull/${pr.number}`,
+            state: 'open',
+            checks: pr.checks,
+            review: pr.review,
+            mergeable: pr.mergeable,
+            autoFixInProgress: pr.autoFixInProgress,
+          },
+  });
+  return { ...board, pr: pr?.number ?? null, summary, events };
 }
 
 /** The worker sessions of SPEC.md's table, in table order. */
@@ -275,6 +414,14 @@ export const workers: readonly V2WorkerFixture[] = [
   }),
 ];
 
+/** The cctf-2 board, as `GET /api/projects/:id/board` returns it (built by the protocol). */
+export const board: Board = BoardSchema.parse(
+  buildBoard(
+    project.id,
+    workers.map((fixture) => fixture.summary),
+  ),
+);
+
 /**
  * Finds a worker by slug.
  *
@@ -297,10 +444,10 @@ export function workerBySlug(slug: string): V2WorkerFixture {
  */
 export function sessionDetail(fixture: V2WorkerFixture): SessionDetail {
   const { summary } = fixture;
-  return {
+  return SessionDetailSchema.parse({
     ...summary,
     sandbox: {
-      id: summary.sandboxId ?? fixtureId(3, 0),
+      id: summary.sandboxId,
       status: 'running',
       provider: 'docker',
       providerRef: `orch-sbx-${fixture.slug}`,
@@ -309,166 +456,15 @@ export function sessionDetail(fixture: V2WorkerFixture): SessionDetail {
       createdAt: summary.createdAt,
       updatedAt: summary.updatedAt,
     },
-  };
-}
-
-/**
- * The opening events every session has: created, workspace ready, runner ready.
- *
- * @param fixture - The worker.
- * @returns Events with seq 1 to {@link OPENING_LAST_SEQ}.
- */
-function openingEvents(fixture: V2WorkerFixture): SessionEvent[] {
-  const { summary } = fixture;
-  const at = (seconds: number): string =>
-    new Date(Date.parse(summary.createdAt) + seconds * 1000).toISOString();
-  return [
-    {
-      seq: 1,
-      ts: at(0),
-      type: 'session.created',
-      payload: {
-        name: summary.name,
-        repoUrl: summary.repoUrl,
-        driver: summary.driver,
-        sandboxId: summary.sandboxId ?? fixtureId(3, 0),
-      },
-    },
-    { seq: 2, ts: at(2), type: 'workspace.cloning', payload: { repoUrl: project.repoUrl } },
-    {
-      seq: 3,
-      ts: at(5),
-      type: 'workspace.ready',
-      payload: { path: project.path, repoUrl: project.repoUrl, commit: '4f1c2ab' },
-    },
-    {
-      seq: 4,
-      ts: at(6),
-      type: 'session.ready',
-      payload: { workdir: project.path, driver: summary.driver, runnerVersion: '0.1.0' },
-    },
-  ];
+  });
 }
 
 /**
  * The history of a worker, as the stream and `GET .../events` return it.
- * elf-run has a turn in progress, toy-debug-port waits for a permission,
- * other working sessions have a prompt and a started turn, the rest only
- * their opening events. The summary's status is the projection of this log.
  *
  * @param fixture - The worker.
  * @returns Events sorted by seq; the last seq equals `summary.lastSeq`.
  */
 export function sessionEvents(fixture: V2WorkerFixture): SessionEvent[] {
-  const opening = openingEvents(fixture);
-  const at = (seconds: number): string =>
-    new Date(Date.parse(fixture.summary.createdAt) + seconds * 1000).toISOString();
-  if (fixture.slug === 'elf-run') {
-    return [
-      ...opening,
-      {
-        seq: 5,
-        ts: at(30),
-        type: 'user.message',
-        payload: {
-          commandId: fixtureId(4, 1),
-          text: "Crée le challenge OSINT easy « footing de l'elfe » : une trace GPX autour du pôle Nord, le flag est le nom de la rue de départ.",
-        },
-      },
-      { seq: 6, ts: at(31), type: 'turn.started', payload: { turnId: 'turn-1' } },
-      {
-        seq: 7,
-        ts: at(40),
-        type: 'assistant.delta',
-        payload: {
-          turnId: 'turn-1',
-          messageId: 'msg-1',
-          text: "Je génère d'abord la trace GPX, puis j'écris le checker.",
-        },
-      },
-      {
-        seq: 8,
-        ts: at(55),
-        type: 'tool.call',
-        payload: {
-          turnId: 'turn-1',
-          toolCallId: 'call-1',
-          name: 'Bash',
-          title: 'pnpm --filter elf-run test',
-          kind: 'execute',
-          input: { command: 'pnpm --filter elf-run test' },
-        },
-      },
-      {
-        seq: 9,
-        ts: at(58),
-        type: 'tool.result',
-        payload: {
-          turnId: 'turn-1',
-          toolCallId: 'call-1',
-          status: 'completed',
-          output: '✓ flag accepted by checker (412 ms)',
-          truncated: false,
-          blobKey: null,
-        },
-      },
-      {
-        seq: ELF_RUN_LAST_SEQ,
-        ts: at(64),
-        type: 'assistant.delta',
-        payload: {
-          turnId: 'turn-1',
-          messageId: 'msg-2',
-          text: "Le checker valide le flag. J'ai ajouté la trace GPX et le README du challenge, il reste à relire l'énoncé.",
-        },
-      },
-    ];
-  }
-  if (fixture.slug === 'toy-debug-port') {
-    return [
-      ...opening,
-      {
-        seq: 5,
-        ts: at(20),
-        type: 'user.message',
-        payload: {
-          commandId: fixtureId(4, 2),
-          text: 'Capture la sortie du port UART du jouet et propose un challenge easy.',
-        },
-      },
-      { seq: 6, ts: at(21), type: 'turn.started', payload: { turnId: 'turn-1' } },
-      {
-        seq: UART_LAST_SEQ,
-        ts: at(48),
-        type: 'permission.requested',
-        payload: {
-          turnId: 'turn-1',
-          requestId: 'perm-1',
-          toolCallId: null,
-          title: 'Ouvrir /dev/ttyUSB0 à 115200 bauds',
-          description: 'Lecture seule, pendant 30 secondes.',
-          options: [
-            { optionId: 'allow', label: 'Autoriser', kind: 'allow_once' },
-            { optionId: 'deny', label: 'Refuser', kind: 'reject_once' },
-          ],
-        },
-      },
-    ];
-  }
-  if (fixture.summary.status === 'running') {
-    return [
-      ...opening,
-      {
-        seq: 5,
-        ts: at(20),
-        type: 'user.message',
-        payload: {
-          commandId: fixtureId(4, 100 + parseInt(fixture.summary.id.slice(-12), 16)),
-          text: `Avance sur le challenge ${fixture.slug} et pousse la branche.`,
-        },
-      },
-      { seq: WORKING_LAST_SEQ, ts: at(21), type: 'turn.started', payload: { turnId: 'turn-1' } },
-    ];
-  }
-  return opening;
+  return [...fixture.events];
 }

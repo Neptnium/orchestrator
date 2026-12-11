@@ -1,16 +1,17 @@
-import type {
-  AgentEffort,
-  ApiError,
-  CommandAccepted,
-  DriverInfo,
-  EventsPage,
-  SessionDetail,
-  SessionEvent,
+import {
+  DriverInfoSchema,
+  type AgentEffort,
+  type ApiError,
+  type CommandAccepted,
+  type DriverInfo,
+  type EventsPage,
+  type SessionDetail,
+  type SessionEvent,
 } from '@app/protocol';
 import { account } from './account.ts';
 import { fixtureId } from './ids.ts';
 import { project, projectRecord } from './project.ts';
-import { sessionDetail, sessionEvents, workers } from './sessions.ts';
+import { board, sessionDetail, sessionEvents, workers } from './sessions.ts';
 
 /*
  * The REST API of @app/server, answered from the V2 fixtures. Pure functions:
@@ -50,31 +51,26 @@ const EFFORTS: AgentEffort[] = ['low', 'medium', 'high', 'xhigh'];
 /**
  * Drivers `GET /api/drivers` reports: every driver available, with the
  * models of SPEC.md's model picker (sample names, not real model ids).
+ * Parsed, so `isDefault`, `supportedEfforts` and `modelsSource` take their
+ * defaults where left out.
  */
-export const drivers: DriverInfo[] = [
+export const drivers: DriverInfo[] = DriverInfoSchema.array().parse([
   {
     id: 'fake',
     available: true,
     reason: null,
-    models: [{ id: 'scripted', label: 'Scripted', isDefault: true, supportedEfforts: [] }],
-    modelsSource: 'static',
+    models: [{ id: 'scripted', label: 'Scripted', isDefault: true }],
   },
   {
     id: 'claude-code',
     available: true,
     reason: null,
     models: [
-      { id: 'fable-5.2', label: 'Fable 5.2', isDefault: false, supportedEfforts: EFFORTS },
+      { id: 'fable-5.2', label: 'Fable 5.2', supportedEfforts: EFFORTS },
       { id: 'opus-5.5', label: 'Opus 5.5', isDefault: true, supportedEfforts: EFFORTS },
-      {
-        id: 'opus-5.5-1m',
-        label: 'Opus 5.5 (1M context)',
-        isDefault: false,
-        supportedEfforts: EFFORTS,
-      },
-      { id: 'sonnet-5.5', label: 'Sonnet 5.5', isDefault: false, supportedEfforts: EFFORTS },
+      { id: 'opus-5.5-1m', label: 'Opus 5.5 (1M context)', supportedEfforts: EFFORTS },
+      { id: 'sonnet-5.5', label: 'Sonnet 5.5', supportedEfforts: EFFORTS },
     ],
-    modelsSource: 'static',
   },
   {
     id: 'codex',
@@ -82,13 +78,13 @@ export const drivers: DriverInfo[] = [
     reason: null,
     models: [
       { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', isDefault: true, supportedEfforts: EFFORTS },
-      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', isDefault: false, supportedEfforts: EFFORTS },
-      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', isDefault: false, supportedEfforts: EFFORTS },
-      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', isDefault: false, supportedEfforts: EFFORTS },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', supportedEfforts: EFFORTS },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', supportedEfforts: EFFORTS },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', supportedEfforts: EFFORTS },
     ],
     modelsSource: 'reported',
   },
-];
+]);
 
 /**
  * A JSON answer.
@@ -133,10 +129,8 @@ function findSession(
  *
  * @remarks
  * Mutations (prompts, permissions, cancel, stop) are accepted and change
- * nothing: screenshots show a fixed state. The SSE streams are not served
- * here (see {@link sessionStreams}); neither are the board and the project
- * stream yet (the board needs `buildBoard`, a runtime protocol import the
- * harness cannot load: add it with the board screen).
+ * nothing: screenshots show a fixed state. The session streams are not
+ * served here (see {@link sessionStreams}), nor is the project stream yet.
  *
  * @param request - Method, path and query.
  * @param options - Whether the user is logged in.
@@ -156,6 +150,7 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
   if (method === 'GET' && pathname === `/api/projects/${project.id}`) {
     return json(200, projectRecord());
   }
+  if (method === 'GET' && pathname === `/api/projects/${project.id}/board`) return json(200, board);
   if (method === 'GET' && pathname === '/api/sessions') {
     // `projectId` is a project id or `none` (project-less sessions); none archived.
     const scope = searchParams.get('projectId');

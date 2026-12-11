@@ -3,6 +3,7 @@ import {
   AGENT_DRIVER_LABELS,
   ApiErrorSchema,
   BOARD_STATE_INFO,
+  BoardSchema,
   CommandAcceptedSchema,
   DriverInfoSchema,
   EventsPageSchema,
@@ -25,6 +26,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FIXTURE_NOW,
   account,
+  board,
   drivers,
   mockApiResponse,
   project,
@@ -93,6 +95,17 @@ describe('V2 fixtures', () => {
       [null, null, 'Idle'],
     ]);
     expect(new Set(workers.map((w) => w.summary.id)).size).toBe(workers.length);
+  });
+
+  it('have the cctf-2 board of the board preview', () => {
+    expect(BoardSchema.parse(board)).toEqual(board);
+    expect(board.projectId).toBe(project.id);
+    expect(board.columns.map((column) => [column.stage, column.cards.length])).toEqual([
+      ['building', 4],
+      ['validating', 1],
+      ['in_review', 3],
+      ['ready', 1],
+    ]);
   });
 
   it('have the cctf-2 project, valid for the protocol', () => {
@@ -208,6 +221,9 @@ describe('mock API', () => {
     );
     expect(none.map((summary) => summary.name)).toEqual(['Liste des challenges']);
     expect(body(call('GET', '/api/sessions?archived=true'))).toEqual([]);
+    expect(BoardSchema.parse(body(call('GET', `/api/projects/${project.id}/board`)))).toEqual(
+      board,
+    );
   });
 
   it('pages events after a seq', () => {

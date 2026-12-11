@@ -35,13 +35,33 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { build, preview } from 'vite';
-import { FIXTURE_NOW, mockApiResponse, sessionStreams } from '../test/fixtures/v2/index.ts';
-import { MOCKUP_DIR, SHOTS, VIEWPORTS } from './shots.ts';
+import { build, preview, runnerImport } from 'vite';
 
 const appDir = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = path.resolve(appDir, '../..');
 const configFile = path.join(appDir, 'vite.config.ts');
+
+/**
+ * Loads a TypeScript module of the app with Vite's module runner and the
+ * app's config, so `@app/protocol` resolves to its sources as in the app
+ * (the fixtures parse through the protocol schemas at load).
+ *
+ * @param file - Path relative to apps/web.
+ * @returns The module's exports.
+ */
+async function loadAppModule(file) {
+  const { module } = await runnerImport(path.join(appDir, file), {
+    root: appDir,
+    configFile,
+    logLevel: 'warn',
+  });
+  return module;
+}
+
+const { MOCKUP_DIR, SHOTS, VIEWPORTS } = await loadAppModule('scripts/shots.ts');
+const { FIXTURE_NOW, mockApiResponse, sessionStreams } = await loadAppModule(
+  'test/fixtures/v2/index.ts',
+);
 
 /** Font files used to answer the mockups' Google Fonts requests offline. */
 const LOCAL_FONTS = {

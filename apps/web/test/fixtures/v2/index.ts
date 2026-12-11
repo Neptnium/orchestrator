@@ -1,9 +1,10 @@
 /*
- * V2 sample content (docs/design/v2/SPEC.md): the account, the cctf-2 project,
- * the worker sessions of SPEC's table and their events, and a mock of the API
- * built on them. Plain data and pure functions with erasable types only, so
- * the screenshot harness (scripts/screenshots.mjs) imports them with Node's
- * type stripping and the unit tests validate them with the protocol schemas.
+ * V2 sample content (docs/design/v2/SPEC.md): the account, the cctf-2 project
+ * and its board, the worker sessions of SPEC's table and their events, and a
+ * mock of the API built on them. Every object goes through its protocol
+ * schema, so defaults apply and a protocol change that breaks them fails at
+ * load. The screenshot harness (scripts/screenshots.mjs) loads them with
+ * Vite's module runner, which resolves `@app/protocol` like the app does.
  */
 export { account } from './account.ts';
 export { FIXTURE_NOW, fixtureId, fixtureTime } from './ids.ts';
@@ -16,5 +17,5 @@ export type {
 } from './mock-api.ts';
 export { project, projectRecord } from './project.ts';
 export type { V2ProjectFixture } from './project.ts';
-export { sessionDetail, sessionEvents, workerBySlug, workers } from './sessions.ts';
+export { board, sessionDetail, sessionEvents, workerBySlug, workers } from './sessions.ts';
 export type { V2Stage, V2WorkerFixture } from './sessions.ts';

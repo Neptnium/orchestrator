@@ -18,7 +18,7 @@ scripts/screenshots.mjs     screenshot harness (see "Screenshots")
 scripts/shots.ts            the shots it takes: name, route, viewports
 public/icons/               PWA icons (192, 512, maskable 512, apple-touch, favicon)
 test/fixtures.ts            protocol-valid event builder for tests
-test/fixtures/v2/           V2 sample content (SPEC.md) and a mock of the API built on it
+test/fixtures/v2/           V2 sample content (SPEC.md), built through the protocol schemas, and a mock API
 test/dom.tsx                render / press / click helpers for component tests
 src/
   main.tsx                  React root, providers
@@ -137,7 +137,9 @@ with `vite preview` on a free port, and opens each shot of `scripts/shots.ts`
 in Chromium at 1440 × 940 (desktop) and 390 × 844 (mobile): dark colour
 scheme, Paris time zone, clock frozen at the fixtures' "now", animations
 stopped. `/api/*` is answered from `test/fixtures/v2` by request
-interception (`mockApiResponse`), and `EventSource` is replaced in the page by
+interception (`mockApiResponse`; the fixtures and the shot list are loaded with
+Vite's `runnerImport`, so they can use the protocol at runtime), and
+`EventSource` is replaced in the page by
 a stand-in that replays the fixture streams (Playwright cannot keep a
 response open). No request leaves the machine. A shot that names a `mockup`
 (a file of `docs/design/v2/preview`) also gets that design file shot at the
@@ -168,9 +170,11 @@ next to each other.
 `viewports`, `fullPage`, `authenticated: false` for a logged-out page,
 `waitFor` for a selector). Name it after the mockup (`board` for
 `V2Board.html`). If the screen needs data the fixtures
-do not have yet, add it to `test/fixtures/v2` with protocol types and extend
-`fixtures.test.ts`, which validates every fixture and mock answer against the
-protocol schemas.
+do not have yet, add it to `test/fixtures/v2` through the protocol schemas
+(`parse`, so defaults apply) and extend `fixtures.test.ts`, which validates
+every fixture and mock answer against the protocol schemas. The fixtures
+already have the `cctf-2` project, its board (`buildBoard`), SPEC's workers
+with pull requests and activity, and the drivers' models.
 
 **Publish** in a pull request description:
 
