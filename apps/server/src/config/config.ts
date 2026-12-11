@@ -83,6 +83,7 @@ const ConfigSchema = z.object({
   ORCH_STOP_TIMEOUT_SECONDS: z.coerce.number().int().min(0).default(10),
   ORCH_MONITOR_INTERVAL_MS: z.coerce.number().int().min(100).default(2000),
   ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(5).default(180),
+  ORCH_REPO_HEAD_LOOKUP: bool.default(true),
   ORCH_TOOL_OUTPUT_INLINE_BYTES: z.coerce
     .number()
     .int()
@@ -184,6 +185,14 @@ export interface AppConfig {
   webDist: string;
   /** Git host integration. */
   gitHost: GitHostConfig;
+  /** Project settings. */
+  projects: {
+    /**
+     * Whether a project created without a default branch reads it from its
+     * repository's `HEAD` (one HTTPS request); otherwise `main`.
+     */
+    repoHeadLookup: boolean;
+  };
 }
 
 /**
@@ -249,6 +258,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
+    projects: { repoHeadLookup: c.ORCH_REPO_HEAD_LOOKUP },
   };
 }
 

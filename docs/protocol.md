@@ -870,9 +870,16 @@ except login and health require the session cookie.
 | `POST /api/auth/logout`                          |                                     | 204                                                                           |
 | `GET /api/auth/me`                               |                                     | `Me`                                                                          |
 | `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                        |
-| `GET /api/sessions`                              |                                     | `SessionSummary[]`                                                            |
-| `POST /api/sessions`                             | `{ name, repoUrl?, driver? }`       | 201 `SessionDetail`                                                           |
+| `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included            |
+| `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                 |
+| `GET /api/projects/:id`                          |                                     | `Project`                                                                     |
+| `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                     |
+| `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                        |
+| `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                 |
+| `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                 |
+| `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                           |
 | `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                               |
+| `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                               |
 | `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                  |
 | `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                           |
 | `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                                           |
@@ -888,24 +895,29 @@ The quota applies before password verification, including for unknown emails.
 A server with four password checks in flight returns `429` with
 `Retry-After: 1` and leaves the email quota available for a retry.
 
-Bodies extended with the projects, board and composer contracts (servers
-of this version accept the new fields and ignore them until the PR named in
-"Planned routes" implements them):
+Bodies extended with the projects, board and composer contracts:
 
 - `POST /api/sessions` (`CreateSessionRequest`) also takes `projectId`,
   `role` (default `worker`), `title`, `parentSessionId`, `model`, `effort`
-  (null: default) and `approvalMode` (default `approve_for_me`).
+  (null: default) and `approvalMode` (default `approve_for_me`). With a
+  `projectId` the session clones the project's repository (`repoUrl` absent
+  or equal, else 400) and a worker gets its branch; an unknown or foreign
+  project or parent is 404, an archived project 409, a parent in another
+  project 400. `model`, `effort` and `approvalMode` are stored, returned and
+  written in `session.created`; runners apply them once the composer
+  backend lands (see "Planned routes").
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
-  `attachmentIds` (default `[]`, at most 10, no duplicates).
+  `attachmentIds` (default `[]`, at most 10, no duplicates), ignored until
+  attachments land.
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
   `modelsSource` (see "Driver catalog"); today `[]` and `static`.
 - `SessionSummary` and `SessionDetail` also return the session metadata
-  (see "Session metadata"); today with their defaults, the activity derived
-  from the status alone and `lastActivityAt` equal to `updatedAt`.
+  (see "Session metadata"); `pullRequest` is null until pull requests are
+  synchronised.
 - `SessionSummary` and `SessionDetail` also return `automation` (see
   "Session automation"); today every toggle off.
 - `PATCH /api/sessions/:id` (`UpdateSessionRequest`) also takes `automation`,
-  the toggles to change.
+  the toggles to change; ignored until session automation lands.
 
 ### Planned routes
 
@@ -914,14 +926,6 @@ pull request.
 
 | Method and path                                          | Body                                 | Response                                                                    |
 | -------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
-| `GET /api/projects`                                      |                                      | `Project[]` (`ProjectListSchema`), by name                                  |
-| `POST /api/projects`                                     | `CreateProjectRequest`               | 201 `Project`                                                               |
-| `GET /api/projects/:id`                                  |                                      | `Project`                                                                   |
-| `PATCH /api/projects/:id`                                | `UpdateProjectRequest`               | `Project`                                                                   |
-| `GET /api/projects/:id/board`                            |                                      | `Board` (`buildBoard`)                                                      |
-| `GET /api/projects/:scope/stream`                        |                                      | SSE, see "Project stream"; `:scope` is a project id or `none`               |
-| `GET /api/sessions?projectId=&archived=`                 | query: `SessionListQuery`            | `SessionSummary[]`                                                          |
-| `PATCH /api/sessions/:id`                                | `UpdateSessionRequest`               | `SessionDetail`                                                             |
 | `POST /api/sessions/:id/config`                          | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                                   |
 | `DELETE /api/sessions/:id/prompts/:commandId`            |                                      | 202 `{ commandId }`; 409 when the prompt is not queued                      |
 | `POST /api/attachments`                                  | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                                         |
@@ -1217,9 +1221,11 @@ Frames have no id and are never replayed: a reconnecting client gets a new
 The server sends at most one `session` frame per session per second
 (`PROJECT_STREAM_COALESCE_MS`, keeping the last state), so a session
 streaming events stays cheap and `lastActivityAt` may lag by up to a second.
-A comment line every 15 s keeps proxies from closing the stream. The
-sidebar opens the stream of the selected project and of `none` only (each
-stream holds a connection).
+A comment line every 15 s keeps proxies from closing the stream. As on the
+session stream, the server revalidates the login session before each write
+and once a second, and ends the response after logout or expiry (a reconnect
+then returns 401). The sidebar opens the stream of the selected project and
+of `none` only (each stream holds a connection).
 
 ## Composer
 

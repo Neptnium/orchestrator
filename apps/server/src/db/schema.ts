@@ -3,7 +3,10 @@ import type {
   AgentEffort,
   AgentModel,
   ApprovalMode,
+  ProjectSettings,
   SandboxStatus,
+  SessionActivity,
+  SessionRole,
   SessionStatus,
 } from '@app/protocol';
 
@@ -37,6 +40,25 @@ export interface LoginAttemptsTable {
   bucket: string;
   attempts: number;
   expires_at: Timestamp;
+}
+
+/** Table `projects`: a repository and its settings, owned by one user. */
+export interface ProjectsTable {
+  id: string;
+  owner_id: string;
+  name: string;
+  /** Repository every session of the project clones; never changes. */
+  repo_url: string;
+  default_branch: string;
+  /** Prefix of worker branches (`<prefix>/<slug>/root`). */
+  branch_prefix: string;
+  color: string;
+  initial: string;
+  /** `ProjectSettings` as JSON. */
+  settings: ColumnType<ProjectSettings, string | undefined, string>;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+  archived_at: NullableTimestamp;
 }
 
 /** Table `sandboxes`. */
@@ -81,6 +103,21 @@ export interface SessionsTable {
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
   ended_at: NullableTimestamp;
+  /** Project, or null for a project-less session. */
+  project_id: string | null;
+  role: ColumnType<SessionRole, SessionRole | undefined, SessionRole>;
+  /** Display title, or null to show `name`. */
+  title: string | null;
+  /** Worker branch, unique in the project, or null. */
+  branch: string | null;
+  /** Orchestrator session that spawned this one, or null. */
+  parent_session_id: string | null;
+  pinned_at: NullableTimestamp;
+  archived_at: NullableTimestamp;
+  /** Projection of the status and the events (`nextSessionActivity`), written with the status. */
+  activity: ColumnType<SessionActivity, SessionActivity | undefined, SessionActivity>;
+  /** `ts` of the last event, or time of the last status change. */
+  last_activity_at: GeneratedTimestamp;
 }
 
 /** Table `session_events`: append-only, primary key `(session_id, seq)`. */
@@ -127,6 +164,7 @@ export interface AttachmentsTable {
 /** Kysely database type: every table of the schema. */
 export interface Database {
   users: UsersTable;
+  projects: ProjectsTable;
   auth_sessions: AuthSessionsTable;
   login_attempts: LoginAttemptsTable;
   sandboxes: SandboxesTable;
@@ -139,6 +177,9 @@ export interface Database {
 
 /** A selected `sessions` row. */
 export type SessionRow = Selectable<SessionsTable>;
+
+/** A selected `projects` row. */
+export type ProjectRow = Selectable<ProjectsTable>;
 
 /** A selected `sandboxes` row. */
 export type SandboxRow = Selectable<SandboxesTable>;

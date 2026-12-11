@@ -67,6 +67,8 @@ export function testConfig(databaseUrl: string, overrides: Record<string, string
     ORCH_STOP_TIMEOUT_SECONDS: '3',
     ORCH_TOOL_OUTPUT_INLINE_BYTES: '1024',
     ORCH_MAX_SANDBOXES: '100',
+    // No test reaches the network: projects default to `main`.
+    ORCH_REPO_HEAD_LOOKUP: 'false',
     ...overrides,
   });
 }
@@ -401,6 +403,69 @@ export class SseReader {
     if (data === '') return;
     if (event === 'session-event') this.events.push(JSON.parse(data) as SessionEvent);
     if (event === 'status') this.statuses.push(JSON.parse(data) as SseReader['statuses'][number]);
+  }
+
+  async close(): Promise<void> {
+    this.controller.abort();
+    await this.done;
+  }
+}
+
+/** One frame of the project stream, with its arrival time. */
+export interface ProjectStreamFrame {
+  event: string;
+  data: unknown;
+  at: number;
+}
+
+/** Reads `GET /api/projects/:scope/stream` with fetch, collecting frames. */
+export class ProjectSseReader {
+  readonly frames: ProjectStreamFrame[] = [];
+  ended = false;
+  private readonly controller = new AbortController();
+  private done: Promise<void> = Promise.resolve();
+
+  async open(url: string, cookie: string): Promise<void> {
+    const response = await fetch(url, {
+      headers: { cookie, accept: 'text/event-stream' },
+      signal: this.controller.signal,
+    });
+    if (response.status !== 200 || response.body === null) {
+      throw new Error(`SSE open failed: ${response.status.toString()}`);
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    this.done = (async () => {
+      let buffer = '';
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) {
+            this.ended = true;
+            return;
+          }
+          buffer += value;
+          let index: number;
+          while ((index = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            let event = 'message';
+            let data = '';
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event: ')) event = line.slice(7);
+              else if (line.startsWith('data: ')) data += line.slice(6);
+            }
+            if (data !== '') this.frames.push({ event, data: JSON.parse(data), at: Date.now() });
+          }
+        }
+      } catch {
+        // aborted
+      }
+    })();
+  }
+
+  /** Data of every frame of one event name, in arrival order. */
+  of<T>(event: string): T[] {
+    return this.frames.filter((frame) => frame.event === event).map((frame) => frame.data as T);
   }
 
   async close(): Promise<void> {

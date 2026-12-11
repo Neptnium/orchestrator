@@ -1,7 +1,8 @@
 # @app/server
 
 NestJS API server. It serves the REST API under `/api`, session event streams
-over SSE, the runner WebSocket endpoint (`/api/runner`) and the built web SPA.
+and project streams over SSE, the runner WebSocket endpoint (`/api/runner`) and
+the built web SPA.
 Postgres is its only state (Kysely + pg, pg-boss jobs); it reaches Docker only
 through the socket proxy.
 
@@ -15,8 +16,9 @@ through the socket proxy.
 | `src/config/`           | `ORCH_*` environment variables, validated with zod                      |
 | `src/db/`               | Kysely schema types, migrations, pg-boss transaction adapter            |
 | `src/auth/`             | `AuthService` (seeded admin, scrypt, cookie sessions), global guard     |
-| `src/sessions/`         | Sessions API, SSE stream, persisted runner commands                     |
-| `src/events/`           | Append-only event log, ingest, status projection                        |
+| `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands    |
+| `src/projects/`         | Projects API, board, project stream, default branch lookup              |
+| `src/events/`           | Append-only event log, ingest, status and activity projection           |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
 | `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, command delivery           |
 | `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
@@ -41,6 +43,45 @@ marker until their containers are removed. Migration `0002-sandbox-cleanup`
 adds the marker and indexes runner commands by session for detach lookups.
 Cleanup and stop retries preserve the workspace volume. Each Docker request
 has a 15-second deadline.
+
+## Projects and session metadata
+
+A project is a repository and its settings, owned by one user
+(`src/projects/`). Migration `0090-projects` adds the `projects` table and the
+session columns for the project, role, title, branch, parent, pin, archive,
+agent settings, activity and last activity; existing sessions belong to no
+project and get their activity from their history.
+
+- **Creation.** Without `defaultBranch`, the server reads the repository's
+  `HEAD` with one HTTPS request (`<repo>/info/refs?service=git-upload-pack`,
+  5 s, 64 KiB, no redirects) and uses `main` when that fails.
+  `ORCH_REPO_HEAD_LOOKUP=false` turns the request off (tests do).
+- **Sessions in a project** clone the project's repository. A worker gets the
+  branch `<prefix>/<slug>/root`, its slug made unique in the project under the
+  creation lock (unique index on `(project_id, branch)`). Creating a session
+  in an archived project answers 409.
+- **Activity.** `EventLogService` is the only writer of the status and the
+  activity: every event moves both (`nextSessionActivity`) and
+  `last_activity_at` in the transaction that stores it; a stop request sets
+  `stopping` through `setStatusWithoutEvent`.
+- **Reads.** Every read that becomes a `SessionSummary` (lists, details, the
+  board, the project stream) starts from `selectSessions`
+  (`src/sessions/session-query.ts`): the pull request columns will be joined
+  there. Lists return at most 500 sessions, newest first.
+- **Signals.** `session.changed {sessionId}` for status and activity changes,
+  `project.changed {projectId}` (null: project-less sessions) when a session
+  of the scope is created, removed or has its metadata changed, or the
+  project changes.
+- **Project stream** (`GET /api/projects/:scope/stream`, `project-stream.ts`):
+  each connection holds only what its client holds (the JSON of each active
+  session sent, the ids of the archived ones, the project) and sends the
+  differences of a fresh Postgres read: on `project.changed` (whole scope), on
+  `session.changed` for a session it holds (that session), and every 10 s
+  (whole scope, which recovers a lost signal). One `session` frame per
+  session per second at most, with the last state. While the client reads too
+  slowly, frames are skipped and a full re-read follows the `drain`. The login
+  session is checked before every write and every second; the stream ends
+  after logout or expiry. Keep-alive comment every 15 s.
 
 ## Commands
 
@@ -67,8 +108,8 @@ proxy terminates TLS or rewrites `Host`. With this setting, browser mutations
 use that one origin. The server ignores forwarded host and scheme headers.
 Set `ORCH_COOKIE_SECURE=true` when serving the application over HTTPS.
 
-Login, session creation, prompts and permission answers require
-`Content-Type: application/json`. Logout, cancel, stop and delete also accept
+Login, project creation and updates, session creation and updates, prompts
+and permission answers require `Content-Type: application/json`. Logout, cancel, stop and delete also accept
 an empty request without a content type. A body sent to any mutation must use
 `application/json` or the server responds with 415.
 
