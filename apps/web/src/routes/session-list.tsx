@@ -1,4 +1,4 @@
-import type { SessionSummary } from '@app/protocol';
+import { sessionDisplayTitle, type SessionSummary } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { createRoute, Link } from '@tanstack/react-router';
 import { CreateSessionForm } from '../components/CreateSessionForm';
@@ -14,7 +14,7 @@ import { authedRoute } from './authed';
  * @param props - The session, and the time relative dates are computed from.
  * @returns The row.
  */
-function SessionRow({ session, now }: { session: SessionSummary; now: number }) {
+export function SessionRow({ session, now }: { session: SessionSummary; now: number }) {
   return (
     <li>
       <Link
@@ -23,7 +23,9 @@ function SessionRow({ session, now }: { session: SessionSummary; now: number }) 
         className="flex min-h-14 flex-col gap-1 px-4 py-3 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500 dark:hover:bg-zinc-900"
       >
         <span className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate font-medium">{session.name}</span>
+          <span className="min-w-0 flex-1 truncate font-medium">
+            {sessionDisplayTitle(session)}
+          </span>
           <SessionStatusBadge status={session.status} />
         </span>
         <span className="flex flex-wrap gap-x-3 text-xs text-zinc-500 dark:text-zinc-400">

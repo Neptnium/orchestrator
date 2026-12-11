@@ -34,8 +34,10 @@ export interface PopoverProps {
  * inside on open, closes on Escape and on a press outside, and gives focus back
  * to where it was (the anchor when nothing had focus). On a short window it is
  * capped to the room beside its anchor and its content scrolls; its children
- * are laid out in a column, so a list with `min-h-0 overflow-y-auto` can
- * scroll under a fixed header. Give the anchor `aria-expanded` and `aria-haspopup="dialog"`.
+ * are laid out in a column, so a list with `overflow-y-auto` can scroll under
+ * a fixed header. Give such a list a minimum height of about one row (the
+ * whole panel then scrolls when even that does not fit), a tab stop and an
+ * accessible name (keyboard users must be able to reach it to scroll). Give the anchor `aria-expanded` and `aria-haspopup="dialog"`.
  *
  * @param props - Open state, close handler, anchor, accessible name, placement and content.
  * @returns The popover, or nothing when closed.

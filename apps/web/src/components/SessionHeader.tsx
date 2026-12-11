@@ -1,4 +1,9 @@
-import { isTerminalSessionStatus, type SessionDetail, type SessionStatus } from '@app/protocol';
+import {
+  isTerminalSessionStatus,
+  sessionDisplayTitle,
+  type SessionDetail,
+  type SessionStatus,
+} from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { deleteSession, stopSession } from '../lib/api';
@@ -114,7 +119,7 @@ export function SessionHeader({
         </Link>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="min-w-0 flex-1 text-lg font-semibold break-words">
-            {session?.name ?? 'Session'}
+            {session === undefined ? 'Session' : sessionDisplayTitle(session)}
           </h1>
           <SessionStatusBadge status={status} />
         </div>
