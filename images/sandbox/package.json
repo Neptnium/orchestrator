@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.0",
+    "@openai/codex": "0.176.0"
+  }
+}

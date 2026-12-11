@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Sandbox image: the runner bundle plus a non-root `agent` user.
 # Build context: the repository root (its .dockerignore keeps .env*, .git,
@@ -9,7 +9,7 @@
 # Nothing secret is ever baked in: the runner token and agent credentials are
 # passed as container environment variables when the server creates a sandbox.
 
-ARG NODE_IMAGE=node:24.24.0-bookworm-slim
+ARG NODE_IMAGE=node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 
 # ---------------------------------------------------------------------------
 # builder: install the runner's workspace dependencies and bundle it into a
@@ -27,6 +27,7 @@ WORKDIR /build
 # Workspace manifests first, then only the packages the runner needs, so the
 # install layer is reused while dependencies do not change.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.base.json ./
+COPY patches patches
 COPY packages/protocol packages/protocol
 COPY apps/runner apps/runner
 
@@ -56,8 +57,12 @@ LABEL org.opencontainers.image.title="sandbox" \
 # git: agents clone and commit. ca-certificates: HTTPS for git and package
 # managers. sudo: the agent may install what it needs (owner decision,
 # DECISIONS.md Phase 1 answer 5). bash is part of the base image.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates sudo \
+RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/apt/sources.list.d/debian.sources \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && apt-get install -y --no-install-recommends \
+      git=1:2.39.5-0+deb12u3 \
+      ca-certificates=20250419~deb12u2 \
+      sudo=1.9.13p3-1+deb12u4 \
  && rm -rf /var/lib/apt/lists/*
 
 # uid 1001: the base image already uses 1000 for `node`.
@@ -104,13 +109,11 @@ ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
 # ---------------------------------------------------------------------------
 FROM runtime AS agents
 
-ARG CLAUDE_AGENT_ACP_VERSION=0.117.0
-ARG CODEX_VERSION=0.176.0
-
 USER root
-RUN npm install --global --no-fund --no-audit \
-      "@agentclientprotocol/claude-agent-acp@${CLAUDE_AGENT_ACP_VERSION}" \
-      "@openai/codex@${CODEX_VERSION}" \
+COPY images/sandbox/package.json images/sandbox/package-lock.json /opt/agent-cli/
+RUN npm ci --prefix /opt/agent-cli --no-fund --no-audit \
+ && ln -s /opt/agent-cli/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp \
+ && ln -s /opt/agent-cli/node_modules/.bin/codex /usr/local/bin/codex \
  && npm cache clean --force \
  && command -v claude-agent-acp \
  && codex --version

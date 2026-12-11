@@ -10,6 +10,16 @@ allowBuilds:
   protobufjs: false
   ssh2: false
 
+# Keep these dev-only overrides until the upstream tools adopt patched minimatch.
+# GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 are fixed as of 11.0.8.
+overrides:
+  'typedoc@0.28.20>minimatch': 11.0.12
+  '@typescript-eslint/typescript-estree@8.56.1>minimatch': 11.0.12
+
 minimumReleaseAgeExclude:
   - '@types/node@24.19.5'
   - '@agentclientprotocol/sdk@2.14.0'
+
+# Use minimatch's public partial-match API until TypeDoc supports minimatch 11.
+patchedDependencies:
+  typedoc@0.28.20: patches/typedoc@0.28.20.patch
