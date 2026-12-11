@@ -1,6 +1,5 @@
 import {
   type AgentDriverId,
-  DEFAULT_APPROVAL_MODE,
   nextSessionActivity,
   type SandboxSummary,
   type SessionDetail,
@@ -40,7 +39,7 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  * Converts a `sessions` row to its API shape.
  *
  * @remarks
- * Projects, roles, titles, branches, pins, archives, agent settings and
+ * Projects, roles, titles, branches, pins, archives and
  * pull requests are not stored yet: their fields carry the protocol's
  * defaults. The activity is derived from the status alone, and the last
  * activity is the row's last update.
@@ -66,9 +65,9 @@ export function toSessionSummary(row: SessionRow): SessionSummary {
     parentSessionId: null,
     pinnedAt: null,
     archivedAt: null,
-    model: null,
-    effort: null,
-    approvalMode: DEFAULT_APPROVAL_MODE,
+    model: row.model,
+    effort: row.effort,
+    approvalMode: row.approval_mode,
     activity: nextSessionActivity('idle', row.status, null),
     lastActivityAt: row.updated_at.toISOString(),
     pullRequest: null,

@@ -43,11 +43,13 @@ describe('workspace preparation', () => {
     const ready = await h.nth(sessionId, 'session.ready');
     const workdir = join(h.dataDir, 'workspace', 'demo-repo');
     expect(ready.payload.workdir).toBe(workdir);
+    await h.nth(sessionId, 'agent.models');
     expect(h.storage.list(sessionId).map((event) => event.type)).toEqual([
       'session.created',
       'workspace.cloning',
       'workspace.ready',
       'session.ready',
+      'agent.models',
     ]);
     expect(h.storage.ofType(sessionId, 'workspace.ready')[0]!.payload).toEqual({
       path: workdir,

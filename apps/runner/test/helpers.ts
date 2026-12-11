@@ -59,7 +59,7 @@ export const delay = (ms: number): Promise<void> =>
 export function attachCommand(
   sessionId: string,
   options: { driver?: AgentDriverId; repoUrl?: string | null } = {},
-): RunnerCommand {
+): Extract<RunnerCommand, { kind: 'session.attach' }> {
   return {
     kind: 'session.attach',
     commandId: randomUUID(),
@@ -71,7 +71,10 @@ export function attachCommand(
   };
 }
 
-export function promptCommand(sessionId: string, text = 'Add a health check'): RunnerCommand {
+export function promptCommand(
+  sessionId: string,
+  text = 'Add a health check',
+): Extract<RunnerCommand, { kind: 'session.prompt' }> {
   return { kind: 'session.prompt', commandId: randomUUID(), sessionId, text };
 }
 
@@ -186,8 +189,10 @@ export class Harness {
   async attach(sessionId: string, options: { driver?: AgentDriverId } = {}): Promise<void> {
     this.server.sendCommand(attachCommand(sessionId, options));
     await waitFor(
-      () => this.storage.ofType(sessionId, 'session.ready').length === 1,
-      'session.ready',
+      () =>
+        this.storage.ofType(sessionId, 'session.ready').length === 1 &&
+        this.storage.ofType(sessionId, 'agent.models').length === 1,
+      'session.ready and agent.models',
     );
   }
 

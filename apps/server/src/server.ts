@@ -55,7 +55,12 @@ export async function startServer(
   });
   app.use(cookieParser());
   serveWebApp(app, config.webDist, logger);
-  app.use(express.json());
+  const parseJson = express.json();
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    // The authenticated upload handler reads file bytes, including JSON files.
+    if (req.method === 'POST' && /^\/api\/attachments\/?$/i.test(req.path)) next();
+    else parseJson(req, res, next);
+  });
 
   await migrateToLatest(app.get<Db>(DATABASE));
   await app.get(AuthService).seedAdmin();

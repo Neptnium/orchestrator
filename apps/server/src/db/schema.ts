@@ -1,5 +1,11 @@
 import type { ColumnType, Generated, Selectable } from 'kysely';
-import type { SandboxStatus, SessionStatus } from '@app/protocol';
+import type {
+  AgentEffort,
+  AgentModel,
+  ApprovalMode,
+  SandboxStatus,
+  SessionStatus,
+} from '@app/protocol';
 
 /** A `timestamptz` column: read as Date, written as Date or ISO string. */
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
@@ -45,6 +51,7 @@ export interface SandboxesTable {
   /** SHA-256 (hex) of the runner token; the token itself only exists in the container env. */
   runner_token_hash: string | null;
   runner_connected: Generated<boolean>;
+  runner_capabilities: Generated<string[]>;
   /** Whether a failed sandbox still needs its container removed. */
   cleanup_pending: Generated<boolean>;
   runner_last_seen_at: NullableTimestamp;
@@ -65,6 +72,9 @@ export interface SessionsTable {
   name: string;
   driver: string;
   repo_url: string | null;
+  model: Generated<string | null>;
+  effort: Generated<AgentEffort | null>;
+  approval_mode: Generated<ApprovalMode>;
   status: SessionStatus;
   /** Highest contiguous seq stored in `session_events`. */
   last_seq: Generated<number>;
@@ -97,6 +107,23 @@ export interface RunnerCommandsTable {
   acked_at: NullableTimestamp;
 }
 
+/** Latest model catalog received for each driver. */
+export interface DriverModelCatalogsTable {
+  driver: string;
+  models: ColumnType<AgentModel[], string, string>;
+}
+
+/** Metadata of an immutable blob uploaded by a user. */
+export interface AttachmentsTable {
+  id: string;
+  owner_id: string;
+  name: string;
+  media_type: string;
+  size: number;
+  /** Lowercase SHA-256 digest of the bytes stored at upload. */
+  sha256: string;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database {
   users: UsersTable;
@@ -106,6 +133,8 @@ export interface Database {
   sessions: SessionsTable;
   session_events: SessionEventsTable;
   runner_commands: RunnerCommandsTable;
+  driver_model_catalogs: DriverModelCatalogsTable;
+  attachments: AttachmentsTable;
 }
 
 /** A selected `sessions` row. */

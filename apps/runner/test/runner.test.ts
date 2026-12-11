@@ -56,10 +56,11 @@ describe('attach and turns', () => {
     expect(events[0]!.type).toBe('session.created'); // seq 1, written by the server
     expect(events[1]!.type).toBe('workspace.ready'); // seq 2 = nextSeq of the attach
     const types = typesOf(h.storage, sessionId);
-    expect(types.slice(0, 5)).toEqual([
+    expect(types.slice(0, 6)).toEqual([
       'session.created',
       'workspace.ready',
       'session.ready',
+      'agent.models',
       'user.message',
       'turn.started',
     ]);

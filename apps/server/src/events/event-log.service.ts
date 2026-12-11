@@ -168,6 +168,23 @@ export class EventLogService {
           payload: secrets.redactEventPayload(event.type, event.payload),
         } as SessionEvent;
         await this.insert(tx, sessionId, await this.offloadLargePayloads(sessionId, clean));
+        if (clean.type === 'session.configured') {
+          const { model, effort, approvalMode } = clean.payload;
+          await tx
+            .updateTable('sessions')
+            .set({ model, effort, approval_mode: approvalMode })
+            .where('id', '=', sessionId)
+            .execute();
+        } else if (clean.type === 'agent.models' && clean.payload.driver === session.driver) {
+          const catalog = { driver: session.driver, models: JSON.stringify(clean.payload.models) };
+          await tx
+            .insertInto('driver_model_catalogs')
+            .values(catalog)
+            .onConflict((conflict) =>
+              conflict.column('driver').doUpdateSet({ models: catalog.models }),
+            )
+            .execute();
+        }
         lastSeq = event.seq;
         status = nextSessionStatus(status, event.type);
       }

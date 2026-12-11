@@ -9,6 +9,8 @@ import {
   parseRunnerMessage,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
+  RUNNER_CAPABILITIES,
+  type RunnerCapability,
   type RunnerMessage,
   type ServerMessage,
   type SessionEvent,
@@ -33,6 +35,7 @@ interface Connection {
   sandboxId: string;
   socket: WebSocket;
   ready: boolean;
+  capabilities: Set<string>;
   lastSeenAt: number;
   /** Last time liveness was written to the database. */
   lastPersistedAt: number;
@@ -162,6 +165,7 @@ export class RunnerGateway {
       sandboxId,
       socket,
       ready: false,
+      capabilities: new Set(),
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
       sent: new Set(),
@@ -384,6 +388,15 @@ export class RunnerGateway {
     const closed = hello.sessions
       .map((session) => session.sessionId)
       .filter((sessionId) => !liveIds.has(sessionId));
+    const capabilities = RUNNER_CAPABILITIES.filter((capability) =>
+      hello.capabilities?.includes(capability),
+    );
+    await this.trackWrite(
+      connection.sandboxId,
+      this.sandboxes.runnerConnected(connection.sandboxId, capabilities),
+    );
+    if (!this.isCurrent(connection)) return;
+    connection.capabilities = new Set(capabilities);
     this.send(connection, {
       type: 'welcome',
       protocolVersion: PROTOCOL_VERSION,
@@ -392,16 +405,56 @@ export class RunnerGateway {
       closed,
     });
     connection.ready = true;
-    await this.sandboxes.runnerConnected(connection.sandboxId);
     await this.deliverCommands(connection);
   }
 
   private async deliverCommands(connection: Connection): Promise<void> {
     if (connection.socket.readyState !== connection.socket.OPEN) return;
     const pending = await this.commands.pending(connection.sandboxId);
+    if (!this.isCurrent(connection)) return;
+    const supports = (capability: RunnerCapability): boolean =>
+      connection.capabilities.has(capability);
     for (const command of pending) {
       if (connection.sent.has(command.commandId)) continue;
       connection.sent.add(command.commandId);
+      switch (command.kind) {
+        case 'session.configure':
+        case 'session.cancel_prompt':
+          if (
+            !supports(command.kind) ||
+            (command.kind === 'session.configure' &&
+              command.approvalMode !== undefined &&
+              !supports('approval_modes'))
+          ) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support requested settings or command',
+            );
+            continue;
+          }
+          break;
+        case 'session.prompt':
+          if (command.attachments !== undefined && !supports('prompt.attachments')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support attachments',
+            );
+            continue;
+          }
+          break;
+        case 'session.attach':
+          if (!supports('session.configure')) {
+            delete command.model;
+            delete command.effort;
+            delete command.approvalMode;
+          } else if (!supports('approval_modes')) {
+            delete command.approvalMode;
+          }
+          break;
+      }
+      if (!this.isCurrent(connection)) return;
       this.send(connection, { type: 'command', command });
     }
   }
