@@ -16,6 +16,7 @@ import {
   startTestServer,
   testConfig,
   waitFor,
+  waitForSandboxStart,
 } from './harness.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -59,7 +60,7 @@ afterAll(async () => {
 async function attached(client = api) {
   const session = await client.json<SessionDetail>('POST', '/api/sessions', { name: 'blobs' });
   const sandboxId = session.sandboxId ?? '';
-  await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
+  await waitForSandboxStart(client, session.id);
   const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
   cleanups.push(() => runner.close());
   await runner.connect();

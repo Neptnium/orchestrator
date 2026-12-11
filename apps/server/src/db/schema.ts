@@ -38,6 +38,8 @@ export interface SandboxesTable {
   /** SHA-256 (hex) of the runner token; the token itself only exists in the container env. */
   runner_token_hash: string | null;
   runner_connected: Generated<boolean>;
+  /** Whether a failed sandbox still needs its container removed. */
+  cleanup_pending: Generated<boolean>;
   runner_last_seen_at: NullableTimestamp;
   status_reason: string | null;
   exit_code: number | null;

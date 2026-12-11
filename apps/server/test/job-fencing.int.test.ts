@@ -1,8 +1,10 @@
 import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { SessionDetail } from '@app/protocol';
+import { sql } from 'kysely';
 import { PgBoss } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService, type JobName, type JobPayloads } from '../src/jobs/jobs.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -85,6 +87,19 @@ function pauseNextCreate() {
   });
   return { entered, resume, spy };
 }
+
+it('F13: installs the index for looking up detach commands by session', async () => {
+  const db = server.app.get<Db>(DATABASE);
+  const { rows } = await sql<{ indexdef: string }>`
+    select indexdef from pg_indexes
+    where schemaname = current_schema()
+      and tablename = 'runner_commands'
+      and indexname = 'runner_commands_session_id_idx'
+  `.execute(db);
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.indexdef).toMatch(/\(session_id\)$/);
+});
 
 it('F13: overlapping provision attempts cannot both create or replace the runner token', async () => {
   const { sandboxId } = await createSession();

@@ -60,6 +60,8 @@ export interface DockerSandboxProviderConfig {
    * sandbox carrying another id.
    */
   instanceId: string;
+  /** Absolute deadline per Docker HTTP request in milliseconds (default 15 seconds). */
+  requestTimeoutMs?: number;
   /** Optional logger. Messages never contain environment values. */
   logger?: DockerSandboxLogger;
 }
@@ -196,13 +198,15 @@ const MISSING_STATE: SandboxState = {
  * container or volume, the provider checks those labels and refuses resources
  * of another installation (or unmanaged ones that happen to use the name).
  *
- * Every method is idempotent so pg-boss jobs can retry after a crash.
+ * Every HTTP request has an absolute deadline, including connection and
+ * response body. Lifecycle calls also accept the owning job's signal.
  */
 export class DockerSandboxProvider implements SandboxProvider {
   /** Provider name stored in `sandboxes.provider`. */
   readonly name = 'docker';
 
   private readonly docker: Docker;
+  private readonly requestTimeoutMs: number;
   private readonly network: string;
   private readonly instanceId: string;
   private readonly logger: DockerSandboxLogger | undefined;
@@ -220,6 +224,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (config.network.trim() === '') {
       throw new Error('DockerSandboxProvider: network must not be empty');
     }
+    this.requestTimeoutMs = config.requestTimeoutMs ?? 15_000;
     this.docker = new Docker(parseDockerHost(config.dockerHost));
     this.network = config.network;
     this.instanceId = config.instanceId;
@@ -233,7 +238,12 @@ export class DockerSandboxProvider implements SandboxProvider {
    */
   async ping(): Promise<void> {
     try {
-      await this.docker.ping();
+      // dockerode 5 accepts abortSignal here, although its declaration omits it.
+      await this.request((abortSignal) =>
+        (this.docker.ping as (options: { abortSignal: AbortSignal }) => Promise<unknown>)({
+          abortSignal,
+        }),
+      );
     } catch (error) {
       throw wrapError('ping', '-', error, []);
     }
@@ -247,14 +257,16 @@ export class DockerSandboxProvider implements SandboxProvider {
    * auto-created by a container mount would not). A fresh named volume copies
    * the image's `/data` content and ownership on first mount. On a name
    * conflict the existing container is returned if its labels show it belongs
-   * to this installation and sandbox.
+   * to this installation and sandbox and its runner token matches the spec
+   * when one was supplied.
    *
    * @param spec - Sandbox spec.
+   * @param signal - Cancellation signal of the owning attempt.
    * @returns The handle (container and volume names).
    * @throws DockerSandboxError when Docker refuses (unknown image or network,
    * name taken by a resource of another installation, invalid spec…).
    */
-  async create(spec: SandboxSpec): Promise<SandboxHandle> {
+  async create(spec: SandboxSpec, signal?: AbortSignal): Promise<SandboxHandle> {
     const { sandboxId } = spec;
     const secrets = Object.values(spec.env);
     validateSandboxId('create', sandboxId);
@@ -269,13 +281,21 @@ export class DockerSandboxProvider implements SandboxProvider {
     // Volume: POST /volumes/create returns the existing volume when the name
     // is taken, so verify ownership afterwards rather than trusting it.
     try {
-      await this.docker.createVolume(
-        withQueryAndBody<Docker.VolumeCreateOptions>(
-          {},
-          { Name: handle.volumeRef, Labels: labels },
-        ),
+      await this.request(
+        (abortSignal) =>
+          this.docker.createVolume({
+            ...withQueryAndBody<Docker.VolumeCreateOptions>(
+              {},
+              { Name: handle.volumeRef, Labels: labels },
+            ),
+            abortSignal,
+          }),
+        signal,
       );
-      const volume = await this.docker.getVolume(handle.volumeRef).inspect();
+      const volume = await this.request(
+        (abortSignal) => this.docker.getVolume(handle.volumeRef).inspect({ abortSignal }),
+        signal,
+      );
       this.assertOwned('create', sandboxId, 'volume', volume.Labels);
     } catch (error) {
       throw wrapError('create', sandboxId, error, secrets);
@@ -311,8 +331,13 @@ export class DockerSandboxProvider implements SandboxProvider {
       // dockerode serializes every create option into the query string unless
       // `_query` is given. The query string ends up in proxy and daemon logs,
       // so only the name goes there; env values (tokens) stay in the body.
-      await this.docker.createContainer(
-        withQueryAndBody<Docker.ContainerCreateOptions>({ name: handle.providerRef }, body),
+      await this.request(
+        (abortSignal) =>
+          this.docker.createContainer({
+            ...withQueryAndBody<Docker.ContainerCreateOptions>({ name: handle.providerRef }, body),
+            abortSignal,
+          }),
+        signal,
       );
       this.logger?.log(`Created sandbox container ${handle.providerRef} (image ${spec.image})`);
       return handle;
@@ -323,13 +348,25 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
 
     // 409: a container with this name exists. Return it only if it is ours.
-    const existing = await this.inspectOwned('create', sandboxId);
+    const existing = await this.inspectOwned('create', sandboxId, signal);
     if (existing === null) {
       // Removed between the conflict and the inspect: let the caller retry.
       throw new DockerSandboxError(
         'create',
         sandboxId,
         'container name conflict, but the container disappeared; retry',
+        409,
+      );
+    }
+    const runnerToken = spec.env.ORCH_RUNNER_TOKEN;
+    if (
+      runnerToken !== undefined &&
+      !existing.Config.Env.includes(`ORCH_RUNNER_TOKEN=${runnerToken}`)
+    ) {
+      throw new DockerSandboxError(
+        'create',
+        sandboxId,
+        'container belongs to another provision attempt; retry',
         409,
       );
     }
@@ -341,17 +378,22 @@ export class DockerSandboxProvider implements SandboxProvider {
    * Starts the sandbox container. No-op when it is already running.
    *
    * @param sandboxId - Sandbox id.
+   * @param signal - Cancellation signal of the owning attempt.
    * @throws DockerSandboxError when the container does not exist, belongs to
    * another installation, or cannot start.
    */
-  async start(sandboxId: string): Promise<void> {
+  async start(sandboxId: string, signal?: AbortSignal): Promise<void> {
     validateSandboxId('start', sandboxId);
-    const existing = await this.inspectOwned('start', sandboxId);
+    const existing = await this.inspectOwned('start', sandboxId, signal);
     if (existing === null) {
       throw new DockerSandboxError('start', sandboxId, 'container does not exist', 404);
     }
     try {
-      await this.docker.getContainer(sandboxContainerName(sandboxId)).start();
+      await this.request(
+        (abortSignal) =>
+          this.docker.getContainer(sandboxContainerName(sandboxId)).start({ abortSignal }),
+        signal,
+      );
       this.logger?.log(`Started sandbox container ${sandboxContainerName(sandboxId)}`);
     } catch (error) {
       if (statusCodeOf(error) === 304) {
@@ -367,19 +409,25 @@ export class DockerSandboxProvider implements SandboxProvider {
    *
    * @param sandboxId - Sandbox id.
    * @param timeoutSeconds - Grace period before Docker kills the container.
+   * @param signal - Cancellation signal of the owning attempt.
    * @throws DockerSandboxError when the container belongs to another
    * installation or Docker fails.
    */
-  async stop(sandboxId: string, timeoutSeconds: number): Promise<void> {
+  async stop(sandboxId: string, timeoutSeconds: number, signal?: AbortSignal): Promise<void> {
     validateSandboxId('stop', sandboxId);
-    const existing = await this.inspectOwned('stop', sandboxId);
+    const existing = await this.inspectOwned('stop', sandboxId, signal);
     if (existing === null) {
       return;
     }
     try {
-      await this.docker
-        .getContainer(sandboxContainerName(sandboxId))
-        .stop({ t: Math.max(0, Math.round(timeoutSeconds)) });
+      await this.request(
+        (abortSignal) =>
+          this.docker.getContainer(sandboxContainerName(sandboxId)).stop({
+            t: Math.max(0, Math.round(timeoutSeconds)),
+            abortSignal,
+          }),
+        signal,
+      );
       this.logger?.log(`Stopped sandbox container ${sandboxContainerName(sandboxId)}`);
     } catch (error) {
       const status = statusCodeOf(error);
@@ -410,15 +458,23 @@ export class DockerSandboxProvider implements SandboxProvider {
    *
    * @param sandboxId - Sandbox id.
    * @param options - `removeVolume`: also delete the volume (the workspace).
+   * @param signal - Cancellation signal of the owning attempt.
    * @throws DockerSandboxError when a resource belongs to another installation
    * or Docker fails.
    */
-  async remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void> {
+  async remove(
+    sandboxId: string,
+    options: { removeVolume: boolean },
+    signal?: AbortSignal,
+  ): Promise<void> {
     validateSandboxId('remove', sandboxId);
-    const existing = await this.inspectOwned('remove', sandboxId);
+    const existing = await this.inspectOwned('remove', sandboxId, signal);
     if (existing !== null) {
       try {
-        await this.docker.getContainer(sandboxContainerName(sandboxId)).remove({ force: true });
+        await this.request((abortSignal) => {
+          const remove = { force: true, abortSignal };
+          return this.docker.getContainer(sandboxContainerName(sandboxId)).remove(remove);
+        }, signal);
         this.logger?.log(`Removed sandbox container ${sandboxContainerName(sandboxId)}`);
       } catch (error) {
         if (statusCodeOf(error) !== 404) {
@@ -431,9 +487,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
     const volume = this.docker.getVolume(sandboxVolumeName(sandboxId));
     try {
-      const info = await volume.inspect();
+      const info = await this.request((abortSignal) => volume.inspect({ abortSignal }), signal);
       this.assertOwned('remove', sandboxId, 'volume', info.Labels);
-      await volume.remove();
+      await this.request((abortSignal) => volume.remove({ abortSignal }), signal);
       this.logger?.log(`Removed sandbox volume ${sandboxVolumeName(sandboxId)}`);
     } catch (error) {
       if (statusCodeOf(error) !== 404) {
@@ -456,10 +512,13 @@ export class DockerSandboxProvider implements SandboxProvider {
   async list(): Promise<ListedSandbox[]> {
     let containers: Docker.ContainerInfo[];
     try {
-      containers = await this.docker.listContainers({
-        all: true,
-        filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${this.instanceId}`] },
-      });
+      containers = await this.request((abortSignal) =>
+        this.docker.listContainers({
+          all: true,
+          filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${this.instanceId}`] },
+          abortSignal,
+        }),
+      );
     } catch (error) {
       throw wrapError('list', '*', error, []);
     }
@@ -503,16 +562,22 @@ export class DockerSandboxProvider implements SandboxProvider {
    *
    * @param operation - Operation name, for errors.
    * @param sandboxId - Sandbox id.
+   * @param signal - Cancellation signal of the owning attempt.
    * @returns The inspect response, or null when the container does not exist.
    * @throws DockerSandboxError when it belongs to someone else or Docker fails.
    */
   private async inspectOwned(
     operation: string,
     sandboxId: string,
+    signal?: AbortSignal,
   ): Promise<Docker.ContainerInspectInfo | null> {
     let info: Docker.ContainerInspectInfo;
     try {
-      info = await this.docker.getContainer(sandboxContainerName(sandboxId)).inspect();
+      info = await this.request(
+        (abortSignal) =>
+          this.docker.getContainer(sandboxContainerName(sandboxId)).inspect({ abortSignal }),
+        signal,
+      );
     } catch (error) {
       if (statusCodeOf(error) === 404) {
         return null;
@@ -521,6 +586,33 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
     this.assertOwned(operation, sandboxId, 'container', info.Config.Labels);
     return info;
+  }
+
+  private async request<T>(
+    send: (signal: AbortSignal) => Promise<T>,
+    attempt?: AbortSignal,
+  ): Promise<T> {
+    const deadline = AbortSignal.timeout(this.requestTimeoutMs);
+    const signal = attempt === undefined ? deadline : AbortSignal.any([attempt, deadline]);
+    signal.throwIfAborted();
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        reject(
+          new Error(
+            deadline.aborted ? 'Docker request deadline exceeded' : 'Docker request cancelled',
+          ),
+        );
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      // The signal closes the HTTP connection. The race also bounds the
+      // callback if docker-modem loses a mid-response socket error.
+      return await Promise.race([aborted, send(signal)]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**

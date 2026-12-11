@@ -7,7 +7,7 @@ import {
   type SessionEvent,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import type { Job } from 'pg-boss';
+import type { Job, JobWithMetadata } from 'pg-boss';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -19,6 +19,7 @@ import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
   SANDBOX_PROVIDER,
+  type SandboxHandle,
   type SandboxProvider,
   type SandboxState,
 } from '../sandbox/sandbox-provider.js';
@@ -26,17 +27,20 @@ import {
 /** Sandbox statuses in which a container is expected to be alive. */
 const LIVE_STATUSES = ['starting', 'running'] as const;
 
+/** Sandbox statuses that have no remaining lifecycle work except cleanup. */
+const TERMINAL_STATUSES = ['stopped', 'crashed', 'failed'] as const;
+
 /** Sandbox statuses in which a runner may authenticate. */
-const RUNNER_STATUSES = ['provisioning', 'starting', 'running', 'stopping'] as const;
+const RUNNER_STATUSES = ['starting', 'running', 'stopping'] as const;
 
 /**
  * Sandbox lifecycle: provisioning, stopping, crash detection and runner
  * connection state.
  *
  * @remarks
- * Every transition is a database update guarded by the expected current
- * status, so concurrent paths (a stop job and the crash monitor, a retried
- * provisioning job) cannot both win.
+ * A Postgres row lock serializes lifecycle effects for each sandbox. Jobs
+ * recheck the active pg-boss attempt before issuing side effects and settle
+ * it atomically with the lifecycle update.
  */
 @Injectable()
 export class SandboxesService {
@@ -67,7 +71,7 @@ export class SandboxesService {
   async start(): Promise<void> {
     await this.db.updateTable('sandboxes').set({ runner_connected: false }).execute();
     await this.jobs.work('sandbox.provision', (data, job) => this.provision(data, job));
-    await this.jobs.work('sandbox.stop', (data) => this.stopForSession(data));
+    await this.jobs.work('sandbox.stop', (data, job) => this.stopForSession(data, job));
     this.monitorTimer = setInterval(
       () => void this.monitorTick(),
       this.config.sandbox.monitorIntervalMs,
@@ -90,7 +94,7 @@ export class SandboxesService {
     const row = await db
       .selectFrom('sandboxes')
       .select((eb) => eb.fn.countAll<string>().as('count'))
-      .where('status', 'not in', ['stopped', 'crashed', 'failed'])
+      .where('status', 'not in', TERMINAL_STATUSES)
       .executeTakeFirstOrThrow();
     return Number(row.count);
   }
@@ -99,69 +103,84 @@ export class SandboxesService {
    * Job handler: creates and starts the sandbox's container.
    *
    * @param data - Job payload.
-   * @param job - pg-boss job (for the retry count).
+   * @param job - Claimed pg-boss attempt.
    * @throws Error to let pg-boss retry, while retries remain.
    */
-  async provision(data: JobPayloads['sandbox.provision'], job: Job<unknown>): Promise<void> {
+  async provision(
+    data: JobPayloads['sandbox.provision'],
+    job: JobWithMetadata<unknown>,
+  ): Promise<void> {
     const { sandboxId } = data;
-    const sandbox = await this.find(sandboxId);
-    if (sandbox?.status !== 'provisioning') return;
-    const token = randomToken();
-    const runnerEnv: Record<string, string> = {
-      ...this.config.sandbox.runnerEnv,
-      ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
-      ORCH_SANDBOX_ID: sandboxId,
-      ORCH_RUNNER_TOKEN: token,
-      ...(await this.agentEnv(sandboxId)),
-    };
-    try {
-      // A previous attempt may have created a container with another token.
-      await this.provider.remove(sandboxId, { removeVolume: false });
-      const handle = await this.provider.create({
-        sandboxId,
-        image: sandbox.image,
-        env: runnerEnv,
-        resources: {
-          cpus: this.config.sandbox.cpus,
-          memoryBytes: this.config.sandbox.memoryBytes,
-          pidsLimit: this.config.sandbox.pidsLimit,
-        },
-      });
-      const updated = await this.db
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId);
+      if (sandbox?.status !== 'provisioning') return;
+      const signal = await this.jobs.attemptSignal(tx, job);
+      const token = randomToken();
+      const runnerEnv: Record<string, string> = {
+        ...this.config.sandbox.runnerEnv,
+        ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
+        ORCH_SANDBOX_ID: sandboxId,
+        ORCH_RUNNER_TOKEN: token,
+        ...(await this.agentEnv(tx, sandboxId)),
+      };
+      let handle: SandboxHandle;
+      try {
+        // The row lock covers the removed container, its replacement and the
+        // token. No stop or other provisioning attempt can interleave them.
+        await this.jobs.assertActive(tx, job, signal);
+        await this.provider.remove(sandboxId, { removeVolume: false }, signal);
+        await this.jobs.assertActive(tx, job, signal);
+        handle = await this.provider.create(
+          {
+            sandboxId,
+            image: sandbox.image,
+            env: runnerEnv,
+            resources: {
+              cpus: this.config.sandbox.cpus,
+              memoryBytes: this.config.sandbox.memoryBytes,
+              pidsLimit: this.config.sandbox.pidsLimit,
+            },
+          },
+          signal,
+        );
+        await this.jobs.assertActive(tx, job, signal);
+        await this.provider.start(sandboxId, signal);
+      } catch (error) {
+        await this.jobs.assertActive(tx, job, signal);
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn('sandbox provisioning failed', {
+          sandboxId,
+          attempt: job.retryCount,
+          message,
+        });
+        if (job.retryCount < job.retryLimit && !/no such image/i.test(message)) throw error;
+        const ended = await this.markFailed(tx, sandboxId, 'provision_failed', message);
+        await this.jobs.complete(tx, job, signal);
+        return { ended };
+      }
+      // A runner that dials before this commits reconnects with the same token.
+      await tx
         .updateTable('sandboxes')
         .set({
+          status: 'starting',
+          started_at: sql<Date>`clock_timestamp()`,
           provider_ref: handle.providerRef,
           volume_ref: handle.volumeRef,
           runner_token_hash: hashToken(token),
-          updated_at: sql<Date>`now()`,
+          updated_at: sql<Date>`clock_timestamp()`,
         })
         .where('id', '=', sandboxId)
-        .where('status', '=', 'provisioning')
-        .executeTakeFirst();
-      if (updated.numUpdatedRows === 0n) {
-        // Stopped while we were creating it.
-        await this.provider.remove(sandboxId, { removeVolume: false });
-        return;
-      }
-      await this.provider.start(sandboxId);
-      await this.db
-        .updateTable('sandboxes')
-        .set({ status: 'starting', started_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
-        .where('id', '=', sandboxId)
-        .where('status', '=', 'provisioning')
         .execute();
-      await this.notifySessions(sandboxId);
-      this.logger.info('sandbox started', { sandboxId, providerRef: handle.providerRef });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn('sandbox provisioning failed', {
-        sandboxId,
-        attempt: job.retryCount,
-        message,
-      });
-      if (job.retryCount < 3 && !/no such image/i.test(message)) throw error;
-      await this.fail(sandboxId, 'provision_failed', message);
+      await this.jobs.complete(tx, job, signal);
+      return { providerRef: handle.providerRef };
+    });
+    if (outcome === undefined) return;
+    if (outcome.ended !== undefined) {
+      await this.afterFailure(sandboxId, outcome.ended);
+      return;
     }
+    await this.notifySessions(sandboxId);
+    this.logger.info('sandbox started', { sandboxId, providerRef: outcome.providerRef });
   }
 
   /**
@@ -172,8 +191,8 @@ export class SandboxesService {
    * runner timeout only applies to a sandbox that is still `starting` and
    * still past its deadline (a hello may have won the race while the monitor
    * awaited Docker), a provisioning failure only to one still provisioning or
-   * starting. The container is removed only when this call made the
-   * transition, so a healthy sandbox is never torn down by a stale decision.
+   * starting. The transition records a durable cleanup request for the
+   * failed sandbox, and the monitor retries cleanup if Docker is unavailable.
    *
    * @param sandboxId - Sandbox.
    * @param reason - Failure reason recorded in the events.
@@ -185,43 +204,73 @@ export class SandboxesService {
     reason: 'provision_failed' | 'runner_timeout',
     message: string,
   ): Promise<boolean> {
-    const outcome = await this.db.transaction().execute(async (tx) => {
+    const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
       const applies =
         sandbox !== undefined &&
         (reason === 'runner_timeout'
-          ? sandbox.status === 'starting' && this.connectTimedOut(sandbox)
+          ? sandbox.status === 'starting' &&
+            this.connectTimedOut(sandbox) &&
+            !(await this.hasStoppingSession(tx, sandboxId))
           : sandbox.status === 'provisioning' || sandbox.status === 'starting');
-      if (!applies) return { won: false, ended: [] as string[] };
-      await tx
-        .updateTable('sandboxes')
-        .set({
-          status: 'failed',
-          status_reason: message,
-          runner_connected: false,
-          ...this.endedNow(),
-        })
-        .where('id', '=', sandboxId)
-        .execute();
-      const ended = await this.endSessions(tx, sandboxId, (sessionId) =>
-        this.eventLog.appendServerEvent(tx, sessionId, {
-          type: 'session.failed',
-          payload: { reason, message },
-        }),
-      );
-      return { won: true, ended };
+      if (!applies) return null;
+      return this.markFailed(tx, sandboxId, reason, message);
     });
-    if (!outcome.won) {
+    if (ended === null) {
       this.logger.info('sandbox failure skipped: its state changed', { sandboxId, reason });
       return false;
     }
-    outcome.ended.forEach((sessionId) => {
+    await this.afterFailure(sandboxId, ended);
+    return true;
+  }
+
+  private async markFailed(
+    tx: Tx,
+    sandboxId: string,
+    reason: 'provision_failed' | 'runner_timeout',
+    message: string,
+  ): Promise<string[]> {
+    await tx
+      .updateTable('sandboxes')
+      .set({
+        status: 'failed',
+        status_reason: message,
+        runner_connected: false,
+        cleanup_pending: true,
+        ...this.endedNow(),
+      })
+      .where('id', '=', sandboxId)
+      .execute();
+    return this.endSessions(tx, sandboxId, (sessionId) =>
+      this.eventLog.appendServerEvent(tx, sessionId, {
+        type: 'session.failed',
+        payload: { reason, message },
+      }),
+    );
+  }
+
+  private async afterFailure(sandboxId: string, ended: string[]): Promise<void> {
+    ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
-    await this.provider.remove(sandboxId, { removeVolume: false }).catch((error: unknown) => {
+    await this.cleanupFailed(sandboxId);
+  }
+
+  private async cleanupFailed(sandboxId: string): Promise<void> {
+    try {
+      await this.db.transaction().execute(async (tx) => {
+        const sandbox = await this.lock(tx, sandboxId);
+        if (sandbox?.status !== 'failed' || !sandbox.cleanup_pending) return;
+        await this.provider.remove(sandboxId, { removeVolume: false });
+        await tx
+          .updateTable('sandboxes')
+          .set({ cleanup_pending: false })
+          .where('id', '=', sandboxId)
+          .execute();
+      });
+    } catch (error) {
       this.logger.warn('cleanup after failure failed', { sandboxId, error: String(error) });
-    });
-    return true;
+    }
   }
 
   /**
@@ -229,28 +278,58 @@ export class SandboxesService {
    * removes the container, keeps the volume and writes `session.stopped`.
    *
    * @param data - Job payload.
+   * @param job - Claimed attempt, when invoked by a queue worker.
+   * @throws Error when removal or the active job claim fails.
    */
-  async stopForSession(data: JobPayloads['sandbox.stop']): Promise<void> {
+  async stopForSession(data: JobPayloads['sandbox.stop'], job?: Job<unknown>): Promise<void> {
     const { sandboxId, sessionId, reason } = data;
-    const drained = await this.waitForDetach(sandboxId, sessionId);
-    const others = await this.db
-      .selectFrom('sessions')
-      .select('id')
-      .where('sandbox_id', '=', sandboxId)
-      .where('id', '!=', sessionId)
-      .where('status', 'not in', ['stopped', 'crashed', 'failed'])
-      .execute();
-    if (others.length === 0) {
-      await this.db
-        .updateTable('sandboxes')
-        .set({ status: 'stopping', updated_at: sql<Date>`now()` })
-        .where('id', '=', sandboxId)
-        .where('status', 'in', ['provisioning', 'starting', 'running'])
-        .execute();
-      await this.provider.stop(sandboxId, 5);
-      await this.provider.remove(sandboxId, { removeVolume: false });
-    }
-    await this.db.transaction().execute(async (tx) => {
+    const attempt =
+      job === undefined ? undefined : { job, signal: await this.jobs.attemptSignal(this.db, job) };
+    const drained = await this.waitForDetach(sandboxId, sessionId, attempt?.signal);
+    const result = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId);
+      if (
+        sandbox === undefined ||
+        (TERMINAL_STATUSES as readonly SandboxStatus[]).includes(sandbox.status)
+      )
+        return;
+      const session = await tx
+        .selectFrom('sessions')
+        .select('status')
+        .where('id', '=', sessionId)
+        .where('sandbox_id', '=', sandboxId)
+        .executeTakeFirst();
+      if (session?.status !== 'stopping') return;
+      const other = await tx
+        .selectFrom('sessions')
+        .select('id')
+        .where('sandbox_id', '=', sandboxId)
+        .where('id', '!=', sessionId)
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .limit(1)
+        .executeTakeFirst();
+      if (other === undefined) {
+        if (attempt !== undefined) await this.jobs.assertActive(tx, attempt.job, attempt.signal);
+        try {
+          await this.provider.stop(sandboxId, 5, attempt?.signal);
+          if (attempt !== undefined) await this.jobs.assertActive(tx, attempt.job, attempt.signal);
+          await this.provider.remove(sandboxId, { removeVolume: false }, attempt?.signal);
+        } catch (error) {
+          if (attempt !== undefined) await this.jobs.assertActive(tx, attempt.job, attempt.signal);
+          // Keep the stop intent durable even if one of the Docker calls failed.
+          await tx
+            .updateTable('sandboxes')
+            .set({ status: 'stopping', updated_at: sql<Date>`clock_timestamp()` })
+            .where('id', '=', sandboxId)
+            .execute();
+          return { error };
+        }
+        await tx
+          .updateTable('sandboxes')
+          .set({ status: 'stopped', runner_connected: false, ...this.endedNow() })
+          .where('id', '=', sandboxId)
+          .execute();
+      }
       if (!drained) {
         await this.recordPossibleLoss(
           tx,
@@ -264,22 +343,19 @@ export class SandboxesService {
         payload: { reason },
       });
       await this.commands.cancelPendingForSession(tx, sessionId);
-      if (others.length === 0) {
-        await tx
-          .updateTable('sandboxes')
-          .set({ status: 'stopped', runner_connected: false, ...this.endedNow() })
-          .where('id', '=', sandboxId)
-          .where('status', '=', 'stopping')
-          .execute();
-      }
+      if (attempt !== undefined) await this.jobs.complete(tx, attempt.job, attempt.signal);
+      return 'stopped';
     });
+    if (result === undefined) return;
+    if (result !== 'stopped') throw result.error;
     this.eventLog.notifyAppended(sessionId);
     this.logger.info('session stopped', { sessionId, sandboxId });
   }
 
   /**
    * One pass of the crash monitor: inspects every live sandbox and records
-   * crashes and runner connection timeouts.
+   * crashes and runner connection timeouts. Also reconciles unfinished
+   * lifecycle work after queue exhaustion or an interrupted cleanup.
    *
    * @remarks
    * Polling (rather than the Docker events stream) keeps the server stateless
@@ -309,11 +385,75 @@ export class SandboxesService {
           await this.fail(sandbox.id, 'runner_timeout', 'The runner did not connect in time');
         }
       }
+      await this.reconcileLifecycle();
     } catch (error) {
       this.logger.error('monitor pass failed', { error: String(error) });
     } finally {
       this.monitorRunning = false;
     }
+  }
+
+  private async reconcileLifecycle(): Promise<void> {
+    const stops = await this.db
+      .selectFrom('sessions')
+      .select(['id', 'sandbox_id'])
+      .where('status', '=', 'stopping')
+      .execute();
+    for (const { id, sandbox_id: sandboxId } of stops) {
+      if (
+        sandboxId === null ||
+        (await this.jobs.hasPending(this.db, 'sandbox.stop', `stop:${id}`))
+      ) {
+        continue;
+      }
+      try {
+        await this.stopForSession({ sandboxId, sessionId: id, reason: 'user' });
+      } catch (error) {
+        this.logger.warn('stop reconciliation failed', { sandboxId, error: String(error) });
+      }
+    }
+
+    const sandboxes = await this.db
+      .selectFrom('sandboxes')
+      .select(['id', 'status'])
+      .where((eb) => eb.or([eb('status', '=', 'provisioning'), eb('cleanup_pending', '=', true)]))
+      .execute();
+    for (const { id, status } of sandboxes) {
+      if (status === 'failed') {
+        await this.cleanupFailed(id);
+      } else if (
+        status === 'provisioning' &&
+        !(await this.jobs.hasPending(this.db, 'sandbox.provision', id))
+      ) {
+        const ended = await this.db.transaction().execute(async (tx) => {
+          const sandbox = await this.lock(tx, id);
+          if (
+            sandbox?.status !== 'provisioning' ||
+            (await this.hasStoppingSession(tx, id)) ||
+            (await this.jobs.hasPending(tx, 'sandbox.provision', id))
+          )
+            return null;
+          return this.markFailed(
+            tx,
+            id,
+            'provision_failed',
+            'Provisioning job exhausted its attempts',
+          );
+        });
+        if (ended !== null) await this.afterFailure(id, ended);
+      }
+    }
+  }
+
+  private async hasStoppingSession(tx: Tx, sandboxId: string): Promise<boolean> {
+    const row = await tx
+      .selectFrom('sessions')
+      .select('id')
+      .where('sandbox_id', '=', sandboxId)
+      .where('status', '=', 'stopping')
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
   }
 
   /**
@@ -343,9 +483,10 @@ export class SandboxesService {
         runner_connected: true,
         runner_last_seen_at: sql<Date>`now()`,
         updated_at: sql<Date>`now()`,
-        status: sql<SandboxStatus>`case when status in ('provisioning', 'starting') then 'running' else status end`,
+        status: sql<SandboxStatus>`case when status = 'starting' then 'running' else status end`,
       })
       .where('id', '=', sandboxId)
+      .where('status', 'in', RUNNER_STATUSES)
       .execute();
     await this.notifySessions(sandboxId);
   }
@@ -405,7 +546,11 @@ export class SandboxesService {
           : `The sandbox container exited with code ${String(state.exitCode)}${state.error ? `: ${state.error}` : ''}`;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox === undefined || !(LIVE_STATUSES as readonly string[]).includes(sandbox.status)) {
+      if (
+        sandbox === undefined ||
+        !(LIVE_STATUSES as readonly string[]).includes(sandbox.status) ||
+        (await this.hasStoppingSession(tx, sandboxId))
+      ) {
         return [];
       }
       await tx
@@ -461,9 +606,22 @@ export class SandboxesService {
     return ended;
   }
 
-  private async waitForDetach(sandboxId: string, sessionId: string): Promise<boolean> {
-    const deadline = Date.now() + this.config.sandbox.stopTimeoutSeconds * 1000;
+  private async waitForDetach(
+    sandboxId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const detach = await this.db
+      .selectFrom('runner_commands')
+      .select('created_at')
+      .where('session_id', '=', sessionId)
+      .where('kind', '=', 'session.detach')
+      .orderBy('position', 'desc')
+      .executeTakeFirst();
+    const deadline =
+      (detach?.created_at.getTime() ?? Date.now()) + this.config.sandbox.stopTimeoutSeconds * 1000;
     while (Date.now() < deadline) {
+      signal?.throwIfAborted();
       const detached = await this.db
         .selectFrom('session_events')
         .select('seq')
@@ -476,7 +634,7 @@ export class SandboxesService {
         // Nobody to wait for (never connected, or gone): give a reconnecting runner a moment.
         if (sandbox?.status !== 'running') return false;
       }
-      await sleep(250);
+      await sleep(250, undefined, { signal });
     }
     this.logger.warn('runner did not detach in time; stopping anyway', { sandboxId, sessionId });
     return false;
@@ -486,11 +644,12 @@ export class SandboxesService {
    * Credentials for the drivers used by the sandbox's sessions. Only the
    * credential a driver needs is passed, and only at container creation.
    *
+   * @param tx - Open transaction.
    * @param sandboxId - Sandbox being provisioned.
    * @returns Environment variables to add to the container.
    */
-  private async agentEnv(sandboxId: string): Promise<Record<string, string>> {
-    const sessions = await this.db
+  private async agentEnv(tx: Tx, sandboxId: string): Promise<Record<string, string>> {
+    const sessions = await tx
       .selectFrom('sessions')
       .select('driver')
       .where('sandbox_id', '=', sandboxId)
@@ -589,7 +748,7 @@ export class SandboxesService {
       .selectFrom('sandboxes')
       .selectAll()
       .where('id', '=', sandboxId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
   }
 

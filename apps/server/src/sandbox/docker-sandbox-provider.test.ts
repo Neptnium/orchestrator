@@ -38,10 +38,14 @@ const ownLabels = {
   'orch.role': 'sandbox',
 };
 
-function inspectBody(labels: Record<string, string>, state: Record<string, unknown> = {}): unknown {
+function inspectBody(
+  labels: Record<string, string>,
+  state: Record<string, unknown> = {},
+  env: string[] = [],
+): unknown {
   return {
     Id: 'abc',
-    Config: { Labels: labels },
+    Config: { Labels: labels, Env: env },
     State: {
       Status: 'running',
       Running: true,
@@ -181,12 +185,21 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     expect(body).not.toHaveProperty('Cmd');
   });
 
-  it('returns the existing handle on a 409 when the container is ours', async () => {
+  it('returns the existing handle on a 409 for the same provision attempt', async () => {
     route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
     route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
     route('POST', '/containers/create', { status: 409, json: { message: 'Conflict' } });
-    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('GET', `/containers/${CONTAINER}/json`, {
+      status: 200,
+      json: inspectBody(ownLabels, {}, [`ORCH_RUNNER_TOKEN=${SECRET}`]),
+    });
     await expect(provider.create(spec)).resolves.toMatchObject({ providerRef: CONTAINER });
+    await expect(
+      provider.create({
+        ...spec,
+        env: { ...spec.env, ORCH_RUNNER_TOKEN: 'another-attempt-token' },
+      }),
+    ).rejects.toThrow(/another provision attempt/);
   });
 
   it('refuses a 409 container of another installation', async () => {

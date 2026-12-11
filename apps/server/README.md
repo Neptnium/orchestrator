@@ -23,6 +23,22 @@ through the socket proxy.
 | `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
 | `test/`                 | Integration harness: test Postgres, stub provider, scripted runner      |
 
+## Sandbox jobs and recovery
+
+Provision and stop take a Postgres row lock for the sandbox while performing
+Docker lifecycle operations. They check the claimed pg-boss attempt before
+side effects and commit the successful job and lifecycle update together.
+Provision publishes the runner token when the start commits. A runner that
+connects during that window retries its WebSocket connection.
+
+The stop grace period starts with the persisted detach command. After queue
+retries are exhausted, the monitor resumes pending stops and fails sandboxes
+whose provisioning jobs are gone. Failed sandboxes retain a database cleanup
+marker until their containers are removed. Migration `0002-sandbox-cleanup`
+adds the marker and indexes runner commands by session for detach lookups.
+Cleanup and stop retries preserve the workspace volume. Each Docker request
+has a 15-second deadline.
+
 ## Commands
 
 ```bash
