@@ -344,6 +344,12 @@ export class SseReader {
   readonly statuses: { status: string; sandbox: { runnerConnected: boolean } | null }[] = [];
   private readonly controller = new AbortController();
   private done: Promise<void> = Promise.resolve();
+  private receivedEnd = false;
+
+  /** Whether the server ended the stream without a client abort or read error. */
+  get ended(): boolean {
+    return this.receivedEnd;
+  }
 
   async open(url: string, cookie: string, lastEventId?: number): Promise<void> {
     const response = await fetch(url, {
@@ -363,7 +369,10 @@ export class SseReader {
       try {
         for (;;) {
           const { value, done } = await reader.read();
-          if (done) return;
+          if (done) {
+            this.receivedEnd = true;
+            return;
+          }
           buffer += value;
           let index: number;
           while ((index = buffer.indexOf('\n\n')) >= 0) {
