@@ -261,6 +261,14 @@ export class FakeGitHub {
   /** Primary rate limit; `resetAt` is in seconds since the epoch. Tests may change it. */
   rateLimit = { limit: 5000, remaining: 5000, resetAt: 0 };
   tokenTtlMs: number;
+  /**
+   * Whether the ETag of a list page also covers its `Link` header. False
+   * models a host that digests the body only: a page whose items did not
+   * change answers 304 even when a next page appeared.
+   */
+  etagCoversLink = true;
+  /** Whether a 304 carries the current `Link` header. */
+  linkOn304 = true;
 
   private readonly publicKey: KeyObject;
   private readonly basePath: string;
@@ -662,13 +670,14 @@ export class FakeGitHub {
     if (request.method === 'GET' && status === 200) {
       const etag = `W/"${createHash('sha256')
         .update(text)
-        .update(headers.link ?? '')
+        .update(this.etagCoversLink ? (headers.link ?? '') : '')
         .digest('hex')
         .slice(0, 32)}"`;
       headers.etag = etag;
       const presented = (incoming.headers['if-none-match'] ?? '').split(',').map((v) => v.trim());
       if (presented.includes(etag)) status = 304;
     }
+    if (status === 304 && !this.linkOn304) delete headers.link;
     // Like GitHub: a 304 does not count against the rate limit.
     const counted = auth.kind === 'app' || auth.kind === 'installation';
     if (counted && status !== 304 && this.rateLimit.remaining > 0) this.rateLimit.remaining -= 1;

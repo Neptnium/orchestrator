@@ -25,6 +25,9 @@ const SAME_REQUEST_REDIRECT_STATUSES: ReadonlySet<number> = new Set([307, 308]);
 /** Most redirects followed for one attempt. */
 const MAX_REDIRECTS = 5;
 
+/** Items GitHub puts on a page when the call does not say (`per_page`). */
+const DEFAULT_PAGE_SIZE = 30;
+
 /** Minimal logger accepted by the GitHub client; `JsonLogger` satisfies it. */
 export interface GitHubLogger {
   /** Logs a debug line. */
@@ -102,6 +105,11 @@ export interface GitHubRequest {
    * failed without an answer may have been applied.
    */
   retryTransient?: boolean;
+  /**
+   * False asks for the answer anew, without `If-None-Match`, when a cached
+   * one exists. Defaults to true.
+   */
+  conditional?: boolean;
 }
 
 /** A successful answer. */
@@ -112,6 +120,11 @@ export interface GitHubResponse {
   notModified: boolean;
   /** URL of the next page of a list; null on the last page. */
   nextUrl: string | null;
+  /**
+   * False when `nextUrl` is the cached one because a 304 carried no `Link`
+   * header: the host did not say whether a next page exists now.
+   */
+  nextUrlConfirmed: boolean;
 }
 
 interface CachedResponse {
@@ -138,6 +151,9 @@ type Attempt =
  *   not count a 304 against the rate limit, which makes polling cheap. The
  *   host is asked every time: the cache never answers on its own, so it
  *   cannot serve stale data, and losing it (a restart) only costs quota.
+ *   A 304 confirms the body only. Its own `Link` header replaces the cached
+ *   one, and {@link GitHubHttp.requestAllPages} does not take a cached
+ *   "no next page" on trust when the page is full.
  * - **Rate limits**: primary (`x-ratelimit-remaining: 0`, wait until
  *   `x-ratelimit-reset`) and secondary (`retry-after`). The call waits and
  *   retries when the wait is short, otherwise fails with `rate_limited` and
@@ -251,6 +267,16 @@ export class GitHubHttp {
   /**
    * Reads every page of a list, following the `Link` header.
    *
+   * @remarks
+   * A list can grow past a page whose items did not change: the host then
+   * answers 304 for that page. When the 304 carries a `Link` header it is the
+   * one followed. When it carries none and the unchanged page is a full
+   * array, nothing says whether a next page appeared, so the page is asked
+   * once more without `If-None-Match`. That costs a request only for a list
+   * that ends exactly on a page boundary. Pages that are objects (check
+   * runs, combined status) repeat the total count, so a new item always
+   * changes them.
+   *
    * @param request - The call for the first page.
    * @returns The body of each page, in order.
    * @throws GitHostError as {@link GitHubHttp.request}, and `server` when the
@@ -261,7 +287,14 @@ export class GitHubHttp {
     const pages: unknown[] = [];
     let next = request;
     for (;;) {
-      const response = await this.request(next);
+      let response = await this.request(next);
+      if (
+        response.nextUrl === null &&
+        !response.nextUrlConfirmed &&
+        this.isFullPage(next, response.body)
+      ) {
+        response = await this.request({ ...next, conditional: false });
+      }
       pages.push(response.body);
       if (response.nextUrl === null) return pages;
       if (pages.length >= this.maxPages) {
@@ -273,6 +306,22 @@ export class GitHubHttp {
       }
       next = { ...request, path: response.nextUrl, query: undefined };
     }
+  }
+
+  /**
+   * Tells whether a page of a list holds as many items as a page can.
+   *
+   * @param request - The call that returned the page.
+   * @param body - Its body.
+   * @returns True for an array at least as long as the page size asked.
+   */
+  private isFullPage(request: GitHubRequest, body: unknown): boolean {
+    const asked = this.resolve(request.path, request.query).searchParams.get('per_page');
+    const pageSize = Number(asked ?? Number.NaN);
+    return (
+      Array.isArray(body) &&
+      body.length >= (Number.isFinite(pageSize) && pageSize > 0 ? pageSize : DEFAULT_PAGE_SIZE)
+    );
   }
 
   /**
@@ -363,7 +412,8 @@ export class GitHubHttp {
     attempt: number,
   ): Promise<Attempt> {
     const cacheKey = request.method === 'GET' ? `${request.auth.scope} ${url.href}` : null;
-    const cached = cacheKey === null ? undefined : this.cache.get(cacheKey);
+    const cached =
+      cacheKey === null || request.conditional === false ? undefined : this.cache.get(cacheKey);
     const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
       authorization: `Bearer ${request.auth.token}`,
@@ -436,17 +486,21 @@ export class GitHubHttp {
       if (cacheKey === null || cached === undefined) {
         throw new GitHostError('server', `${label}: 304 without a conditional request`, { status });
       }
-      // Most recently used last: eviction removes from the front.
+      // A 304 confirms the body, not the pagination: its own Link header, when
+      // it has one, is the current one (RFC 9111, 4.3.4) and replaces the cached.
+      const currentLink = responseHeaders.get('link');
+      const link = currentLink ?? cached.link;
       if (this.cache.get(cacheKey) === cached) {
-        this.cache.delete(cacheKey);
-        this.cache.set(cacheKey, cached);
+        // Stored again, which also makes it the most recently used.
+        this.remember(cacheKey, cached.etag, cached.text, link);
       }
       return {
         done: true,
         response: {
           body: parseBody(cached.text, label, status),
           notModified: true,
-          nextUrl: nextPageUrl(cached.link),
+          nextUrl: nextPageUrl(link),
+          nextUrlConfirmed: currentLink !== null,
         },
       };
     }
@@ -454,7 +508,15 @@ export class GitHubHttp {
       const body = parseBody(text, label, status);
       const link = responseHeaders.get('link');
       if (cacheKey !== null) this.remember(cacheKey, responseHeaders.get('etag'), text, link);
-      return { done: true, response: { body, notModified: false, nextUrl: nextPageUrl(link) } };
+      return {
+        done: true,
+        response: {
+          body,
+          notModified: false,
+          nextUrl: nextPageUrl(link),
+          nextUrlConfirmed: true,
+        },
+      };
     }
 
     const detail = this.redact(describeErrorBody(text));

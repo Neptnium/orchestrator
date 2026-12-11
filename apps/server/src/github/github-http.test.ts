@@ -11,6 +11,7 @@ import {
   type GitHubAuth,
   GitHubHttp,
   type GitHubHttpOptions,
+  type GitHubRequest,
   nextPageUrl,
 } from './github-http.js';
 
@@ -303,6 +304,110 @@ describe('GitHubHttp: pagination', () => {
     expect(second).toEqual(first);
     expect(fake.requests.slice(3).map((request) => request.status)).toEqual([304, 304, 304]);
     expect(fake.rateLimit.remaining).toBe(quota);
+  });
+
+  it.each([true, false])(
+    'spends nothing on an unchanged list whether or not a 304 carries Link (%s)',
+    async (linkOn304) => {
+      fake.etagCoversLink = false;
+      fake.linkOn304 = linkOn304;
+      const { http } = client();
+      const list = { ...commits, query: { per_page: 100 }, auth: auth() };
+      const first = await http.requestAllPages(list);
+      const quota = fake.rateLimit.remaining;
+      expect(await http.requestAllPages(list)).toEqual(first);
+      // The last page holds 50 of 100: a new item would have changed it.
+      expect(fake.requests.slice(3).map((request) => request.status)).toEqual([304, 304, 304]);
+      expect(fake.rateLimit.remaining).toBe(quota);
+    },
+  );
+
+  describe('a list that grows past a full page whose items did not change', () => {
+    const count = (pages: unknown[]): number =>
+      pages.reduce<number>((total, page) => total + (page as unknown[]).length, 0);
+    const exactlyOnePage = (): { list: GitHubRequest; add: () => void } => {
+      const pull = fake.addPullRequest(repository, { head: 'exactly-one-page' });
+      for (let index = 0; index < 100; index += 1) fake.addCommit(pull, { message: `c${index}` });
+      return {
+        list: {
+          method: 'GET',
+          path: `${REPOSITORY}/pulls/${pull.number}/commits`,
+          query: { per_page: 100 },
+          auth: auth(),
+        },
+        add: () => {
+          fake.addCommit(pull, { message: 'one more' });
+        },
+      };
+    };
+
+    it('uses the Link header of the 304 to find the new page', async () => {
+      // A host whose ETag is a digest of the body: the first page still answers 304.
+      fake.etagCoversLink = false;
+      const { list, add } = exactlyOnePage();
+      const { http } = client();
+      expect(count(await http.requestAllPages(list))).toBe(100);
+      add();
+      fake.requests.length = 0;
+      const pages = await http.requestAllPages(list);
+      expect(count(pages)).toBe(101);
+      expect(fake.requests.map((request) => [request.query.page, request.status])).toEqual([
+        [undefined, 304],
+        ['2', 200],
+      ]);
+
+      // The new link is remembered: the next poll is two free 304s.
+      fake.requests.length = 0;
+      expect(count(await http.requestAllPages(list))).toBe(101);
+      expect(fake.requests.map((request) => request.status)).toEqual([304, 304]);
+    });
+
+    it('asks again, unconditionally, when the 304 says nothing about a next page', async () => {
+      fake.etagCoversLink = false;
+      fake.linkOn304 = false;
+      const { list, add } = exactlyOnePage();
+      const { http } = client();
+      expect(count(await http.requestAllPages(list))).toBe(100);
+
+      // Unchanged and exactly full: one real request settles whether it is still the end.
+      fake.requests.length = 0;
+      expect(count(await http.requestAllPages(list))).toBe(100);
+      expect(fake.requests.map((request) => request.status)).toEqual([304, 200]);
+      expect(fake.requests[1]?.headers['if-none-match']).toBeUndefined();
+
+      add();
+      fake.requests.length = 0;
+      expect(count(await http.requestAllPages(list))).toBe(101);
+      expect(fake.requests.map((request) => [request.query.page, request.status])).toEqual([
+        [undefined, 304],
+        [undefined, 200],
+        ['2', 200],
+      ]);
+
+      // Now the cached first page knows its next page, and the last page is not full.
+      fake.requests.length = 0;
+      expect(count(await http.requestAllPages(list))).toBe(101);
+      expect(fake.requests.map((request) => request.status)).toEqual([304, 304]);
+    });
+
+    it('reads an empty page, harmlessly, when a list shrank behind a stale next link', async () => {
+      fake.etagCoversLink = false;
+      fake.linkOn304 = false;
+      const pull = fake.addPullRequest(repository, { head: 'shrinking' });
+      for (let index = 0; index < 150; index += 1) fake.addCommit(pull, { message: `c${index}` });
+      const list: GitHubRequest = {
+        method: 'GET',
+        path: `${REPOSITORY}/pulls/${pull.number}/commits`,
+        query: { per_page: 100 },
+        auth: auth(),
+      };
+      const { http } = client();
+      expect(count(await http.requestAllPages(list))).toBe(150);
+      pull.commits.length = 100;
+      const pages = await http.requestAllPages(list);
+      expect(count(pages)).toBe(100);
+      expect(pages.at(-1)).toEqual([]);
+    });
   });
 
   it('refuses a list longer than the page limit instead of truncating it', async () => {
