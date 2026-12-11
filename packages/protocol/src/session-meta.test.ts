@@ -39,15 +39,32 @@ const EVENTS: Record<string, EventBody | null> = {
   'turn.completed error': completed('error'),
 };
 
-/** Statuses other than `ready` decide the activity alone. */
-const BY_STATUS: Record<Exclude<SessionStatus, 'ready'>, SessionActivity> = {
-  provisioning: 'starting',
+/** Statuses other than `provisioning` and `ready` decide the activity alone. */
+const BY_STATUS: Record<Exclude<SessionStatus, 'provisioning' | 'ready'>, SessionActivity> = {
   running: 'working',
   waiting_permission: 'needs_input',
   stopping: 'stopping',
   stopped: 'stopped',
   crashed: 'failed',
   failed: 'failed',
+};
+
+/**
+ * While `provisioning`: event → [activity when the previous one was
+ * `failed`, activity otherwise]. A fatal error means the driver could not
+ * start (no `session.ready` follows).
+ */
+const WHEN_PROVISIONING: Record<string, [SessionActivity, SessionActivity]> = {
+  none: ['failed', 'starting'],
+  'session.ready': ['failed', 'starting'],
+  'user.message': ['failed', 'starting'],
+  'agent.error fatal': ['failed', 'failed'],
+  'agent.error non-fatal': ['failed', 'starting'],
+  'turn.completed end_turn': ['failed', 'starting'],
+  'turn.completed cancelled': ['failed', 'starting'],
+  'turn.completed max_tokens': ['failed', 'starting'],
+  'turn.completed refusal': ['failed', 'starting'],
+  'turn.completed error': ['failed', 'starting'],
 };
 
 /** While `ready`: event → [activity when the previous one was `failed`, activity otherwise]. */
@@ -65,11 +82,15 @@ const WHEN_READY: Record<string, [SessionActivity, SessionActivity]> = {
 };
 
 describe('nextSessionActivity', () => {
-  it('has a row for every status', () => {
-    expect([...Object.keys(BY_STATUS), 'ready'].sort()).toEqual([...SESSION_STATUSES].sort());
+  it('has a row for every status, and every table every event', () => {
+    expect([...Object.keys(BY_STATUS), 'provisioning', 'ready'].sort()).toEqual(
+      [...SESSION_STATUSES].sort(),
+    );
+    expect(Object.keys(WHEN_PROVISIONING).sort()).toEqual(Object.keys(EVENTS).sort());
+    expect(Object.keys(WHEN_READY).sort()).toEqual(Object.keys(EVENTS).sort());
   });
 
-  it('follows the status alone outside ready, for every previous activity and event', () => {
+  it('follows the status alone outside provisioning and ready, for every previous activity and event', () => {
     for (const [status, expected] of Object.entries(BY_STATUS)) {
       for (const previous of SESSION_ACTIVITIES) {
         for (const event of Object.values(EVENTS)) {
@@ -79,14 +100,20 @@ describe('nextSessionActivity', () => {
     }
   });
 
-  it('while ready, follows the table for every previous activity and event', () => {
-    for (const [name, [afterFailed, otherwise]] of Object.entries(WHEN_READY)) {
-      for (const previous of SESSION_ACTIVITIES) {
-        const expected = previous === 'failed' ? afterFailed : otherwise;
-        expect(nextSessionActivity(previous, 'ready', EVENTS[name] ?? null), name).toBe(expected);
+  it.each([
+    ['provisioning', WHEN_PROVISIONING],
+    ['ready', WHEN_READY],
+  ] as const)(
+    'while %s, follows its table for every previous activity and event',
+    (status, table) => {
+      for (const [name, [afterFailed, otherwise]] of Object.entries(table)) {
+        for (const previous of SESSION_ACTIVITIES) {
+          const expected = previous === 'failed' ? afterFailed : otherwise;
+          expect(nextSessionActivity(previous, status, EVENTS[name] ?? null), name).toBe(expected);
+        }
       }
-    }
-  });
+    },
+  );
 
   it('folds a log: failure lasts until the next turn starts', () => {
     const log: EventBody[] = [
@@ -113,6 +140,42 @@ describe('nextSessionActivity', () => {
     ]);
     expect(retried).toEqual({ status: 'ready', activity: 'idle' });
     expect(foldSessionActivity([]).activity).toBe(INITIAL_SESSION_ACTIVITY);
+  });
+
+  it('shows a driver that failed to start as failed, not starting (review: PR #8)', () => {
+    // runAttach: the driver fails before session.ready, so the status stays provisioning.
+    const log: EventBody[] = [
+      {
+        type: 'session.created',
+        payload: { name: 'n', repoUrl: null, driver: 'codex', sandboxId: ID },
+      },
+      { type: 'workspace.ready', payload: { path: '/w', repoUrl: null, commit: null } },
+      {
+        type: 'agent.error',
+        payload: {
+          turnId: null,
+          message: 'codex not found',
+          code: 'driver_unavailable',
+          fatal: true,
+        },
+      },
+    ];
+    expect(foldSessionActivity(log)).toEqual({ status: 'provisioning', activity: 'failed' });
+    // Later events while still provisioning keep it failed.
+    expect(foldSessionActivity([...log, EVENTS['user.message'] as EventBody])).toEqual({
+      status: 'provisioning',
+      activity: 'failed',
+    });
+    // A prompt then runs a turn that fails at once (driver_unavailable).
+    expect(
+      foldSessionActivity([
+        ...log,
+        EVENTS['user.message'] as EventBody,
+        { type: 'turn.started', payload: { turnId: 't' } },
+        error(true),
+        completed('error'),
+      ]),
+    ).toEqual({ status: 'ready', activity: 'failed' });
   });
 
   it('applies a status set without an event (stop request)', () => {

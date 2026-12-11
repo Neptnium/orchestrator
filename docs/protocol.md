@@ -657,7 +657,7 @@ whole log, for backfills.
 
 | Status               | Activity                                                                                                                                                   |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provisioning`       | `starting`                                                                                                                                                 |
+| `provisioning`       | `starting`; `failed` after a fatal `agent.error` (the driver could not start, so no `session.ready` follows), kept while still provisioning                |
 | `running`            | `working`                                                                                                                                                  |
 | `waiting_permission` | `needs_input`                                                                                                                                              |
 | `ready`              | `failed` after a fatal `agent.error` or a `turn.completed` with `error`, until the next turn starts; `idle` after any other `turn.completed` and otherwise |

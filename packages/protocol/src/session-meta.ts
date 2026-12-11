@@ -31,8 +31,9 @@ export type SessionRole = z.infer<typeof SessionRoleSchema>;
  * @remarks
  * `starting`: sandbox or agent starting. `working`: a turn runs.
  * `needs_input`: a permission request waits for the user. `idle`: waiting
- * for a prompt. `failed`: the last turn ended in error, the agent stopped
- * for good (fatal `agent.error`), or the session crashed or failed.
+ * for a prompt. `failed`: the agent could not start or stopped for good
+ * (fatal `agent.error`), the last turn ended in error, or the session
+ * crashed or failed.
  * `stopping` and `stopped`: as the status. The sidebar's green "ready" check
  * is not an activity: it is the board state of a worker whose pull request
  * is ready ({@link deriveBoardPlacement}).
@@ -65,10 +66,13 @@ export const INITIAL_SESSION_ACTIVITY: SessionActivity = 'starting';
  * `lastActivityAt` to the event's `ts`. Pass `event: null` for a status
  * the server sets without an event (a stop request sets `stopping`).
  *
- * The status decides, except while `ready`: then a fatal `agent.error` or a
- * `turn.completed` with `error` gives `failed`, another `turn.completed`
- * gives `idle`, and other events keep `failed` (so it lasts until the next
- * turn starts) or give `idle`.
+ * The status decides, except while `provisioning` and `ready`:
+ * - `provisioning`: a fatal `agent.error` gives `failed` (the driver could
+ *   not start: the runner then never writes `session.ready`, so the status
+ *   stays `provisioning`); other events keep `failed` or give `starting`.
+ * - `ready`: a fatal `agent.error` or a `turn.completed` with `error` gives
+ *   `failed`, another `turn.completed` gives `idle`, and other events keep
+ *   `failed` (so it lasts until the next turn starts) or give `idle`.
  *
  * @param previous - Activity before the change.
  * @param status - Session status after the change (after the event, if any).
@@ -80,9 +84,10 @@ export function nextSessionActivity(
   status: SessionStatus,
   event: EventBody | null,
 ): SessionActivity {
+  const fatal = event?.type === 'agent.error' && event.payload.fatal;
   switch (status) {
     case 'provisioning':
-      return 'starting';
+      return fatal || previous === 'failed' ? 'failed' : 'starting';
     case 'running':
       return 'working';
     case 'waiting_permission':
@@ -97,7 +102,7 @@ export function nextSessionActivity(
     case 'ready':
       break;
   }
-  if (event?.type === 'agent.error' && event.payload.fatal) return 'failed';
+  if (fatal) return 'failed';
   if (event?.type === 'turn.completed') {
     return event.payload.stopReason === 'error' ? 'failed' : 'idle';
   }
