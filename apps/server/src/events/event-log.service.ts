@@ -27,6 +27,10 @@ export interface IngestResult {
   gap: boolean;
   /** Set when the batch breaks the protocol (nothing was stored): close the connection. */
   rejected: string | null;
+  /** Seq where the batch differs from the stored event (nothing was stored), or null. */
+  conflictSeq: number | null;
+  /** True when the connection was superseded before writing (nothing was stored). */
+  superseded: boolean;
 }
 
 /**
@@ -94,12 +98,14 @@ export class EventLogService {
    * @param sandboxId - Sandbox of the sending runner (authenticated).
    * @param sessionId - Session the events belong to.
    * @param events - Validated events, in seq order.
+   * @param isCurrentWriter - Re-checked under the session lock; a superseded connection writes nothing.
    * @returns What to ack and whether the session is closed for this runner.
    */
   async ingestRunnerEvents(
     sandboxId: string,
     sessionId: string,
     events: SessionEvent[],
+    isCurrentWriter: () => boolean = () => true,
   ): Promise<IngestResult> {
     // Blob references are created by the server only: a runner-supplied key
     // could point at another session's blob.
@@ -109,20 +115,31 @@ export class EventLogService {
         closedReason: null,
         gap: false,
         rejected: 'Runners may not supply blob references',
+        conflictSeq: null,
+        superseded: false,
       };
     }
+    const nothing = { gap: false, changed: false, conflictSeq: null, superseded: false };
     const result = await this.db.transaction().execute(async (tx) => {
       const session = await this.lockSession(tx, sessionId);
+      // Checked under the lock: a connection replaced while this batch waited
+      // must not write (F10).
+      if (!isCurrentWriter()) {
+        return { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
+      }
       if (session?.sandbox_id !== sandboxId) {
-        return { upToSeq: 0, closedReason: 'unknown session', gap: false, changed: false };
+        return { ...nothing, upToSeq: 0, closedReason: 'unknown session' };
       }
       if (isTerminalSessionStatus(session.status)) {
         return {
+          ...nothing,
           upToSeq: session.last_seq,
           closedReason: `session is ${session.status}`,
-          gap: false,
-          changed: false,
         };
+      }
+      const conflictSeq = await this.findConflict(tx, sessionId, session.last_seq, events);
+      if (conflictSeq !== null) {
+        return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
       }
       let lastSeq = session.last_seq;
       let status = session.status;
@@ -153,7 +170,7 @@ export class EventLogService {
       }
       const changed = lastSeq !== session.last_seq;
       if (changed) await this.advance(tx, session, lastSeq, status);
-      return { upToSeq: lastSeq, closedReason: null, gap, changed };
+      return { ...nothing, upToSeq: lastSeq, closedReason: null, gap, changed };
     });
     if (result.changed) this.notifyAppended(sessionId);
     return {
@@ -161,6 +178,8 @@ export class EventLogService {
       closedReason: result.closedReason,
       gap: result.gap,
       rejected: null,
+      conflictSeq: result.conflictSeq,
+      superseded: result.superseded,
     };
   }
 
@@ -218,6 +237,46 @@ export class EventLogService {
   async getEvent(sessionId: string, seq: number): Promise<SessionEvent | null> {
     const [event] = await this.listEvents(sessionId, seq - 1, 1);
     return event?.seq === seq ? event : null;
+  }
+
+  /**
+   * Compares the events of a batch that are already stored (seq at or below
+   * `lastSeq`) with the stored rows. An identical resend is a harmless
+   * duplicate; a different event at the same seq means two writers (or a
+   * runner that lost its state) and is reported, never skipped (F10).
+   *
+   * @param tx - Open transaction.
+   * @param sessionId - Session.
+   * @param lastSeq - Highest stored seq.
+   * @param events - The batch.
+   * @returns The first conflicting seq, or null.
+   */
+  private async findConflict(
+    tx: Tx,
+    sessionId: string,
+    lastSeq: number,
+    events: SessionEvent[],
+  ): Promise<number | null> {
+    const seen = events.filter((event) => event.seq <= lastSeq);
+    if (seen.length === 0) return null;
+    const rows = await tx
+      .selectFrom('session_events')
+      .select(['seq', 'type', 'payload', 'created_at'])
+      .where('session_id', '=', sessionId)
+      .where(
+        'seq',
+        'in',
+        seen.map((event) => event.seq),
+      )
+      .execute();
+    const stored = new Map(rows.map((row) => [row.seq, row]));
+    for (const event of seen) {
+      const row = stored.get(event.seq);
+      const incoming = secrets.redactDeep(event.payload) as unknown;
+      if (row === undefined || !sameStoredEvent(row, event.type, event.ts, incoming))
+        return event.seq;
+    }
+    return null;
   }
 
   private lockSession(tx: Tx, sessionId: string): Promise<SessionRow | undefined> {
@@ -285,4 +344,57 @@ export class EventLogService {
       .replace(/�$/, '');
     return { ...event, payload: { ...event.payload, output: inline, truncated: true, blobKey } };
   }
+}
+
+/**
+ * Tells whether a stored row is the same event as an incoming one: same type,
+ * same timestamp and same payload. A tool output moved to the blob store is
+ * compared on its inline prefix.
+ *
+ * @param row - Stored row (type, payload, created_at).
+ * @param type - Incoming type.
+ * @param ts - Incoming timestamp.
+ * @param payload - Incoming payload, redacted like stored payloads.
+ * @returns True for an identical resend.
+ */
+function sameStoredEvent(
+  row: { type: string; payload: unknown; created_at: Date },
+  type: string,
+  ts: string,
+  payload: unknown,
+): boolean {
+  if (row.type !== type || row.created_at.getTime() !== Date.parse(ts)) return false;
+  const kept = row.payload as Record<string, unknown>;
+  const sent = payload as Record<string, unknown>;
+  if (type === 'tool.result' && kept.truncated === true && typeof kept.blobKey === 'string') {
+    const { output: keptOutput, truncated: _t1, blobKey: _b1, ...keptRest } = kept;
+    const { output: sentOutput, truncated: _t2, blobKey: _b2, ...sentRest } = sent;
+    return (
+      typeof keptOutput === 'string' &&
+      typeof sentOutput === 'string' &&
+      sentOutput.startsWith(keptOutput) &&
+      deepEqual(keptRest, sentRest)
+    );
+  }
+  return deepEqual(kept, sent);
+}
+
+/**
+ * Structural equality of JSON values, ignoring key order (Postgres `jsonb`
+ * does not keep it).
+ *
+ * @param a - First value.
+ * @param b - Second value.
+ * @returns True when equal.
+ */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) =>
+    deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
+  );
 }

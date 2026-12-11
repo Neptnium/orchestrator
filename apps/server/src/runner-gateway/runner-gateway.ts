@@ -38,6 +38,8 @@ interface Connection {
   lastPersistedAt: number;
   /** Commands already sent on this connection (resent on the next connection if not acked). */
   sent: Set<string>;
+  /** Set when a newer connection of the same sandbox replaced this one: it may no longer write. */
+  superseded: boolean;
   /** Messages are handled one at a time, in order. */
   queue: Promise<void>;
   /** Reassembles events sent as `event.chunk` parts. */
@@ -146,7 +148,11 @@ export class RunnerGateway {
 
   private onConnection(socket: WebSocket, sandboxId: string): void {
     const previous = this.connections.get(sandboxId);
-    if (previous !== undefined) previous.socket.close(4000, 'replaced by a newer connection');
+    if (previous !== undefined) {
+      // Fence the old writer first: its queued messages are dropped (F10).
+      previous.superseded = true;
+      previous.socket.close(4000, 'replaced by a newer connection');
+    }
     const connection: Connection = {
       sandboxId,
       socket,
@@ -154,6 +160,7 @@ export class RunnerGateway {
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
       sent: new Set(),
+      superseded: false,
       queue: Promise.resolve(),
       chunks: new EventChunkAssembler(),
     };
@@ -194,6 +201,12 @@ export class RunnerGateway {
   }
 
   private async handleMessage(connection: Connection, raw: string): Promise<void> {
+    if (!this.isCurrent(connection)) {
+      this.logger.debug('dropping a message from a superseded runner connection', {
+        sandboxId: connection.sandboxId,
+      });
+      return;
+    }
     let message: RunnerMessage;
     try {
       message = parseRunnerMessage(raw);
@@ -258,7 +271,26 @@ export class RunnerGateway {
     sessionId: string,
     events: SessionEvent[],
   ): Promise<void> {
-    const result = await this.eventLog.ingestRunnerEvents(connection.sandboxId, sessionId, events);
+    const result = await this.eventLog.ingestRunnerEvents(
+      connection.sandboxId,
+      sessionId,
+      events,
+      () => this.isCurrent(connection),
+    );
+    if (result.superseded || !this.isCurrent(connection)) return;
+    if (result.conflictSeq !== null) {
+      this.logger.error('two different events at the same seq; the runner must resynchronise', {
+        sandboxId: connection.sandboxId,
+        sessionId,
+        seq: result.conflictSeq,
+      });
+      this.closeWithError(
+        connection,
+        'seq_conflict',
+        `Seq ${String(result.conflictSeq)} differs from the stored event`,
+      );
+      return;
+    }
     if (result.rejected !== null) {
       this.closeWithError(connection, 'protocol_error', result.rejected);
       return;
@@ -272,6 +304,17 @@ export class RunnerGateway {
       // Lost events in the middle: force a hello/welcome resynchronisation.
       this.closeWithError(connection, 'resync', 'Sequence gap; reconnect and resend');
     }
+  }
+
+  /**
+   * Tells whether a connection is still the sandbox's current runner
+   * connection (the only one allowed to write events and ack commands).
+   *
+   * @param connection - The connection.
+   * @returns True when current.
+   */
+  private isCurrent(connection: Connection): boolean {
+    return !connection.superseded && this.connections.get(connection.sandboxId) === connection;
   }
 
   private async onHello(
