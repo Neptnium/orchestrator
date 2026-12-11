@@ -36,6 +36,21 @@ describe('loadConfigFromEnv', () => {
     });
   });
 
+  it('F14: reads the agent startup, cancellation and process cleanup deadlines', () => {
+    expect(
+      loadConfigFromEnv({
+        ...valid,
+        ORCH_AGENT_STARTUP_TIMEOUT_MS: '10000',
+        ORCH_AGENT_CANCEL_GRACE_MS: '500',
+        ORCH_AGENT_STOP_GRACE_MS: '1000',
+      }),
+    ).toMatchObject({
+      agentStartupTimeoutMs: 10000,
+      agentCancelGraceMs: 500,
+      agentStopGraceMs: 1000,
+    });
+  });
+
   it('lists every problem without echoing values', () => {
     let error: unknown;
     try {
