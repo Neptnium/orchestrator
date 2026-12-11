@@ -422,6 +422,42 @@ describe('CodexDriver (app-server, scripted)', () => {
     }
   });
 
+  it('F20: includes the child stderr diagnostic in a fatal disconnect', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+    };
+    const onFatal = vi.fn();
+    const diagnostic = 'scripted Codex crash diagnostic';
+    const script = `
+      process.stdin.resume();
+      process.stdin.once('end', () => {
+        process.stderr.write(${JSON.stringify(`${diagnostic}\n`)});
+        process.exitCode = 17;
+      });
+    `;
+    const child = new AgentProcess(process.execPath, ['-e', script], dataDir, {});
+    const { input, output } = child.nodeStreams();
+    input.pipe(server.toClient);
+    try {
+      const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+        onFatal,
+        process: child,
+      });
+      output.end();
+      const failure = {
+        name: 'FatalDriverError',
+        code: 'codex_connection_lost',
+        message: `Codex connection lost: connection closed\n${diagnostic}`,
+      };
+      await expect(run.result).rejects.toMatchObject(failure);
+      expect(onFatal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(failure));
+      await run.session.close();
+    } finally {
+      await child.stop();
+    }
+  });
+
   it('F20: closing an active session settles the turn without a fatal notification', async () => {
     const server = new FakeAppServer();
     server.turnScript = (reply) => {
