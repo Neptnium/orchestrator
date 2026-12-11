@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../log.js';
-import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
+import type {
+  DriverEvent,
+  DriverSessionContext,
+  PermissionDecision,
+  PermissionRequest,
+} from './agent-driver.js';
+import { AgentProcess } from './agent-process.js';
 import { CodexDriver } from './codex-driver.js';
 
 type Message = {
@@ -190,14 +196,20 @@ async function runTurn(
   server: FakeAppServer,
   answer: (request: PermissionRequest) => Promise<PermissionDecision>,
   controller = new AbortController(),
+  options: { process?: AgentProcess; onFatal?: DriverSessionContext['onFatal'] } = {},
 ) {
   const driver = new CodexDriver(dataDir, {
-    connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+    connect: () => ({
+      input: server.toClient,
+      output: server.fromClient,
+      process: options.process ?? null,
+    }),
   });
   const session = await driver.startSession({
     sessionId: 's',
     workdir: '/w',
     log: createLogger('silent'),
+    onFatal: options.onFatal,
   });
   const events: DriverEvent[] = [];
   const requests: PermissionRequest[] = [];
@@ -380,6 +392,49 @@ describe('CodexDriver (app-server, scripted)', () => {
     } finally {
       await run.session.close();
     }
+  });
+
+  it('F20: a transport failure stops the child and reports a fatal driver error', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+    };
+    const onFatal = vi.fn();
+    // The scripted server speaks JSON-RPC. An idle Node child stands in for its process.
+    const child = new AgentProcess(process.execPath, ['-e', 'process.stdin.resume()'], dataDir, {});
+    try {
+      const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+        onFatal,
+        process: child,
+      });
+      server.toClient.write(Buffer.alloc(8 * 1024 * 1024 + 1, 0x20));
+      await expect(run.result).rejects.toMatchObject({
+        name: 'FatalDriverError',
+        code: 'codex_connection_lost',
+      });
+      expect(onFatal).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 'codex_connection_lost' }),
+      );
+      await expect(child.exited).resolves.toContain('exited (SIGTERM)');
+      await run.session.close();
+    } finally {
+      await child.stop();
+    }
+  });
+
+  it('F20: closing an active session settles the turn without a fatal notification', async () => {
+    const server = new FakeAppServer();
+    server.turnScript = (reply) => {
+      reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
+    };
+    const onFatal = vi.fn();
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')), undefined, {
+      onFatal,
+    });
+    const result = expect(run.result).rejects.toThrow('connection closed');
+    await run.session.close();
+    await result;
+    expect(onFatal).not.toHaveBeenCalled();
   });
 
   it('reports a missing codex binary as driver unavailable and prepares CODEX_HOME', async () => {
