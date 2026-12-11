@@ -1,4 +1,4 @@
-// Migration 0090-projects on a database written by the previous schema:
+// Migration 0005-projects on a database written by the previous schema:
 // existing sessions keep working, with their activity backfilled from history.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { afterAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
 import { createDatabase, type Db, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
-import * as projectsMigration from '../src/db/migrations/0090-projects.js';
+import * as projectsMigration from '../src/db/migrations/0005-projects.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ADMIN_EMAIL,

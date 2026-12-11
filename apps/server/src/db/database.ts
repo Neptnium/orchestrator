@@ -5,7 +5,7 @@ import * as initial from './migrations/0001-initial.js';
 import * as sandboxCleanup from './migrations/0002-sandbox-cleanup.js';
 import * as loginAttempts from './migrations/0003-login-attempts.js';
 import * as composer from './migrations/0004-composer.js';
-import * as projects from './migrations/0090-projects.js';
+import * as projects from './migrations/0005-projects.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -32,7 +32,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0002-sandbox-cleanup': sandboxCleanup,
   '0003-login-attempts': loginAttempts,
   '0004-composer': composer,
-  '0090-projects': projects,
+  '0005-projects': projects,
 };
 
 /** Receives errors of idle pooled connections. */

@@ -47,7 +47,7 @@ has a 15-second deadline.
 ## Projects and session metadata
 
 A project is a repository and its settings, owned by one user
-(`src/projects/`). Migration `0090-projects` adds the `projects` table and the
+(`src/projects/`). Migration `0005-projects` adds the `projects` table and the
 session columns for the project, role, title, branch, parent, pin, archive,
 agent settings, activity and last activity; existing sessions belong to no
 project and get their activity from their history.
