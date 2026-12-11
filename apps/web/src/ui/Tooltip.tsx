@@ -55,14 +55,12 @@ export function Tooltip({
   const chipRef = useRef<HTMLDivElement>(null);
   const id = useId();
   useAnchoredPosition(open, anchor, chipRef, { placement });
-  useDismiss({
-    open,
-    onDismiss: () => {
-      setOpen(false);
-    },
-    floatingRef: chipRef,
-    outsidePress: false,
-  });
+  const hide = (): void => {
+    setHovering(false);
+    setOpen(false);
+  };
+  // Escape hides it like a blur does, cancelling a pending hover delay.
+  useDismiss({ open, onDismiss: hide, floatingRef: chipRef, outsidePress: false });
 
   useEffect(() => {
     if (!hovering) return;
@@ -73,11 +71,6 @@ export function Tooltip({
       clearTimeout(timer);
     };
   }, [hovering, delay]);
-
-  const hide = (): void => {
-    setHovering(false);
-    setOpen(false);
-  };
 
   return (
     <>

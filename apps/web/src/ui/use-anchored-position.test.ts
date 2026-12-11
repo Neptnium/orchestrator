@@ -11,7 +11,7 @@ const BOX = { width: 200, height: 150 };
 
 describe('computePosition', () => {
   it('places the box under the anchor, aligned as asked', () => {
-    expect(computePosition(anchor(100, 100), BOX, VIEWPORT, 'bottom-start', 6)).toEqual({
+    expect(computePosition(anchor(100, 100), BOX, VIEWPORT, 'bottom-start', 6)).toMatchObject({
       top: 136,
       left: 100,
       side: 'bottom',
@@ -31,11 +31,32 @@ describe('computePosition', () => {
     });
   });
 
-  it('keeps the preferred side when neither fits', () => {
+  it('caps the height to the space on the side used', () => {
+    expect(computePosition(anchor(100, 100), BOX, VIEWPORT, 'bottom-start', 6).maxHeight).toBe(656);
+    expect(computePosition(anchor(100, 700), BOX, VIEWPORT, 'bottom-start', 6).maxHeight).toBe(686);
+  });
+
+  it('uses the roomier side, capped and scrollable, when neither fits', () => {
+    // A 240px-tall window, anchor at 130–160: 66px of room below, 116px above.
+    const short = { width: 320, height: 240 };
+    const tall = { width: 300, height: 300 };
+    expect(computePosition(anchor(10, 130), tall, short, 'bottom-start', 6)).toEqual({
+      top: 8,
+      left: 10,
+      side: 'top',
+      maxHeight: 116,
+    });
+    expect(computePosition(anchor(10, 60), tall, short, 'top-start', 6)).toMatchObject({
+      top: 96,
+      side: 'bottom',
+      maxHeight: 136,
+    });
+  });
+
+  it('keeps the preferred side when both have the same room', () => {
     const tall = { width: 200, height: 790 };
-    expect(computePosition(anchor(100, 400), tall, VIEWPORT, 'bottom-start', 6).side).toBe(
-      'bottom',
-    );
+    const middle = { left: 100, right: 200, width: 100, top: 385, bottom: 415 };
+    expect(computePosition(middle, tall, VIEWPORT, 'bottom-start', 6).side).toBe('bottom');
   });
 
   it('stays inside the viewport horizontally', () => {

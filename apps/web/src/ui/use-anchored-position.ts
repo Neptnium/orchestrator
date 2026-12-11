@@ -41,19 +41,25 @@ export interface ComputedPosition {
   left: number;
   /** Side actually used after flipping. */
   side: 'top' | 'bottom';
+  /**
+   * Room on that side, in pixels: the box's maximum height. A box taller
+   * than this must scroll inside (overlays get `overflow-y: auto`).
+   */
+  maxHeight: number;
 }
 
 /**
  * Places a box next to an anchor: on the preferred side when it fits, else on
- * the other side when that one fits, and always inside the viewport
- * horizontally.
+ * the other side when that one fits, else on the side with more room (the
+ * preferred one on a tie) with its height capped to that room. Always inside
+ * the viewport horizontally.
  *
  * @param anchor - Anchor rectangle (viewport coordinates).
  * @param size - Floating element width and height, in pixels.
  * @param viewport - Viewport width and height, in pixels.
  * @param placement - Preferred placement.
  * @param offset - Gap between anchor and box.
- * @returns Top-left corner and the side used.
+ * @returns Top-left corner, the side used and the room on it.
  */
 export function computePosition(
   anchor: Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right' | 'width'>,
@@ -66,13 +72,15 @@ export function computePosition(
     'top' | 'bottom',
     'start' | 'end' | undefined,
   ];
-  const below = anchor.bottom + offset;
-  const above = anchor.top - offset - size.height;
-  const fitsBelow = below + size.height <= viewport.height - VIEWPORT_MARGIN;
-  const fitsAbove = above >= VIEWPORT_MARGIN;
+  const roomBelow = viewport.height - VIEWPORT_MARGIN - (anchor.bottom + offset);
+  const roomAbove = anchor.top - offset - VIEWPORT_MARGIN;
+  const fitsBelow = size.height <= roomBelow;
+  const fitsAbove = size.height <= roomAbove;
   let side = preferred;
-  if (preferred === 'bottom' && !fitsBelow && fitsAbove) side = 'top';
-  if (preferred === 'top' && !fitsAbove && fitsBelow) side = 'bottom';
+  if (preferred === 'bottom' && !fitsBelow && (fitsAbove || roomAbove > roomBelow)) side = 'top';
+  if (preferred === 'top' && !fitsAbove && (fitsBelow || roomBelow > roomAbove)) side = 'bottom';
+  const maxHeight = Math.max(0, side === 'bottom' ? roomBelow : roomAbove);
+  const height = Math.min(size.height, maxHeight);
 
   let left: number;
   if (align === 'start') left = anchor.left;
@@ -81,7 +89,8 @@ export function computePosition(
   const maxLeft = viewport.width - VIEWPORT_MARGIN - size.width;
   left = Math.max(VIEWPORT_MARGIN, Math.min(left, maxLeft));
 
-  return { top: side === 'bottom' ? below : above, left, side };
+  const top = side === 'bottom' ? anchor.bottom + offset : anchor.top - offset - height;
+  return { top, left, side, maxHeight };
 }
 
 /**
@@ -94,6 +103,9 @@ export function computePosition(
  * coordinates, so full-page screenshots and page scrolling keep it in place)
  * and `data-placed` is set once placed: style the element hidden until then
  * to avoid a flash at the page's top left. `data-side` tells the side used.
+ * `max-height` is set to the room on that side, so give the element
+ * `overflow-y: auto` and a tall overlay scrolls inside instead of running off
+ * screen.
  *
  * @param open - Whether the floating element is rendered.
  * @param anchorSource - The anchor (ref or element).
@@ -115,6 +127,8 @@ export function useAnchoredPosition(
     const update = (): void => {
       const rect = anchor.getBoundingClientRect();
       if (matchWidth) floating.style.minWidth = `${rect.width}px`;
+      // Measure the natural height, not the one capped by the last update.
+      floating.style.maxHeight = '';
       const position = computePosition(
         rect,
         { width: floating.offsetWidth, height: floating.offsetHeight },
@@ -124,20 +138,28 @@ export function useAnchoredPosition(
       );
       floating.style.top = `${position.top + window.scrollY}px`;
       floating.style.left = `${position.left + window.scrollX}px`;
+      floating.style.maxHeight = `${position.maxHeight}px`;
       floating.dataset.side = position.side;
       floating.dataset.placed = '';
     };
 
+    // Any ancestor scrolling moves the anchor; the floating element's own
+    // content scrolling does not (and re-measuring would reset that scroll).
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && floating.contains(event.target)) return;
+      update();
+    };
+
     update();
     window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
+    window.addEventListener('scroll', onScroll, true);
     const observer = 'ResizeObserver' in window ? new ResizeObserver(update) : null;
     observer?.observe(anchor);
     observer?.observe(floating);
     observer?.observe(document.documentElement);
     return () => {
       window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
+      window.removeEventListener('scroll', onScroll, true);
       observer?.disconnect();
     };
   }, [open, anchorSource, floatingRef, placement, offset, matchWidth]);

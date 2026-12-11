@@ -123,7 +123,10 @@ export function HoverCard({
             onPointerLeave={() => {
               setPending({ open: false, delay: closeDelay });
             }}
-            className={cx('absolute z-50 [&:not([data-placed])]:invisible', className)}
+            className={cx(
+              'absolute z-50 overflow-y-auto overscroll-contain [&:not([data-placed])]:invisible',
+              className,
+            )}
           >
             {content}
           </PopoverSurface>

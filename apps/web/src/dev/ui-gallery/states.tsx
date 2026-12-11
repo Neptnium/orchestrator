@@ -275,13 +275,13 @@ const NOTIFICATIONS = [
 function NotificationsContent() {
   return (
     <>
-      <div className="flex items-center gap-2.5 border-b border-line px-[18px] py-3.5">
+      <div className="flex flex-none items-center gap-2.5 border-b border-line px-[18px] py-3.5">
         <Icon name="bell" />
         <span className="text-[15px] font-semibold">Notifications</span>
         <CountBadge count={NOTIFICATIONS.length} />
         <Button className="-mr-2.5 ml-auto">Clear all</Button>
       </div>
-      <ul className="m-0 list-none p-0">
+      <ul className="m-0 min-h-0 flex-1 list-none overflow-y-auto overscroll-contain p-0">
         {NOTIFICATIONS.map((item) => (
           <li
             key={item.title}

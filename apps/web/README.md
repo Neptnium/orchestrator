@@ -139,30 +139,35 @@ scheme, Paris time zone, clock frozen at the fixtures' "now", animations
 stopped. `/api/*` is answered from `test/fixtures/v2` by request
 interception (`mockApiResponse`), and `EventSource` is replaced in the page by
 a stand-in that replays the fixture streams (Playwright cannot keep a
-response open). No request leaves the machine. It never runs in `pnpm test`
-or CI.
+response open). No request leaves the machine. A shot that names a `mockup`
+(a file of `docs/design/v2/preview`) also gets that design file shot at the
+same viewport, for side-by-side comparison. It never runs in `pnpm test` or
+CI.
 
 ```bash
 pnpm --filter @app/web exec playwright install chromium   # once
-pnpm --filter @app/web screenshots -- --out /tmp/orch-run/shots/my-pr \
-  --mockup docs/design/v2/preview/V2Foundations.html
+pnpm --filter @app/web screenshots -- --out /tmp/orch-run/shots/my-pr
 ```
 
 Options: `--out <dir>`, `--only <shot>` and `--viewport <desktop|mobile>`
-(both repeatable), `--mockup <file.html>` (repeatable; relative paths are
-tried from the current directory, then the repository root),
-`--mockup-viewport <desktop|mobile|both>` (default: mobile when the file name
-contains "Mobile", else desktop), `--no-app`, `--scale <n>`. The script
-exits with 1 when a page throws.
+(both repeatable), `--mockup <file.html>` to shoot another design file
+(repeatable; tried as given, from the current directory, from the repository
+root, then as a bare name in `docs/design/v2/preview`, so
+`--mockup V2MobileBoard.html` works), `--mockup-viewport <desktop|mobile|both>`
+(default: mobile when the file name contains "Mobile", else desktop),
+`--no-mockups` (skip the shots' own mockups), `--no-app` (mockups only),
+`--scale <n>`. The script exits with 1 when an app page or a mockup throws.
 
 Files are named `<shot>-<viewport>-<width>-app.png` and
-`<mockup>-<viewport>-<width>-mockup.png` (`V2Foundations.html` gives
-`foundations`), so an app shot and its mockup sort next to each other.
+`<shot>-<viewport>-<width>-mockup.png` (a `--mockup` file is named after it:
+`V2MobileBoard.html` gives `mobile-board`), so an app shot and its mockup sort
+next to each other.
 
 **Add a route**: add an entry to `SHOTS` in `scripts/shots.ts` (`name`,
-`route`, and if needed `viewports`, `fullPage`, `authenticated: false` for a
-logged-out page, `waitFor` for a selector). Name it after the mockup it
-matches (`board` for `V2Board.html`). If the screen needs data the fixtures
+`route`, the `mockup` it implements such as `V2Board.html`, and if needed
+`viewports`, `fullPage`, `authenticated: false` for a logged-out page,
+`waitFor` for a selector). Name it after the mockup (`board` for
+`V2Board.html`). If the screen needs data the fixtures
 do not have yet, add it to `test/fixtures/v2` with protocol types and extend
 `fixtures.test.ts`, which validates every fixture and mock answer against the
 protocol schemas.

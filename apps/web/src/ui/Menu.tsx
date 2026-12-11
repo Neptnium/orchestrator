@@ -240,7 +240,7 @@ export function Menu<T extends string>({
             aria-orientation="vertical"
             onKeyDown={onMenuKeyDown}
             className={cx(
-              'absolute z-50 flex w-max max-w-[calc(100vw-16px)] flex-col gap-0.5 p-1.5 [&:not([data-placed])]:invisible',
+              'absolute z-50 flex w-max max-w-[calc(100vw-16px)] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5 [&:not([data-placed])]:invisible',
               className,
             )}
           >

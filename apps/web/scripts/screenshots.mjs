@@ -4,18 +4,23 @@
 // Builds the app with the dev-only routes, serves it with `vite preview` on a
 // free port, answers /api/* from the typed fixtures in test/fixtures/v2 (no
 // server, no network), and writes PNGs of every shot of scripts/shots.ts at
-// 1440 × 940 and 390 × 844. With --mockup it also shoots design files of
-// docs/design/v2/preview at the same viewport, for side-by-side comparison.
+// 1440 × 940 and 390 × 844. It also shoots the design file each shot names
+// (`mockup`, in docs/design/v2/preview) at the same viewport, for
+// side-by-side comparison, and any other mockup given with --mockup.
 //
 //   pnpm --filter @app/web screenshots -- [options]
 //     --out <dir>              output directory (default: <tmp>/orch-web-shots)
 //     --only <name>            only this shot (repeatable)
 //     --viewport <name>        desktop or mobile (repeatable; default: both)
-//     --mockup <file.html>     also shoot this mockup (repeatable)
+//     --mockup <file.html>     also shoot this mockup (repeatable); a bare file
+//                              name is looked up in docs/design/v2/preview
 //     --mockup-viewport <v>    desktop, mobile or both (default: from the file
 //                              name, mobile when it contains "Mobile")
+//     --no-mockups             skip the shots' own mockups
 //     --no-app                 skip the app shots (mockups only)
 //     --scale <n>              device scale factor (default: 1)
+//
+// Exits with 1 when an app page or a mockup throws.
 //
 // Never run by `pnpm test` or CI: it needs Chromium
 // (`pnpm --filter @app/web exec playwright install chromium`).
@@ -32,7 +37,7 @@ import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { build, preview } from 'vite';
 import { FIXTURE_NOW, mockApiResponse, sessionStreams } from '../test/fixtures/v2/index.ts';
-import { SHOTS, VIEWPORTS } from './shots.ts';
+import { MOCKUP_DIR, SHOTS, VIEWPORTS } from './shots.ts';
 
 const appDir = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = path.resolve(appDir, '../..');
@@ -77,6 +82,7 @@ function readOptions() {
       viewport: { type: 'string', multiple: true },
       mockup: { type: 'string', multiple: true },
       'mockup-viewport': { type: 'string' },
+      'no-mockups': { type: 'boolean', default: false },
       'no-app': { type: 'boolean', default: false },
       scale: { type: 'string', default: '1' },
     },
@@ -95,14 +101,26 @@ function readOptions() {
     viewports,
     mockups: values.mockup ?? [],
     mockupViewport: values['mockup-viewport'],
+    shotMockups: !values['no-mockups'],
     app: !values['no-app'],
     scale: Number(values.scale),
   };
 }
 
 /**
+ * Shots selected by `--only` (all of them by default).
+ *
+ * @param options - Command line options.
+ * @returns The shots.
+ */
+function selectedShots(options) {
+  return SHOTS.filter((shot) => options.only.length === 0 || options.only.includes(shot.name));
+}
+
+/**
  * Finds a mockup file given on the command line: as given, then relative to
- * where pnpm was started, then to the repository root.
+ * where pnpm was started, then to the repository root, then in the design
+ * previews directory.
  *
  * @param file - Path from the command line.
  * @returns Absolute path.
@@ -112,6 +130,7 @@ function resolveMockup(file) {
     path.resolve(file),
     path.resolve(process.env.INIT_CWD ?? process.cwd(), file),
     path.resolve(repoRoot, file),
+    path.resolve(repoRoot, MOCKUP_DIR, file),
   ];
   const found = candidates.find((candidate) => existsSync(candidate));
   if (found === undefined) throw new Error(`Mockup not found: ${file}`);
@@ -265,10 +284,7 @@ async function shootApp(browser, baseUrl, options) {
   const written = [];
   const errors = [];
   const streams = sessionStreams();
-  const shots = SHOTS.filter(
-    (shot) => options.only.length === 0 || options.only.includes(shot.name),
-  );
-  for (const shot of shots) {
+  for (const shot of selectedShots(options)) {
     const viewports = (shot.viewports ?? Object.keys(VIEWPORTS)).filter((name) =>
       options.viewports.includes(name),
     );
@@ -316,22 +332,50 @@ async function shootApp(browser, baseUrl, options) {
 }
 
 /**
- * Shoots design mockups at the chosen viewports, serving their Google Fonts
+ * The mockups to shoot: the design file of each selected shot (named after
+ * the shot, so `foundations-…-app.png` and `foundations-…-mockup.png` sort
+ * together), then the files given with `--mockup`.
+ *
+ * @param options - Command line options.
+ * @returns Absolute file, output name stem and viewports of each mockup.
+ */
+function mockupJobs(options) {
+  const viewportsOf = (name, allowed) => {
+    const preferred = options.mockupViewport ?? (/mobile/i.test(name) ? 'mobile' : 'desktop');
+    const wanted = preferred === 'both' ? Object.keys(VIEWPORTS) : [preferred];
+    return wanted.filter((viewport) => options.viewports.includes(viewport) && allowed(viewport));
+  };
+  const jobs = [];
+  if (options.shotMockups) {
+    for (const shot of selectedShots(options)) {
+      if (shot.mockup === undefined) continue;
+      const file = path.resolve(repoRoot, MOCKUP_DIR, shot.mockup);
+      if (!existsSync(file)) throw new Error(`Mockup of shot "${shot.name}" not found: ${file}`);
+      const allowed = (viewport) => (shot.viewports ?? Object.keys(VIEWPORTS)).includes(viewport);
+      jobs.push({ file, name: shot.name, viewports: viewportsOf(shot.mockup, allowed) });
+    }
+  }
+  for (const mockup of options.mockups) {
+    const file = resolveMockup(mockup);
+    const name = mockupName(file);
+    if (jobs.some((job) => job.file === file && job.name === name)) continue;
+    jobs.push({ file, name, viewports: viewportsOf(path.basename(file), () => true) });
+  }
+  return jobs;
+}
+
+/**
+ * Shoots design mockups at their viewports, serving their Google Fonts
  * request from the bundled font files so nothing is downloaded.
  *
  * @param browser - Chromium.
  * @param options - Command line options.
- * @returns Paths written.
+ * @returns Paths written and page errors seen.
  */
 async function shootMockups(browser, options) {
   const written = [];
-  for (const mockup of options.mockups) {
-    const file = resolveMockup(mockup);
-    const name = mockupName(file);
-    const preferred = options.mockupViewport ?? (/mobile/i.test(name) ? 'mobile' : 'desktop');
-    const viewports = (preferred === 'both' ? Object.keys(VIEWPORTS) : [preferred]).filter(
-      (viewportName) => options.viewports.includes(viewportName),
-    );
+  const errors = [];
+  for (const { file, name, viewports } of mockupJobs(options)) {
     for (const viewportName of viewports) {
       const context = await newContext(browser, viewportName, options.scale);
       await context.route('https://fonts.googleapis.com/**', (route) =>
@@ -346,6 +390,11 @@ async function shootMockups(browser, options) {
         });
       });
       const page = await context.newPage();
+      // Registered before navigation: a script failing while the page loads
+      // would otherwise leave a half-drawn capture and a success exit code.
+      page.on('pageerror', (error) =>
+        errors.push(`mockup ${path.basename(file)}/${viewportName}: ${error.message}`),
+      );
       await page.goto(pathToFileURL(file).href, { waitUntil: 'load' });
       await settle(page, undefined);
       const { width } = VIEWPORTS[viewportName];
@@ -355,7 +404,7 @@ async function shootMockups(browser, options) {
       await context.close();
     }
   }
-  return written;
+  return { written, errors };
 }
 
 /**
@@ -396,15 +445,17 @@ async function main() {
   let served;
   try {
     const written = [];
-    let errors = [];
+    const errors = [];
     if (options.app) {
       served = await serveApp();
       console.log(`Serving the app on ${served.baseUrl} (API mocked from test/fixtures/v2)`);
       const app = await shootApp(browser, served.baseUrl, options);
       written.push(...app.written);
-      errors = app.errors;
+      errors.push(...app.errors);
     }
-    written.push(...(await shootMockups(browser, options)));
+    const mockups = await shootMockups(browser, options);
+    written.push(...mockups.written);
+    errors.push(...mockups.errors);
     for (const file of written) console.log(`  ${path.relative(options.out, file)}`);
     console.log(`${written.length} screenshot(s) in ${options.out}`);
     for (const error of errors) console.error(`page error: ${error}`);

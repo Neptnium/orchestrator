@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { useRef, useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, useRef, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   button,
   cleanup,
@@ -106,5 +106,46 @@ describe('Popover', () => {
     expect(queryByRole('dialog')).not.toBeNull();
     click(button('Notifications'));
     expect(queryByRole('dialog')).toBeNull();
+  });
+
+  it('fits a short window: capped to the room on its side, the list scrolls', () => {
+    // A 240px-tall window, the bell in the middle, a 300px-tall popover.
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(240);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.getAttribute('role') === 'dialog' ? 300 : 0;
+    });
+    try {
+      render(<Notifications />);
+      const bell = button('Notifications');
+      bell.getBoundingClientRect = () => new DOMRect(10, 100, 34, 34);
+      click(bell);
+      const dialog = queryByRole('dialog')!;
+      // 134 + 6 below leaves 92px (8px margin), above 100 - 6 - 8 = 86px.
+      expect(dialog.dataset.side).toBe('bottom');
+      expect(dialog.style.maxHeight).toBe('92px');
+      expect(dialog.classList.contains('overflow-y-auto')).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('keeps its own scroll position when its content scrolls', () => {
+    render(<Notifications />);
+    click(button('Notifications'));
+    const dialog = queryByRole('dialog')!;
+    dialog.style.maxHeight = '92px';
+    const inner = dialog.querySelector('button')!;
+    // A scroll inside the popover is not a reason to measure and place it again.
+    act(() => {
+      inner.dispatchEvent(new Event('scroll'));
+    });
+    expect(dialog.style.maxHeight).toBe('92px');
+    // A scroll of the page is.
+    act(() => {
+      document.dispatchEvent(new Event('scroll'));
+    });
+    expect(dialog.style.maxHeight).not.toBe('92px');
   });
 });

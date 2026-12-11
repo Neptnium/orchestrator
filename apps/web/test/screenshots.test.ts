@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { SHOTS, VIEWPORTS } from '../scripts/shots';
+import { MOCKUP_DIR, SHOTS, VIEWPORTS } from '../scripts/shots';
 
 describe('screenshot shot list', () => {
   it('uses the V2 viewports', () => {
@@ -17,5 +18,15 @@ describe('screenshot shot list', () => {
       expect(shot.route.startsWith('/')).toBe(true);
     }
     expect(names).toContain('foundations');
+  });
+
+  it('points every mockup at a design file of the repository', () => {
+    const root = new URL('../../../', import.meta.url);
+    for (const shot of SHOTS) {
+      if (shot.mockup === undefined) continue;
+      expect(shot.mockup).toMatch(/^V2[\w-]+\.html$/);
+      expect(existsSync(new URL(`${MOCKUP_DIR}/${shot.mockup}`, root))).toBe(true);
+    }
+    expect(SHOTS.find((shot) => shot.name === 'foundations')?.mockup).toBe('V2Foundations.html');
   });
 });

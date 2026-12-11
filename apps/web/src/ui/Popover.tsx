@@ -32,7 +32,10 @@ export interface PopoverProps {
 /**
  * Frosted, anchored, non-modal dialog (notifications, pickers). It moves focus
  * inside on open, closes on Escape and on a press outside, and gives focus back
- * to where it was (the anchor when nothing had focus). Give the anchor `aria-expanded` and `aria-haspopup="dialog"`.
+ * to where it was (the anchor when nothing had focus). On a short window it is
+ * capped to the room beside its anchor and its content scrolls; its children
+ * are laid out in a column, so a list with `min-h-0 overflow-y-auto` can
+ * scroll under a fixed header. Give the anchor `aria-expanded` and `aria-haspopup="dialog"`.
  *
  * @param props - Open state, close handler, anchor, accessible name, placement and content.
  * @returns The popover, or nothing when closed.
@@ -70,7 +73,12 @@ export function Popover({
         role="dialog"
         aria-label={label}
         tabIndex={-1}
-        className={cx('absolute z-50 outline-none [&:not([data-placed])]:invisible', className)}
+        className={cx(
+          // Capped to the room on its side (see useAnchoredPosition): content
+          // scrolls inside; a child with min-h-0 can scroll alone.
+          'absolute z-50 flex flex-col overflow-y-auto overscroll-contain outline-none [&:not([data-placed])]:invisible',
+          className,
+        )}
       >
         {children}
       </PopoverSurface>
