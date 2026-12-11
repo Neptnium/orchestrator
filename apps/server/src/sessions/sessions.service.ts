@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  choosePermissionOption,
   type CommandAccepted,
   type CreateSessionRequestSchema,
   type EventPayload,
@@ -271,20 +272,20 @@ export class SessionsService {
     if (events.some((e) => e.type === 'permission.resolved')) {
       throw new ConflictException('Permission request already answered');
     }
-    const prefix = answer.decision === 'allow' ? 'allow_' : 'reject_';
-    const optionId =
-      answer.optionId ??
-      request.options.find((option) => option.kind.startsWith(prefix))?.optionId ??
-      null;
-    if (answer.optionId !== null && !request.options.some((o) => o.optionId === answer.optionId)) {
-      throw new ConflictException('Unknown option for this permission request');
+    // One authoritative choice: an explicit option must exist and agree with
+    // the decision. A contradictory answer is refused, never forwarded.
+    const choice = choosePermissionOption(request.options, answer.decision, answer.optionId);
+    if (choice.mismatch && answer.optionId !== null) {
+      throw new ConflictException(
+        'The option is unknown or contradicts the decision for this permission request',
+      );
     }
     return this.send(session, {
       kind: 'session.permission',
       sessionId,
       requestId,
-      decision: answer.decision,
-      optionId,
+      decision: choice.decision,
+      optionId: choice.optionId,
     });
   }
 

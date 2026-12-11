@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseEventPayload, type EventBody, type RunnerCommand } from '@app/protocol';
+import {
+  choosePermissionOption,
+  parseEventPayload,
+  type EventBody,
+  type RunnerCommand,
+} from '@app/protocol';
 import {
   DRIVER_EVENT_TYPES,
   type AgentSession,
@@ -527,9 +532,9 @@ export class SessionRuntime {
    * Resolves a pending permission request with the user's answer.
    *
    * @remarks
-   * When `optionId` is null or not one of the request's options, the first
-   * option of the matching kind (`allow_*` or `reject_*`) is chosen, so the
-   * driver always gets an option it offered when one fits.
+   * Uses the protocol's single choice rule ({@link choosePermissionOption}):
+   * an option that is unknown or contradicts the decision resolves to deny,
+   * so a malformed or tampered answer can never let an action through.
    *
    * @param requestId - Request id from `permission.requested`.
    * @param decision - Allow or deny.
@@ -545,11 +550,15 @@ export class SessionRuntime {
       this.deps.log.warn('Permission answer for an unknown or finished request', { requestId });
       return;
     }
-    const prefix = decision === 'allow' ? 'allow_' : 'reject_';
-    const chosen =
-      pending.options.find((option) => option.optionId === optionId) ??
-      pending.options.find((option) => option.kind.startsWith(prefix));
-    pending.settle(decision, chosen?.optionId ?? null, 'user');
+    const choice = choosePermissionOption(pending.options, decision, optionId);
+    if (choice.mismatch) {
+      this.deps.log.warn('Contradictory permission answer resolved to deny', {
+        requestId,
+        decision,
+        optionId,
+      });
+    }
+    pending.settle(choice.decision, choice.optionId, 'user');
   }
 
   /** Aborts the running turn, if any. Queued prompts stay queued. */

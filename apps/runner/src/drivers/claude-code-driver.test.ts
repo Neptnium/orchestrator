@@ -216,6 +216,20 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await run.session.close();
   });
 
+  it('F05: never selects an allow option for a deny decision', async () => {
+    const agent = scriptedAgent();
+    const run = await runTurn(agent, () =>
+      Promise.resolve({ decision: 'deny', optionId: 'allow-once' }),
+    );
+    await run.result;
+    expect(
+      run.events.find((e) => e.type === 'tool.result' && e.payload.toolCallId === 'bash-1'),
+    ).toMatchObject({
+      payload: { status: 'failed', output: 'denied by user' },
+    });
+    await run.session.close();
+  });
+
   it('sends session/cancel when the turn is aborted', async () => {
     const agent = scriptedAgent({ waitForCancel: true });
     const controller = new AbortController();

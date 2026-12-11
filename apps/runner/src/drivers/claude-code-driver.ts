@@ -1,5 +1,5 @@
 import * as acp from '@agentclientprotocol/sdk';
-import type { EventPayload } from '@app/protocol';
+import { choosePermissionOption, type EventPayload } from '@app/protocol';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import type {
   AgentDriver,
@@ -207,13 +207,11 @@ class ClaudeCodeSession implements AgentSession {
     } catch {
       return { outcome: { outcome: 'cancelled' } };
     }
-    const optionId =
-      answer.optionId ??
-      params.options.find((o) =>
-        o.kind.startsWith(answer.decision === 'allow' ? 'allow' : 'reject'),
-      )?.optionId;
-    if (optionId === undefined) return { outcome: { outcome: 'cancelled' } };
-    return { outcome: { outcome: 'selected', optionId } };
+    // Re-check against the options the agent offered: a contradictory answer
+    // selects a reject option (or cancels), never an allow option.
+    const choice = choosePermissionOption(params.options, answer.decision, answer.optionId);
+    if (choice.optionId === null) return { outcome: { outcome: 'cancelled' } };
+    return { outcome: { outcome: 'selected', optionId: choice.optionId } };
   }
 }
 

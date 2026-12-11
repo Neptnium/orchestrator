@@ -179,6 +179,45 @@ describe('sessions, event log and runner protocol', () => {
     expect(answer).toMatchObject({ requestId: 'p1', decision: 'deny', optionId: 'no' });
   });
 
+  it('F05: refuses a permission answer whose option contradicts its decision', async () => {
+    const { session, runner } = await createAttachedSession();
+    await runner.emit(session.id, 2, readyEvents());
+    await runner.emit(session.id, 4, [
+      { type: 'turn.started', payload: { turnId: 't1' } },
+      {
+        type: 'permission.requested',
+        payload: {
+          turnId: 't1',
+          requestId: 'p1',
+          toolCallId: null,
+          title: 'Run echo',
+          description: null,
+          options: [
+            { optionId: 'yes', label: 'Allow', kind: 'allow_once' },
+            { optionId: 'no', label: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      },
+    ]);
+    const path = `/api/sessions/${session.id}/permissions/p1`;
+    expect((await api.request('POST', path, { decision: 'deny', optionId: 'yes' })).status).toBe(
+      409,
+    );
+    expect((await api.request('POST', path, { decision: 'allow', optionId: 'no' })).status).toBe(
+      409,
+    );
+    expect((await api.request('POST', path, { decision: 'allow', optionId: 'zzz' })).status).toBe(
+      409,
+    );
+    // Nothing contradictory was queued for the runner; a consistent answer goes through.
+    await api.json('POST', path, { decision: 'deny', optionId: 'no' });
+    const answer = await runner.nextCommand('session.permission');
+    expect(answer).toMatchObject({ decision: 'deny', optionId: 'no' });
+    expect(
+      runner.received.some((m) => m.type === 'command' && m.command.kind === 'session.permission'),
+    ).toBe(false);
+  });
+
   it('streams history then live events over SSE and resumes after Last-Event-ID', async () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());

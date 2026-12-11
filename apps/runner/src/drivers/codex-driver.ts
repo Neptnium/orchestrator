@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import type { EventPayload } from '@app/protocol';
+import { choosePermissionOption, type EventPayload } from '@app/protocol';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import type {
   AgentDriver,
@@ -328,8 +328,10 @@ class CodexSession implements AgentSession {
         description: typeof p.reason === 'string' ? p.reason : null,
         options: APPROVAL_OPTIONS,
       });
-      const decision = answer.optionId ?? (answer.decision === 'allow' ? 'accept' : 'decline');
-      return { decision };
+      // Re-check against the offered options: only an option that agrees with
+      // the decision is sent; anything else declines.
+      const choice = choosePermissionOption(APPROVAL_OPTIONS, answer.decision, answer.optionId);
+      return { decision: choice.optionId ?? 'decline' };
     } catch {
       return { decision: 'cancel' };
     }
