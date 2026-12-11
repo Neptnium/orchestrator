@@ -35,13 +35,21 @@ export class SecretRedactor {
   /**
    * Registers a secret value. Empty or short values are ignored.
    *
+   * @remarks
+   * Its JSON-escaped form is registered too (when it differs), so text that
+   * was already serialised (a log line, a frame) is redacted as well as the
+   * raw value.
+   *
    * @param value - The secret.
    */
   add(value: string | null | undefined): void {
     if (value === undefined || value === null || value.length < MIN_SECRET_LENGTH) return;
-    if (this.values.includes(value)) return;
+    const forms = [value, JSON.stringify(value).slice(1, -1)];
+    const added = forms.filter((form, index) => forms.indexOf(form) === index);
+    const fresh = added.filter((form) => !this.values.includes(form));
+    if (fresh.length === 0) return;
     // Longest first, so a secret that contains another is replaced whole.
-    this.values = [...this.values, value].sort((a, b) => b.length - a.length);
+    this.values = [...this.values, ...fresh].sort((a, b) => b.length - a.length);
   }
 
   /**

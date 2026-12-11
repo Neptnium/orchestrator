@@ -737,15 +737,18 @@ export class SessionRuntime {
 }
 
 /**
- * Shortens a message to {@link MAX_ERROR_MESSAGE_LENGTH} characters.
+ * Shortens a message to {@link MAX_ERROR_MESSAGE_LENGTH} characters, after
+ * redacting known secrets (a secret cut by the limit would not be
+ * recognised later).
  *
  * @param message - Message.
- * @returns The message, truncated with an ellipsis when too long.
+ * @returns The message, redacted, truncated with an ellipsis when too long.
  */
 function truncate(message: string): string {
-  return message.length > MAX_ERROR_MESSAGE_LENGTH
-    ? `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
-    : message;
+  const redacted = secrets.redact(message);
+  return redacted.length > MAX_ERROR_MESSAGE_LENGTH
+    ? `${redacted.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
+    : redacted;
 }
 
 /**

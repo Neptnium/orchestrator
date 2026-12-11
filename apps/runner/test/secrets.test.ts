@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { agentEnvironment } from '../src/drivers/agent-process.js';
+import { AgentProcess, agentEnvironment } from '../src/drivers/agent-process.js';
 import { createLogger } from '../src/log.js';
 import { secrets } from '../src/secrets.js';
 import { cloneRepository } from '../src/session/workspace.js';
@@ -87,5 +87,30 @@ describe('F07: children get no credential they do not need', () => {
     expect(codex.PATH).toBe('/usr/bin');
     const claude = agentEnvironment(base, {}, ['CLAUDE_CODE_OAUTH_TOKEN']);
     expect(claude.CLAUDE_CODE_OAUTH_TOKEN).toBe(SECRET);
+  });
+});
+
+describe('F07: redaction happens before text is split or shortened', () => {
+  it('a token split across two stderr reads is still redacted', async () => {
+    secrets.add(SECRET);
+    const script = [
+      `process.stderr.write('auth failed: ${SECRET.slice(0, 15)}');`,
+      `setTimeout(() => process.stderr.write('${SECRET.slice(15)} (end)\\n'), 100);`,
+    ].join('');
+    const child = new AgentProcess(process.execPath, ['-e', script], tmpdir(), {});
+    await child.exited;
+    expect(child.stderr()).not.toContain(SECRET.slice(0, 15));
+    expect(child.stderr()).toContain('auth failed: [redacted] (end)');
+  });
+
+  it('a token across the length limit of an error message is redacted, not cut', async () => {
+    secrets.add(SECRET);
+    harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }), {
+      startSession: () => Promise.reject(new Error(`${'x'.repeat(1990)}${SECRET}`)),
+    });
+    const h = harness;
+    const error = h.store.eventsAfter(0).find((event) => event.type === 'agent.error');
+    expect(error).toBeDefined();
+    expect(JSON.stringify(error)).not.toContain(SECRET.slice(0, 9));
   });
 });

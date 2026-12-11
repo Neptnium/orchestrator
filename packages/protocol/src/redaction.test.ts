@@ -43,4 +43,14 @@ describe('F07: SecretRedactor', () => {
     redactor.add('synthetic-secret-longer');
     expect(redactor.redact('x synthetic-secret-longer y')).toBe(`x ${REDACTED} y`);
   });
+
+  it('redacts a secret inside JSON text, where quotes and backslashes are escaped', () => {
+    const redactor = new SecretRedactor();
+    const secret = 'pa"ss\\word-with-escapes';
+    redactor.add(secret);
+    const json = JSON.stringify({ msg: `login failed for ${secret}` });
+    const redacted = redactor.redact(json);
+    expect(redacted).not.toContain(JSON.stringify(secret).slice(1, -1));
+    expect(JSON.parse(redacted)).toEqual({ msg: 'login failed for [redacted]' });
+  });
 });

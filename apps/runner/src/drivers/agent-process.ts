@@ -1,10 +1,16 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import type { AgentDriverId } from '@app/protocol';
-import { withoutSecrets } from '../secrets.js';
+import { secrets, withoutSecrets } from '../secrets.js';
 
 /** Lines of the agent's stderr kept to explain a crash. */
 const STDERR_TAIL_LINES = 20;
+
+/** Longest stderr line kept (after redaction). */
+const STDERR_LINE_CHARS = 500;
+
+/** Longest unterminated stderr line buffered before it is kept as is. */
+const STDERR_PENDING_CHARS = 64 * 1024;
 
 /** Byte streams of an agent process, as web streams (what JSON-RPC transports use). */
 export interface AgentStreams {
@@ -26,6 +32,8 @@ export interface AgentStreams {
 export class AgentProcess {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly stderrTail: string[] = [];
+  /** Start of a stderr line whose end has not arrived yet. */
+  private stderrPending = '';
   /** True when the executable could not be started (typically not installed). */
   spawnFailed = false;
   /** Resolves with a description of how the process ended. */
@@ -42,12 +50,20 @@ export class AgentProcess {
   constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     this.child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child.stderr.setEncoding('utf8');
+    // Whole lines are redacted before they are shortened: a secret split
+    // across two reads, or across the length limit, is still caught (F07).
     this.child.stderr.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) {
-        if (line.trim() === '') continue;
-        this.stderrTail.push(line.slice(0, 500));
-        if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
+      const lines = (this.stderrPending + chunk).split('\n');
+      this.stderrPending = lines.pop() ?? '';
+      if (this.stderrPending.length > STDERR_PENDING_CHARS) {
+        lines.push(this.stderrPending);
+        this.stderrPending = '';
       }
+      for (const line of lines) this.keepStderrLine(line);
+    });
+    this.child.stderr.once('end', () => {
+      this.keepStderrLine(this.stderrPending);
+      this.stderrPending = '';
     });
     this.exited = new Promise((resolve) => {
       this.child.once('error', (error) => {
@@ -58,6 +74,17 @@ export class AgentProcess {
         resolve(`${command} exited (${signal ?? `code ${String(code)}`})`);
       });
     });
+  }
+
+  /**
+   * Keeps one stderr line in the bounded tail, redacted then shortened.
+   *
+   * @param line - A complete line.
+   */
+  private keepStderrLine(line: string): void {
+    if (line.trim() === '') return;
+    this.stderrTail.push(secrets.redact(line).slice(0, STDERR_LINE_CHARS));
+    if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
   }
 
   /**
