@@ -2,6 +2,7 @@ import { CompiledQuery, Kysely, PostgresDialect, type Transaction } from 'kysely
 import { type Migration, Migrator } from 'kysely/migration';
 import pg from 'pg';
 import * as initial from './migrations/0001-initial.js';
+import * as sandboxCleanup from './migrations/0002-sandbox-cleanup.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -25,6 +26,7 @@ export type DbOrTx = Db | Tx;
  */
 const MIGRATIONS: Record<string, Migration> = {
   '0001-initial': initial,
+  '0002-sandbox-cleanup': sandboxCleanup,
 };
 
 /** Receives errors of idle pooled connections. */

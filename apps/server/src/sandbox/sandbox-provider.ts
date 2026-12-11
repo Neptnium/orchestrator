@@ -84,7 +84,8 @@ export interface ListedSandbox {
  *
  * @remarks
  * Implementations must be idempotent: every method may be retried after a
- * crash of the server (jobs are retried by pg-boss). Every resource carries
+ * crash of the server (jobs are retried by pg-boss). Lifecycle operations
+ * must honor the optional attempt signal. Every resource carries
  * labels that identify the managing installation (`orch.instance`), so
  * `list` and cleanup never touch resources of another installation.
  * Implementations: `DockerSandboxProvider` (tonight), Kubernetes later.
@@ -97,13 +98,13 @@ export interface SandboxProvider {
    * Creates the sandbox's storage and compute unit without starting it.
    * Returns the existing handle if it was already created.
    */
-  create(spec: SandboxSpec): Promise<SandboxHandle>;
+  create(spec: SandboxSpec, signal?: AbortSignal): Promise<SandboxHandle>;
 
   /** Starts the compute unit. No-op if already running. */
-  start(sandboxId: string): Promise<void>;
+  start(sandboxId: string, signal?: AbortSignal): Promise<void>;
 
   /** Stops the compute unit, waiting at most `timeoutSeconds` before killing it. No-op if absent. */
-  stop(sandboxId: string, timeoutSeconds: number): Promise<void>;
+  stop(sandboxId: string, timeoutSeconds: number, signal?: AbortSignal): Promise<void>;
 
   /** Returns the observed state; `missing` if the unit does not exist. */
   inspect(sandboxId: string): Promise<SandboxState>;
@@ -112,7 +113,11 @@ export interface SandboxProvider {
    * Removes the compute unit (forcefully) and, when `removeVolume` is true, the
    * storage. No-op for parts that do not exist.
    */
-  remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void>;
+  remove(
+    sandboxId: string,
+    options: { removeVolume: boolean },
+    signal?: AbortSignal,
+  ): Promise<void>;
 
   /** Lists every sandbox of this installation, whatever its state. */
   list(): Promise<ListedSandbox[]>;

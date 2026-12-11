@@ -22,6 +22,7 @@ import {
   startTestServer,
   testConfig,
   waitFor,
+  waitForSandboxStart,
 } from './harness.js';
 
 let database: { url: string; drop: () => Promise<void> };
@@ -53,7 +54,7 @@ afterAll(async () => {
 async function createAttachedSession(name = 'demo') {
   const created = await api.json<SessionDetail>('POST', '/api/sessions', { name });
   const sandboxId = created.sandboxId ?? '';
-  await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
+  await waitForSandboxStart(api, created.id);
   const runner = new FakeRunner(api.baseUrl, sandboxId, provider.tokenOf(sandboxId));
   cleanups.push(() => runner.close());
   await runner.connect();

@@ -9,6 +9,7 @@ import {
   startTestServer,
   testConfig,
   waitFor,
+  waitForSandboxStart,
 } from './harness.js';
 
 // A fake value: real credentials are never used in tests.
@@ -80,7 +81,7 @@ describe('agent drivers and credentials', () => {
       driver: 'claude-code',
     });
     const sandboxId = session.sandboxId ?? '';
-    await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
+    await waitForSandboxStart(api, session.id);
     const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
     await runner.connect();
     await runner.nextCommand('session.attach');

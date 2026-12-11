@@ -11,6 +11,7 @@ import {
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
+  type SessionDetail,
   type SessionEvent,
 } from '@app/protocol';
 import pg from 'pg';
@@ -130,15 +131,6 @@ export class StubSandboxProvider implements SandboxProvider {
     );
   }
 
-  /**
-   * True once the server started the sandbox. It stores the runner token
-   * only after creating the sandbox and before starting it, so a runner can
-   * authenticate from then on (not as soon as the spec exists).
-   */
-  started(sandboxId: string): boolean {
-    return this.states.get(sandboxId)?.status === 'running';
-  }
-
   /** Runner token passed to the sandbox at creation. */
   tokenOf(sandboxId: string): string {
     const token = this.specs.get(sandboxId)?.env.ORCH_RUNNER_TOKEN;
@@ -220,6 +212,19 @@ export class ApiClient {
   get cookieHeader(): string {
     return this.cookie;
   }
+}
+
+/**
+ * Waits for the server to commit the sandbox's runner token and start state.
+ * @param api - Authenticated API client.
+ * @param sessionId - Session whose sandbox is starting.
+ */
+export async function waitForSandboxStart(api: ApiClient, sessionId: string): Promise<void> {
+  await waitFor(async () => {
+    const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
+    const status = session.sandbox?.status;
+    return status === 'starting' || status === 'running' ? true : undefined;
+  }, 'committed sandbox start');
 }
 
 /**

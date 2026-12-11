@@ -38,10 +38,14 @@ const ownLabels = {
   'orch.role': 'sandbox',
 };
 
-function inspectBody(labels: Record<string, string>, state: Record<string, unknown> = {}): unknown {
+function inspectBody(
+  labels: Record<string, string>,
+  state: Record<string, unknown> = {},
+  env: string[] = [],
+): unknown {
   return {
     Id: 'abc',
-    Config: { Labels: labels },
+    Config: { Labels: labels, Env: env },
     State: {
       Status: 'running',
       Running: true,
@@ -181,12 +185,21 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     expect(body).not.toHaveProperty('Cmd');
   });
 
-  it('returns the existing handle on a 409 when the container is ours', async () => {
+  it('returns the existing handle on a 409 for the same provision attempt', async () => {
     route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
     route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
     route('POST', '/containers/create', { status: 409, json: { message: 'Conflict' } });
-    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('GET', `/containers/${CONTAINER}/json`, {
+      status: 200,
+      json: inspectBody(ownLabels, {}, [`ORCH_RUNNER_TOKEN=${SECRET}`]),
+    });
     await expect(provider.create(spec)).resolves.toMatchObject({ providerRef: CONTAINER });
+    await expect(
+      provider.create({
+        ...spec,
+        env: { ...spec.env, ORCH_RUNNER_TOKEN: 'another-attempt-token' },
+      }),
+    ).rejects.toThrow(/another provision attempt/);
   });
 
   it('refuses a 409 container of another installation', async () => {
@@ -354,6 +367,50 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     expect(JSON.parse(query.get('filters') ?? '{}')).toEqual({
       label: ['orch.managed=true', `orch.instance=${INSTANCE}`],
     });
+  });
+
+  it('F13: aborts a Docker response that stalls after its headers', async () => {
+    let onClose!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      onClose = resolve;
+    });
+    const stalling = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{');
+      res.on('close', onClose);
+    });
+    await new Promise<void>((resolve) => stalling.listen(0, '127.0.0.1', resolve));
+    const { port } = stalling.address() as AddressInfo;
+    const deadline = { requestTimeoutMs: 50 };
+    const bounded = new DockerSandboxProvider({
+      dockerHost: `tcp://127.0.0.1:${port}`,
+      network: 'test',
+      instanceId: INSTANCE,
+      ...deadline,
+    });
+    let guard: NodeJS.Timeout | undefined;
+    const watchdog = new Promise<never>((_resolve, reject) => {
+      guard = setTimeout(() => {
+        reject(new Error('Docker request or connection remained open'));
+      }, 1000);
+    });
+    try {
+      await Promise.race([
+        watchdog,
+        (async () => {
+          await expect(bounded.inspect(SANDBOX_ID)).rejects.toThrow(/deadline/i);
+          await closed;
+        })(),
+      ]);
+    } finally {
+      clearTimeout(guard);
+      stalling.closeAllConnections();
+      await new Promise<void>((resolve) =>
+        stalling.close(() => {
+          resolve();
+        }),
+      );
+    }
   });
 
   it('wraps connection errors', async () => {

@@ -48,14 +48,19 @@ the server fetch any image.
 
 Every method may be retried (pg-boss jobs):
 
-| Method    | Behaviour                                                                                                    |
-| --------- | ------------------------------------------------------------------------------------------------------------ |
-| `create`  | Volume create returns the existing volume; container 409 returns the existing handle if its labels are ours. |
-| `start`   | 304 (already running) is ignored. A missing container is an error.                                           |
-| `stop`    | Missing container, 304 (not running) and 404 are ignored.                                                    |
-| `remove`  | Force-removes the container; 404 ignored. Removes the volume only when asked; 404 ignored.                   |
-| `inspect` | 404 → `missing`. Docker's `0001-01-01T00:00:00Z` ("never") → `null`.                                         |
-| `list`    | All containers (any state) with `orch.managed=true` and `orch.instance=<id>`.                                |
+| Method    | Behaviour                                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create`  | Volume create returns the existing volume. On container 409, reuse requires matching ownership labels and, when supplied, the same runner token. |
+| `start`   | Ignores 304 (already running). A missing container is an error.                                                                                  |
+| `stop`    | Ignores a missing container, 304 (already stopped) and 404.                                                                                      |
+| `remove`  | Force-removes the container and ignores 404. Removes the volume only when asked and ignores 404 for the volume too.                              |
+| `inspect` | Maps 404 to `missing` and Docker's `0001-01-01T00:00:00Z` ("never") to `null`.                                                                   |
+| `list`    | Returns all containers with `orch.managed=true` and `orch.instance=<id>`.                                                                        |
+
+Each HTTP request has a 15-second deadline covering connection and response
+body. Provision and stop jobs can also cancel their lifecycle requests when
+their claim expires. Cancelling the HTTP request closes the client connection.
+Docker may still finish a mutation it has already accepted.
 
 ### Secrets
 

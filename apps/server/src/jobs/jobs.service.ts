@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { PgBoss, type Job, type SendOptions } from 'pg-boss';
+import { sql } from 'kysely';
+import { PgBoss, type Job, type JobWithMetadata, type SendOptions } from 'pg-boss';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { type DbOrTx, pgBossAdapter } from '../db/database.js';
+import { type DbOrTx, type Tx, pgBossAdapter } from '../db/database.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 
 /** Payloads of every background job, by queue name. */
@@ -67,15 +68,84 @@ export class JobsService {
    */
   async work<N extends JobName>(
     name: N,
-    handler: (data: JobPayloads[N], job: Job<JobPayloads[N]>) => Promise<void>,
+    handler: (data: JobPayloads[N], job: JobWithMetadata<JobPayloads[N]>) => Promise<void>,
   ): Promise<void> {
-    await this.requireBoss().work<JobPayloads[N]>(
+    const options = { batchSize: 1, pollingIntervalSeconds: 0.5, includeMetadata: true } as const;
+    await this.requireBoss().work<JobPayloads[N], unknown, typeof options>(
       name,
-      { batchSize: 1, pollingIntervalSeconds: 0.5 },
-      async (jobs: Job<JobPayloads[N]>[]) => {
+      options,
+      async (jobs) => {
         for (const job of jobs) await handler(job.data, job);
       },
     );
+  }
+
+  /**
+   * Builds a cancellation signal bounded by the attempt's Postgres deadline.
+   * @param db - Connection or transaction.
+   * @param job - Claimed attempt.
+   * @returns A signal that also propagates pg-boss cancellation.
+   * @throws Error when the claim is no longer active.
+   */
+  async attemptSignal(db: DbOrTx, job: Job<unknown>): Promise<AbortSignal> {
+    const remaining = await this.assertActive(db, job, job.signal);
+    return AbortSignal.any([job.signal, AbortSignal.timeout(remaining)]);
+  }
+
+  /**
+   * Checks the persisted claim immediately before a lifecycle side effect.
+   * @param db - Connection or transaction.
+   * @param job - Claimed attempt.
+   * @param signal - Attempt cancellation and deadline signal.
+   * @returns Whole milliseconds left before expiry, according to Postgres.
+   * @throws Error when the claim was revoked or expired.
+   */
+  async assertActive(db: DbOrTx, job: Job<unknown>, signal: AbortSignal): Promise<number> {
+    signal.throwIfAborted();
+    const [current] = await this.requireBoss().findJobs(job.name, {
+      id: job.id,
+      db: pgBossAdapter(db),
+    });
+    if (current?.state !== 'active' || current.retryCount !== job.retryCount) {
+      throw new Error('Job claim is no longer active');
+    }
+    const deadline = new Date(current.startedOn.getTime() + current.expireInSeconds * 1000);
+    const { rows } = await sql<{ remaining: number }>`
+      select floor(extract(epoch from (${deadline}::timestamptz - clock_timestamp())) * 1000)
+        ::double precision as remaining
+    `.execute(db);
+    const remaining = rows[0]?.remaining ?? 0;
+    signal.throwIfAborted();
+    if (remaining <= 0) throw new Error('Job claim expired');
+    return remaining;
+  }
+
+  /**
+   * Settles this exact active attempt in the same transaction as its writes.
+   * @param db - Transaction containing the lifecycle updates.
+   * @param job - Claimed attempt.
+   * @param signal - Attempt cancellation and deadline signal.
+   * @throws Error to roll back the updates if the claim was lost.
+   */
+  async complete(db: Tx, job: Job<unknown>, signal: AbortSignal): Promise<void> {
+    await this.assertActive(db, job, signal);
+    const result = await this.requireBoss().complete(job.name, [job], null, {
+      db: pgBossAdapter(db),
+    });
+    signal.throwIfAborted();
+    if (result.affected !== 1) throw new Error('Job claim is no longer active');
+  }
+
+  /**
+   * Checks whether a lifecycle request still has queue work to do.
+   * @param db - Connection or transaction.
+   * @param name - Queue name.
+   * @param key - The request's singleton key.
+   * @returns True while a job is queued, active or waiting to retry.
+   */
+  async hasPending(db: DbOrTx, name: JobName, key: string): Promise<boolean> {
+    const jobs = await this.requireBoss().findJobs(name, { key, db: pgBossAdapter(db) });
+    return jobs.some(({ state }) => state === 'created' || state === 'retry' || state === 'active');
   }
 
   /**
@@ -102,8 +172,8 @@ export class JobsService {
   /** Stops workers gracefully (waits for running jobs, bounded) and closes the pool. */
   async stop(): Promise<void> {
     const boss = this.boss;
-    this.boss = null;
     await boss?.stop({ graceful: true, timeout: 10_000 });
+    this.boss = null;
   }
 
   private requireBoss(): PgBoss {

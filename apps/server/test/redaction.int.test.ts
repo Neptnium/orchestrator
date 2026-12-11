@@ -13,7 +13,7 @@ import {
   StubSandboxProvider,
   startTestServer,
   testConfig,
-  waitFor,
+  waitForSandboxStart,
 } from './harness.js';
 
 // An accepted admin password that is also a protocol value (a tool status).
@@ -44,7 +44,7 @@ describe('F07: redaction keeps events valid', () => {
   it('keeps enum values and identifiers equal to a secret, and redacts free text', async () => {
     const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'redaction' });
     const sandboxId = session.sandboxId ?? '';
-    await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
+    await waitForSandboxStart(api, session.id);
     const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
     await runner.connect();
     await runner.nextCommand('session.attach');
