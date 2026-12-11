@@ -93,14 +93,17 @@ while the driver starts. See [Real agents](../../docs/real-agents.md).
 | `ORCH_FAKE_SPEED`               | `1`      | Multiplier of every fake driver delay (`0.02` in tests)                                    |
 | `ORCH_LOG_LEVEL`                | `info`   | `debug`, `info`, `warn`, `error` or `silent`                                               |
 | `ORCH_AGENT_STARTUP_TIMEOUT_MS` | `30000`  | Time to start the driver and open the agent session after workspace preparation.           |
-| `ORCH_AGENT_CANCEL_GRACE_MS`    | `15000`  | Time for an aborted turn to finish before the runner closes the driver.                    |
+| `ORCH_AGENT_CANCEL_GRACE_MS`    | `15000`  | Time for a cancelled turn to finish while the session stays attached.                      |
+| `ORCH_AGENT_DETACH_GRACE_MS`    | `2000`   | Time for an active turn to finish when detaching or halting.                               |
 | `ORCH_AGENT_STOP_GRACE_MS`      | `3000`   | Time between SIGTERM and SIGKILL when closing an agent process.                            |
 
 With Compose, set the deadlines in `deploy/compose/.env` and recreate the
 server. It passes those values to newly created sandbox runners. For a
 standalone runner, set the variables in its process environment. Values are
-positive integers in milliseconds (up to 2147483647). The cancellation grace starts when the
-turn is aborted. Cleanup in the Linux sandbox signals the agent's process
+positive integers in milliseconds (up to 2147483647). A detach can shorten
+an ongoing cancellation grace. The default detach and process cleanup graces
+total 5 seconds, within the server's 10-second default wait for
+`session.detached`. Cleanup in the Linux sandbox signals the agent's process
 group, including when its leader exits first. A descendant that moved to
 another process group can survive until the sandbox stops. On Windows,
 cleanup signals the direct child.

@@ -49,6 +49,7 @@ const ConfigSchema = z.object({
   ORCH_FAKE_SPEED: z.string().optional(),
   ORCH_AGENT_STARTUP_TIMEOUT_MS: z.string().optional(),
   ORCH_AGENT_CANCEL_GRACE_MS: z.string().optional(),
+  ORCH_AGENT_DETACH_GRACE_MS: z.string().optional(),
   ORCH_AGENT_STOP_GRACE_MS: z.string().optional(),
   ORCH_EVENT_BUS: z.enum(['memory']).default('memory'),
   ORCH_BLOB_STORE: z.enum(['local']).default('local'),
@@ -146,6 +147,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     'ORCH_FAKE_SPEED',
     'ORCH_AGENT_STARTUP_TIMEOUT_MS',
     'ORCH_AGENT_CANCEL_GRACE_MS',
+    'ORCH_AGENT_DETACH_GRACE_MS',
     'ORCH_AGENT_STOP_GRACE_MS',
   ] as const) {
     const value = c[key];

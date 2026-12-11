@@ -410,7 +410,8 @@ the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
 the driver and then emits `turn.completed` with `error`. The session's
 activity is `failed`. Later prompts report `driver_unavailable` until
 restart recovery starts the driver again. See the [runner configuration](../apps/runner/README.md#configuration)
-for startup and shutdown deadlines.
+for startup and shutdown deadlines. Detach uses a separate, shorter default
+grace because the runner closes the driver after detaching.
 
 Permission answers follow one rule everywhere (`choosePermissionOption`): an
 explicit `optionId` must exist and agree with `decision`, otherwise the answer

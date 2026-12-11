@@ -5,8 +5,10 @@ import { LOG_LEVELS, type LogLevel } from './log.js';
 export interface AgentDeadlines {
   /** Total time for the driver to start and open its session. */
   agentStartupTimeoutMs: number;
-  /** How long an aborted turn can finish cooperatively before the driver closes. */
+  /** How long a cancelled turn can finish while the session stays attached. */
   agentCancelGraceMs: number;
+  /** How long a cancelled turn can finish during detach or halt. */
+  agentDetachGraceMs: number;
   /** How long the agent process group can exit after SIGTERM before SIGKILL. */
   agentStopGraceMs: number;
 }
@@ -15,6 +17,7 @@ export interface AgentDeadlines {
 export const DEFAULT_AGENT_DEADLINES: Readonly<AgentDeadlines> = {
   agentStartupTimeoutMs: 30_000,
   agentCancelGraceMs: 15_000,
+  agentDetachGraceMs: 2000,
   agentStopGraceMs: 3000,
 };
 
@@ -116,6 +119,12 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     DEFAULT_AGENT_DEADLINES.agentCancelGraceMs,
     problems,
   );
+  const agentDetachGraceMs = parseDeadline(
+    env,
+    'ORCH_AGENT_DETACH_GRACE_MS',
+    DEFAULT_AGENT_DEADLINES.agentDetachGraceMs,
+    problems,
+  );
   const agentStopGraceMs = parseDeadline(
     env,
     'ORCH_AGENT_STOP_GRACE_MS',
@@ -133,6 +142,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     logLevel,
     agentStartupTimeoutMs,
     agentCancelGraceMs,
+    agentDetachGraceMs,
     agentStopGraceMs,
   };
 }

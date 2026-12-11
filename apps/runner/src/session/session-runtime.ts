@@ -610,20 +610,32 @@ export class SessionRuntime {
   ): Promise<TurnResult> {
     const signal = active.controller.signal;
     if (signal.aborted) return { stopReason: 'cancelled', usage: null };
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const shutdown = this.attachAbort.signal;
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+    let detachTimer: ReturnType<typeof setTimeout> | undefined;
     let onAbort!: () => void;
+    let onShutdown!: () => void;
     const expired = new Promise<null>((resolve) => {
       onAbort = () => {
-        timer = setTimeout(resolve, this.agentDeadlines.agentCancelGraceMs, null);
+        if (!shutdown.aborted) {
+          cancelTimer = setTimeout(resolve, this.agentDeadlines.agentCancelGraceMs, null);
+        }
+      };
+      onShutdown = () => {
+        // A detach can follow a cancel. Keep the earlier deadline if it is sooner.
+        detachTimer = setTimeout(resolve, this.agentDeadlines.agentDetachGraceMs, null);
       };
     });
     signal.addEventListener('abort', onAbort, { once: true });
+    shutdown.addEventListener('abort', onShutdown, { once: true });
     let result: TurnResult | null;
     try {
       result = await Promise.race([agent.runTurn(this.turnContext(active, text)), expired]);
     } finally {
       signal.removeEventListener('abort', onAbort);
-      clearTimeout(timer);
+      shutdown.removeEventListener('abort', onShutdown);
+      clearTimeout(cancelTimer);
+      clearTimeout(detachTimer);
     }
     if (result !== null) return result;
     active.finished = true;
