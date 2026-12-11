@@ -136,6 +136,12 @@ sets `nextSeq` to the maximum of the stored value and the last seq in the
 log plus one. It truncates a partial last line left by a crash during an
 append.
 
+On reconnect, the runner uses a saved byte offset covered by the server's
+acknowledged seq. It remembers the last confirmed page boundary and a
+bounded set of sent boundaries so replay skips the prefix covered by the
+checkpoint. If the server's watermark predates the usable checkpoints,
+replay scans the log from the start.
+
 ## Build and run
 
 ```bash

@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { errorMessage, type Logger } from '../log.js';
 
 const LOG_READ_BYTES = 64 * 1024;
+const MAX_SENT_REPLAY_CHECKPOINTS = 64;
 const NEWLINE = 0x0a;
 
 /** How many processed command ids a session remembers, for idempotency. */
@@ -101,8 +102,10 @@ export function sessionsRoot(dataDir: string): string {
  * order. Replay reads durable events in pages from the log.
  */
 export class SessionStore {
-  /** A byte offset that can be reused if the server still holds all events before it. */
-  private replayCheckpoint = { seq: 0, offset: 0 };
+  /** Latest line boundary covered by a server acknowledgement. */
+  private ackedReplayCheckpoint = { seq: 0, offset: 0 };
+  /** A bounded set of later line boundaries, ordered by offset. */
+  private readonly sentReplayCheckpoints: { seq: number; offset: number }[] = [];
   /** Ids in `state.processedCommandIds`, for O(1) lookup. */
   private readonly processed: Set<string>;
   /** Tail of the disk operation queue. */
@@ -335,7 +338,9 @@ export class SessionStore {
    */
   replayOffset(seq: number): number {
     if (seq >= this.lastSeq) return this.fileSize;
-    return this.replayCheckpoint.seq <= seq ? this.replayCheckpoint.offset : 0;
+    const acked = this.ackedReplayCheckpoint;
+    const sent = this.sentReplayCheckpoints.findLast((checkpoint) => checkpoint.seq <= seq);
+    return Math.max(acked.seq <= seq ? acked.offset : 0, sent?.offset ?? 0);
   }
 
   /**
@@ -345,7 +350,17 @@ export class SessionStore {
    * @param offset - Byte offset at a line boundary.
    */
   rememberReplayOffset(seq: number, offset: number): void {
-    this.replayCheckpoint = { seq, offset };
+    if (offset <= this.ackedReplayCheckpoint.offset) return;
+    if (seq <= this.state.ackedSeq) {
+      this.ackedReplayCheckpoint = { seq, offset };
+      return;
+    }
+    if (offset <= (this.sentReplayCheckpoints.at(-1)?.offset ?? 0)) return;
+    if (this.sentReplayCheckpoints.length === MAX_SENT_REPLAY_CHECKPOINTS) {
+      // Keep the oldest boundary so a slow server can still establish a checkpoint.
+      this.sentReplayCheckpoints.splice(1, 1);
+    }
+    this.sentReplayCheckpoints.push({ seq, offset });
   }
 
   /**
@@ -372,6 +387,13 @@ export class SessionStore {
     const seq = Math.min(upToSeq, this.lastSeq);
     if (seq <= this.state.ackedSeq) return false;
     this.state.ackedSeq = seq;
+    const covered = this.sentReplayCheckpoints.findLastIndex((checkpoint) => checkpoint.seq <= seq);
+    if (covered >= 0) {
+      const checkpoint = this.sentReplayCheckpoints.splice(0, covered + 1).at(-1);
+      if (checkpoint !== undefined && checkpoint.offset > this.ackedReplayCheckpoint.offset) {
+        this.ackedReplayCheckpoint = checkpoint;
+      }
+    }
     void this.save().catch(() => undefined);
     return true;
   }
@@ -389,6 +411,10 @@ export class SessionStore {
     return this.enqueue(() => {
       if (seq >= this.state.ackedSeq) return;
       this.state.ackedSeq = seq;
+      if (this.ackedReplayCheckpoint.seq > seq) {
+        this.ackedReplayCheckpoint = { seq: 0, offset: 0 };
+      }
+      this.sentReplayCheckpoints.length = 0;
     }).then(() => this.save());
   }
 
