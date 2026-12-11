@@ -68,6 +68,8 @@ export class Runner {
   private stopping = false;
   /** Pending reloads of sessions whose storage failed. */
   private readonly reloads = new Map<string, NodeJS.Timeout>();
+  /** Last storage failure of each session, to grow the reload delay while failures continue. */
+  private readonly storageFailures = new Map<string, { attempt: number; at: number }>();
 
   /**
    * Creates a stopped runner; call {@link Runner.start}.
@@ -146,7 +148,9 @@ export class Runner {
     await this.commands;
     const runtimes = [...this.sessions.values()];
     await Promise.all(runtimes.map((runtime) => runtime.halt()));
-    await Promise.all(runtimes.map((runtime) => runtime.store.close()));
+    await Promise.all(
+      runtimes.map((runtime) => runtime.store.close({ save: !runtime.storageFailed })),
+    );
     await Promise.all(this.closing);
     this.log.info('Runner stopped');
   }
@@ -171,9 +175,27 @@ export class Runner {
         this.flush(sessionId);
       },
       onStorageFailed: (sessionId) => {
-        this.scheduleReload(sessionId, 0);
+        this.onStorageFailed(sessionId);
       },
     });
+  }
+
+  /**
+   * Schedules a reload after a session's storage failed. The delay doubles
+   * while failures keep coming (a reloaded runtime that fails again, for
+   * example on a full disk), and starts again from the initial delay after a
+   * quiet period of twice the maximum delay.
+   *
+   * @param sessionId - Session id.
+   */
+  private onStorageFailed(sessionId: string): void {
+    const now = Date.now();
+    const quietMs = 2 * (this.options.storageRetry?.maxDelayMs ?? 60_000);
+    const previous = this.storageFailures.get(sessionId);
+    const attempt =
+      previous !== undefined && now - previous.at < quietMs ? previous.attempt + 1 : 0;
+    this.storageFailures.set(sessionId, { attempt, at: now });
+    this.scheduleReload(sessionId, attempt);
   }
 
   /**
@@ -231,7 +253,9 @@ export class Runner {
     const old = this.sessions.get(sessionId);
     if (old === undefined || !this.isCurrent(sessionId, old)) return;
     await old.halt();
-    await old.store.close();
+    // Not saved: after a failure the in-memory state may disagree with the
+    // event log; the last state saved successfully is the consistent one.
+    await old.store.close({ save: false });
     const store = await SessionStore.load(old.store.dir, this.log);
     if (!this.isCurrent(sessionId, old)) {
       await store.close();
@@ -240,6 +264,8 @@ export class Runner {
     const runtime = this.createRuntime(store);
     this.sessions.set(sessionId, runtime);
     await runtime.start();
+    // Failed again while starting: its own failure scheduled the next reload.
+    if (runtime.storageFailed) return;
     this.log.info('Session reloaded after a storage failure', { sessionId });
     this.connection?.reconnect();
   }
@@ -438,6 +464,10 @@ export class Runner {
     if (runtime === undefined) return;
     this.sessions.delete(sessionId);
     this.sentSeq.delete(sessionId);
+    this.storageFailures.delete(sessionId);
+    const reload = this.reloads.get(sessionId);
+    if (reload !== undefined) clearTimeout(reload);
+    this.reloads.delete(sessionId);
     this.log.info('Session closed by the server', { sessionId, reason });
     const teardown = runtime
       .halt()

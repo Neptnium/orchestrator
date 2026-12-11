@@ -240,7 +240,7 @@ export class SessionRuntime {
         }
         const prompt = { commandId: command.commandId, text: command.text };
         state.queuedPrompts.push(prompt);
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         await this.emit({ type: 'user.message', payload: prompt });
         this.queue.push(prompt);
@@ -248,30 +248,48 @@ export class SessionRuntime {
         return;
       }
       case 'session.permission':
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         this.answerPermission(command.requestId, command.decision, command.optionId);
         return;
       case 'session.cancel':
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         this.cancelTurn();
         return;
       case 'session.detach': {
         if (state.detached) {
-          await this.store.recordCommand(command.commandId);
+          await this.recordCommand(command.commandId);
           reply.ack();
           return;
         }
         state.detached = { reason: command.reason };
         state.queuedPrompts = [];
-        await this.store.recordCommand(command.commandId);
+        await this.recordCommand(command.commandId);
         reply.ack();
         void this.detach(command.reason).catch((error: unknown) => {
           this.deps.log.error('Detach failed', { error: errorMessage(error) });
         });
         return;
       }
+    }
+  }
+
+  /**
+   * Persists a processed command id. A failure stops the runtime like any
+   * other persistence failure (the runner reloads the session from disk, so
+   * what was changed in memory for this command is dropped) and is rethrown:
+   * the command is not acked, and the server resends it after the reload.
+   *
+   * @param commandId - Command id.
+   * @throws Error when the state cannot be written.
+   */
+  private async recordCommand(commandId: string): Promise<void> {
+    try {
+      await this.store.recordCommand(commandId);
+    } catch (error) {
+      this.failStorage(error);
+      throw error;
     }
   }
 
@@ -764,6 +782,7 @@ export class SessionRuntime {
   private failStorage(error: unknown): void {
     if (this.storageError !== null) return;
     this.storageError = errorMessage(error);
+    this.store.markFailed(error);
     this.deps.log.error('Session stopped: its buffer cannot be written', {
       error: this.storageError,
     });

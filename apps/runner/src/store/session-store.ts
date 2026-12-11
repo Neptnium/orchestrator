@@ -268,7 +268,20 @@ export class SessionStore {
     });
   }
 
-  /** True once an append failed: the store accepts no more; see {@link SessionStore.append}. */
+  /**
+   * Stops all writes (events and state) after a storage failure elsewhere,
+   * for example a failed state save: memory may now disagree with what is on
+   * disk, and only a fresh {@link SessionStore.load} continues the session.
+   *
+   * @param cause - The failure.
+   */
+  markFailed(cause: unknown): void {
+    this.broken ??= new Error(
+      `a write failed (${errorMessage(cause)}); reload the session to continue`,
+    );
+  }
+
+  /** True once a write failed: the store accepts no more; see {@link SessionStore.append}. */
   get isBroken(): boolean {
     return this.broken !== null;
   }
@@ -380,6 +393,7 @@ export class SessionStore {
     if (this.pendingSave) return this.pendingSave;
     const write = this.enqueue(async () => {
       this.pendingSave = null;
+      if (this.broken !== null) throw this.broken;
       await writeStateFile(this.dir, this.state);
     });
     this.pendingSave = write;
@@ -391,14 +405,16 @@ export class SessionStore {
   }
 
   /**
-   * Waits for queued disk operations, writes the state a last time and
-   * closes the event file. Further operations fail.
+   * Waits for queued disk operations, writes the state a last time (unless
+   * `save` is false) and closes the event file. Further operations fail.
    *
+   * @param options - With `save: false` the state file stays as last saved
+   *   (after a storage failure, memory may disagree with the event log).
    * @returns Resolves once closed.
    */
-  async close(): Promise<void> {
+  async close(options: { save?: boolean } = {}): Promise<void> {
     if (this.closed) return;
-    await this.save().catch(() => undefined);
+    if (options.save ?? true) await this.save().catch(() => undefined);
     this.closed = true;
     await this.queue.catch(() => undefined);
     await this.events.close();

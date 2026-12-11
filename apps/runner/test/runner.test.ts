@@ -590,8 +590,7 @@ describe('F01: recovery after a storage failure', () => {
     const sessionId = randomUUID();
     await h.startRunner();
     await h.attach(sessionId);
-    // Called with the store as `this` below.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
     const append = SessionStore.prototype.append;
     let failures = 0;
     vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
@@ -612,5 +611,52 @@ describe('F01: recovery after a storage failure', () => {
     expect(types.filter((type) => type === 'turn.started')).toHaveLength(1);
     expect(types).not.toContain('agent.error');
     expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('end_turn');
+  });
+
+  it('backs off while the storage keeps failing, instead of reloading every second', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    const connectionsBefore = h.server.connections;
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const append = SessionStore.prototype.append;
+    vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+      this: SessionStore,
+      body,
+    ) {
+      return body.type === 'turn.started'
+        ? Promise.reject(new Error('synthetic ENOSPC'))
+        : append.call(this, body);
+    });
+    const load = vi.spyOn(SessionStore, 'load');
+    h.server.sendCommand(promptCommand(sessionId));
+    await delay(1500);
+    // 20 ms doubling to 200 ms: about 8 reloads in 1.5 s; without backoff, dozens.
+    expect(load.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(load.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(h.server.connections - connectionsBefore).toBeLessThanOrEqual(load.mock.calls.length);
+  });
+
+  it('a failed save while recording a command: the command still runs after the reload', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const record = SessionStore.prototype.recordCommand;
+    let failures = 0;
+    vi.spyOn(SessionStore.prototype, 'recordCommand').mockImplementation(function (
+      this: SessionStore,
+      commandId,
+    ) {
+      if (failures === 0 && this.state.queuedPrompts.length > 0) {
+        failures += 1;
+        return Promise.reject(new Error('synthetic ENOSPC'));
+      }
+      return record.call(this, commandId);
+    });
+    await runTurn(sessionId, 'allow');
+    expect(failures).toBe(1);
+    expectCompleteLog(h.storage, sessionId);
+    expect(typesOf(h.storage, sessionId).filter((type) => type === 'user.message')).toHaveLength(1);
   });
 });
