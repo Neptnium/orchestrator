@@ -186,9 +186,10 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
 - **Users**: one admin, password hashed with scrypt, opaque random session
   token in an HTTP-only, `SameSite=Lax` cookie, stored hashed in
   `auth_sessions`. Mutating requests are refused when `Sec-Fetch-Site` says
-  cross-site or when `Origin`'s host differs from `Host` (or
-  `X-Forwarded-Host`); the scheme is not compared, JSON is not enforced and the
-  forwarded host is trusted without a proxy allowlist (F16). `AuthService` is
+  cross-site or when a supplied `Origin` differs from the direct request
+  origin (scheme, host and port) or the configured `ORCH_PUBLIC_ORIGIN`.
+  Forwarded host and scheme headers are ignored. Mutations require JSON.
+  Logout, cancel, stop and delete also accept empty requests. `AuthService` is
   the only place that knows how users are authenticated (OIDC later). The
   admin password is changed with the `reset-admin-password` command, which
   also revokes every login session.

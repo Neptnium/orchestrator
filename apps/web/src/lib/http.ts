@@ -77,9 +77,8 @@ function bodyMessage(body: unknown): string | null {
  * {@link ApiRequestError}.
  *
  * @remarks
- * Mutating requests always send `Content-Type: application/json` and a JSON
- * body (`{}` when there is none): the server requires the header on them as a
- * CSRF defense, and some servers ignore the header without a body.
+ * The web client sends JSON on every mutation, using `{}` for actions that
+ * take no input. The server also accepts empty requests for those actions.
  *
  * @param method - HTTP method.
  * @param path - Path starting with `/api`.
