@@ -32,13 +32,15 @@ const delta = (text: string): EventBody => ({
   payload: { turnId: 't-1', messageId: 'm-1', text },
 });
 
-async function newStore(nextSeq = 2): Promise<SessionStore> {
-  return SessionStore.create(root, {
+async function newStore(nextSeq = 2, maxLogBytes?: number): Promise<SessionStore> {
+  const init = {
     sessionId: randomUUID(),
     nextSeq,
-    session: { name: 'demo', driver: 'fake', repoUrl: null, workdir: null },
+    session: { name: 'demo', driver: 'fake' as const, repoUrl: null, workdir: null },
     commandId: randomUUID(),
-  });
+    maxLogBytes,
+  };
+  return SessionStore.create(root, init);
 }
 
 describe('SessionStore', () => {
@@ -235,6 +237,47 @@ describe('SessionStore', () => {
     expect(store.state.ackedSeq).toBe(2);
     expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([3, 4]);
     await store.close();
+  });
+
+  it('F21: compacts acknowledged lines while preserving the open turn on recovery', async () => {
+    const store = await newStore(2, 1024);
+    const eventFile = join(store.dir, EVENTS_FILE);
+    try {
+      await store.append({ type: 'turn.started', payload: { turnId: 't-1' } });
+      await store.append(delta('a'.repeat(650)));
+      store.ack(3);
+      const replayOffset = store.logEnd;
+      expect((await store.append(delta('b'.repeat(650)))).seq).toBe(4);
+      expect((await readFile(eventFile)).length).toBeLessThanOrEqual(1024);
+      expect((await store.readPage(replayOffset, log)).events.map((event) => event.seq)).toEqual([
+        4,
+      ]);
+    } finally {
+      await store.close();
+    }
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.recovered.openTurn).toEqual({ turnId: 't-1', pendingRequestIds: [] });
+      expect((await readBufferedEvents(loaded)).map((event) => event.seq)).toEqual([4]);
+      await expect(loaded.rewindAck(2)).rejects.toThrow(/compacted/);
+      expect(loaded.state.ackedSeq).toBe(3);
+    } finally {
+      await loaded.close();
+    }
+  });
+
+  it('F21: refuses a write beyond the unacknowledged log budget without losing the backlog', async () => {
+    const store = await newStore(2, 1024);
+    const pending = await store.append(delta('a'.repeat(650)));
+    try {
+      await expect(store.append(delta('b'.repeat(650)))).rejects.toThrow(/log.*limit/i);
+      expect(await readBufferedEvents(store)).toEqual([pending]);
+      expect(store.lastSeq).toBe(2);
+      store.ack(2);
+      expect((await store.append(delta('b'.repeat(650)))).seq).toBe(3);
+    } finally {
+      await store.close();
+    }
   });
 
   it('skips unreadable session directories and deletes destroyed ones', async () => {
