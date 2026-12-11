@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { importAppModule } from '../scripts/load-app-module';
 import { MOCKUP_DIR, SHOTS, VIEWPORTS } from '../scripts/shots';
 
 describe('screenshot shot list', () => {
@@ -28,5 +29,14 @@ describe('screenshot shot list', () => {
       expect(existsSync(new URL(`${MOCKUP_DIR}/${shot.mockup}`, root))).toBe(true);
     }
     expect(SHOTS.find((shot) => shot.name === 'foundations')?.mockup).toBe('V2Foundations.html');
+  });
+
+  it('loads the fixtures with the protocol from its sources (no protocol build needed)', async () => {
+    const { module, dependencies } = await importAppModule<{ account: { email: string } }>(
+      'test/fixtures/v2/account.ts',
+    );
+    expect(module.account.email).toBe('you@example.com');
+    // Resolved like the app's alias, not through the package's dist/ export.
+    expect(dependencies.some((file) => file.endsWith('packages/protocol/src/index.ts'))).toBe(true);
   });
 });

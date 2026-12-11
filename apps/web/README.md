@@ -15,7 +15,8 @@ vitest.config.ts            unit tests (node environment; component tests opt in
 vite-plugins/web-manifest.ts  generates manifest.webmanifest from APP_DISPLAY_NAME / APP_SLUG
 scripts/generate-icons.mjs  writes public/icons/*.png (zlib only, no dependency)
 scripts/screenshots.mjs     screenshot harness (see "Screenshots")
-scripts/shots.ts            the shots it takes: name, route, viewports
+scripts/shots.ts            the shots it takes: name, route, viewports, mockup
+scripts/load-app-module.ts  loads TS modules (fixtures, shots) for the harness with Vite
 public/icons/               PWA icons (192, 512, maskable 512, apple-touch, favicon)
 test/fixtures.ts            protocol-valid event builder for tests
 test/fixtures/v2/           V2 sample content (SPEC.md), built through the protocol schemas, and a mock API
@@ -138,7 +139,9 @@ in Chromium at 1440 × 940 (desktop) and 390 × 844 (mobile): dark colour
 scheme, Paris time zone, clock frozen at the fixtures' "now", animations
 stopped. `/api/*` is answered from `test/fixtures/v2` by request
 interception (`mockApiResponse`; the fixtures and the shot list are loaded with
-Vite's `runnerImport`, so they can use the protocol at runtime), and
+Vite's `runnerImport` and the `@app/protocol` source alias,
+`scripts/load-app-module.ts`, so they use the protocol at runtime without a
+protocol build), and
 `EventSource` is replaced in the page by
 a stand-in that replays the fixture streams (Playwright cannot keep a
 response open). No request leaves the machine. A shot that names a `mockup`
