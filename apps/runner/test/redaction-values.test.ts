@@ -63,6 +63,17 @@ describe('F07: redaction keeps events and frames valid', () => {
     secrets.add(STATUS);
     const answers: PermissionDecision[] = [];
     const harness = await runtimeHarness(async (turn) => {
+      turn.emit({
+        type: 'tool.call',
+        payload: {
+          turnId: turn.turnId,
+          toolCallId: `call-${STATUS}`,
+          name: 'Bash',
+          title: 'Bash',
+          kind: 'execute',
+          input: { [STATUS]: 'yes', args: [{ [`${STATUS}-at`]: 1 }] },
+        },
+      });
       answers.push(
         await turn.requestPermission({
           toolCallId: `call-${STATUS}`,
@@ -115,6 +126,10 @@ describe('F07: redaction keeps events and frames valid', () => {
         { optionId: `opt-${STATUS}`, label: 'Mark [redacted]', kind: 'allow_once' },
         { optionId: 'reject', label: 'Reject', kind: 'reject_once' },
       ],
+    });
+    expect(events.find((e) => e.type === 'tool.call')?.payload).toHaveProperty('input', {
+      '[redacted]': 'yes',
+      args: [{ '[redacted]-at': 1 }],
     });
     expect(events.find((e) => e.type === 'tool.result')?.payload).toMatchObject({
       status: 'completed',

@@ -107,10 +107,13 @@ export class SecretRedactor {
   }
 
   /**
-   * Returns a copy of a JSON-like value with every string redacted.
+   * Returns a copy of a JSON-like value with every string redacted, property
+   * names included: in data without a schema (a tool's arguments) a key is
+   * as free-form as a value.
    *
    * @param value - Value (objects, arrays, strings, numbers, booleans, null).
-   * @returns The redacted copy; the input is not modified.
+   * @returns The redacted copy; the input is not modified. Two keys that
+   *   become equal once redacted keep only the last one's value.
    */
   redactDeep<T>(value: T): T {
     if (this.values.length === 0) return value;
@@ -118,7 +121,10 @@ export class SecretRedactor {
     if (Array.isArray(value)) return value.map((item: unknown) => this.redactDeep(item)) as T;
     if (value !== null && typeof value === 'object') {
       return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, this.redactDeep(item as unknown)]),
+        Object.entries(value).map(([key, item]) => [
+          this.redact(key),
+          this.redactDeep(item as unknown),
+        ]),
       ) as T;
     }
     return value;
@@ -140,7 +146,8 @@ export class SecretRedactor {
    *   option by them);
    * - free-form strings (text, titles, outputs, messages) are redacted;
    * - arbitrary JSON (a tool's `input`) and anything else is redacted in
-   *   full with {@link SecretRedactor.redactDeep}, whatever its keys.
+   *   full with {@link SecretRedactor.redactDeep}, property names included;
+   * - the field names the schema defines are kept.
    *
    * @param type - Event type, which selects the payload schema.
    * @param payload - A payload valid for `type`; not modified.
@@ -175,10 +182,9 @@ export class SecretRedactor {
       return Object.fromEntries(
         Object.entries(value).map(([key, item]) => {
           const field = Object.hasOwn(shape, key) ? shape[key] : undefined;
-          return [
-            key,
-            field === undefined ? this.redactDeep(item) : this.redactBySchema(field, item),
-          ];
+          return field === undefined
+            ? [this.redact(key), this.redactDeep(item)]
+            : [key, this.redactBySchema(field, item)];
         }),
       );
     }

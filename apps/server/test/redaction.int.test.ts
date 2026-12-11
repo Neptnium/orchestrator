@@ -58,7 +58,11 @@ describe('F07: redaction keeps events valid', () => {
           name: 'Bash',
           title: `echo ${PASSWORD}`,
           kind: 'execute',
-          input: { command: `echo ${PASSWORD}`, nested: { stepId: PASSWORD } },
+          input: {
+            command: `echo ${PASSWORD}`,
+            nested: { stepId: PASSWORD, [`${PASSWORD}-flag`]: true },
+            [PASSWORD]: 'a credential as a property name',
+          },
         },
       },
       {
@@ -95,7 +99,12 @@ describe('F07: redaction keeps events valid', () => {
       toolCallId: `call-${PASSWORD}`,
       title: 'echo [redacted]',
       kind: 'execute',
-      input: { command: 'echo [redacted]', nested: { stepId: '[redacted]' } },
+    });
+    // Property names of a tool's input are free-form too.
+    expect(byType('tool.call')).toHaveProperty('input', {
+      command: 'echo [redacted]',
+      nested: { stepId: '[redacted]', '[redacted]-flag': true },
+      '[redacted]': 'a credential as a property name',
     });
     expect(byType('permission.requested')).toMatchObject({
       requestId: `perm-${PASSWORD}`,

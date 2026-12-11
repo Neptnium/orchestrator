@@ -116,13 +116,14 @@ than one commit. The follow-ups are listed under "Found while fixing".
   - the runner and server logs;
   - every event, as written by the runner and as ingested by the server;
   - every frame the runner sends;
-
-  In events and frames it follows the payload schema (review round 1): free
-  text and tool inputs are redacted, enum values and identifiers are kept,
-  so a secret equal to a protocol value (`completed`) cannot make an event
-  invalid or a permission answer miss its option.
   - permission descriptions and error messages;
   - the stderr tail.
+
+  In events and frames it follows the payload schema (review rounds 1 and
+  2): free text and tool inputs (property names included) are redacted,
+  enum values and identifiers are kept, so a secret equal to a protocol
+  value (`completed`) cannot make an event invalid or a permission answer
+  miss its option.
 
   Text is redacted before any cut. Git, shell commands and Codex no longer
   get the Claude credential.

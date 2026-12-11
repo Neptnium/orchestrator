@@ -175,4 +175,33 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     });
     expect(payload.title).toBe('completed');
   });
+
+  it('redacts property names in arbitrary JSON, and keeps schema field names', () => {
+    const redactor = new SecretRedactor();
+    redactor.add('description');
+    const call = parseEventPayload('tool.call', {
+      turnId: 't',
+      toolCallId: 'c',
+      name: 'n',
+      title: 't',
+      kind: 'other',
+      input: { description: 'x', nested: [{ 'my-description': 1 }] },
+    });
+    expect(redactor.redactEventPayload('tool.call', call).input).toEqual({
+      [REDACTED]: 'x',
+      nested: [{ [`my-${REDACTED}`]: 1 }],
+    });
+    const requested = parseEventPayload('permission.requested', {
+      turnId: 't',
+      requestId: 'r',
+      toolCallId: null,
+      title: 't',
+      description: 'a description',
+      options: [{ optionId: 'o', label: 'l', kind: 'allow_once' }],
+    });
+    expect(redactor.redactEventPayload('permission.requested', requested)).toEqual({
+      ...requested,
+      description: `a ${REDACTED}`,
+    });
+  });
 });
