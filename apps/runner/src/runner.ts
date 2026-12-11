@@ -30,6 +30,8 @@ export interface RunnerOptions {
   driverFactory?: DriverFactory;
   /** Connection timings, overriding {@link DEFAULT_CONNECTION_TIMINGS}. */
   timings?: Partial<ConnectionTimings>;
+  /** Delays between reloads of a session whose storage failed; 1 s doubling to 60 s by default. */
+  storageRetry?: { initialDelayMs?: number; maxDelayMs?: number };
 }
 
 /**
@@ -64,6 +66,8 @@ export class Runner {
   /** Tail of the command queue. */
   private commands: Promise<void> = Promise.resolve();
   private stopping = false;
+  /** Pending reloads of sessions whose storage failed. */
+  private readonly reloads = new Map<string, NodeJS.Timeout>();
 
   /**
    * Creates a stopped runner; call {@link Runner.start}.
@@ -135,6 +139,8 @@ export class Runner {
     if (this.stopping) return;
     this.stopping = true;
     this.log.info('Runner stopping');
+    for (const timer of this.reloads.values()) clearTimeout(timer);
+    this.reloads.clear();
     await this.connection?.stop();
     this.welcomed = false;
     await this.commands;
@@ -164,7 +170,78 @@ export class Runner {
       onEvent: (sessionId) => {
         this.flush(sessionId);
       },
+      onStorageFailed: (sessionId) => {
+        this.scheduleReload(sessionId, 0);
+      },
     });
+  }
+
+  /**
+   * Reloads a session whose storage failed, the way a new runner process
+   * would: closes the halted runtime, loads the buffer from disk (the store
+   * repaired it), starts a new runtime (which closes an interrupted turn and
+   * resumes queued prompts), then reconnects so the server resends the
+   * commands it has not seen acked. Retries with backoff while loading fails.
+   *
+   * @param sessionId - Session id.
+   * @param attempt - Number of failed reloads so far.
+   */
+  private scheduleReload(sessionId: string, attempt: number): void {
+    if (this.stopping || this.reloads.has(sessionId)) return;
+    const initial = this.options.storageRetry?.initialDelayMs ?? 1_000;
+    const max = this.options.storageRetry?.maxDelayMs ?? 60_000;
+    const delayMs = Math.min(max, initial * 2 ** attempt);
+    this.log.warn('Reloading a session after a storage failure', { sessionId, delayMs, attempt });
+    const timer = setTimeout(() => {
+      this.commands = this.commands
+        .then(async () => {
+          this.reloads.delete(sessionId);
+          await this.reload(sessionId);
+        })
+        .catch((error: unknown) => {
+          this.log.error('Could not reload the session', {
+            sessionId,
+            error: errorMessage(error),
+          });
+          this.scheduleReload(sessionId, attempt + 1);
+        });
+    }, delayMs);
+    this.reloads.set(sessionId, timer);
+  }
+
+  /**
+   * Tells whether a runtime is still the session's and the runner is not stopping.
+   *
+   * @param sessionId - Session id.
+   * @param runtime - The runtime.
+   * @returns True when the runtime is still in use.
+   */
+  private isCurrent(sessionId: string, runtime: SessionRuntime): boolean {
+    return !this.stopping && this.sessions.get(sessionId) === runtime;
+  }
+
+  /**
+   * One reload attempt; see {@link Runner.scheduleReload}. Runs on the
+   * command queue, so no command of the session is handled meanwhile.
+   *
+   * @param sessionId - Session id.
+   * @throws Error when the buffer cannot be loaded or the session restarted.
+   */
+  private async reload(sessionId: string): Promise<void> {
+    const old = this.sessions.get(sessionId);
+    if (old === undefined || !this.isCurrent(sessionId, old)) return;
+    await old.halt();
+    await old.store.close();
+    const store = await SessionStore.load(old.store.dir, this.log);
+    if (!this.isCurrent(sessionId, old)) {
+      await store.close();
+      return;
+    }
+    const runtime = this.createRuntime(store);
+    this.sessions.set(sessionId, runtime);
+    await runtime.start();
+    this.log.info('Session reloaded after a storage failure', { sessionId });
+    this.connection?.reconnect();
   }
 
   /** New socket: forget what was sent on the previous one and say hello. */

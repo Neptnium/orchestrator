@@ -48,6 +48,11 @@ export interface SessionRuntimeDeps {
   log: Logger;
   /** Called after every event is on disk, so the runner can send it. */
   onEvent: (sessionId: string) => void;
+  /**
+   * Called once when the runtime stops on a storage failure, so the runner
+   * can reload the session from disk (F01).
+   */
+  onStorageFailed?: (sessionId: string) => void;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -184,7 +189,7 @@ export class SessionRuntime {
     if (notStarted.length !== state.queuedPrompts.length) {
       state.queuedPrompts = notStarted;
       await this.store.save().catch((error: unknown) => {
-        this.deps.log.error('Could not save the session state', { error: errorMessage(error) });
+        this.failStorage(error);
       });
     }
     for (const prompt of notStarted) {
@@ -192,6 +197,10 @@ export class SessionRuntime {
         await this.emit({ type: 'user.message', payload: prompt });
       }
       this.queue.push(prompt);
+    }
+    if (this.halted) {
+      this.markReady();
+      return;
     }
 
     const preparing = state.attached
@@ -343,8 +352,11 @@ export class SessionRuntime {
         payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
       });
     }
+    if (this.halted) return;
     state.attached = true;
-    await this.store.save();
+    await this.store.save().catch((error: unknown) => {
+      this.failStorage(error);
+    });
   }
 
   /**
@@ -365,6 +377,11 @@ export class SessionRuntime {
           void this.failAgent(error, this.turn?.turnId ?? null);
         },
       });
+      if (this.halted) {
+        // Stopped while the driver was starting: do not keep it running.
+        await this.closeAgent();
+        return false;
+      }
       this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
       return true;
     } catch (error) {
@@ -698,8 +715,9 @@ export class SessionRuntime {
   /**
    * Stops the runtime after a persistence failure: no further event, turn or
    * command is processed, the running turn is aborted and the driver closed.
-   * What is already on disk (queued prompts included) stays there for the
-   * next runner process. Idempotent.
+   * What is already on disk (queued prompts included) stays there: the runner
+   * reloads the session from disk, as a new process would (`onStorageFailed`).
+   * Idempotent.
    *
    * @param error - The write error.
    */
@@ -714,6 +732,7 @@ export class SessionRuntime {
     this.attachAbort.abort();
     this.turn?.controller.abort();
     void this.closeAgent();
+    this.deps.onStorageFailed?.(this.sessionId);
   }
 }
 

@@ -129,6 +129,7 @@ export class Harness {
       config: this.config(options.config),
       log: testLog,
       driverFactory: options.driverFactory ?? fakeOnlyDriverFactory,
+      storageRetry: { initialDelayMs: 20, maxDelayMs: 200 },
       timings: {
         reconnectInitialDelayMs: 50,
         reconnectMaxDelayMs: 200,

@@ -4,9 +4,9 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
-import { sessionsRoot } from '../src/store/session-store.js';
+import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import {
   delay,
   expectCompleteLog,
@@ -573,5 +573,39 @@ describe('cancel, detach and close', () => {
     h.server.killConnections();
     await waitFor(() => h.storage.hellos.length >= 3, 'third hello');
     expect(h.storage.hellos.at(-1)!.sessions).toEqual([]);
+  });
+});
+
+describe('F01: recovery after a storage failure', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reloads the session from disk and runs the prompt that was kept queued', async () => {
+    const sessionId = randomUUID();
+    await h.startRunner();
+    await h.attach(sessionId);
+    // Called with the store as `this` below.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const append = SessionStore.prototype.append;
+    let failures = 0;
+    vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+      this: SessionStore,
+      body,
+    ) {
+      if (failures === 0 && body.type === 'turn.started') {
+        failures += 1;
+        return Promise.reject(new Error('synthetic ENOSPC'));
+      }
+      return append.call(this, body);
+    });
+    await runTurn(sessionId, 'allow');
+    expect(failures).toBe(1);
+    expectCompleteLog(h.storage, sessionId);
+    expect(h.storage.duplicateReceipts).toBe(0);
+    const types = typesOf(h.storage, sessionId);
+    expect(types.filter((type) => type === 'turn.started')).toHaveLength(1);
+    expect(types).not.toContain('agent.error');
+    expect(h.storage.ofType(sessionId, 'turn.completed')[0]!.payload.stopReason).toBe('end_turn');
   });
 });

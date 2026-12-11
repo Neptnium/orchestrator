@@ -80,6 +80,14 @@ export class ServerConnection {
     return this.socket?.readyState === WebSocket.OPEN;
   }
 
+  /**
+   * Drops the current socket so that a new one is opened: the runner then
+   * says hello again and the server resends what it has not seen acked.
+   */
+  reconnect(): void {
+    this.socket?.terminate();
+  }
+
   /** Starts connecting (and reconnecting until {@link ServerConnection.stop}). */
   start(): void {
     this.stopped = false;

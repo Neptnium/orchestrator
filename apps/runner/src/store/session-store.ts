@@ -226,15 +226,17 @@ export class SessionStore {
    *
    * @remarks
    * A failed, short or unflushed write leaves the file in an uncertain state:
-   * some bytes of the line may be on disk. Before the seq can be reused, the
-   * file is truncated back to its last known-good length and flushed. If that
-   * repair fails too, the store refuses every later append, so a seq is never
-   * written twice.
+   * some bytes of the line may be on disk. The file is truncated back to its
+   * last known-good length and flushed, and the store then refuses every
+   * later append, including those already queued: the failed event's seq is
+   * never given to another event in this process. The session continues only
+   * from a fresh {@link SessionStore.load}, which reads the repaired file (or,
+   * if the repair failed too, drops a partial last line).
    *
    * @param body - Event type and payload.
    * @returns The numbered event, once it is on disk.
-   * @throws Error when the store is closed, broken, or the write fails (the
-   *   seq is then not consumed and the file is repaired).
+   * @throws Error when the store is closed, an earlier append failed, or the
+   *   write fails (the seq is then not consumed and the file is repaired).
    */
   append(body: EventBody): Promise<SessionEvent> {
     return this.enqueue(async () => {
@@ -254,6 +256,9 @@ export class SessionStore {
         await this.events.datasync();
       } catch (error) {
         await this.repair(error);
+        this.broken ??= new Error(
+          `an earlier append failed (${errorMessage(error)}); reload the session to continue`,
+        );
         throw error;
       }
       this.fileSize += line.length;
@@ -263,14 +268,14 @@ export class SessionStore {
     });
   }
 
-  /** True once a failed append could not be undone; see {@link SessionStore.append}. */
+  /** True once an append failed: the store accepts no more; see {@link SessionStore.append}. */
   get isBroken(): boolean {
     return this.broken !== null;
   }
 
   /**
    * Undoes an uncertain append: truncates `events.jsonl` to its last
-   * known-good length and flushes. Marks the store broken when that fails.
+   * known-good length and flushes. Records why when that fails too.
    *
    * @param cause - The error of the failed append.
    */

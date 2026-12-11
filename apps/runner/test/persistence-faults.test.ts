@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SessionRuntime } from '../src/session/session-runtime.js';
 import { SessionStore } from '../src/store/session-store.js';
 import { testLog, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
@@ -30,6 +31,13 @@ async function newStore(): Promise<SessionStore> {
   return store;
 }
 
+async function reload(store: SessionStore): Promise<SessionStore> {
+  await store.close();
+  const reloaded = await SessionStore.load(store.dir, testLog);
+  cleanups.push(() => reloaded.close().catch(() => undefined));
+  return reloaded;
+}
+
 const fileOf = (store: SessionStore) => (store as unknown as { events: FileHandle }).events;
 const delta = (text: string) =>
   ({ type: 'assistant.delta', payload: { turnId: 't', messageId: 'm', text } }) as const;
@@ -52,11 +60,26 @@ describe('F01: an uncertain append is repaired before a seq is reused', () => {
     vi.spyOn(fileOf(store), 'datasync').mockRejectedValueOnce(new Error('synthetic EIO'));
     await expect(store.append(delta('lost'))).rejects.toThrow('EIO');
     expect(store.lastSeq).toBe(2);
-    await store.append(delta('b'));
-    expect(await lines(store)).toEqual([
+    // The next process (or the runner's reload) continues from a clean file.
+    const reloaded = await reload(store);
+    await reloaded.append(delta('b'));
+    expect(await lines(reloaded)).toEqual([
       { seq: 2, text: 'a' },
       { seq: 3, text: 'b' },
     ]);
+  });
+
+  it('an append queued behind a failed one is refused, never given its seq', async () => {
+    const store = await newStore();
+    await store.append(delta('a'));
+    vi.spyOn(fileOf(store), 'datasync').mockRejectedValueOnce(new Error('synthetic EIO'));
+    // Both queued in the same tick, as a driver's back-to-back deltas are.
+    const failed = store.append(delta('lost'));
+    const queued = store.append(delta('queued'));
+    await expect(failed).rejects.toThrow('EIO');
+    await expect(queued).rejects.toThrow(/an earlier append failed/);
+    expect(store.eventsAfter(0).map((event) => event.seq)).toEqual([2]);
+    expect(await lines(store)).toEqual([{ seq: 2, text: 'a' }]);
   });
 
   it('a short write is detected and truncated away', async () => {
@@ -70,8 +93,9 @@ describe('F01: an uncertain append is repaired before a seq is reused', () => {
       return { bytesWritten: half.length, buffer: bytes } as never;
     });
     await expect(store.append(delta('partial'))).rejects.toThrow(/short write/);
-    await store.append(delta('whole'));
-    expect(await lines(store)).toEqual([{ seq: 2, text: 'whole' }]);
+    const reloaded = await reload(store);
+    await reloaded.append(delta('whole'));
+    expect(await lines(reloaded)).toEqual([{ seq: 2, text: 'whole' }]);
   });
 
   it('refuses every later append when the file cannot be repaired', async () => {
@@ -170,5 +194,54 @@ describe('F01: a persistence failure stops the runtime before the agent runs', (
     await h.prompt('second');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(turns).toBe(1);
+  });
+});
+
+describe('F01: a stopped runtime never starts or keeps a driver', () => {
+  function bareRuntime(store: SessionStore, root: string) {
+    let started = 0;
+    let closed = 0;
+    const runtime = new SessionRuntime({
+      store,
+      dataDir: root,
+      driverOptions: { fakeSpeed: 0.001, dataDir: root },
+      log: testLog,
+      onEvent: () => undefined,
+      driverFactory: () => ({
+        id: 'fake',
+        startSession: () => {
+          started += 1;
+          return Promise.resolve({
+            runTurn: () => Promise.resolve({ stopReason: 'end_turn', usage: null }),
+            close: () => {
+              closed += 1;
+              return Promise.resolve();
+            },
+          });
+        },
+      }),
+    });
+    cleanups.push(() => runtime.halt());
+    return { runtime, counts: () => ({ started, closed }) };
+  }
+
+  it('a failed append while attaching: the driver is never started', async () => {
+    const store = await newStore();
+    vi.spyOn(store, 'append').mockRejectedValue(new Error('synthetic ENOSPC'));
+    const { runtime, counts } = bareRuntime(store, store.dir);
+    await runtime.start();
+    await waitFor(() => runtime.storageFailed, 'runtime stopped');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(counts().started).toBe(0);
+    expect(store.state.attached).toBe(false);
+  });
+
+  it('a failed save after attaching stops the runtime and closes the driver', async () => {
+    const store = await newStore();
+    vi.spyOn(store, 'save').mockRejectedValue(new Error('synthetic ENOSPC'));
+    const { runtime, counts } = bareRuntime(store, store.dir);
+    await runtime.start();
+    await waitFor(() => runtime.storageFailed, 'runtime stopped');
+    await waitFor(() => counts().closed === counts().started, 'driver closed');
   });
 });
