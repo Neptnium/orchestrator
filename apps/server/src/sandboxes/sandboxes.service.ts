@@ -162,19 +162,32 @@ export class SandboxesService {
   /**
    * Marks a sandbox failed and ends its sessions with `session.failed`.
    *
+   * @remarks
+   * The decision is re-checked under the row lock, on the current row: a
+   * runner timeout only applies to a sandbox that is still `starting` and
+   * still past its deadline (a hello may have won the race while the monitor
+   * awaited Docker), a provisioning failure only to one still provisioning or
+   * starting. The container is removed only when this call made the
+   * transition, so a healthy sandbox is never torn down by a stale decision.
+   *
    * @param sandboxId - Sandbox.
    * @param reason - Failure reason recorded in the events.
    * @param message - Human-readable detail.
+   * @returns True when the sandbox was failed by this call.
    */
   async fail(
     sandboxId: string,
     reason: 'provision_failed' | 'runner_timeout',
     message: string,
-  ): Promise<void> {
-    const ended = await this.db.transaction().execute(async (tx) => {
+  ): Promise<boolean> {
+    const outcome = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox === undefined || ['stopped', 'crashed', 'failed'].includes(sandbox.status))
-        return [];
+      const applies =
+        sandbox !== undefined &&
+        (reason === 'runner_timeout'
+          ? sandbox.status === 'starting' && this.connectTimedOut(sandbox)
+          : sandbox.status === 'provisioning' || sandbox.status === 'starting');
+      if (!applies) return { won: false, ended: [] as string[] };
       await tx
         .updateTable('sandboxes')
         .set({
@@ -185,19 +198,25 @@ export class SandboxesService {
         })
         .where('id', '=', sandboxId)
         .execute();
-      return this.endSessions(tx, sandboxId, (sessionId) =>
+      const ended = await this.endSessions(tx, sandboxId, (sessionId) =>
         this.eventLog.appendServerEvent(tx, sessionId, {
           type: 'session.failed',
           payload: { reason, message },
         }),
       );
+      return { won: true, ended };
     });
-    ended.forEach((sessionId) => {
+    if (!outcome.won) {
+      this.logger.info('sandbox failure skipped: its state changed', { sandboxId, reason });
+      return false;
+    }
+    outcome.ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
     await this.provider.remove(sandboxId, { removeVolume: false }).catch((error: unknown) => {
       this.logger.warn('cleanup after failure failed', { sandboxId, error: String(error) });
     });
+    return true;
   }
 
   /**

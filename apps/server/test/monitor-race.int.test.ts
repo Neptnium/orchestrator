@@ -1,4 +1,5 @@
-// REVIEW ONLY: expected failure documents a lifecycle race; no real driver runs.
+// F08: a runner hello that wins the race with the monitor's Docker inspection
+// must cancel the startup timeout. No real driver runs.
 import { rm } from 'node:fs/promises';
 import type { SessionDetail } from '@app/protocol';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -66,11 +67,7 @@ afterAll(async () => {
   await rm(config.blob.dir, { recursive: true, force: true });
 });
 
-it.fails(
-  'REVIEW BUG: a successful runner hello during inspection must cancel the startup timeout',
-  async () => {
-    // Desired behavior. Currently this is "failed" and the healthy container is removed.
-    expect((await sandboxes.find(sandboxId))?.status).toBe('running');
-    expect(provider.states.has(sandboxId)).toBe(true);
-  },
-);
+it('F08: a runner hello during inspection cancels the startup timeout', async () => {
+  expect((await sandboxes.find(sandboxId))?.status).toBe('running');
+  expect(provider.states.has(sandboxId)).toBe(true);
+});
