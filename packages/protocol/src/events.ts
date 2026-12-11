@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  AgentEffortSchema,
+  AgentModelSchema,
+  ApprovalModeSchema,
+  MAX_AGENT_MODELS,
+  ModelIdSchema,
+} from './agent.js';
+import { AttachmentListSchema } from './attachments.js';
 import { AgentDriverIdSchema, IdSchema, SeqSchema, TimestampSchema } from './common.js';
 
 /*
@@ -8,10 +16,45 @@ import { AgentDriverIdSchema, IdSchema, SeqSchema, TimestampSchema } from './com
  * Some types are written only by the server (before a runner owns the session
  * or after the session ended), the others only by the runner. See
  * ARCHITECTURE.md, "Event log and resend protocol".
+ *
+ * Compatibility: `session_events` is append-only, so every stored event must
+ * keep parsing. A field added to an existing payload is `.optional()`, never
+ * `.default()`: the server compares a resent event with the stored JSON as
+ * is, and a default would make an event stored before the field existed
+ * differ from its parsed resend (a false `seq_conflict`).
  */
 
 /** Schema of a non-empty identifier chosen by a runner or driver (turn, message, tool call, request). */
 export const LocalIdSchema = z.string().min(1).max(200);
+
+/**
+ * Kinds of tool call (the ACP tool kinds). Approval modes decide by kind, see
+ * {@link decideApproval}.
+ */
+export const TOOL_KINDS = [
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'execute',
+  'fetch',
+  'think',
+  'other',
+] as const;
+
+/** Schema of a tool kind. */
+export const ToolKindSchema = z.enum(TOOL_KINDS);
+
+/** Kind of a tool call, see {@link TOOL_KINDS}. */
+export type ToolKind = z.infer<typeof ToolKindSchema>;
+
+/**
+ * Who resolved a permission request: the `user`, the session's approval mode
+ * (`approval_mode`, see {@link decideApproval}), or nobody because the turn
+ * or the session ended while it waited (`cancelled`).
+ */
+export const PERMISSION_RESOLUTION_SOURCES = ['user', 'approval_mode', 'cancelled'] as const;
 
 /** Payload schemas, one per event type. */
 export const EventPayloadSchemas = {
@@ -21,12 +64,44 @@ export const EventPayloadSchemas = {
     repoUrl: z.string().nullable(),
     driver: AgentDriverIdSchema,
     sandboxId: IdSchema,
+    /** Model asked at creation; `null` or absent: the driver's default. */
+    model: ModelIdSchema.nullable().optional(),
+    /** Effort asked at creation; `null` or absent: the default. */
+    effort: AgentEffortSchema.nullable().optional(),
+    /** Approval mode at creation; absent: `DEFAULT_APPROVAL_MODE`. */
+    approvalMode: ApprovalModeSchema.optional(),
   }),
   /** Written by the runner once the workspace is prepared and the driver started. */
   'session.ready': z.object({
     workdir: z.string(),
     driver: AgentDriverIdSchema,
     runnerVersion: z.string(),
+  }),
+  /**
+   * Written by the runner when it applied a `session.configure` command. The
+   * payload is the whole configuration in effect from now on: the approval
+   * mode for permission requests raised after this event, the model and
+   * effort from the next `turn.started` (a running turn keeps its own).
+   */
+  'session.configured': z.object({
+    /** The `session.configure` command applied. */
+    commandId: IdSchema,
+    /** Model; `null`: the driver's default. */
+    model: ModelIdSchema.nullable(),
+    /** Effort; `null`: the default. */
+    effort: AgentEffortSchema.nullable(),
+    approvalMode: ApprovalModeSchema,
+  }),
+  /**
+   * Written by the runner with the models its driver really offers, after
+   * `session.ready` and whenever the list changes. Wins over the server's
+   * static list for this driver (see `DriverInfo.modelsSource`).
+   */
+  'agent.models': z.object({
+    driver: AgentDriverIdSchema,
+    models: z.array(AgentModelSchema).max(MAX_AGENT_MODELS),
+    /** Model the session runs now (its own choice or what the default resolved to), if known. */
+    currentModelId: ModelIdSchema.nullable(),
   }),
   /** Written by the runner before cloning the repository. */
   'workspace.cloning': z.object({ repoUrl: z.string() }),
@@ -36,10 +111,36 @@ export const EventPayloadSchemas = {
     repoUrl: z.string().nullable(),
     commit: z.string().nullable(),
   }),
-  /** Written by the runner when it accepts a prompt command, so the prompt is part of the history. */
-  'user.message': z.object({ commandId: IdSchema, text: z.string() }),
-  /** Written by the runner when the driver starts processing a prompt. */
-  'turn.started': z.object({ turnId: LocalIdSchema }),
+  /**
+   * Written by the runner when it accepts a prompt command, so the prompt is
+   * part of the history. The prompt is queued until the `turn.started` with
+   * the same `commandId`, or dropped by a `prompt.cancelled`.
+   */
+  'user.message': z.object({
+    commandId: IdSchema,
+    text: z.string(),
+    /** Files attached to the prompt; absent: none. */
+    attachments: AttachmentListSchema.optional(),
+  }),
+  /**
+   * Written by the runner when a queued prompt is dropped before its turn
+   * started: on the user's request (`session.cancel_prompt`) or because the
+   * session was detached with prompts still queued.
+   */
+  'prompt.cancelled': z.object({
+    /** Command id of the prompt (as in its `user.message`). */
+    commandId: IdSchema,
+    reason: z.enum(['user', 'detached']),
+  }),
+  /** Written by the runner when the driver starts processing a prompt (the prompt leaves the queue). */
+  'turn.started': z.object({
+    turnId: LocalIdSchema,
+    /**
+     * Command id of the prompt this turn runs. Absent in events written
+     * before it existed: prompts then start in `user.message` order.
+     */
+    commandId: IdSchema.optional(),
+  }),
   /** A chunk of assistant text. Chunks with the same `messageId` are concatenated in order. */
   'assistant.delta': z.object({
     turnId: LocalIdSchema,
@@ -58,17 +159,7 @@ export const EventPayloadSchemas = {
     toolCallId: LocalIdSchema,
     name: z.string(),
     title: z.string(),
-    kind: z.enum([
-      'read',
-      'edit',
-      'delete',
-      'move',
-      'search',
-      'execute',
-      'fetch',
-      'think',
-      'other',
-    ]),
+    kind: ToolKindSchema,
     input: z.unknown(),
   }),
   /** A tool call finished. `output` may be truncated; the full text is then in the blob store. */
@@ -97,13 +188,16 @@ export const EventPayloadSchemas = {
       )
       .min(1),
   }),
-  /** A permission request was answered by the user, or cancelled with its turn. */
+  /**
+   * A permission request was answered by the user, resolved by the session's
+   * approval mode right after it was raised, or cancelled with its turn.
+   */
   'permission.resolved': z.object({
     turnId: LocalIdSchema,
     requestId: LocalIdSchema,
     decision: z.enum(['allow', 'deny']),
     optionId: LocalIdSchema.nullable(),
-    source: z.enum(['user', 'cancelled']),
+    source: z.enum(PERMISSION_RESOLUTION_SOURCES),
   }),
   /** A turn finished. The session is ready for the next prompt. */
   'turn.completed': z.object({

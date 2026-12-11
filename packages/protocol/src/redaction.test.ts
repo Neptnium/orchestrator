@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   EventPayloadSchemas,
+  MAX_ATTACHMENT_NAME_LENGTH,
+  MAX_MODEL_ID_LENGTH,
   parseEventPayload,
   REDACTED,
   SecretRedactor,
@@ -102,10 +104,26 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
   const samples: Record<SessionEventType, unknown> = {
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
     'session.ready': { workdir: '/w', driver: 'claude-code', runnerVersion: '1' },
+    'session.configured': {
+      commandId: UUID,
+      model: 'm',
+      effort: 'medium',
+      approvalMode: 'approve_for_me',
+    },
+    'agent.models': {
+      driver: 'claude-code',
+      models: [{ id: 'm', label: 'l', isDefault: true, supportedEfforts: ['medium'] }],
+      currentModelId: null,
+    },
     'workspace.cloning': { repoUrl: 'https://example.com/r.git' },
     'workspace.ready': { path: '/w', repoUrl: null, commit: null },
-    'user.message': { commandId: UUID, text: 't' },
-    'turn.started': { turnId: ID },
+    'user.message': {
+      commandId: UUID,
+      text: 't',
+      attachments: [{ id: UUID, name: 'n', mediaType: 'text/csv', size: 1 }],
+    },
+    'prompt.cancelled': { commandId: UUID, reason: 'detached' },
+    'turn.started': { turnId: ID, commandId: UUID },
     'assistant.delta': { turnId: ID, messageId: ID, text: 't' },
     'reasoning.delta': { turnId: ID, messageId: ID, text: 't' },
     'tool.call': { turnId: ID, toolCallId: ID, name: 'n', title: 't', kind: 'execute', input: 1 },
@@ -126,7 +144,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
       requestId: ID,
       decision: 'allow',
       optionId: ID,
-      source: 'cancelled',
+      source: 'approval_mode',
     },
     'turn.completed': { turnId: ID, stopReason: 'max_tokens', usage: null },
     'agent.error': { turnId: ID, message: 'm', code: null, fatal: false },
@@ -203,5 +221,85 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
       ...requested,
       description: `a ${REDACTED}`,
     });
+  });
+});
+
+describe('redactEventPayload keeps bounded and patterned strings valid (review: PR #8)', () => {
+  const UUID = '0b7c5f0e-6f6e-4b8f-9f5e-2f7f8e1c3a10';
+  // Eight characters: the shortest secret, so `[redacted]` is longer than it.
+  const SECRET = 'S3CRETxy';
+  const redactor = new SecretRedactor();
+  redactor.add(SECRET);
+
+  it('replaces a media type that contains a secret with application/octet-stream', () => {
+    const payload = parseEventPayload('user.message', {
+      commandId: UUID,
+      text: 't',
+      attachments: [
+        { id: UUID, name: 'a.bin', mediaType: `application/x-${SECRET.toLowerCase()}`, size: 1 },
+        { id: UUID, name: 'b.csv', mediaType: 'text/csv', size: 1 },
+      ],
+    });
+    const lower = new SecretRedactor();
+    lower.add(SECRET.toLowerCase());
+    const redacted = lower.redactEventPayload('user.message', payload);
+    expect(redacted.attachments?.map((a) => a.mediaType)).toEqual([
+      'application/octet-stream',
+      'text/csv',
+    ]);
+    expect(JSON.stringify(redacted)).not.toContain(SECRET.toLowerCase());
+    expect(() => parseEventPayload('user.message', redacted)).not.toThrow();
+  });
+
+  it('cuts a redacted attachment name back to its limit', () => {
+    const name = `${'a'.repeat(MAX_ATTACHMENT_NAME_LENGTH - SECRET.length)}${SECRET}`;
+    const payload = parseEventPayload('user.message', {
+      commandId: UUID,
+      text: 't',
+      attachments: [{ id: UUID, name, mediaType: 'text/plain', size: 1 }],
+    });
+    const redacted = redactor.redactEventPayload('user.message', payload);
+    const kept = redacted.attachments?.[0]?.name ?? '';
+    expect(kept).not.toContain(SECRET);
+    expect(kept.length).toBeLessThanOrEqual(MAX_ATTACHMENT_NAME_LENGTH);
+    expect(() => parseEventPayload('user.message', redacted)).not.toThrow();
+  });
+
+  it('cuts redacted model ids and labels back to their limits', () => {
+    const long = `${'m'.repeat(MAX_MODEL_ID_LENGTH - SECRET.length)}${SECRET}`;
+    const models = parseEventPayload('agent.models', {
+      driver: 'codex',
+      models: [{ id: long, label: long }],
+      currentModelId: long,
+    });
+    const redacted = redactor.redactEventPayload('agent.models', models);
+    expect(JSON.stringify(redacted)).not.toContain(SECRET);
+    expect(() => parseEventPayload('agent.models', redacted)).not.toThrow();
+    const configured = parseEventPayload('session.configured', {
+      commandId: UUID,
+      model: long,
+      effort: null,
+      approvalMode: 'auto',
+    });
+    const redactedConfig = redactor.redactEventPayload('session.configured', configured);
+    expect(redactedConfig.model).not.toContain(SECRET);
+    expect(() => parseEventPayload('session.configured', redactedConfig)).not.toThrow();
+  });
+
+  it('never cuts a surrogate pair in half', () => {
+    // Redacted, the name is two code units over the limit and the cut falls
+    // between the two halves of the final emoji.
+    const name = `${SECRET}${'a'.repeat(MAX_ATTACHMENT_NAME_LENGTH - SECRET.length - 3)}😀`;
+    expect(name.length).toBe(MAX_ATTACHMENT_NAME_LENGTH - 1);
+    expect(REDACTED.length + name.length - SECRET.length).toBe(MAX_ATTACHMENT_NAME_LENGTH + 1);
+    const payload = parseEventPayload('user.message', {
+      commandId: UUID,
+      text: 't',
+      attachments: [{ id: UUID, name, mediaType: 'text/plain', size: 1 }],
+    });
+    const kept = redactor.redactEventPayload('user.message', payload).attachments?.[0]?.name ?? '';
+    expect(kept.length).toBeLessThanOrEqual(MAX_ATTACHMENT_NAME_LENGTH);
+    expect(kept).not.toMatch(/[\uD800-\uDBFF]$/);
+    expect(kept).not.toMatch(/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 });

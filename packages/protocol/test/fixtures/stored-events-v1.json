@@ -1,0 +1,359 @@
+{
+  "description": "Session logs as stored in session_events before the projects/board/composer protocol additions (protocol version 1, December 2026). Payloads are exactly what the server stored: parsed with the schemas of that time, defaults included. Never edit: new code must keep parsing these, and parsing must not add fields to them.",
+  "logs": {
+    "fake-turn-with-permission-then-stop": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "Fix login bug",
+          "repoUrl": "https://github.com/octocat/Hello-World.git",
+          "driver": "fake",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001"
+        },
+        "ts": "2026-12-10T22:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "workspace.cloning",
+        "payload": { "repoUrl": "https://github.com/octocat/Hello-World.git" },
+        "ts": "2026-12-10T22:00:02.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "workspace.ready",
+        "payload": {
+          "path": "/data/workspace/Hello-World",
+          "repoUrl": "https://github.com/octocat/Hello-World.git",
+          "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-10T22:00:03.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/Hello-World",
+          "driver": "fake",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-10T22:00:03.100Z"
+      },
+      {
+        "seq": 5,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "text": "Add a health check"
+        },
+        "ts": "2026-12-10T22:00:10.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60",
+          "text": "Then run the tests"
+        },
+        "ts": "2026-12-10T22:00:10.500Z"
+      },
+      {
+        "seq": 7,
+        "type": "turn.started",
+        "payload": { "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f" },
+        "ts": "2026-12-10T22:00:10.600Z"
+      },
+      {
+        "seq": 8,
+        "type": "reasoning.delta",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "messageId": "r-1",
+          "text": "Looking at the routes first."
+        },
+        "ts": "2026-12-10T22:00:11.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "messageId": "m-1",
+          "text": "I'll start by listing the files."
+        },
+        "ts": "2026-12-10T22:00:11.200Z"
+      },
+      {
+        "seq": 10,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "toolCallId": "c-1",
+          "name": "list_files",
+          "title": "List files in the workspace",
+          "kind": "read",
+          "input": { "path": "." }
+        },
+        "ts": "2026-12-10T22:00:11.300Z"
+      },
+      {
+        "seq": 11,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "toolCallId": "c-1",
+          "status": "completed",
+          "output": "README.md\npackage.json",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-10T22:00:11.400Z"
+      },
+      {
+        "seq": 12,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "toolCallId": "c-2",
+          "name": "run_command",
+          "title": "Run `npm test`",
+          "kind": "execute",
+          "input": { "command": "npm test" }
+        },
+        "ts": "2026-12-10T22:00:12.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "permission.requested",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "requestId": "p-1",
+          "toolCallId": "c-2",
+          "title": "Run `npm test`",
+          "description": null,
+          "options": [
+            { "optionId": "allow", "label": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "label": "Deny", "kind": "reject_once" }
+          ]
+        },
+        "ts": "2026-12-10T22:00:12.100Z"
+      },
+      {
+        "seq": 14,
+        "type": "permission.resolved",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "requestId": "p-1",
+          "decision": "allow",
+          "optionId": "allow",
+          "source": "user"
+        },
+        "ts": "2026-12-10T22:00:20.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "toolCallId": "c-2",
+          "status": "completed",
+          "output": "Tests: 12 passed[truncated]",
+          "truncated": true,
+          "blobKey": "sessions/0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f/events/15/output"
+        },
+        "ts": "2026-12-10T22:00:25.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "stopReason": "end_turn",
+          "usage": { "inputTokens": 1200, "outputTokens": 340 }
+        },
+        "ts": "2026-12-10T22:00:25.100Z"
+      },
+      {
+        "seq": 17,
+        "type": "turn.started",
+        "payload": { "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60" },
+        "ts": "2026-12-10T22:00:25.200Z"
+      },
+      {
+        "seq": 18,
+        "type": "permission.requested",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60",
+          "requestId": "p-2",
+          "toolCallId": null,
+          "title": "Leave plan mode",
+          "description": "The agent wants to start editing.",
+          "options": [
+            { "optionId": "exit-plan-auto", "label": "Yes, auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-default", "label": "Yes", "kind": "allow_once" },
+            { "optionId": "reject", "label": "No", "kind": "reject_once" }
+          ]
+        },
+        "ts": "2026-12-10T22:00:26.000Z"
+      },
+      {
+        "seq": 19,
+        "type": "permission.resolved",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60",
+          "requestId": "p-2",
+          "decision": "deny",
+          "optionId": null,
+          "source": "cancelled"
+        },
+        "ts": "2026-12-10T22:00:30.000Z"
+      },
+      {
+        "seq": 20,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60",
+          "stopReason": "cancelled",
+          "usage": null
+        },
+        "ts": "2026-12-10T22:00:30.100Z"
+      },
+      {
+        "seq": 21,
+        "type": "agent.error",
+        "payload": {
+          "turnId": null,
+          "message": "The runner process restarted during a turn",
+          "code": "runner_restarted",
+          "fatal": false
+        },
+        "ts": "2026-12-10T22:00:31.000Z"
+      },
+      {
+        "seq": 22,
+        "type": "session.detached",
+        "payload": { "reason": "stop_requested" },
+        "ts": "2026-12-10T22:00:40.000Z"
+      },
+      {
+        "seq": 23,
+        "type": "session.stopped",
+        "payload": { "reason": "user" },
+        "ts": "2026-12-10T22:00:41.000Z"
+      }
+    ],
+    "clone-failed-then-crash": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "Empty workspace",
+          "repoUrl": null,
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000002"
+        },
+        "ts": "2026-12-10T21:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "agent.error",
+        "payload": {
+          "turnId": null,
+          "message": "Clone failed: repository not found",
+          "code": "clone_failed",
+          "fatal": false
+        },
+        "ts": "2026-12-10T21:00:05.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "workspace.ready",
+        "payload": { "path": "/data/workspace", "repoUrl": null, "commit": null },
+        "ts": "2026-12-10T21:00:05.100Z"
+      },
+      {
+        "seq": 4,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-10T21:00:06.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "user.message",
+        "payload": { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61", "text": "Hello" },
+        "ts": "2026-12-10T21:01:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "turn.started",
+        "payload": { "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61" },
+        "ts": "2026-12-10T21:01:00.100Z"
+      },
+      {
+        "seq": 7,
+        "type": "agent.error",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61",
+          "message": "Claude Code left Manual permission mode",
+          "code": "permission_mode_changed",
+          "fatal": true
+        },
+        "ts": "2026-12-10T21:01:03.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "turn-0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61",
+          "stopReason": "error",
+          "usage": null
+        },
+        "ts": "2026-12-10T21:01:03.100Z"
+      },
+      {
+        "seq": 9,
+        "type": "session.history_incomplete",
+        "payload": {
+          "reason": "crash",
+          "lastStoredSeq": 8,
+          "message": "The sandbox crashed; events it had not sent yet are lost."
+        },
+        "ts": "2026-12-10T21:05:00.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "session.crashed",
+        "payload": {
+          "reason": "oom_killed",
+          "exitCode": 137,
+          "oomKilled": true,
+          "message": "Sandbox container was killed: out of memory"
+        },
+        "ts": "2026-12-10T21:05:00.100Z"
+      }
+    ],
+    "provision-failed": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "Codex try",
+          "repoUrl": null,
+          "driver": "codex",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000003"
+        },
+        "ts": "2026-12-10T20:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "session.failed",
+        "payload": { "reason": "provision_failed", "message": "No such image: orch-sandbox:local" },
+        "ts": "2026-12-10T20:00:01.000Z"
+      }
+    ]
+  }
+}

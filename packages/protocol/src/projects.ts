@@ -1,0 +1,247 @@
+import { z } from 'zod';
+import { hasDefinedField, IdSchema, RepoUrlSchema, TimestampSchema } from './common.js';
+
+/*
+ * Projects: a repository and its settings. Sessions belong to a project, or
+ * to none (project-less chats).
+ */
+
+/** Maximum length of a project name, in characters. */
+export const MAX_PROJECT_NAME_LENGTH = 100;
+
+/** Schema of a project name. */
+export const ProjectNameSchema = z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH);
+
+/**
+ * Schema of a git branch name.
+ *
+ * @remarks
+ * A conservative subset of `git check-ref-format --branch`: ASCII letters,
+ * digits, `.`, `_`, `-` and `/`; no empty, `.`-led or `.lock` component; no
+ * `..`, no leading `-`, no trailing `/` or `.`.
+ */
+export const GitBranchNameSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9._/-]+$/, 'Branch names use letters, digits, ".", "_", "-" and "/"')
+  .refine(
+    (value) =>
+      !value.startsWith('-') &&
+      !value.endsWith('.') &&
+      !value.includes('..') &&
+      value
+        .split('/')
+        .every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock')),
+    'Invalid branch name',
+  );
+
+/**
+ * Schema of the prefix of worker branches (`<prefix>/<name>/root`).
+ *
+ * @remarks
+ * One lowercase path component, so every worker branch of a project lives
+ * under one namespace that cleanup rules can target.
+ */
+export const BranchPrefixSchema = z
+  .string()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/, 'Lowercase letters, digits and inner "-" only');
+
+/** Branch prefix of a project that does not choose one; matches the `orch.` label prefix. */
+export const DEFAULT_BRANCH_PREFIX = 'orch';
+
+/** Schema of a project colour: a lowercase `#rrggbb` hex colour. */
+export const ProjectColorSchema = z.string().regex(/^#[0-9a-f]{6}$/, 'Use #rrggbb (lowercase)');
+
+/** Colours a project gets by default ({@link defaultProjectColor}); the first is the design's violet. */
+export const PROJECT_COLORS = [
+  '#7b61ff',
+  '#4f8cff',
+  '#22a6a1',
+  '#3fae5f',
+  '#d4a017',
+  '#e5743c',
+  '#e05a7a',
+  '#9a6be0',
+] as const;
+
+/** Schema of a project avatar initial: one or two characters (code points). */
+export const ProjectInitialSchema = z
+  .string()
+  .trim()
+  .refine((value) => {
+    const length = Array.from(value).length;
+    return length >= 1 && length <= 2;
+  }, 'One or two characters');
+
+/**
+ * Schema of a project's settings.
+ *
+ * @remarks
+ * Extension point, empty for now. A later protocol change adds the agents
+ * per role (driver, model, effort, approval mode), setup and cleanup
+ * scripts, environment variables and cues, each as an optional field, so a
+ * stored `{}` keeps parsing.
+ */
+export const ProjectSettingsSchema = z.object({});
+
+/** A project's settings, see {@link ProjectSettingsSchema}. */
+export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
+
+/** Schema of a project as returned by the API. */
+export const ProjectSchema = z.object({
+  id: IdSchema,
+  name: z.string(),
+  /** Repository every session of the project clones. */
+  repoUrl: z.string(),
+  /** Branch pull requests target, for example `main`. */
+  defaultBranch: z.string(),
+  /** Prefix of worker branches: `<branchPrefix>/<name>/root`. */
+  branchPrefix: z.string(),
+  /** Avatar colour, `#rrggbb`. */
+  color: z.string(),
+  /** Avatar initial. */
+  initial: z.string(),
+  settings: ProjectSettingsSchema.default({}),
+  createdAt: TimestampSchema,
+  updatedAt: TimestampSchema,
+  /** When the project was archived, or null. */
+  archivedAt: TimestampSchema.nullable().default(null),
+});
+
+/** A project as returned by the API. */
+export type Project = z.infer<typeof ProjectSchema>;
+
+/** Schema of `GET /api/projects`: the user's projects, by name. */
+export const ProjectListSchema = z.array(ProjectSchema);
+
+/** Response of `GET /api/projects`. */
+export type ProjectList = z.infer<typeof ProjectListSchema>;
+
+/**
+ * Schema of `POST /api/projects`.
+ *
+ * @remarks
+ * Without `defaultBranch` the server reads the repository's default branch
+ * (its `HEAD`), and uses `main` when it cannot. Without `color` and
+ * `initial` it uses {@link defaultProjectColor} and {@link projectInitial}.
+ */
+export const CreateProjectRequestSchema = z.object({
+  name: ProjectNameSchema,
+  repoUrl: RepoUrlSchema,
+  defaultBranch: GitBranchNameSchema.optional(),
+  branchPrefix: BranchPrefixSchema.default(DEFAULT_BRANCH_PREFIX),
+  color: ProjectColorSchema.optional(),
+  initial: ProjectInitialSchema.optional(),
+});
+
+/** Body of `POST /api/projects`. */
+export type CreateProjectRequest = z.input<typeof CreateProjectRequestSchema>;
+
+/**
+ * Schema of `PATCH /api/projects/:id`: the fields to change, at least one.
+ *
+ * @remarks
+ * The repository cannot change: its sessions, branches and pull requests
+ * belong to it (create another project instead). `archived` sets or clears
+ * `archivedAt`.
+ */
+export const UpdateProjectRequestSchema = z
+  .object({
+    name: ProjectNameSchema.optional(),
+    defaultBranch: GitBranchNameSchema.optional(),
+    branchPrefix: BranchPrefixSchema.optional(),
+    color: ProjectColorSchema.optional(),
+    initial: ProjectInitialSchema.optional(),
+    archived: z.boolean().optional(),
+  })
+  .refine(hasDefinedField, 'Nothing to update');
+
+/** Body of `PATCH /api/projects/:id`. */
+export type UpdateProjectRequest = z.input<typeof UpdateProjectRequestSchema>;
+
+/** The project scope of project-less sessions in routes and filters. */
+export const NO_PROJECT = 'none';
+
+/**
+ * Schema of a project scope: a project id, or {@link NO_PROJECT} for the
+ * sessions that belong to no project.
+ */
+export const ProjectScopeSchema = z.union([IdSchema, z.literal(NO_PROJECT)]);
+
+/** A project id or {@link NO_PROJECT}. */
+export type ProjectScope = z.infer<typeof ProjectScopeSchema>;
+
+/**
+ * Picks the default colour of a project from its name.
+ *
+ * @remarks
+ * Deterministic (FNV-1a hash of the name), so a project keeps its colour
+ * across reinstalls when it is created with the same name.
+ *
+ * @param name - Project name.
+ * @returns One of {@link PROJECT_COLORS}.
+ */
+export function defaultProjectColor(name: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < name.length; index++) {
+    hash ^= name.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return PROJECT_COLORS[hash % PROJECT_COLORS.length] ?? PROJECT_COLORS[0];
+}
+
+/**
+ * Returns the default avatar initial of a project.
+ *
+ * @param name - Project name.
+ * @returns Its first character (code point) after trimming, as written, or
+ *   `?` for an empty name.
+ */
+export function projectInitial(name: string): string {
+  return Array.from(name.trim())[0] ?? '?';
+}
+
+/** Longest slug {@link sessionSlug} returns. */
+export const MAX_SESSION_SLUG_LENGTH = 40;
+
+/**
+ * Turns a session name into a branch-safe slug.
+ *
+ * @remarks
+ * Accents are removed, letters lowercased, and every run of other
+ * characters becomes one `-`; the result has at most
+ * {@link MAX_SESSION_SLUG_LENGTH} characters and no `-` at either end.
+ *
+ * @param name - Session name, for example `Fix login (v2)`.
+ * @returns The slug (`fix-login-v2`), or `session` when nothing is left.
+ */
+export function sessionSlug(name: string): string {
+  const slug = name
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_SESSION_SLUG_LENGTH)
+    .replace(/-+$/, '');
+  return slug === '' ? 'session' : slug;
+}
+
+/**
+ * Builds the branch of a worker session: `<prefix>/<slug>/root`.
+ *
+ * @remarks
+ * `root` leaves room for sibling branches of the same worker
+ * (`<prefix>/<slug>/<topic>`). The server makes the slug unique in the
+ * project (`elf-run`, then `elf-run-2`) before calling this.
+ *
+ * @param prefix - The project's branch prefix ({@link BranchPrefixSchema}).
+ * @param slug - The session's slug ({@link sessionSlug}).
+ * @returns The branch name.
+ */
+export function workerBranchName(prefix: string, slug: string): string {
+  return `${prefix}/${slug}/root`;
+}

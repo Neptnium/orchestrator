@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MediaTypeSchema } from './attachments.js';
 import { IdSchema } from './common.js';
 import { EventPayloadSchemas, LocalIdSchema, type SessionEventType } from './events.js';
 
@@ -10,6 +11,26 @@ export const REDACTED = '[redacted]';
  * by {@link SecretRedactor.redactEventPayload}.
  */
 const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([IdSchema, LocalIdSchema]);
+
+/**
+ * Media type that replaces an attachment media type containing a secret: a
+ * redacted media type would no longer match its pattern.
+ */
+export const REDACTED_MEDIA_TYPE = 'application/octet-stream';
+
+/**
+ * Cuts a string to at most `max` UTF-16 code units without leaving half of a
+ * surrogate pair at the end.
+ *
+ * @param text - The string.
+ * @param max - Largest length allowed.
+ * @returns The string, cut if longer than `max`.
+ */
+function cutToLength(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
 
 /**
  * Environment variables that hold credentials. Their values are registered
@@ -144,7 +165,11 @@ export class SecretRedactor {
    * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
    *   are opaque correlation keys (a permission answer names its request and
    *   option by them);
-   * - free-form strings (text, titles, outputs, messages) are redacted;
+   * - free-form strings (text, titles, outputs, messages) are redacted, then
+   *   cut back to their schema's maximum length when they have one (the
+   *   replacement can be longer than the secret);
+   * - an attachment media type ({@link MediaTypeSchema}) that contains a
+   *   secret becomes {@link REDACTED_MEDIA_TYPE};
    * - arbitrary JSON (a tool's `input`) and anything else is redacted in
    *   full with {@link SecretRedactor.redactDeep}, property names included;
    * - the field names the schema defines are kept.
@@ -169,6 +194,13 @@ export class SecretRedactor {
   private redactBySchema(schema: z.ZodType, value: unknown): unknown {
     if (IDENTIFIER_SCHEMAS.has(schema)) return value;
     if (schema instanceof z.ZodEnum || schema instanceof z.ZodLiteral) return value;
+    if (schema === MediaTypeSchema && typeof value === 'string') {
+      return this.redact(value) === value ? value : REDACTED_MEDIA_TYPE;
+    }
+    if (schema instanceof z.ZodString && typeof value === 'string') {
+      const redacted = this.redact(value);
+      return schema.maxLength === null ? redacted : cutToLength(redacted, schema.maxLength);
+    }
     if (
       schema instanceof z.ZodNullable ||
       schema instanceof z.ZodOptional ||

@@ -257,6 +257,12 @@ export class SessionRuntime {
         reply.ack();
         this.cancelTurn();
         return;
+      case 'session.configure':
+      case 'session.cancel_prompt':
+        // Not implemented yet (this runner does not announce the matching
+        // capability): rejected so the server does not resend it forever.
+        reply.reject(`${command.kind} is not supported by this runner`);
+        return;
       case 'session.detach': {
         if (state.detached) {
           await this.recordCommand(command.commandId);
