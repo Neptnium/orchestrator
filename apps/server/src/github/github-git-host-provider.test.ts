@@ -878,6 +878,87 @@ describe('GitHubGitHostProvider: least privilege and renewal', () => {
     expect(fake.requestsTo('GET', /\/pulls\/1$/)).toHaveLength(5);
   });
 
+  it('recovers its own calls after another repository took the name', async () => {
+    const provider = github();
+    const sha = widgets.pulls[0]?.head.sha ?? '';
+    // Warm the token of every kind of call on the original repository.
+    expect((await provider.getRepository(WIDGETS)).id).toBe(String(widgets.id));
+    expect((await provider.getPullRequest(WIDGETS, 1)).title).toBe('Changes from feature');
+    expect(await provider.listCheckRuns(WIDGETS, sha)).toHaveLength(1);
+    const before = fake.tokens.length;
+
+    // Within the hour: the repository is renamed and a new one takes its name.
+    widgets.name = 'widgets-archive';
+    const replacement = fake.addRepository({ owner: 'acme', name: 'widgets' });
+    const head = fake.addBranch(replacement, 'topic');
+    fake.addPullRequest(replacement, { head: 'topic', title: 'In the new repository' });
+    fake.addCheckRun(replacement, head, { name: 'new-build' });
+    fake.addBranch(replacement, 'next');
+
+    // Each call notices, with one identity check, and goes on with a new token.
+    expect((await provider.getRepository(WIDGETS)).id).toBe(String(replacement.id));
+    expect((await provider.getPullRequest(WIDGETS, 1)).title).toBe('In the new repository');
+    expect((await provider.listCheckRuns(WIDGETS, head)).map((run) => run.name)).toEqual([
+      'new-build',
+    ]);
+    const created = await provider.createPullRequest(WIDGETS, {
+      title: 'Next',
+      head: 'next',
+      base: 'main',
+    });
+    expect(created.number).toBe(2);
+    expect(replacement.pulls).toHaveLength(2);
+    expect(widgets.pulls).toHaveLength(1);
+    for (const token of fake.tokens.slice(before)) {
+      expect(token.repositoryIds).toEqual([replacement.id]);
+    }
+    // And the calls after that are ordinary again.
+    const requests = fake.requests.length;
+    await provider.getPullRequest(WIDGETS, 1);
+    expect(fake.requests.slice(requests).map((request) => request.status)).toEqual([304]);
+  });
+
+  it('still reports a missing object as not found, after one identity check', async () => {
+    const provider = github();
+    await provider.getPullRequest(WIDGETS, 1);
+    fake.requests.length = 0;
+    const error = await failure(provider.getPullRequest(WIDGETS, 99), 'not_found');
+    expect(error.status).toBe(404);
+    expect(fake.requests.map((request) => [request.path, request.status])).toEqual([
+      ['/repos/acme/widgets/pulls/99', 404],
+      ['/repos/acme/widgets', 200],
+    ]);
+    // The same token: nothing was thrown away, nothing was issued.
+    expect(fake.tokens).toHaveLength(1);
+    fake.requests.length = 0;
+    await failure(provider.getPullRequest(WIDGETS, 99), 'not_found');
+    expect(fake.requests.map((request) => request.status)).toEqual([404, 304]);
+    expect((await provider.getPullRequest(WIDGETS, 1)).number).toBe(1);
+    expect(fake.tokens).toHaveLength(1);
+  });
+
+  it('reports not found once, without a loop, when the new token changes nothing', async () => {
+    const provider = github();
+    await provider.getPullRequest(WIDGETS, 1);
+    // The name now leads to a repository the App is not installed on.
+    widgets.name = 'widgets-archive';
+    fake.addRepository({ owner: 'acme', name: 'widgets', installed: false });
+    fake.requests.length = 0;
+    await failure(provider.getPullRequest(WIDGETS, 1), 'not_found');
+    expect(fake.requests.map((request) => [request.path, request.status])).toEqual([
+      ['/repos/acme/widgets/pulls/1', 404],
+      ['/repos/acme/widgets', 404],
+      ['/repos/acme/widgets/installation', 404],
+    ]);
+  });
+
+  it('reports a failed identity check instead of a doubtful not found', async () => {
+    const provider = github({ http: { maxRetries: 0 } });
+    await provider.getPullRequest(WIDGETS, 1);
+    fake.failNext({ method: 'GET', path: /^\/repos\/acme\/widgets$/, status: 503 });
+    await failure(provider.getPullRequest(WIDGETS, 99), 'server');
+  });
+
   it('renews its own tokens before they expire', async () => {
     const provider = github();
     await provider.getPullRequest(WIDGETS, 1);

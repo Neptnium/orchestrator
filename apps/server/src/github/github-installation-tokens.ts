@@ -98,7 +98,8 @@ export interface InstallationTokenOptions {
  * The cache is looked up by name, but GitHub binds a token to a repository
  * id. The two can come apart: a repository is renamed and another takes its
  * name. A call the server makes itself with a stale token is then refused by
- * GitHub (the name leads to a repository the token cannot access). A token
+ * GitHub (the name leads to a repository the token cannot access), and the
+ * caller settles it with {@link GitHubInstallationTokens.matches}. A token
  * that leaves the server must be checked first, see
  * {@link InstallationTokenOptions.verifyRepository}.
  */
@@ -167,8 +168,7 @@ export class GitHubInstallationTokens {
     const cached = this.cache.get(scope);
     if (cached !== undefined && cached.expiresAt.getTime() - now > this.renewalMarginMs) {
       if (options.verifyRepository !== true) return cached;
-      if (await this.stillDesignates(repository, cached, options.signal)) return cached;
-      if (this.cache.get(scope) === cached) this.cache.delete(scope);
+      if (await this.matches(repository, cached, options.signal)) return cached;
     }
     let pending = this.pending.get(scope);
     if (pending === undefined) {
@@ -194,17 +194,35 @@ export class GitHubInstallationTokens {
 
   /**
    * Asks GitHub, with the token itself, whether a name still designates the
-   * repository the token was issued for.
+   * repository the token was issued for. When it does not, the token and
+   * every other cached token of that repository under that name are
+   * forgotten: they are all bound to the repository that had the name
+   * before, and the next {@link GitHubInstallationTokens.get} issues new ones.
    *
-   * @param repository - The name the caller asked a token for.
-   * @param token - The cached token.
+   * @param repository - The name a token was asked for.
+   * @param token - The token that was issued for it.
    * @param signal - Aborts the request.
    * @returns False when the name now leads to another repository or to none
    *   the token can access, or when GitHub rejects the token: a new token
    *   settles each of these.
    * @throws GitHostError when the check itself fails (network, rate limit,
-   *   5xx): an unchecked token is not handed out.
+   *   5xx): what the name designates is then unknown.
    */
+  async matches(
+    repository: RepositoryRef,
+    token: InstallationToken,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (await this.stillDesignates(repository, token, signal)) return true;
+    const name = `${repository.owner}/${repository.name} `.toLowerCase();
+    for (const [key, cached] of this.cache) {
+      if (key.startsWith(name) && cached.repositoryId === token.repositoryId) {
+        this.cache.delete(key);
+      }
+    }
+    return false;
+  }
+
   private async stillDesignates(
     repository: RepositoryRef,
     token: InstallationToken,

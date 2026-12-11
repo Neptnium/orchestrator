@@ -112,7 +112,8 @@ export interface GitHubGitHostProviderOptions {
  * is about and to the one permission it needs; see
  * {@link GitHubInstallationTokens}. The App's private key only signs the
  * short-lived JWTs that obtain those tokens. When GitHub rejects a cached
- * token (revoked, or expired early) the call is repeated once with a new one.
+ * token (revoked, or expired early), or when the repository's name now
+ * designates another repository, the call is repeated once with a new one.
  * Transport behaviour (timeouts, conditional requests, rate limits, retries)
  * is {@link GitHubHttp}'s.
  */
@@ -435,9 +436,14 @@ export class GitHubGitHostProvider implements GitHostProvider {
   }
 
   /**
-   * Runs a call with a token for the repository and the given permissions.
-   * When GitHub answers 401 the token is dropped and the call runs once more
-   * with a new one.
+   * Runs a call with a token for the repository and the given permissions,
+   * and once more with a new token in two cases:
+   * - GitHub answers 401: the token was revoked, or expired early;
+   * - GitHub answers 404 and the name no longer designates the repository
+   *   the token is bound to (renamed, and another repository took the name).
+   *   One request tells; a 404 for an object that really is missing is
+   *   reported as it is. When that request fails, its error is reported: a
+   *   "not found" nobody could confirm would be read as "deleted".
    *
    * @param repository - The repository; validated here.
    * @param permissions - Permissions of the token.
@@ -457,8 +463,15 @@ export class GitHubGitHostProvider implements GitHostProvider {
     try {
       return await run(token.auth, path);
     } catch (error) {
-      if (!(error instanceof GitHostError) || error.kind !== 'unauthorized') throw error;
-      this.tokens.invalidate(token.token);
+      if (!(error instanceof GitHostError)) throw error;
+      if (error.kind === 'unauthorized') {
+        this.tokens.invalidate(token.token);
+      } else if (
+        error.kind !== 'not_found' ||
+        (await this.tokens.matches(checked, token, options?.signal))
+      ) {
+        throw error;
+      }
     }
     const renewed = await this.tokens.get(checked, permissions, { signal: options?.signal });
     return run(renewed.auth, path);
