@@ -24,8 +24,9 @@ Run the stack: see README.md, "Quick start".
 - `packages/protocol/src`: event, command and runner message schemas. Change
   the protocol here first, then `docs/protocol.md`.
 - `apps/server/src`: see `apps/server/README.md` for the module map. The
-  four pluggable interfaces: `apps/server/src/sandbox/sandbox-provider.ts`,
-  `apps/server/src/bus/event-bus.ts`, `apps/server/src/blob/blob-store.ts`
+  pluggable interfaces: `apps/server/src/sandbox/sandbox-provider.ts`,
+  `apps/server/src/bus/event-bus.ts`, `apps/server/src/blob/blob-store.ts`,
+  `apps/server/src/git-host/git-host-provider.ts` (GitHub: `docs/github.md`)
   and `apps/runner/src/drivers/agent-driver.ts`.
 - `apps/runner/src`: `runner.ts` (lifecycle), `connection/` (WebSocket
   client), `store/` (on-disk buffer), `session/` (turn wrapper, workspace),

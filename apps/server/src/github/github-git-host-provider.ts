@@ -1,0 +1,531 @@
+import type { KeyObject } from 'node:crypto';
+import { z } from 'zod';
+import {
+  type CheckRun,
+  type CombinedStatus,
+  type GitHostCallOptions,
+  GitHostError,
+  type GitHostProvider,
+  type NewPullRequest,
+  type PullRequest,
+  type PullRequestCommit,
+  type PullRequestDetails,
+  type PullRequestHeadQuery,
+  type Repository,
+  type RepositoryCredential,
+  type RepositoryCredentialRequest,
+  type RepositoryPermissions,
+  type RepositoryRef,
+  type Review,
+  type ReviewComment,
+} from '../git-host/git-host-provider.js';
+import {
+  type GitHubAuth,
+  GitHubHttp,
+  type GitHubHttpOptions,
+  type GitHubLogger,
+} from './github-http.js';
+import { GitHubInstallationTokens, type GitHubPermissions } from './github-installation-tokens.js';
+import {
+  CheckRunsPageSchema,
+  CombinedStatusSchema,
+  CommitSchema,
+  parseGitHub,
+  PullRequestDetailsSchema,
+  PullRequestSchema,
+  RepositorySchema,
+  ReviewCommentSchema,
+  ReviewSchema,
+  toCheckRuns,
+  toCombinedStatus,
+  toPullRequest,
+  toPullRequestCommit,
+  toPullRequestDetails,
+  toRepository,
+  toReview,
+  toReviewComment,
+} from './github-schemas.js';
+
+/**
+ * Username git presents with an installation access token over HTTPS. GitHub
+ * only looks at the password; this is the name its documentation uses.
+ */
+export const GITHUB_TOKEN_USERNAME = 'x-access-token';
+
+/** Items asked per page: GitHub's maximum. */
+const PAGE_SIZE = 100;
+
+/*
+ * The token each kind of call is made with: the single permission that call
+ * needs, read-only unless it writes. A permission the App was not granted
+ * then only fails the calls that need it.
+ */
+const READ_REPOSITORY: GitHubPermissions = { metadata: 'read' };
+const READ_PULL_REQUESTS: GitHubPermissions = { pull_requests: 'read' };
+const WRITE_PULL_REQUESTS: GitHubPermissions = { pull_requests: 'write' };
+const READ_CHECKS: GitHubPermissions = { checks: 'read' };
+const READ_STATUSES: GitHubPermissions = { statuses: 'read' };
+
+/** Host-neutral permission names and GitHub's. */
+const PERMISSION_NAMES = {
+  contents: 'contents',
+  pullRequests: 'pull_requests',
+  checks: 'checks',
+  statuses: 'statuses',
+  actions: 'actions',
+  workflows: 'workflows',
+} as const satisfies Record<keyof RepositoryPermissions, keyof GitHubPermissions>;
+
+/** Settings of a {@link GitHubGitHostProvider}. */
+export interface GitHubGitHostProviderOptions {
+  /** App id (or client id). */
+  appId: string;
+  /** The App's private key. */
+  privateKey: KeyObject;
+  /** Base URL of the REST API, without a trailing slash. */
+  apiUrl: string;
+  /** `User-Agent` header of every call. */
+  userAgent: string;
+  /** Logger. Never receives a token, a key or a response body. */
+  logger?: GitHubLogger;
+  /** Removes known secrets from host-provided text put in error messages. */
+  redact?: (text: string) => string;
+  /** Called with every token GitHub issues, before anything else can see it. */
+  registerSecret?: (token: string, expiresAt: Date) => void;
+  /** How long before expiry a cached token stops being used. Default 5 minutes. */
+  tokenRenewalMarginMs?: number;
+  /** Transport limits (timeout, retries, cache size, pages) and its `sleep` seam. */
+  http?: Pick<
+    GitHubHttpOptions,
+    'timeoutMs' | 'maxRetries' | 'maxRetryWaitMs' | 'responseCacheChars' | 'maxPages' | 'sleep'
+  >;
+  /** Clock, milliseconds since the epoch (tests replace it). */
+  now?: () => number;
+}
+
+/**
+ * {@link GitHostProvider} for GitHub (github.com or GitHub Enterprise
+ * Server), authenticated as a GitHub App.
+ *
+ * @remarks
+ * Every call uses an installation access token limited to the repository it
+ * is about and to the one permission it needs; see
+ * {@link GitHubInstallationTokens}. The App's private key only signs the
+ * short-lived JWTs that obtain those tokens. When GitHub rejects a cached
+ * token (revoked, or expired early), or when the repository's name now
+ * designates another repository, the call is repeated once with a new one.
+ * Transport behaviour (timeouts, conditional requests, rate limits, retries)
+ * is {@link GitHubHttp}'s.
+ */
+export class GitHubGitHostProvider implements GitHostProvider {
+  readonly name = 'github';
+  readonly configured = true;
+
+  private readonly http: GitHubHttp;
+  private readonly tokens: GitHubInstallationTokens;
+
+  /**
+   * Creates the provider. No network call is made until an operation runs.
+   *
+   * @param options - App identity, API location and hooks into the server's redaction.
+   */
+  constructor(options: GitHubGitHostProviderOptions) {
+    this.http = new GitHubHttp({
+      ...options.http,
+      apiUrl: options.apiUrl,
+      userAgent: options.userAgent,
+      logger: options.logger,
+      redact: options.redact,
+      now: options.now,
+    });
+    this.tokens = new GitHubInstallationTokens({
+      appId: options.appId,
+      privateKey: options.privateKey,
+      http: this.http,
+      logger: options.logger,
+      registerSecret: options.registerSecret,
+      renewalMarginMs: options.tokenRenewalMarginMs,
+      now: options.now,
+    });
+  }
+
+  /**
+   * Issues an installation access token for one repository.
+   *
+   * @remarks
+   * A cached token is returned only after GitHub confirmed that the name
+   * still designates the repository the token is bound to (one request, a
+   * free 304 when nothing changed).
+   *
+   * @param request - Repository, permissions, cache bypass.
+   * @returns The credential; git uses it as an HTTPS password.
+   * @throws GitHostError `validation` for an invalid repository name or no
+   *   permission, or when the installation lacks a permission; `not_found`
+   *   when the App is not installed on the repository.
+   */
+  async issueRepositoryCredential(
+    request: RepositoryCredentialRequest,
+  ): Promise<RepositoryCredential> {
+    const repository = checkedRepository(request.repository);
+    const permissions: { -readonly [K in keyof GitHubPermissions]: GitHubPermissions[K] } = {};
+    const granted: RepositoryPermissions = {};
+    for (const name of Object.keys(PERMISSION_NAMES) as (keyof RepositoryPermissions)[]) {
+      const level = request.permissions[name];
+      if (level === undefined) continue;
+      permissions[PERMISSION_NAMES[name]] = level;
+      Object.assign(granted, { [name]: level });
+    }
+    const token = await this.tokens.get(repository, permissions, {
+      fresh: request.fresh,
+      signal: request.signal,
+      // This token leaves the server: it must be the one of the repository
+      // the name designates now, not of one that had the name before.
+      verifyRepository: true,
+    });
+    return {
+      username: GITHUB_TOKEN_USERNAME,
+      token: token.token,
+      expiresAt: token.expiresAt,
+      repository: token.repository,
+      permissions: granted,
+    };
+  }
+
+  /**
+   * Reads a repository.
+   *
+   * @param repository - The repository.
+   * @param options - Abort signal.
+   * @returns The repository.
+   */
+  async getRepository(
+    repository: RepositoryRef,
+    options?: GitHostCallOptions,
+  ): Promise<Repository> {
+    const body = await this.read(repository, READ_REPOSITORY, '', {}, options);
+    return toRepository(parseGitHub(RepositorySchema, body, 'repository'));
+  }
+
+  /**
+   * Reads one pull request, with its mergeability.
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param options - Abort signal.
+   * @returns The pull request.
+   */
+  async getPullRequest(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails> {
+    const path = `/pulls/${checkedNumber(number)}`;
+    const body = await this.read(repository, READ_PULL_REQUESTS, path, {}, options);
+    return toPullRequestDetails(parseGitHub(PullRequestDetailsSchema, body, 'pull request'));
+  }
+
+  /**
+   * Lists the pull requests of a head branch, newest first.
+   *
+   * @param repository - The repository.
+   * @param head - Head branch, its owner, and the states wanted.
+   * @param options - Abort signal.
+   * @returns The pull requests; empty when there is none.
+   */
+  async findPullRequestsByHead(
+    repository: RepositoryRef,
+    head: PullRequestHeadQuery,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequest[]> {
+    const branch = checkedRef(head.branch);
+    const owner = head.owner ?? repository.owner;
+    const query = {
+      head: `${owner}:${branch}`,
+      state: head.state ?? 'open',
+      sort: 'created',
+      direction: 'desc',
+    };
+    const pages = await this.list(repository, READ_PULL_REQUESTS, '/pulls', query, options);
+    return (
+      pages
+        .flatMap((page) => parseGitHub(z.array(PullRequestSchema), page, 'pull request list'))
+        .map(toPullRequest)
+        // GitHub ignores a `head` filter it cannot parse and lists everything.
+        .filter(
+          (pull) =>
+            pull.head.ref === branch &&
+            (pull.head.repository === null ||
+              pull.head.repository.owner.toLowerCase() === owner.toLowerCase()),
+        )
+    );
+  }
+
+  /**
+   * Opens a pull request.
+   *
+   * @param repository - The repository.
+   * @param input - Title, head and base branches, description, draft flag.
+   * @param options - Abort signal.
+   * @returns The new pull request. Its mergeability is not computed yet.
+   * @throws GitHostError `validation` when a branch does not exist or the
+   *   head branch already has an open pull request for this base.
+   */
+  async createPullRequest(
+    repository: RepositoryRef,
+    input: NewPullRequest,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails> {
+    if (input.title.trim() === '') {
+      throw new GitHostError('validation', 'A pull request needs a title');
+    }
+    const body = {
+      title: input.title,
+      head: checkedRef(input.head),
+      base: checkedRef(input.base),
+      body: input.body,
+      draft: input.draft,
+    };
+    const answer = await this.call(repository, WRITE_PULL_REQUESTS, options, (auth, path) =>
+      this.http.request({
+        method: 'POST',
+        path: `${path}/pulls`,
+        body,
+        auth,
+        signal: options?.signal,
+      }),
+    );
+    return toPullRequestDetails(parseGitHub(PullRequestDetailsSchema, answer.body, 'pull request'));
+  }
+
+  /**
+   * Lists the commits of a pull request, oldest first.
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param options - Abort signal.
+   * @returns The commits (GitHub lists at most 250).
+   */
+  async listPullRequestCommits(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestCommit[]> {
+    const path = `/pulls/${checkedNumber(number)}/commits`;
+    const pages = await this.list(repository, READ_PULL_REQUESTS, path, {}, options);
+    return pages
+      .flatMap((page) => parseGitHub(z.array(CommitSchema), page, 'commit list'))
+      .map(toPullRequestCommit);
+  }
+
+  /**
+   * Lists the latest check run of each name on a ref.
+   *
+   * @param repository - The repository.
+   * @param ref - Commit id, branch or tag.
+   * @param options - Abort signal.
+   * @returns The check runs.
+   */
+  async listCheckRuns(
+    repository: RepositoryRef,
+    ref: string,
+    options?: GitHostCallOptions,
+  ): Promise<CheckRun[]> {
+    const path = `/commits/${encodeURIComponent(checkedRef(ref))}/check-runs`;
+    const pages = await this.list(repository, READ_CHECKS, path, { filter: 'latest' }, options);
+    return pages.flatMap((page) =>
+      toCheckRuns(parseGitHub(CheckRunsPageSchema, page, 'check run list')),
+    );
+  }
+
+  /**
+   * Reads the combined commit status of a ref.
+   *
+   * @param repository - The repository.
+   * @param ref - Commit id, branch or tag.
+   * @param options - Abort signal.
+   * @returns The combined status with the latest status of each context.
+   */
+  async getCombinedStatus(
+    repository: RepositoryRef,
+    ref: string,
+    options?: GitHostCallOptions,
+  ): Promise<CombinedStatus> {
+    const path = `/commits/${encodeURIComponent(checkedRef(ref))}/status`;
+    const pages = await this.list(repository, READ_STATUSES, path, {}, options);
+    return toCombinedStatus(
+      pages.map((page) => parseGitHub(CombinedStatusSchema, page, 'combined status')),
+    );
+  }
+
+  /**
+   * Lists the reviews of a pull request, oldest first.
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param options - Abort signal.
+   * @returns The reviews.
+   */
+  async listReviews(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<Review[]> {
+    const path = `/pulls/${checkedNumber(number)}/reviews`;
+    const pages = await this.list(repository, READ_PULL_REQUESTS, path, {}, options);
+    return pages
+      .flatMap((page) => parseGitHub(z.array(ReviewSchema), page, 'review list'))
+      .map(toReview);
+  }
+
+  /**
+   * Lists the review comments of a pull request, oldest first.
+   *
+   * @param repository - The repository.
+   * @param number - Pull request number.
+   * @param options - Abort signal.
+   * @returns The review comments.
+   */
+  async listReviewComments(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<ReviewComment[]> {
+    const path = `/pulls/${checkedNumber(number)}/comments`;
+    const query = { sort: 'created', direction: 'asc' };
+    const pages = await this.list(repository, READ_PULL_REQUESTS, path, query, options);
+    return pages
+      .flatMap((page) => parseGitHub(z.array(ReviewCommentSchema), page, 'review comment list'))
+      .map(toReviewComment);
+  }
+
+  private async read(
+    repository: RepositoryRef,
+    permissions: GitHubPermissions,
+    path: string,
+    query: Record<string, string>,
+    options: GitHostCallOptions | undefined,
+  ): Promise<unknown> {
+    const response = await this.call(repository, permissions, options, (auth, repositoryPath) =>
+      this.http.request({
+        method: 'GET',
+        path: `${repositoryPath}${path}`,
+        query,
+        auth,
+        signal: options?.signal,
+      }),
+    );
+    return response.body;
+  }
+
+  private list(
+    repository: RepositoryRef,
+    permissions: GitHubPermissions,
+    path: string,
+    query: Record<string, string>,
+    options: GitHostCallOptions | undefined,
+  ): Promise<unknown[]> {
+    return this.call(repository, permissions, options, (auth, repositoryPath) =>
+      this.http.requestAllPages({
+        method: 'GET',
+        path: `${repositoryPath}${path}`,
+        query: { ...query, per_page: PAGE_SIZE },
+        auth,
+        signal: options?.signal,
+      }),
+    );
+  }
+
+  /**
+   * Runs a call with a token for the repository and the given permissions,
+   * and once more with a new token in two cases:
+   * - GitHub answers 401: the token was revoked, or expired early;
+   * - GitHub answers 404 and the name no longer designates the repository
+   *   the token is bound to (renamed, and another repository took the name).
+   *   One request tells; a 404 for an object that really is missing is
+   *   reported as it is. When that request fails, its error is reported: a
+   *   "not found" nobody could confirm would be read as "deleted".
+   *
+   * @param repository - The repository; validated here.
+   * @param permissions - Permissions of the token.
+   * @param options - Abort signal.
+   * @param run - The call, given the credential and the repository's API path.
+   * @returns What `run` returns.
+   */
+  private async call<T>(
+    repository: RepositoryRef,
+    permissions: GitHubPermissions,
+    options: GitHostCallOptions | undefined,
+    run: (auth: GitHubAuth, repositoryPath: string) => Promise<T>,
+  ): Promise<T> {
+    const checked = checkedRepository(repository);
+    const path = `/repos/${encodeURIComponent(checked.owner)}/${encodeURIComponent(checked.name)}`;
+    const token = await this.tokens.get(checked, permissions, { signal: options?.signal });
+    try {
+      return await run(token.auth, path);
+    } catch (error) {
+      if (!(error instanceof GitHostError)) throw error;
+      if (error.kind === 'unauthorized') {
+        this.tokens.invalidate(token.token);
+      } else if (
+        error.kind !== 'not_found' ||
+        (await this.tokens.matches(checked, token, options?.signal))
+      ) {
+        throw error;
+      }
+    }
+    const renewed = await this.tokens.get(checked, permissions, { signal: options?.signal });
+    return run(renewed.auth, path);
+  }
+}
+
+/** Owner and repository names GitHub accepts; also keeps them a single path segment. */
+const NAME_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * Validates a repository reference before it is put in a URL.
+ *
+ * @param repository - Reference to check.
+ * @returns The reference.
+ * @throws GitHostError `validation` when the owner or the name is not a
+ *   GitHub name (`.` and `..` included: a URL would resolve them away).
+ */
+function checkedRepository(repository: RepositoryRef): RepositoryRef {
+  for (const part of [repository.owner, repository.name]) {
+    if (!NAME_PATTERN.test(part) || part === '.' || part === '..') {
+      throw new GitHostError('validation', 'Invalid repository owner or name');
+    }
+  }
+  return repository;
+}
+
+/**
+ * Validates a pull request number.
+ *
+ * @param number - Number to check.
+ * @returns The number.
+ * @throws GitHostError `validation` when it is not a positive integer.
+ */
+function checkedNumber(number: number): number {
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    throw new GitHostError('validation', 'Invalid pull request number');
+  }
+  return number;
+}
+
+/**
+ * Validates a branch name or another git ref.
+ *
+ * @param ref - Ref to check.
+ * @returns The ref.
+ * @throws GitHostError `validation` when it is empty, too long, `.` or `..`,
+ *   or contains whitespace or a control character (git forbids them all).
+ */
+function checkedRef(ref: string): string {
+  let valid = ref !== '' && ref.length <= 255 && ref !== '.' && ref !== '..' && !/\s/.test(ref);
+  for (let index = 0; valid && index < ref.length; index += 1) {
+    const code = ref.charCodeAt(index);
+    valid = code >= 0x20 && code !== 0x7f;
+  }
+  if (!valid) throw new GitHostError('validation', 'Invalid git ref');
+  return ref;
+}
