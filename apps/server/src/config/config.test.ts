@@ -40,6 +40,18 @@ describe('config', () => {
     expect(() => loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: origin })).toThrow(/ORCH_PUBLIC_ORIGIN/);
   });
 
+  it('F14: passes configured agent deadlines to sandbox runners', () => {
+    const deadlines = {
+      ORCH_AGENT_STARTUP_TIMEOUT_MS: '45000',
+      ORCH_AGENT_CANCEL_GRACE_MS: '3500',
+      ORCH_AGENT_STOP_GRACE_MS: '4500',
+    };
+    expect(loadConfig({ ...base, ...deadlines }).sandbox.runnerEnv).toEqual({
+      ORCH_LOG_LEVEL: 'info',
+      ...deadlines,
+    });
+  });
+
   it('lists every invalid variable', () => {
     expect(() => loadConfig({ ORCH_ADMIN_PASSWORD: 'short' })).toThrow(
       /ORCH_DATABASE_URL.*ORCH_ADMIN_EMAIL.*ORCH_ADMIN_PASSWORD/,
