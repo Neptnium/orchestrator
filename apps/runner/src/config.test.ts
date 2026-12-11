@@ -18,7 +18,7 @@ describe('loadConfigFromEnv', () => {
       fakeSpeed: 1,
       logLevel: 'info',
       agentStartupTimeoutMs: 30_000,
-      agentCancelGraceMs: 2000,
+      agentCancelGraceMs: 15_000,
       agentStopGraceMs: 3000,
     });
   });

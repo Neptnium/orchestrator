@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
+import { foldSessionActivity } from '@app/protocol';
 import { expect, it, vi } from 'vitest';
 import type { TurnResult } from '../src/drivers/agent-driver.js';
 import { ClaudeCodeDriver } from '../src/drivers/claude-code-driver.js';
@@ -127,17 +128,27 @@ it.each(['session.cancel', 'session.detach'] as const)(
       );
       await waitFor(
         () => h.storage.ofType(sessionId, 'turn.completed').length === 1,
-        'cancelled turn completion',
+        'turn completion after cancellation',
         testDeadline,
       );
-      expect(h.storage.ofType(sessionId, 'turn.completed')[0]?.payload.stopReason).toBe(
-        'cancelled',
-      );
+      const completed = h.storage.ofType(sessionId, 'turn.completed')[0];
       expect(close).toHaveBeenCalledTimes(1);
       if (kind === 'session.detach') {
         await h.nth(sessionId, 'session.detached');
+        expect(completed?.payload.stopReason).toBe('cancelled');
+        expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
         expect(typesOf(h.storage, sessionId).at(-1)).toBe('session.detached');
       } else {
+        expect(foldSessionActivity(h.storage.list(sessionId)).activity).toBe('failed');
+        expect(completed?.payload.stopReason).toBe('error');
+        const errors = h.storage.ofType(sessionId, 'agent.error');
+        expect(errors).toHaveLength(1);
+        expect(errors[0]?.payload).toMatchObject({
+          turnId: completed?.payload.turnId,
+          code: 'driver_cancel_timeout',
+          fatal: true,
+        });
+        expect(typesOf(h.storage, sessionId).slice(-2)).toEqual(['agent.error', 'turn.completed']);
         h.server.sendCommand({
           kind: 'session.prompt',
           commandId: randomUUID(),
