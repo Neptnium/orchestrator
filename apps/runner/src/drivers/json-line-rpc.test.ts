@@ -5,7 +5,7 @@ import { JsonLineRpc } from './json-line-rpc.js';
 function connection() {
   const input = new PassThrough();
   const output = new PassThrough();
-  const onRequest = vi.fn(async () => ({}));
+  const onRequest = vi.fn(() => Promise.resolve({}));
   const onNotification = vi.fn();
   const rpc = new JsonLineRpc(input, output, { onRequest, onNotification });
   return { input, output, rpc, onRequest, onNotification };
@@ -21,9 +21,10 @@ describe('F20: Codex JSON-RPC transport', () => {
       input.write('null\n');
       input.write('{"id":{},"method":"request"}\n');
       input.write('{"method":"ambiguous","result":{}}\n');
-      input.write('{"method":"valid","params":{}}\n');
+      const valid = '{"method":"valid","params":{}}';
+      input.write(`${valid}\n`);
       expect(onRequest).not.toHaveBeenCalled();
-      expect(onNotification.mock.calls).toEqual([['valid', {}]]);
+      expect(onNotification.mock.calls).toEqual([['valid', {}, Buffer.byteLength(valid)]]);
     } finally {
       rpc.close();
     }
@@ -78,17 +79,15 @@ describe('F20: Codex JSON-RPC transport', () => {
   it('rejects an oversized UTF-8 frame before its newline arrives', async () => {
     const { input, rpc } = connection();
     const pending = rpc.request('ping', {});
-    const rejected = vi.fn();
+    const rejected = vi.fn<(error: unknown) => void>();
     void pending.catch(rejected);
     try {
       const piece = Buffer.from('é'.repeat(1024 * 1024));
       for (let i = 0; i < 5; i++) input.write(piece);
       await Promise.resolve();
-      expect(rejected).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.objectContaining({ message: 'incoming frame exceeds 8 MiB' }),
-        }),
-      );
+      expect(rejected.mock.calls[0]?.[0]).toMatchObject({
+        error: { message: 'incoming frame exceeds 8 MiB' },
+      });
     } finally {
       rpc.close();
     }
@@ -97,17 +96,15 @@ describe('F20: Codex JSON-RPC transport', () => {
   it('expires an unanswered RPC and closes the connection', async () => {
     vi.useFakeTimers();
     const { rpc } = connection();
-    const rejected = vi.fn();
+    const rejected = vi.fn<(error: unknown) => void>();
     const ended = vi.fn();
     void rpc.request('ping', {}).catch(rejected);
     void rpc.ended.then(ended);
     try {
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(rejected).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: expect.objectContaining({ message: 'request timed out' }),
-        }),
-      );
+      expect(rejected.mock.calls[0]?.[0]).toMatchObject({
+        error: { message: 'request timed out' },
+      });
       expect(ended).toHaveBeenCalledOnce();
     } finally {
       rpc.close();

@@ -61,15 +61,19 @@ bookkeeping; a driver only implements `startSession` and `runTurn`, emitting
 `assistant.delta`, `reasoning.delta`, `tool.call`, `tool.result` and
 `agent.error` and calling `requestPermission`.
 
-| Driver        | Status                                                  |
-| ------------- | ------------------------------------------------------- |
-| `fake`        | `FakeAgentDriver`: scripted turn, about 15 s at speed 1 |
-| `claude-code` | not available yet (M8, ACP): fatal `driver_unavailable` |
-| `codex`       | not available yet (M8, `codex app-server`)              |
+| Driver        | Status                                                       |
+| ------------- | ------------------------------------------------------------ |
+| `fake`        | `FakeAgentDriver`: scripted turn, about 15 s at speed 1      |
+| `claude-code` | not available yet (M8, ACP): fatal `driver_unavailable`      |
+| `codex`       | `codex app-server` over stdio, available in the agents image |
 
 The fake driver streams text, lists the workspace for real, asks permission
 to run `echo hello from the sandbox`, runs it if allowed (or reports
 "Permission denied by the user"), then streams a summary.
+
+The Codex driver validates inbound JSON-RPC and handles pipe failures. It limits
+frames to 8 MiB, enforces a 30-second RPC reply deadline, and scopes turn events
+and approvals by both thread and turn. See [Real agents](../../docs/real-agents.md).
 
 ## Configuration
 

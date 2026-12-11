@@ -13,6 +13,7 @@ type Message = {
   method?: string;
   params?: Record<string, unknown>;
   result?: unknown;
+  error?: unknown;
 };
 
 /**
@@ -54,7 +55,7 @@ class FakeAppServer {
   private async onMessage(message: Message): Promise<void> {
     this.received.push(message);
     if (message.method === undefined && typeof message.id === 'number') {
-      this.waiting.get(message.id)?.(message.result);
+      this.waiting.get(message.id)?.(message.result ?? message.error);
       return;
     }
     const reply = (result: unknown) => {
@@ -333,13 +334,17 @@ describe('CodexDriver (app-server, scripted)', () => {
     const server = new FakeAppServer();
     const current = { threadId: 'thr-1', turnId: 'turn-2' };
     const stale = { ...current, turnId: 'turn-1' };
-    const complete = (threadId: string, id: string, status = 'completed') =>
+    const complete = (threadId: string, id: string, status = 'completed') => {
       server.notify('turn/completed', { threadId, turn: { id, status, items: [], error: null } });
-    const delta = (scope: typeof current, text: string) =>
+    };
+    const delta = (scope: typeof current, text: string) => {
       server.notify('item/agentMessage/delta', { ...scope, itemId: 'msg-1', delta: text });
+    };
     let staleApproval: Promise<unknown> | undefined;
+    let malformedApproval: Promise<unknown> | undefined;
     server.turnScript = (reply) => {
       complete(stale.threadId, stale.turnId, 'failed');
+      delta(current, 'early current turn');
       reply({ turn: { id: current.turnId, status: 'inProgress', items: [], error: null } });
       delta(stale, 'stale turn');
       delta({ ...current, threadId: 'unrelated' }, 'wrong thread');
@@ -349,6 +354,10 @@ describe('CodexDriver (app-server, scripted)', () => {
         itemId: 'stale-command',
         command: 'touch stale.txt',
       });
+      malformedApproval = server.request('item/fileChange/requestApproval', {
+        ...current,
+        itemId: false,
+      });
       delta(current, 'current turn');
       complete(current.threadId, current.turnId);
     };
@@ -356,8 +365,13 @@ describe('CodexDriver (app-server, scripted)', () => {
     try {
       await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
       await expect(staleApproval).resolves.toEqual({ decision: 'cancel' });
+      await expect(malformedApproval).resolves.toMatchObject({ code: -32602 });
       expect(run.requests).toEqual([]);
       expect(run.events).toEqual([
+        {
+          type: 'assistant.delta',
+          payload: { turnId: 't-1', messageId: 'msg-1', text: 'early current turn' },
+        },
         {
           type: 'assistant.delta',
           payload: { turnId: 't-1', messageId: 'msg-1', text: 'current turn' },
