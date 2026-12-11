@@ -9,9 +9,14 @@
 
 name: ${ORCH_APP_SLUG:-orchestrator}
 
+x-orch-labels: &orch-labels
+  orch.managed: 'true'
+  orch.instance: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}
+
 services:
   postgres:
     image: postgres:17.12-alpine3.25
+    labels: *orch-labels
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${ORCH_POSTGRES_USER:-orch}
@@ -30,6 +35,7 @@ services:
   # Exec and attach are denied; host bind mounts are refused.
   socket-proxy:
     image: wollomatic/socket-proxy:1.14.0
+    labels: *orch-labels
     restart: unless-stopped
     user: '65534:${ORCH_DOCKER_GID:-0}'
     read_only: true
@@ -74,11 +80,13 @@ services:
       # Explicit: the Dockerfile's last stage is `agents`, which only the
       # agents profile may build.
       target: runtime
-    image: ${ORCH_SANDBOX_IMAGE:-orch-sandbox:local}
+      labels: *orch-labels
+    image: &sandbox-image ${ORCH_SANDBOX_IMAGE:-${ORCH_SANDBOX_IMAGE_PREFIX:-orch}-sandbox:local}
     entrypoint: ['true']
     restart: 'no'
     network_mode: none
     labels:
+      <<: *orch-labels
       orch.role: sandbox-image-build
 
   # Image with the real agent CLIs (Claude Code over ACP, Codex), for sessions
@@ -90,18 +98,22 @@ services:
       context: ../..
       dockerfile: images/sandbox/Dockerfile
       target: agents
-    image: ${ORCH_SANDBOX_AGENTS_IMAGE:-orch-sandbox-agents:local}
+      labels: *orch-labels
+    image: &agents-image ${ORCH_SANDBOX_AGENTS_IMAGE:-${ORCH_SANDBOX_IMAGE_PREFIX:-orch}-sandbox-agents:local}
     entrypoint: ['true']
     restart: 'no'
     network_mode: none
     labels:
+      <<: *orch-labels
       orch.role: sandbox-image-build
 
   server:
     build:
       context: ../..
       dockerfile: images/server/Dockerfile
+      labels: *orch-labels
     image: ${ORCH_APP_SLUG:-orchestrator}-server:local
+    labels: *orch-labels
     restart: unless-stopped
     depends_on:
       postgres:
@@ -119,11 +131,11 @@ services:
       ORCH_COOKIE_SECURE: ${ORCH_COOKIE_SECURE:-false}
       ORCH_PUBLIC_ORIGIN: ${ORCH_PUBLIC_ORIGIN:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
-      ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-orchestrator}
+      ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}
       ORCH_DOCKER_HOST: tcp://socket-proxy:2375
-      ORCH_SANDBOX_NETWORK: ${ORCH_SANDBOX_NETWORK:-orchestrator-sandboxes}
-      ORCH_SANDBOX_IMAGE: ${ORCH_SANDBOX_IMAGE:-orch-sandbox:local}
-      ORCH_SANDBOX_AGENTS_IMAGE: ${ORCH_SANDBOX_AGENTS_IMAGE:-orch-sandbox-agents:local}
+      ORCH_SANDBOX_NETWORK: &sandbox-network ${ORCH_SANDBOX_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes}
+      ORCH_SANDBOX_IMAGE: *sandbox-image
+      ORCH_SANDBOX_AGENTS_IMAGE: *agents-image
       ORCH_SANDBOX_CPUS: ${ORCH_SANDBOX_CPUS:-2}
       ORCH_SANDBOX_MEMORY_MB: ${ORCH_SANDBOX_MEMORY_MB:-2048}
       ORCH_SANDBOX_PIDS_LIMIT: ${ORCH_SANDBOX_PIDS_LIMIT:-512}
@@ -146,16 +158,19 @@ services:
         aliases: [server]
 
 networks:
-  backend: {}
+  backend:
+    labels: *orch-labels
   # Server ↔ socket proxy only; no internet, nothing else attached.
   docker-api:
     internal: true
+    labels: *orch-labels
   # Server ↔ sandboxes. Not internal: sandboxes need egress (git clone).
   sandboxes:
-    name: ${ORCH_SANDBOX_NETWORK:-orchestrator-sandboxes}
-    labels:
-      orch.managed: 'true'
+    name: *sandbox-network
+    labels: *orch-labels
 
 volumes:
-  pgdata: {}
-  blobs: {}
+  pgdata:
+    labels: *orch-labels
+  blobs:
+    labels: *orch-labels

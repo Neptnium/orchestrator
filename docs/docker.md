@@ -5,6 +5,20 @@ API is limited. Code: `apps/server/src/sandbox/docker-sandbox-provider.ts`
 (provider) and `apps/server/src/sandbox/socket-proxy-flags.ts` (allowlist, the
 single source of the flags below). See also ARCHITECTURE.md, "Security model".
 
+## Compose resources
+
+Compose labels its service containers, networks, named volumes and locally
+built images with `orch.managed=true` and `orch.instance=<instance id>`. The
+instance defaults to `ORCH_APP_SLUG`. The default image tags are
+`orchestrator-server:local`, `orch-sandbox:local` and
+`orch-sandbox-agents:local`. Set `ORCH_SANDBOX_IMAGE_PREFIX` to the project slug
+for a second installation on the same Docker host.
+
+A locked e2e run sets a unique `orch-e2e-<run>` slug and image prefix and
+reuses the locally available Postgres and socket-proxy images. Its cleanup
+requires both ownership labels and removes built images by their run-specific
+tags. Docker build cache is shared across runs.
+
 ## Sandbox resources
 
 Each sandbox is one container and one named volume:
@@ -112,6 +126,7 @@ service; the proxy resolves it):
 ```yaml
 socket-proxy:
   image: wollomatic/socket-proxy:1.14.0
+  labels: *orch-labels # defined in docker-compose.yml
   restart: unless-stopped
   user: '65534:${ORCH_DOCKER_GID:-0}' # nobody + the group owning docker.sock on the host
   read_only: true

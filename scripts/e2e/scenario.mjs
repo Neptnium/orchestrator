@@ -6,7 +6,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const BASE = mustEnv('E2E_BASE_URL');
 const PROJECT = mustEnv('E2E_PROJECT');
-const ENV_FILE = mustEnv('E2E_ENV_FILE');
 const COMPOSE_FILE = mustEnv('E2E_COMPOSE_FILE');
 const EMAIL = 'admin@example.com';
 const PASSWORD = 'e2e-password-123';
@@ -64,8 +63,26 @@ function dockerOk(...args) {
 function compose(...args) {
   return execFileSync(
     'docker',
-    ['compose', '-p', PROJECT, '--env-file', ENV_FILE, '-f', COMPOSE_FILE, ...args],
+    ['compose', '-p', PROJECT, '--env-file', '/dev/null', '-f', COMPOSE_FILE, ...args],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+}
+
+function checkSandbox(container) {
+  const volume = `${container}-data`;
+  for (const [kind, name, format] of [
+    ['container', container, '{{json .Config.Labels}}'],
+    ['volume', volume, '{{json .Labels}}'],
+  ]) {
+    const labels = JSON.parse(docker(kind, 'inspect', '--format', format, name));
+    assert(labels?.['orch.managed'] === 'true', `${kind} ${name} is managed`);
+    assert(labels?.['orch.instance'] === PROJECT, `${kind} ${name} belongs to ${PROJECT}`);
+    log(`${kind} ${name} (orch.managed=true, orch.instance=${PROJECT})`);
+  }
+  assert(
+    docker('container', 'inspect', '--format', '{{.Config.Image}}', container) ===
+      `${PROJECT}-sandbox:local`,
+    'sandbox uses the e2e image',
   );
 }
 
@@ -256,10 +273,7 @@ async function main() {
   assert(detail.sandbox.status === 'running', `sandbox status ${detail.sandbox.status}`);
   assert(detail.sandbox.runnerConnected, 'runner connected');
   assert(docker('inspect', '-f', '{{.State.Running}}', container) === 'true', 'container running');
-  assert(
-    docker('inspect', '-f', '{{index .Config.Labels "orch.instance"}}', container) === PROJECT,
-    'container labeled with the instance id',
-  );
+  checkSandbox(container);
   const workspace = stream.find((e) => e.type === 'workspace.ready');
   assert(workspace?.payload.commit, 'repository cloned');
   log(
@@ -404,6 +418,7 @@ async function main() {
     'crash session ready',
     120_000,
   );
+  checkSandbox(crashContainer);
   docker('kill', crashContainer);
   const crashed = await waitFor(
     async () => {

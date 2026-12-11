@@ -34,11 +34,18 @@ patched minimatch release. Remove it and the TypeDoc override in
 
 ## Tests
 
-| Kind                           | Command                 | Needs                   |
-| ------------------------------ | ----------------------- | ----------------------- |
-| Unit                           | `pnpm test`             | nothing                 |
-| Integration (Postgres, Docker) | `pnpm test:integration` | Docker                  |
-| End to end                     | `pnpm e2e`              | Docker, free port 18080 |
+| Kind                           | Command                                      | Needs                   |
+| ------------------------------ | -------------------------------------------- | ----------------------- |
+| Unit                           | `pnpm test`                                  | nothing                 |
+| Integration (Postgres, Docker) | `pnpm test:integration`                      | Docker                  |
+| End to end                     | `lockf -k /tmp/orch-e2e.lock scripts/e2e.sh` | Docker, free port 18080 |
+
+The e2e uses a fresh `orch-e2e-<run>` Compose project, instance and image
+namespace each time. It checks ownership labels and removes the run's Docker
+resources on exit. On a shared host, use the machine-wide lock shown above.
+Have the pinned Postgres and socket-proxy images from
+`deploy/compose/docker-compose.yml` available locally before starting. The
+e2e reuses those dependencies without pulling shared image tags.
 
 ## Adding an AgentDriver
 
@@ -85,8 +92,9 @@ selection in `apps/server/src/app.module.ts`.
 1. `packages/protocol/src/naming.ts`: `APP_DISPLAY_NAME` (UI, page title,
    PWA manifest name) and `APP_SLUG` (PWA short name, other machine uses).
 2. `deploy/compose/.env.example` (and your `.env`): `ORCH_APP_SLUG`, the
-   compose project name, plus the defaults derived from it
-   (`ORCH_INSTANCE_ID`, `ORCH_SANDBOX_NETWORK`).
+   Compose project name. The instance id, sandbox network and server image
+   derive from this slug. For an additional installation on the same Docker
+   host, also set `ORCH_SANDBOX_IMAGE_PREFIX` to its slug and choose a free port.
 
 Then, by hand, because they are prose or external:
 
