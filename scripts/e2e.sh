@@ -1,50 +1,40 @@
 #!/usr/bin/env bash
-# End-to-end test of the compose deployment.
-#
-# Brings up an isolated stack (compose project "orch-e2e", port 18080, its own
-# sandbox network and instance id) from a clean state, runs goal steps 1 to 8
-# through the API (plus a crash check), and tears everything down.
-# Exits non-zero on any failure.
-#
-#   scripts/e2e.sh            # full run
-#   E2E_KEEP=1 scripts/e2e.sh # leave the stack running afterwards
-#
-# Requirements: Docker with Compose v2, Node 24.
+# End-to-end test of the compose deployment. Run under the Docker host's e2e
+# lock: lockf -k /tmp/orch-e2e.lock scripts/e2e.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT="${E2E_PROJECT:-orch-e2e}"
+PROJECT_PREFIX="${E2E_PROJECT:-orch-e2e}"
+if [[ ! "$PROJECT_PREFIX" =~ ^orch-e2e([-_][a-z0-9]+)*$ ]]; then
+  echo 'e2e: E2E_PROJECT must use the orch-e2e prefix and Compose project syntax' >&2
+  exit 1
+fi
+PROJECT="$PROJECT_PREFIX-$(node -e 'process.stdout.write(require("node:crypto").randomBytes(8).toString("hex"))')"
 PORT="${E2E_PORT:-18080}"
 COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
-ENV_FILE="$(mktemp -t orch-e2e-env.XXXXXX)"
 
-cat > "$ENV_FILE" <<EOF
-ORCH_APP_SLUG=$PROJECT
-ORCH_HTTP_PORT=$PORT
-ORCH_ADMIN_EMAIL=admin@example.com
-ORCH_ADMIN_PASSWORD=e2e-password-123
-ORCH_POSTGRES_PASSWORD=e2e-postgres
-ORCH_INSTANCE_ID=$PROJECT
-ORCH_SANDBOX_NETWORK=$PROJECT-sandboxes
-ORCH_SANDBOX_IMAGE=orch-sandbox:local
-ORCH_SANDBOX_MEMORY_MB=1024
-ORCH_FAKE_SPEED=${E2E_FAKE_SPEED:-1}
-ORCH_LOG_LEVEL=info
-# The e2e stack never receives agent credentials.
-ORCH_SECRETS_FILE=/dev/null
-EOF
+# Compose gives shell variables precedence over --env-file. Remove any
+# deployment settings inherited from the shell before supplying test settings.
+# The Docker socket's group is a host setting shared by deployments and tests.
+while IFS= read -r name; do
+  [[ "$name" == ORCH_DOCKER_GID ]] || unset "$name"
+done < <(compgen -e ORCH_; compgen -e COMPOSE_)
+export ORCH_APP_SLUG="$PROJECT"
+export ORCH_SANDBOX_IMAGE_PREFIX="$PROJECT"
+export ORCH_HTTP_PORT="$PORT"
+export ORCH_ADMIN_EMAIL=admin@example.com
+export ORCH_ADMIN_PASSWORD=e2e-password-123
+export ORCH_POSTGRES_PASSWORD=e2e-postgres
+export ORCH_SANDBOX_MEMORY_MB=1024
+export ORCH_FAKE_SPEED="${E2E_FAKE_SPEED:-1}"
+export ORCH_SECRETS_FILE=/dev/null
 
 compose() {
-  docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+  docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" "$@"
 }
 
-remove_sandboxes() {
-  # Only this stack's sandboxes, selected by their instance label.
-  local ids
-  ids="$(docker ps -aq --filter "label=orch.managed=true" --filter "label=orch.instance=$PROJECT")"
-  if [[ -n "$ids" ]]; then docker rm -f $ids >/dev/null; fi
-  ids="$(docker volume ls -q --filter "label=orch.managed=true" --filter "label=orch.instance=$PROJECT")"
-  if [[ -n "$ids" ]]; then docker volume rm -f $ids >/dev/null; fi
+check_resources() {
+  node "$ROOT/scripts/e2e/check-resources.mjs" "$1" "$PROJECT"
 }
 
 teardown() {
@@ -53,30 +43,35 @@ teardown() {
     echo "e2e: FAILED (exit $status). Server logs (last 80 lines):" >&2
     compose logs --no-color --tail 80 server >&2 || true
   fi
-  if [[ "${E2E_KEEP:-0}" != "1" ]]; then
-    remove_sandboxes
-    compose down -v --remove-orphans >/dev/null 2>&1 || true
-  fi
-  rm -f "$ENV_FILE"
-  exit $status
+  check_resources remove || status=1
+  check_resources empty || status=1
+  if [[ $status -eq 0 ]]; then echo "e2e: PASSED (cleaned up $PROJECT)"; fi
+  exit "$status"
 }
-trap teardown EXIT
 
-echo "e2e: clean state"
-remove_sandboxes
-compose down -v --remove-orphans >/dev/null 2>&1 || true
+dependencies="$(compose --profile agents config --format json | node "$ROOT/scripts/e2e/check-compose.mjs" "$PROJECT")"
+while IFS= read -r image; do
+  if [[ -n "$image" ]] && ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "e2e: required local dependency image is missing ($image)" >&2
+    exit 1
+  fi
+done <<< "$dependencies"
+check_resources empty
+
+trap teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
-compose up -d --build
+compose build server sandbox-image
+compose up -d --no-build --pull never
+check_resources audit
 
 echo "e2e: checking that the default sandbox image has no agent CLI"
-"$ROOT/scripts/check-sandbox-image.sh" orch-sandbox:local
+"$ROOT/scripts/check-sandbox-image.sh" "$PROJECT-sandbox:local" "$PROJECT"
 
 echo "e2e: running scenario"
 E2E_BASE_URL="http://127.0.0.1:$PORT" \
 E2E_PROJECT="$PROJECT" \
-E2E_ENV_FILE="$ENV_FILE" \
 E2E_COMPOSE_FILE="$COMPOSE_FILE" \
   node "$ROOT/scripts/e2e/scenario.mjs"
-
-echo "e2e: PASSED"
