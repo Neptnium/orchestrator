@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EventBody } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readBufferedEvents } from '../../test/helpers.js';
 import { createLogger } from '../log.js';
 import {
   EVENTS_FILE,
@@ -54,13 +55,13 @@ describe('SessionStore', () => {
     expect(lines.map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([5, 6]);
   });
 
-  it('keeps unacked events in memory until a cumulative ack', async () => {
+  it('replays only events after a cumulative ack', async () => {
     const store = await newStore();
     for (const text of ['a', 'b', 'c']) await store.append(delta(text));
-    expect(store.eventsAfter(1).map((event) => event.seq)).toEqual([2, 3, 4]);
+    expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([2, 3, 4]);
     expect(store.ack(3)).toBe(true);
     expect(store.ack(2)).toBe(false);
-    expect(store.eventsAfter(0).map((event) => event.seq)).toEqual([4]);
+    expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([4]);
     expect(store.ack(99)).toBe(true); // clamped to the last seq
     expect(store.state.ackedSeq).toBe(4);
     await store.close();
@@ -76,7 +77,7 @@ describe('SessionStore', () => {
     expect(loaded).toBeDefined();
     expect(loaded!.lastSeq).toBe(4);
     expect(loaded!.state.ackedSeq).toBe(2);
-    expect(loaded!.eventsAfter(0).map((event) => event.seq)).toEqual([3, 4]);
+    expect((await readBufferedEvents(loaded!)).map((event) => event.seq)).toEqual([3, 4]);
     expect((await loaded!.append(delta('d'))).seq).toBe(5);
     await loaded!.close();
   });
@@ -107,7 +108,7 @@ describe('SessionStore', () => {
     expect((await loaded.append(delta('b'))).seq).toBe(3);
     await loaded.close();
     const again = await SessionStore.load(store.dir, log);
-    expect(again.eventsAfter(0).map((event) => event.seq)).toEqual([2, 3]);
+    expect((await readBufferedEvents(again)).map((event) => event.seq)).toEqual([2, 3]);
     await again.close();
   });
 
@@ -166,14 +167,14 @@ describe('SessionStore', () => {
     await loaded.close();
   });
 
-  it('re-reads acknowledged events from disk when the acked seq moves back', async () => {
+  it('replays acknowledged events from disk when the acked seq moves back', async () => {
     const store = await newStore();
     for (const text of ['a', 'b', 'c']) await store.append(delta(text));
     store.ack(4);
-    expect(store.eventsAfter(0)).toEqual([]);
-    await store.rewindAck(2, log);
+    expect(await readBufferedEvents(store)).toEqual([]);
+    await store.rewindAck(2);
     expect(store.state.ackedSeq).toBe(2);
-    expect(store.eventsAfter(0).map((event) => event.seq)).toEqual([3, 4]);
+    expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([3, 4]);
     await store.close();
   });
 

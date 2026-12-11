@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PermissionDecision } from '../src/drivers/agent-driver.js';
-import { waitFor } from './helpers.js';
+import { readBufferedEvents, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 let harness: RuntimeHarness | null = null;
@@ -36,14 +36,14 @@ async function askOnce(): Promise<{
   });
   await h.prompt();
   await waitFor(
-    () => h.store.eventsAfter(0).some((e) => e.type === 'permission.requested'),
+    async () => (await readBufferedEvents(h.store)).some((e) => e.type === 'permission.requested'),
     'request',
   );
   return { harness: h, answer };
 }
 
-function requestIdOf(h: RuntimeHarness): string {
-  const event = h.store.eventsAfter(0).find((e) => e.type === 'permission.requested');
+async function requestIdOf(h: RuntimeHarness): Promise<string> {
+  const event = (await readBufferedEvents(h.store)).find((e) => e.type === 'permission.requested');
   if (event?.type !== 'permission.requested') throw new Error('no request');
   return event.payload.requestId;
 }
@@ -56,17 +56,19 @@ describe('F05: the runtime resolves a contradictory permission answer to deny', 
       kind: 'session.permission',
       commandId: randomUUID(),
       sessionId: harness.store.sessionId,
-      requestId: requestIdOf(harness),
+      requestId: await requestIdOf(harness),
       decision: 'deny',
       optionId: 'yes',
     });
     expect(await run.answer).toEqual({ decision: 'deny', optionId: 'no' });
     const store = harness.store;
     await waitFor(
-      () => store.eventsAfter(0).some((e) => e.type === 'permission.resolved'),
+      async () => (await readBufferedEvents(store)).some((e) => e.type === 'permission.resolved'),
       'resolved',
     );
-    const resolved = store.eventsAfter(0).find((e) => e.type === 'permission.resolved');
+    const resolved = (await readBufferedEvents(store)).find(
+      (e) => e.type === 'permission.resolved',
+    );
     expect(resolved?.payload).toMatchObject({ decision: 'deny', optionId: 'no' });
   });
 
@@ -77,7 +79,7 @@ describe('F05: the runtime resolves a contradictory permission answer to deny', 
       kind: 'session.permission',
       commandId: randomUUID(),
       sessionId: harness.store.sessionId,
-      requestId: requestIdOf(harness),
+      requestId: await requestIdOf(harness),
       decision: 'allow',
       optionId: 'no',
     });
@@ -91,7 +93,7 @@ describe('F05: the runtime resolves a contradictory permission answer to deny', 
       kind: 'session.permission',
       commandId: randomUUID(),
       sessionId: harness.store.sessionId,
-      requestId: requestIdOf(harness),
+      requestId: await requestIdOf(harness),
       decision: 'allow',
       optionId: 'yes',
     });

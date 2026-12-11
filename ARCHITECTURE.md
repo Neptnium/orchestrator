@@ -162,14 +162,14 @@ Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
   included), so no other event can take the failed seq.
 - `state.json`: `nextSeq`, `ackedSeq`, processed command ids, queued prompts.
 
-A failed append, state save, command record or rewind stops the session's
-runtime before the agent runs again (the running turn is aborted, the driver
-closed), and the store refuses further writes. The runner then reloads the
-session from disk with backoff (1 s doubling to 60 s while failures continue),
+A failed append, state save, command record, rewind or replay read stops the
+session's runtime before the agent runs again (the running turn is aborted,
+the driver closed), and the store refuses further writes. The runner then
+reloads the session from disk with backoff (1 s doubling to 60 s while failures continue),
 exactly as a new runner process would: an interrupted turn is closed with
-`runner_restarted` and prompts not yet started run. If the session dropped a
-command meanwhile, the runner reconnects so the server resends it. A prompt
-whose `turn.started` was already written is not re-run; its turn ends with an
+`runner_restarted` and prompts not yet started run. The runner reconnects to
+retry delivery if the session dropped a command or its replay failed. A prompt
+whose `turn.started` was already written ends with an
 error. What this does **not** cover: a corrupt or missing state file or
 volume (F15), and the bounded receipt cache of processed command ids (F12).
 
@@ -177,7 +177,9 @@ On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
 server `welcome {acked: {sessionId: lastStoredSeq}}` → runner resends every
 buffered event with `seq > acked`, in order, then continues live. Frames are
 planned by encoded size (about 1 MiB); an event too large for one frame is
-sent as ordered `event.chunk` parts that the server reassembles. The server
+sent as ordered `event.chunk` parts that the server reassembles. The runner
+reads the backlog a page at a time and pauses event sends at 4 MiB in the
+socket's write queue, resuming as the socket drains. The server
 acks cumulatively (`ack {sessionId, upToSeq}`) after the insert commits. The
 runner reconnects with exponential backoff (capped) forever, so a server
 restart only delays events.

@@ -14,16 +14,19 @@ for the wire format.
 
 - **Connection.** Connects to `${ORCH_SERVER_URL}/api/runner` with
   `Authorization: Bearer <token>`, sends `hello` (last seq held per session),
-  waits for `welcome`, drops the sessions listed in `closed`, resends every
-  buffered event after the server's `acked` seq (in order, at most 100 per
-  `events` frame), then sends live events. Reconnects forever with exponential
-  backoff (0.5 s doubling to 10 s, with jitter; reset on `welcome`). A
+  waits for `welcome`, drops the sessions listed in `closed`, and sends events
+  from disk in seq order after the server's `acked` seq. Reconnects forever
+  with exponential backoff (0.5 s doubling to 10 s, with jitter; reset on `welcome`). A
   connection that delivers no frame and no ping for 45 s is terminated and
   re-established (the server pings every 15 s). While disconnected, events
   only go to disk.
 - **Events.** The runner assigns `seq` per session, starting at the `nextSeq`
   of the `session.attach` command, contiguous, and stamps every event with
-  `ts`. Each event is appended and flushed to disk before it is sent.
+  `ts`. Each event is appended and flushed to disk before it is sent. The
+  sender reads one log page at a time (64 KiB or one larger event), plans
+  frames by encoded size, and stops queuing event frames while the socket has
+  at least 4 MiB buffered. It resumes as the socket drains, with at most one
+  event frame beyond that threshold. A large event's chunks stay in order.
 - **Commands** are handled one at a time and idempotently: the command id is
   persisted in `state.json`, then `command.ack` is sent, then the runner acts.
   An id already processed is only acked; a command for an unknown session is
@@ -127,10 +130,11 @@ ${ORCH_DATA_DIR}/
                                  accepted prompts whose turn has not started
 ```
 
-`state.json` is replaced atomically (temporary file, fsync, rename). It is not
-rewritten on every append: on load, `nextSeq` is the maximum of the stored
-value and the last seq in `events.jsonl` + 1, and a partial last line (crash
-during an append) is truncated away.
+`state.json` is replaced atomically (temporary file, fsync, rename). On load,
+the runner scans `events.jsonl` page by page to recover unfinished work and
+sets `nextSeq` to the maximum of the stored value and the last seq in the
+log plus one. It truncates a partial last line left by a crash during an
+append.
 
 ## Build and run
 
@@ -157,8 +161,9 @@ idempotent storage by `(sessionId, seq)` with duplicate and gap counters,
 cumulative acks, commands resent until acked) that can also misbehave on
 purpose (receive without committing, stay silent, forget acks, lose stored
 events). Scenarios: full turns (allow, deny, queue, driver errors), server
-outage and killed sockets mid-turn, events lost before commit, server holding
-fewer events than it acked, runner restart with unacked events and with a
+outage and killed sockets mid-turn, bounded replay across a stalled socket,
+events lost before commit, server holding fewer events than it acked,
+runner restart with unacked events and with a
 turn in progress, dead connection detection, wrong token, command
 idempotency across reconnects, cancel, detach, `session.closed`, clone and
 clone failure (local `file://` repository), plus unit tests of the buffer,

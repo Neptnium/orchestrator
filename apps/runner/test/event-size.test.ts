@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { AgentProcess } from '../src/drivers/agent-process.js';
 import { describeInput } from '../src/drivers/claude-code-driver.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { waitFor } from './helpers.js';
+import { readBufferedEvents, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -31,8 +31,11 @@ describe('F09: every event stays deliverable', () => {
     });
     const h = harness;
     await h.prompt();
-    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn');
-    const result = h.store.eventsAfter(0).find((e) => e.type === 'tool.result');
+    await waitFor(
+      async () => (await readBufferedEvents(h.store)).some((e) => e.type === 'turn.completed'),
+      'turn',
+    );
+    const result = (await readBufferedEvents(h.store)).find((e) => e.type === 'tool.result');
     if (result?.type !== 'tool.result') throw new Error('no tool.result');
     expect(result.payload.truncated).toBe(true);
     expect(result.payload.output.length).toBeLessThan(MAX_EVENT_TEXT_CHARS + 100);
@@ -65,14 +68,17 @@ describe('F09: every event stays deliverable', () => {
     const h = harness;
     await h.prompt();
     await waitFor(
-      () => h.store.eventsAfter(0).some((e) => e.type === 'permission.requested'),
+      async () =>
+        (await readBufferedEvents(h.store)).some((e) => e.type === 'permission.requested'),
       'permission.requested',
     );
-    const requested = h.store.eventsAfter(0).find((e) => e.type === 'permission.requested');
+    const requested = (await readBufferedEvents(h.store)).find(
+      (e) => e.type === 'permission.requested',
+    );
     if (requested?.type !== 'permission.requested') throw new Error('unexpected');
     expect(requested.payload.title.length).toBeLessThan(MAX_EVENT_TEXT_CHARS + 100);
     expect(requested.payload.options.map((option) => option.optionId)).toEqual(['allow', 'deny']);
-    const call = h.store.eventsAfter(0).find((e) => e.type === 'tool.call');
+    const call = (await readBufferedEvents(h.store)).find((e) => e.type === 'tool.call');
     if (call?.type !== 'tool.call') throw new Error('no tool.call');
     expect(call.payload.title.length).toBeLessThan(MAX_EVENT_TEXT_CHARS + 100);
     const input = call.payload.input as { path: string; content: string };
@@ -92,8 +98,11 @@ describe('F09: every event stays deliverable', () => {
     });
     const h = harness;
     await h.prompt();
-    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn');
-    const delta = h.store.eventsAfter(0).find((e) => e.type === 'assistant.delta');
+    await waitFor(
+      async () => (await readBufferedEvents(h.store)).some((e) => e.type === 'turn.completed'),
+      'turn',
+    );
+    const delta = (await readBufferedEvents(h.store)).find((e) => e.type === 'assistant.delta');
     if (delta?.type !== 'assistant.delta') throw new Error('no delta');
     expect(delta.payload.text.endsWith('[truncated by the runner]')).toBe(true);
     expect(LONE_SURROGATE.test(delta.payload.text)).toBe(false);
@@ -105,7 +114,9 @@ describe('F09: every event stays deliverable', () => {
     harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }), {
       startSession: () => Promise.reject(new Error(emoji.repeat(1100))),
     });
-    const error = harness.store.eventsAfter(0).find((event) => event.type === 'agent.error');
+    const error = (await readBufferedEvents(harness.store)).find(
+      (event) => event.type === 'agent.error',
+    );
     if (error?.type !== 'agent.error') throw new Error('no agent.error');
     expect(LONE_SURROGATE.test(error.payload.message)).toBe(false);
     // Descriptions are cut at 2,000 and stderr lines at 500: index 1999 / 499 is high here.

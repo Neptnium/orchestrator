@@ -1,4 +1,4 @@
-import { mkdir, open, readdir, readFile, rename, rm, truncate } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -10,6 +10,9 @@ import {
 } from '@app/protocol';
 import { z } from 'zod';
 import { errorMessage, type Logger } from '../log.js';
+
+const LOG_READ_BYTES = 64 * 1024;
+const NEWLINE = 0x0a;
 
 /** How many processed command ids a session remembers, for idempotency. */
 export const MAX_PROCESSED_COMMAND_IDS = 1000;
@@ -95,11 +98,11 @@ export function sessionsRoot(dataDir: string): string {
  * nothing the server has not acknowledged can be lost by a runner or server
  * crash. `state.json` is replaced atomically (temporary file, fsync, rename).
  * Appends and state writes go through one queue, so they hit the disk in call
- * order. Events after `ackedSeq` are also kept in memory for resending.
+ * order. Replay reads durable events in pages from the log.
  */
 export class SessionStore {
-  /** Unacknowledged events, in seq order (`seq > state.ackedSeq`). */
-  private unacked: SessionEvent[];
+  /** A byte offset that can be reused if the server still holds all events before it. */
+  private replayCheckpoint = { seq: 0, offset: 0 };
   /** Ids in `state.processedCommandIds`, for O(1) lookup. */
   private readonly processed: Set<string>;
   /** Tail of the disk operation queue. */
@@ -115,14 +118,12 @@ export class SessionStore {
     readonly dir: string,
     /** Persistent state; see {@link SessionState}. */
     readonly state: SessionState,
-    unacked: SessionEvent[],
     /** Summary of the log found at load time (empty for a new session). */
     readonly recovered: LogSummary,
     private readonly events: FileHandle,
     /** Bytes of `events.jsonl` known to hold complete, durable lines. */
     private fileSize: number,
   ) {
-    this.unacked = unacked;
     this.processed = new Set(state.processedCommandIds);
   }
 
@@ -152,9 +153,9 @@ export class SessionStore {
       queuedPrompts: [],
     };
     await writeStateFile(dir, state);
-    const events = await open(join(dir, EVENTS_FILE), 'a');
+    const events = await open(join(dir, EVENTS_FILE), 'a+');
     const { size } = await events.stat();
-    return new SessionStore(dir, state, [], emptySummary(), events, size);
+    return new SessionStore(dir, state, emptySummary(), events, size);
   }
 
   /**
@@ -174,16 +175,34 @@ export class SessionStore {
     const state = SessionStateSchema.parse(
       JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8')),
     );
-    const path = join(dir, EVENTS_FILE);
-    const all = await readEventFile(path, log, { truncatePartial: true });
-    const summary = summarize(all);
-    const lastSeq = all.reduce((max, event) => Math.max(max, event.seq), 0);
-    state.nextSeq = Math.max(state.nextSeq, lastSeq + 1);
-    state.ackedSeq = Math.min(state.ackedSeq, state.nextSeq - 1);
-    const unacked = all.filter((event) => event.seq > state.ackedSeq);
-    const events = await open(path, 'a');
-    const { size } = await events.stat();
-    return new SessionStore(dir, state, unacked, summary, events, size);
+    const events = await open(join(dir, EVENTS_FILE), 'a+');
+    try {
+      const { size } = await events.stat();
+      const summary = emptySummary();
+      const store = new SessionStore(dir, state, summary, events, size);
+      let offset = 0;
+      let lastSeq = 0;
+      while (offset < size) {
+        const page = await store.readPage(offset, log);
+        if (page.nextOffset === offset) {
+          await events.truncate(offset);
+          store.fileSize = offset;
+          break;
+        }
+        offset = page.nextOffset;
+        for (const event of page.events) {
+          lastSeq = Math.max(lastSeq, event.seq);
+          summarize(summary, event);
+        }
+        if (lastSeq <= state.ackedSeq) store.rememberReplayOffset(lastSeq, offset);
+      }
+      state.nextSeq = Math.max(state.nextSeq, lastSeq + 1);
+      state.ackedSeq = Math.min(state.ackedSeq, state.nextSeq - 1);
+      return store;
+    } catch (error) {
+      await events.close();
+      throw error;
+    }
   }
 
   /**
@@ -219,6 +238,11 @@ export class SessionStore {
   /** Highest seq assigned so far (0 before any). */
   get lastSeq(): number {
     return this.state.nextSeq - 1;
+  }
+
+  /** Byte offset immediately after the last durable line. */
+  get logEnd(): number {
+    return this.fileSize;
   }
 
   /**
@@ -263,7 +287,6 @@ export class SessionStore {
       }
       this.fileSize += line.length;
       this.state.nextSeq += 1;
-      this.unacked.push(event);
       return event;
     });
   }
@@ -305,18 +328,42 @@ export class SessionStore {
   }
 
   /**
-   * Returns the buffered (unacknowledged) events with a seq above `seq`.
+   * Finds a log position from which to replay events after a sequence number.
    *
-   * @param seq - Exclusive lower bound.
-   * @returns The events, in seq order.
+   * @param seq - Highest seq already held by the server.
+   * @returns A line boundary at or before the first event greater than `seq`.
    */
-  eventsAfter(seq: number): SessionEvent[] {
-    return this.unacked.filter((event) => event.seq > seq);
+  replayOffset(seq: number): number {
+    if (seq >= this.lastSeq) return this.fileSize;
+    return this.replayCheckpoint.seq <= seq ? this.replayCheckpoint.offset : 0;
   }
 
   /**
-   * Records a cumulative acknowledgement from the server and forgets the
-   * acknowledged events from memory (they stay in `events.jsonl`).
+   * Remembers a line boundary for the next replay, without changing the ack.
+   *
+   * @param seq - An upper bound on the seq of every event before the offset.
+   * @param offset - Byte offset at a line boundary.
+   */
+  rememberReplayOffset(seq: number, offset: number): void {
+    this.replayCheckpoint = { seq, offset };
+  }
+
+  /**
+   * Reads the next page of the durable log, up to 64 KiB of complete lines
+   * or a single larger line. Invalid lines are logged and skipped.
+   *
+   * @param offset - Byte offset at a line boundary.
+   * @param log - Logger for invalid or partial lines.
+   * @returns Valid events in file order and the next line boundary, which stays
+   *   at `offset` when there are no more complete lines.
+   * @throws Error when the log cannot be read.
+   */
+  readPage(offset: number, log: Logger): Promise<{ events: SessionEvent[]; nextOffset: number }> {
+    return this.enqueue(() => readEventPage(this.events, offset, this.fileSize, log));
+  }
+
+  /**
+   * Records a cumulative acknowledgement from the server.
    *
    * @param upToSeq - Every event up to this seq is stored by the server.
    * @returns True when it moved `ackedSeq` forward (the state is then saved in the background).
@@ -325,27 +372,22 @@ export class SessionStore {
     const seq = Math.min(upToSeq, this.lastSeq);
     if (seq <= this.state.ackedSeq) return false;
     this.state.ackedSeq = seq;
-    this.unacked = this.unacked.filter((event) => event.seq > seq);
     void this.save().catch(() => undefined);
     return true;
   }
 
   /**
    * Moves `ackedSeq` back when the server reports it stored less than it
-   * acknowledged before (database restored from a backup), re-reading the
-   * missing events from disk so they can be resent.
+   * acknowledged before (database restored from a backup). The runner can
+   * then replay the missing events from the log.
    *
    * @param seq - Highest seq the server now holds.
-   * @param log - Logger for skipped lines.
-   * @returns Resolves once the events are back in memory.
-   * @throws Error when the event file cannot be read.
+   * @returns Resolves once the new acknowledgement is saved.
+   * @throws Error when the store is closed or the state cannot be saved.
    */
-  rewindAck(seq: number, log: Logger): Promise<void> {
-    return this.enqueue(async () => {
+  rewindAck(seq: number): Promise<void> {
+    return this.enqueue(() => {
       if (seq >= this.state.ackedSeq) return;
-      const all = await readEventFile(join(this.dir, EVENTS_FILE), log, { truncatePartial: false });
-      const missing = all.filter((event) => event.seq > seq && event.seq <= this.state.ackedSeq);
-      this.unacked = [...missing, ...this.unacked];
       this.state.ackedSeq = seq;
     }).then(() => this.save());
   }
@@ -439,7 +481,7 @@ export class SessionStore {
    * @param task - The operation.
    * @returns Its result.
    */
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+  private enqueue<T>(task: () => T | Promise<T>): Promise<T> {
     const run = this.queue.then(() => {
       if (this.closed) throw new Error(`Session store ${this.sessionId} is closed`);
       return task();
@@ -468,32 +510,51 @@ async function writeStateFile(dir: string, state: SessionState): Promise<void> {
 }
 
 /**
- * Reads and validates `events.jsonl`.
+ * Reads a page using byte offsets so UTF-8 characters may cross read boundaries.
  *
- * @param path - File path.
+ * @param file - The open event log.
+ * @param offset - First byte to read, at a line boundary.
+ * @param end - Exclusive limit of durable bytes.
  * @param log - Logger for invalid lines.
- * @param options - `truncatePartial`: cut a partial last line off the file, so
- * the next append starts on a fresh line.
- * @returns The valid events, in file order.
+ * @returns The events in the complete lines and the position after them.
  */
-async function readEventFile(
-  path: string,
+async function readEventPage(
+  file: FileHandle,
+  offset: number,
+  end: number,
   log: Logger,
-  options: { truncatePartial: boolean },
-): Promise<SessionEvent[]> {
-  let text: string;
-  try {
-    text = await readFile(path, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
+): Promise<{ events: SessionEvent[]; nextOffset: number }> {
+  const parts: Buffer[] = [];
+  let position = offset;
+  while (position < end) {
+    const size = Math.min(LOG_READ_BYTES, end - position);
+    const buffer = Buffer.allocUnsafe(size);
+    const { bytesRead } = await file.read(buffer, 0, size, position);
+    if (bytesRead === 0) throw new Error('Unexpected end of the event buffer');
+    const bytes = buffer.subarray(0, bytesRead);
+    // Take all complete lines from the first read. When following a large
+    // line, stop at its newline so the page contains just that event.
+    const newline = parts.length === 0 ? bytes.lastIndexOf(NEWLINE) : bytes.indexOf(NEWLINE);
+    if (newline !== -1) {
+      parts.push(bytes.subarray(0, newline + 1));
+      const text = Buffer.concat(parts).toString('utf8');
+      return { events: parseEventLines(text, log), nextOffset: position + newline + 1 };
+    }
+    parts.push(bytes);
+    position += bytesRead;
   }
-  if (text.length > 0 && !text.endsWith('\n')) {
-    const complete = text.slice(0, text.lastIndexOf('\n') + 1);
-    log.warn('Dropping a partial last line of the event buffer', { path });
-    if (options.truncatePartial) await truncate(path, Buffer.byteLength(complete));
-    text = complete;
-  }
+  if (parts.length > 0) log.warn('Dropping a partial last line of the event buffer');
+  return { events: [], nextOffset: offset };
+}
+
+/**
+ * Parses complete lines of the event log.
+ *
+ * @param text - Complete JSON lines.
+ * @param log - Logger for invalid lines.
+ * @returns Valid events in file order.
+ */
+function parseEventLines(text: string, log: Logger): SessionEvent[] {
   const events: SessionEvent[] = [];
   for (const line of text.split('\n')) {
     if (line === '') continue;
@@ -501,7 +562,6 @@ async function readEventFile(
       events.push(parseSessionEvent(JSON.parse(line)));
     } catch (error) {
       log.error('Skipping an invalid line of the event buffer', {
-        path,
         error: errorMessage(error),
       });
     }
@@ -524,41 +584,37 @@ function emptySummary(): LogSummary {
 }
 
 /**
- * Computes what a session log leaves unfinished.
+ * Updates what a session log leaves unfinished.
  *
- * @param events - The log, in seq order.
- * @returns The summary.
+ * @param summary - Summary through the previous event.
+ * @param event - Next event, in log order.
  */
-function summarize(events: SessionEvent[]): LogSummary {
-  const summary = emptySummary();
-  for (const event of events) {
-    switch (event.type) {
-      case 'turn.started':
-        summary.openTurn = { turnId: event.payload.turnId, pendingRequestIds: [] };
-        summary.startedTurnIds.add(event.payload.turnId);
-        break;
-      case 'turn.completed':
-        if (summary.openTurn?.turnId === event.payload.turnId) summary.openTurn = null;
-        break;
-      case 'permission.requested':
-        summary.openTurn?.pendingRequestIds.push(event.payload.requestId);
-        break;
-      case 'permission.resolved':
-        if (summary.openTurn) {
-          summary.openTurn.pendingRequestIds = summary.openTurn.pendingRequestIds.filter(
-            (id) => id !== event.payload.requestId,
-          );
-        }
-        break;
-      case 'user.message':
-        summary.userMessageCommandIds.add(event.payload.commandId);
-        break;
-      case 'session.detached':
-        summary.detachedEmitted = true;
-        break;
-      default:
-        break;
-    }
+function summarize(summary: LogSummary, event: SessionEvent): void {
+  switch (event.type) {
+    case 'turn.started':
+      summary.openTurn = { turnId: event.payload.turnId, pendingRequestIds: [] };
+      summary.startedTurnIds.add(event.payload.turnId);
+      break;
+    case 'turn.completed':
+      if (summary.openTurn?.turnId === event.payload.turnId) summary.openTurn = null;
+      break;
+    case 'permission.requested':
+      summary.openTurn?.pendingRequestIds.push(event.payload.requestId);
+      break;
+    case 'permission.resolved':
+      if (summary.openTurn) {
+        summary.openTurn.pendingRequestIds = summary.openTurn.pendingRequestIds.filter(
+          (id) => id !== event.payload.requestId,
+        );
+      }
+      break;
+    case 'user.message':
+      summary.userMessageCommandIds.add(event.payload.commandId);
+      break;
+    case 'session.detached':
+      summary.detachedEmitted = true;
+      break;
+    default:
+      break;
   }
-  return summary;
 }

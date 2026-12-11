@@ -26,14 +26,28 @@ export const TEST_SPEED = Number(process.env.TEST_FAKE_SPEED ?? '0.02');
 
 export const testLog = createLogger((process.env.TEST_LOG_LEVEL ?? 'silent') as LogLevel);
 
+// Reads unacknowledged events from disk for test assertions.
+export async function readBufferedEvents(store: SessionStore): Promise<SessionEvent[]> {
+  const { ackedSeq } = store.state;
+  const events: SessionEvent[] = [];
+  let offset = store.replayOffset(ackedSeq);
+  while (offset < store.logEnd) {
+    const page = await store.readPage(offset, testLog);
+    if (page.nextOffset === offset) break;
+    events.push(...page.events.filter((event) => event.seq > ackedSeq));
+    offset = page.nextOffset;
+  }
+  return events;
+}
+
 // Polls until `predicate` holds.
 export async function waitFor(
-  predicate: () => boolean,
+  predicate: () => boolean | Promise<boolean>,
   what: string,
   timeoutMs = 10_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }

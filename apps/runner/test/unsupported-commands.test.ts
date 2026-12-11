@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readBufferedEvents } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 let harness: RuntimeHarness | null = null;
@@ -13,7 +14,7 @@ describe('commands this runner does not implement yet', () => {
   it('rejects session.configure, session.cancel_prompt and session.stop_task instead of leaving them unanswered', async () => {
     harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }));
     const sessionId = harness.store.sessionId;
-    const before = harness.store.eventsAfter(0).length;
+    const before = (await readBufferedEvents(harness.store)).length;
     const configure = await harness.command({
       kind: 'session.configure',
       commandId: randomUUID(),
@@ -44,6 +45,6 @@ describe('commands this runner does not implement yet', () => {
       acked: false,
       rejected: 'session.stop_task is not supported by this runner',
     });
-    expect(harness.store.eventsAfter(0)).toHaveLength(before);
+    expect(await readBufferedEvents(harness.store)).toHaveLength(before);
   });
 });
