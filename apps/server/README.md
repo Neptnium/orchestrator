@@ -51,5 +51,15 @@ With `unix://` the server talks to Docker directly, without the proxy's
 allowlist: development only. This recipe is not covered by the automated
 tests (compose is).
 
+## Resetting a password
+
+```bash
+ORCH_DATABASE_URL=... node dist/cli/reset-admin-password.js <email>   # new password on stdin
+```
+
+In compose: `docker compose -f deploy/compose/docker-compose.yml exec -T server node dist/cli/reset-admin-password.js <email>`.
+The password must have 8 characters or more and differ from the placeholder;
+every login session of the account is revoked.
+
 See the repository `ARCHITECTURE.md` for the design and `docs/protocol.md`
 for the wire formats.
