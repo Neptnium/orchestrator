@@ -5,7 +5,9 @@
 #   scripts/check-sandbox-image.sh [image]   # default: orch-sandbox:local
 set -euo pipefail
 IMAGE="${1:-orch-sandbox:local}"
-found="$(docker run --rm --network none --entrypoint sh "$IMAGE" -c \
+# Labelled like every Docker resource created by tests (orch.managed).
+found="$(docker run --rm --network none --label orch.managed=true \
+  --label orch.purpose=image-check --entrypoint sh "$IMAGE" -c \
   'for cli in claude-agent-acp codex claude; do command -v "$cli" || true; done')"
 if [[ -n "$found" ]]; then
   echo "check-sandbox-image: $IMAGE contains agent CLIs:" >&2
