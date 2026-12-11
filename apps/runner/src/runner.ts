@@ -70,6 +70,12 @@ export class Runner {
   private readonly reloads = new Map<string, NodeJS.Timeout>();
   /** Last storage failure of each session, to grow the reload delay while failures continue. */
   private readonly storageFailures = new Map<string, { attempt: number; at: number }>();
+  /**
+   * Sessions that dropped a command (not acked) or could not rewind while
+   * their storage failed: after their reload, the runner reconnects so the
+   * server resends what it has not seen acked.
+   */
+  private readonly resendNeeded = new Set<string>();
 
   /**
    * Creates a stopped runner; call {@link Runner.start}.
@@ -181,14 +187,16 @@ export class Runner {
   }
 
   /**
-   * Schedules a reload after a session's storage failed. The delay doubles
-   * while failures keep coming (a reloaded runtime that fails again, for
-   * example on a full disk), and starts again from the initial delay after a
-   * quiet period of twice the maximum delay.
+   * Schedules a reload after a session's storage failed, or after a reload
+   * itself failed. The delay doubles while failures keep coming (a reloaded
+   * runtime that fails again on a full disk, a load that fails), and starts
+   * again from the initial delay after a quiet period of twice the maximum
+   * delay. One counter covers both kinds of failure.
    *
    * @param sessionId - Session id.
    */
   private onStorageFailed(sessionId: string): void {
+    if (this.stopping || !this.sessions.has(sessionId)) return;
     const now = Date.now();
     const quietMs = 2 * (this.options.storageRetry?.maxDelayMs ?? 60_000);
     const previous = this.storageFailures.get(sessionId);
@@ -225,7 +233,7 @@ export class Runner {
             sessionId,
             error: errorMessage(error),
           });
-          this.scheduleReload(sessionId, attempt + 1);
+          this.onStorageFailed(sessionId);
         });
     }, delayMs);
     this.reloads.set(sessionId, timer);
@@ -258,7 +266,8 @@ export class Runner {
     await old.store.close({ save: false });
     const store = await SessionStore.load(old.store.dir, this.log);
     if (!this.isCurrent(sessionId, old)) {
-      await store.close();
+      // Closed (and being deleted) meanwhile: write nothing into it.
+      await store.close({ save: false });
       return;
     }
     const runtime = this.createRuntime(store);
@@ -267,7 +276,9 @@ export class Runner {
     // Failed again while starting: its own failure scheduled the next reload.
     if (runtime.storageFailed) return;
     this.log.info('Session reloaded after a storage failure', { sessionId });
-    this.connection?.reconnect();
+    // Reconnecting drops the socket every session shares: only when the
+    // server must resend something this session dropped.
+    if (this.resendNeeded.delete(sessionId)) this.connection?.reconnect();
   }
 
   /** New socket: forget what was sent on the previous one and say hello. */
@@ -343,7 +354,19 @@ export class Runner {
           serverSeq,
           ackedSeq: store.state.ackedSeq,
         });
-        await store.rewindAck(serverSeq, this.log);
+        try {
+          await store.rewindAck(serverSeq, this.log);
+        } catch (error) {
+          // One session (storage failed, reload pending) must not stop the
+          // others: it is resent on the connection after its reload.
+          this.log.error('Could not rewind a session; it is resent after its reload', {
+            sessionId: store.sessionId,
+            error: errorMessage(error),
+          });
+          this.resendNeeded.add(store.sessionId);
+          if (epoch !== this.epoch) return;
+          continue;
+        }
         if (epoch !== this.epoch) return;
       } else {
         store.ack(serverSeq);
@@ -449,7 +472,19 @@ export class Runner {
       ack();
       return;
     }
-    await runtime.handleCommand(command, { ack, reject });
+    if (runtime.storageFailed) {
+      // Not acked; the server resends it on the connection after the reload.
+      this.resendNeeded.add(sessionId);
+      return;
+    }
+    try {
+      await runtime.handleCommand(command, { ack, reject });
+    } catch (error) {
+      // Not acked. Used only if the session is then reloaded (a storage
+      // failure); otherwise the next connection resends it anyway.
+      this.resendNeeded.add(sessionId);
+      throw error;
+    }
   }
 
   /**
@@ -465,6 +500,7 @@ export class Runner {
     this.sessions.delete(sessionId);
     this.sentSeq.delete(sessionId);
     this.storageFailures.delete(sessionId);
+    this.resendNeeded.delete(sessionId);
     const reload = this.reloads.get(sessionId);
     if (reload !== undefined) clearTimeout(reload);
     this.reloads.delete(sessionId);

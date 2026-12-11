@@ -634,7 +634,8 @@ describe('F01: recovery after a storage failure', () => {
     // 20 ms doubling to 200 ms: about 8 reloads in 1.5 s; without backoff, dozens.
     expect(load.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(load.mock.calls.length).toBeLessThanOrEqual(12);
-    expect(h.server.connections - connectionsBefore).toBeLessThanOrEqual(load.mock.calls.length);
+    // No command was dropped (the prompt was acked first): the shared socket stays up.
+    expect(h.server.connections).toBe(connectionsBefore);
   });
 
   it('a failed save while recording a command: the command still runs after the reload', async () => {
@@ -658,5 +659,32 @@ describe('F01: recovery after a storage failure', () => {
     expect(failures).toBe(1);
     expectCompleteLog(h.storage, sessionId);
     expect(typesOf(h.storage, sessionId).filter((type) => type === 'user.message')).toHaveLength(1);
+  });
+
+  it('one session that cannot rewind does not stop the welcome for the others', async () => {
+    const broken = randomUUID();
+    const healthy = randomUUID();
+    await h.startRunner();
+    await h.attach(broken);
+    await h.attach(healthy);
+    await runTurn(broken, 'allow');
+    const total = h.storage.list(healthy).length;
+    // Database restored from an older backup: both sessions must be rewound.
+    h.storage.truncate(broken, 3);
+    h.storage.truncate(healthy, 2);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const rewind = SessionStore.prototype.rewindAck;
+    vi.spyOn(SessionStore.prototype, 'rewindAck').mockImplementation(function (
+      this: SessionStore,
+      ...args
+    ) {
+      return this.sessionId === broken
+        ? Promise.reject(new Error('synthetic EIO'))
+        : rewind.apply(this, args);
+    });
+    h.server.killConnections();
+    await waitFor(() => h.storage.list(healthy).length === total, 'healthy session resent');
+    await runTurn(healthy, 'allow');
+    expectCompleteLog(h.storage, healthy);
   });
 });
