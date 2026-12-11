@@ -52,7 +52,13 @@ versions to the default sandbox image. No credential is baked into any image.
    changes something shows a permission card. The driver requires Claude
    Code's "Manual" permission mode: if the adapter does not offer it, refuses
    to switch, or reports any other mode later, the session's driver is
-   stopped with a fatal error instead of running without approvals.
+   stopped with a fatal error instead of running without approvals. Plan
+   mode (read-only) is accepted: Claude Code enters it only after you allow
+   it, and Allow on its "leave plan mode" request returns to Manual (a plain
+   Allow always picks a one-time option when there is one, never "use auto
+   mode"). Choosing a lasting option through the API that switches Claude
+   Code to another mode ("auto-accept edits", "auto mode", "bypass
+   permissions") stops the session.
 
 To run the automated check instead (2 real turns: one allowed, one denied):
 

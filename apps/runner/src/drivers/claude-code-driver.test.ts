@@ -25,6 +25,8 @@ interface AgentOptions {
   setModeReports?: string;
   /** The agent reports this mode in the middle of a turn. */
   modeDuringTurn?: string;
+  // Modes reported during a turn that then ends normally.
+  modesThenEnd?: string[];
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -86,6 +88,12 @@ function scriptedAgent(options: AgentOptions = {}) {
           sessionId: params.sessionId,
           update: u,
         });
+      if (options.modesThenEnd !== undefined) {
+        for (const mode of options.modesThenEnd) {
+          await update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
+        }
+        return { stopReason: 'end_turn' as const };
+      }
       if (options.modeDuringTurn !== undefined) {
         await update({
           sessionUpdate: 'current_mode_update',
@@ -312,6 +320,23 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       const agent = scriptedAgent({ modes: 'already-manual' });
       const session = await start(agent);
       expect(agent.seen.modes).toEqual([]);
+      await session.close();
+    });
+
+    it('accepts plan mode (read-only, stricter than Manual) and the return to Manual', async () => {
+      const agent = scriptedAgent({ modesThenEnd: ['plan', 'default'] });
+      const fatal: Error[] = [];
+      const session = await start(agent, (error) => fatal.push(error));
+      const result = await session.runTurn({
+        turnId: 't-1',
+        text: 'plan first',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+      });
+      expect(result.stopReason).toBe('end_turn');
+      expect(fatal).toEqual([]);
+      expect(agent.seen.cancels).toBe(0);
       await session.close();
     });
 

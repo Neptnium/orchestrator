@@ -37,13 +37,18 @@ export function optionMatchesDecision(
  * The decision and the option are two fields that could disagree (a deny
  * carrying an allow option). Every layer (server, runner, drivers) uses this
  * function, so they agree on one rule: an explicit option must exist and
- * agree with the decision; anything else resolves to deny, with the first
- * reject option when there is one. Failing closed means a contradictory or
- * tampered answer can never let an action through.
+ * agree with the decision; anything else resolves to deny. Failing closed
+ * means a contradictory or tampered answer can never let an action through.
+ *
+ * Without an explicit option, a one-time option (`allow_once`,
+ * `reject_once`) is preferred, then the first of the decided kind: a plain
+ * "allow" never grants more than this one action when the agent offers a
+ * way to do only that. (Claude Code lists "use auto mode" first when asking
+ * to leave plan mode.)
  *
  * @param options - The request's options.
  * @param decision - The decision given.
- * @param optionId - The option given, or null to pick the first of the decided kind.
+ * @param optionId - The option given, or null to pick one of the decided kind.
  * @returns The choice that takes effect.
  */
 export function choosePermissionOption(
@@ -51,10 +56,12 @@ export function choosePermissionOption(
   decision: PermissionDecisionKind,
   optionId: string | null,
 ): PermissionChoice {
+  const pick = (wanted: PermissionDecisionKind) =>
+    options.find((option) => option.kind === (wanted === 'allow' ? 'allow_once' : 'reject_once')) ??
+    options.find((option) => optionMatchesDecision(option.kind, wanted));
   const deny = (mismatch: boolean): PermissionChoice => ({
     decision: 'deny',
-    optionId:
-      options.find((option) => optionMatchesDecision(option.kind, 'deny'))?.optionId ?? null,
+    optionId: pick('deny')?.optionId ?? null,
     mismatch,
   });
   if (optionId !== null) {
@@ -63,7 +70,7 @@ export function choosePermissionOption(
     return { decision, optionId, mismatch: false };
   }
   if (decision === 'deny') return deny(false);
-  const allow = options.find((option) => optionMatchesDecision(option.kind, 'allow'));
+  const allow = pick('allow');
   return allow === undefined
     ? deny(true)
     : { decision: 'allow', optionId: allow.optionId, mismatch: false };

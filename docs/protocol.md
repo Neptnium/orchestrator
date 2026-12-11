@@ -288,9 +288,15 @@ Every command has `commandId`, `sessionId` and `kind`.
 | -------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
 | `session.attach`     | `name`, `driver`, `repoUrl`, `nextSeq` | Prepare workspace, start driver, emit `session.ready`. Use `nextSeq` as the first seq. |
 | `session.prompt`     | `text`                                 | Emit `user.message`, run a turn. Queued if a turn is running.                          |
-| `session.permission` | `requestId`, `decision`, `optionId`    | Resolve a pending permission request.                                                  |
+| `session.permission` | `requestId`, `decision`, `optionId`    | Resolve a pending permission request (see `choosePermissionOption`).                   |
 | `session.cancel`     | (none)                                 | Cancel the running turn (`turn.completed` with `cancelled`).                           |
 | `session.detach`     | `reason`                               | Cancel, close the driver, emit `session.detached`.                                     |
+
+Permission answers follow one rule everywhere (`choosePermissionOption`): an
+explicit `optionId` must exist and agree with `decision`, otherwise the answer
+is a deny. With `optionId: null`, a one-time option (`allow_once` or
+`reject_once`) is chosen when the request offers one, else the first option of
+the decided kind.
 
 ```json
 { "type": "command", "command": { "kind": "session.attach", "commandId": "6f1c…", "sessionId": "0190…2e5f",

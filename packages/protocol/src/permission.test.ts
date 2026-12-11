@@ -73,4 +73,25 @@ describe('F05: one authoritative permission choice', () => {
       mismatch: false,
     });
   });
+
+  it('prefers a one-time option when none is given (no lasting grant by default)', () => {
+    // Claude Code's ExitPlanMode request lists mode-raising options first.
+    const exitPlan = [
+      { optionId: 'exit-plan-auto', kind: 'allow_always' },
+      { optionId: 'exit-plan-bypass', kind: 'allow_always' },
+      { optionId: 'exit-plan-default', kind: 'allow_once' },
+      { optionId: 'reject-always', kind: 'reject_always' },
+      { optionId: 'reject', kind: 'reject_once' },
+    ] as const;
+    expect(choosePermissionOption(exitPlan, 'allow', null)).toEqual({
+      decision: 'allow',
+      optionId: 'exit-plan-default',
+      mismatch: false,
+    });
+    expect(choosePermissionOption(exitPlan, 'deny', null).optionId).toBe('reject');
+    // Without a one-time option, the first of the decided kind is still used.
+    expect(choosePermissionOption(exitPlan.slice(0, 2), 'allow', null).optionId).toBe(
+      'exit-plan-auto',
+    );
+  });
 });

@@ -36,6 +36,14 @@ export const CLAUDE_CONTAINER_ENV: Readonly<Record<string, string>> = {
  */
 export const CLAUDE_PERMISSION_MODE = 'default';
 
+/**
+ * Modes a running session may be in: Manual, and plan (read-only, stricter
+ * than Manual; Claude Code enters it after the user approves EnterPlanMode
+ * and leaves it through an ExitPlanMode request). Any other mode would let
+ * actions run without approval.
+ */
+const ACCEPTED_MODES: ReadonlySet<string> = new Set([CLAUDE_PERMISSION_MODE, 'plan']);
+
 /** Where the ACP connection of a session comes from. */
 export type AcpTarget = acp.Stream | acp.AgentApp;
 
@@ -249,7 +257,8 @@ class ClaudeCodeSession implements AgentSession {
 
   /**
    * Records a mode reported by the agent. Once the session is open, any
-   * mode other than Manual stops it: the running turn is cancelled, the
+   * mode other than Manual or plan (read-only, entered after the user
+   * approved it) stops it: the running turn is cancelled, the
    * runtime is told through `onFatal`, and every later turn fails.
    *
    * @param modeId - Reported mode.
@@ -257,7 +266,7 @@ class ClaudeCodeSession implements AgentSession {
   private onModeReported(modeId: string): void {
     this.currentMode = modeId;
     this.modeReports += 1;
-    if (!this.enforcing || modeId === CLAUDE_PERMISSION_MODE || this.fatal !== null) return;
+    if (!this.enforcing || ACCEPTED_MODES.has(modeId) || this.fatal !== null) return;
     this.fatal = new FatalDriverError(
       `Claude Code left the Manual permission mode (now "${modeId}"); the session was stopped`,
       'permission_mode_changed',
