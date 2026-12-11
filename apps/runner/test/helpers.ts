@@ -206,6 +206,12 @@ export function expectCompleteLog(storage: ServerStorage, sessionId: string): Se
 
 // Makes the first record of a prompt command fail (a full disk while saving
 // the state). Returns how many records failed so far.
+//
+// Like the real store, the record still adds the id in memory, in the same
+// synchronous step as the queued prompt; only its state write fails. Failing
+// before the id is added left a state the runner never holds (a queued prompt
+// without its id), which a state write already in flight could store: the
+// reload then ran the prompt and the server's resend ran it again.
 export function failPromptRecordOnce(): () => number {
   // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
   const record = SessionStore.prototype.recordCommand;
@@ -216,7 +222,7 @@ export function failPromptRecordOnce(): () => number {
   ) {
     if (failures === 0 && this.state.queuedPrompts.length > 0) {
       failures += 1;
-      return Promise.reject(new Error('synthetic ENOSPC'));
+      vi.spyOn(this, 'save').mockRejectedValueOnce(new Error('synthetic ENOSPC'));
     }
     return record.call(this, commandId);
   });
