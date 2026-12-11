@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Board cards</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0f1012}
+a{color:#a9c4ff;text-decoration:none}a:hover{color:#d6e3ff}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #7aa7ff;outline-offset:2px}
+.mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+.num{font-variant-numeric:tabular-nums}
+.hov{transition:background-color .15s,color .15s}
+.hov:hover{background-color:rgba(255,255,255,.06)!important;color:#ececef!important}
+.frost{-webkit-backdrop-filter:blur(28px) saturate(160%);backdrop-filter:blur(28px) saturate(160%)}
+.veil{-webkit-backdrop-filter:blur(14px) saturate(120%);backdrop-filter:blur(14px) saturate(120%)}
+.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1.2s linear infinite;transform-origin:50% 50%}
+@keyframes shimmer{from{background-position:120% 0}to{background-position:-20% 0}}
+.shimmer{background-image:linear-gradient(90deg,#a7abb4 0%,#a7abb4 42%,#eaf1ff 50%,#a7abb4 58%,#a7abb4 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent!important;animation:shimmer 2.6s linear infinite}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+.think i{animation:blink 1.4s ease-in-out infinite}
+.think i:nth-child(3n+2){animation-delay:.2s}.think i:nth-child(3n){animation-delay:.4s}
+@media (prefers-reduced-motion:reduce){.spin,.shimmer,.think i{animation:none!important}.shimmer{color:#c4c8d0!important;background:none}.hov{transition:none}}
+.card{transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:rgba(255,255,255,.14)!important}
+</style>
+</helmet>
+<div style="width: 1440px; min-height: 1000px; box-sizing: border-box; padding: 28px 40px 28px; background: radial-gradient(1100px 620px at 88% -12%, rgba(58,112,142,.30), transparent 62%), radial-gradient(900px 560px at -8% 112%, rgba(126,84,58,.20), transparent 60%), #0f1012; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; color: #ececef; font-size: 14px; line-height: 20px; display: flex; flex-direction: column; gap: 16px">
+<header style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Board cards</h1>
+<p style="margin: 0; font-size: 14px; line-height: 20px; color: #b9bcc4">Column headers, every card state a session can show on the board, the anatomy of a card and an empty column, drawn at real size.</p>
+</header>
+<section style="background: #16171a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0">
+<h2 style="margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; color: #8d919a">Column headers</h2>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; background: #16171a">
+<div style=""><div style="display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; flex: none"><span style="width: 8px; height: 8px; border-radius: 50%; background: #6aa5ff; flex: none"></span><h2 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: #6aa5ff">Building</h2><span class="num" aria-label="4 sessions" style="margin-left: auto; font-size: 13px; color: #8d919a">4</span></div></div>
+<div style="border-left: 1px solid rgba(255,255,255,.07)"><div style="display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; flex: none"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f07ab8; flex: none"></span><h2 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: #f07ab8">Validating</h2><span class="num" aria-label="1 session" style="margin-left: auto; font-size: 13px; color: #8d919a">1</span></div></div>
+<div style="border-left: 1px solid rgba(255,255,255,.07)"><div style="display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; flex: none"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f2a43a; flex: none"></span><h2 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: #f2a43a">In review</h2><span class="num" aria-label="3 sessions" style="margin-left: auto; font-size: 13px; color: #8d919a">3</span></div></div>
+<div style="border-left: 1px solid rgba(255,255,255,.07)"><div style="display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; flex: none"><span style="width: 8px; height: 8px; border-radius: 50%; background: #45d08f; flex: none"></span><h2 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: #45d08f">Ready</h2><span class="num" aria-label="1 session" style="margin-left: auto; font-size: 13px; color: #8d919a">1</span></div></div>
+</div>
+</section>
+<section style="background: #16171a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0">
+<h2 style="margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; color: #8d919a">Card states</h2>
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; align-items: start">
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Working</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">OSINT easy : footing de l'elfe en GPX (elf-run)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">elf-run</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span style="font-weight: 500; color: #6aa5ff">Working</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">4m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Working, with PR</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">OSINT multi : traînées d'étoiles, durée et latitude (star-trails)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">star-trails</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 20px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg><span class="num" style="font-size: 14px; font-weight: 500; color: #ececef">#96</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span style="font-weight: 500; color: #6aa5ff">Working</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">4m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Fixing CI failures</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">IoT multi : broker MQTT des rennes (reindeer-tracker)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">iot-mqtt-chal</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 20px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg><span class="num" style="font-size: 14px; font-weight: 500; color: #ececef">#90</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f07ab8" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span style="font-weight: 500; color: #f07ab8">Fixing CI failures</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">just now</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Awaiting review</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">IoT multi : bus CAN du traîneau (sleigh-bus)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">challenge-ideas</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 20px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg><span class="num" style="font-size: 14px; font-weight: 500; color: #ececef">#87</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><span style="font-weight: 500; color: #f2a43a">Awaiting review</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">13m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Needs your input</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">IoT easy : port de debug UART (toy-debug-port)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">uart-capture</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f2a43a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M4 5h16v11H9l-5 4z"></path><path d="M8 10h.01M12 10h.01M16 10h.01"></path></svg><span style="font-weight: 500; color: #f2a43a">Needs your input</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">1m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Checks running</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Codex" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #6f7cf6; color: #0b0d24; font: 700 11px/1 'JetBrains Mono', monospace">&gt;_</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">OSINT multi : radar et plaque floutée (speed-trap)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">speed-trap</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 20px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg><span class="num" style="font-size: 14px; font-weight: 500; color: #ececef">#95</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span style="font-weight: 500; color: #8d919a">Checks running</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">2m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Approved, ready to merge</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">Forensics medium : reflet dans la boule de Noël (christmas-bauble)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">christmas-bauble</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 20px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg><span class="num" style="font-size: 14px; font-weight: 500; color: #ececef">#94</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="m5 12 5 5 9-10"></path></svg><span style="font-weight: 500; color: #45d08f">Approved</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">1h ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Failed</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">Stego multi : recadrage raté, EXIF et aCropalypse (cropped-out)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">cropped-stego</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f26d6d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="12" cy="12" r="9"></circle><path d="m9 9 6 6M15 9l-6 6"></path></svg><span style="font-weight: 500; color: #f26d6d">Setup script failed</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">6m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Idle</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Codex" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #6f7cf6; color: #0b0d24; font: 700 11px/1 'JetBrains Mono', monospace">&gt;_</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">IoT hard : analyse de consommation AES (santa-badge)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">santa-badge-cpa</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="2" aria-hidden="true" style="flex: none"><circle cx="12" cy="12" r="6"></circle></svg><span style="font-weight: 500; color: #8d919a">Idle</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">35m ago</span></div>
+</a>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0"><span style="font-size: 12px; line-height: 16px; color: #8d919a">Hover</span>
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.14); border-radius: 12px; overflow: hidden; color: #ececef; box-shadow: 0 8px 24px rgba(0,0,0,.28)">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">OSINT easy : footing de l'elfe en GPX (elf-run)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">elf-run</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span style="font-weight: 500; color: #6aa5ff">Working</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">4m ago</span></div>
+</a>
+</div>
+</div>
+</section>
+<div style="display: flex; gap: 20px; align-items: stretch">
+<section style="background: #16171a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0; flex: 1">
+<h2 style="margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; color: #8d919a">Card anatomy</h2>
+<div style="position: relative; width: 680px; height: 176px; margin: 6px auto 0">
+<div style="position: absolute; left: 170px; top: 0; width: 340px">
+<a href="#" class="card" style="display: block; background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; color: #ececef">
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-start; gap: 10px"><span role="img" aria-label="Claude Code" style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; background: #e2773f; color: #1a0f08; font: 700 13px/1 Inter, sans-serif">C</span><span style="flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: #ececef; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden">IoT multi : broker MQTT des rennes (reindeer-tracker)</span></div>
+<div style="display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 20px; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path></svg><span class="mono clip" style="font-size: 12.5px">iot-mqtt-chal</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 20px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg><span class="num" style="font-size: 14px; font-weight: 500; color: #ececef">#90</span></div>
+</div>
+<div style="border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px"><svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f07ab8" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span style="font-weight: 500; color: #f07ab8">Fixing CI failures</span><span class="num" style="margin-left: auto; color: #8d919a; white-space: nowrap">just now</span></div>
+</a>
+</div>
+<div style="position: absolute; left: 0; width: 184px; top: 17px; height: 16px; display: flex; align-items: center; gap: 8px"><span style="font-size: 12px; line-height: 16px; color: #8d919a; white-space: nowrap">Agent badge, 22px</span><span style="flex: 1; min-width: 20px; height: 1px; background: rgba(255,255,255,.22)"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #ececef; flex: none; box-shadow: 0 0 0 2px #16171a"></span></div>
+<div style="position: absolute; left: 0; width: 184px; top: 66px; height: 16px; display: flex; align-items: center; gap: 8px"><span style="font-size: 12px; line-height: 16px; color: #8d919a; white-space: nowrap">Branch, mono</span><span style="flex: 1; min-width: 20px; height: 1px; background: rgba(255,255,255,.22)"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #ececef; flex: none; box-shadow: 0 0 0 2px #16171a"></span></div>
+<div style="position: absolute; left: 0; width: 184px; top: 96px; height: 16px; display: flex; align-items: center; gap: 8px"><span style="font-size: 12px; line-height: 16px; color: #8d919a; white-space: nowrap">Pull request</span><span style="flex: 1; min-width: 20px; height: 1px; background: rgba(255,255,255,.22)"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #ececef; flex: none; box-shadow: 0 0 0 2px #16171a"></span></div>
+<div style="position: absolute; left: 0; width: 184px; top: 141px; height: 16px; display: flex; align-items: center; gap: 8px"><span style="font-size: 12px; line-height: 16px; color: #8d919a; white-space: nowrap">Status in stage colour</span><span style="flex: 1; min-width: 20px; height: 1px; background: rgba(255,255,255,.22)"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #ececef; flex: none; box-shadow: 0 0 0 2px #16171a"></span></div>
+<div style="position: absolute; left: 496px; width: 184px; top: 26px; height: 16px; display: flex; align-items: center; gap: 8px"><span style="width: 5px; height: 5px; border-radius: 50%; background: #ececef; flex: none; box-shadow: 0 0 0 2px #16171a"></span><span style="flex: 1; min-width: 20px; height: 1px; background: rgba(255,255,255,.22)"></span><span style="font-size: 12px; line-height: 16px; color: #8d919a; white-space: nowrap">Title, 2 lines max</span></div>
+<div style="position: absolute; left: 496px; width: 184px; top: 141px; height: 16px; display: flex; align-items: center; gap: 8px"><span style="width: 5px; height: 5px; border-radius: 50%; background: #ececef; flex: none; box-shadow: 0 0 0 2px #16171a"></span><span style="flex: 1; min-width: 20px; height: 1px; background: rgba(255,255,255,.22)"></span><span style="font-size: 12px; line-height: 16px; color: #8d919a; white-space: nowrap">Last activity</span></div>
+</div>
+</section>
+<section style="background: #16171a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0; flex: none">
+<h2 style="margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; color: #8d919a">Empty column</h2>
+<div style="width: 300px; height: 190px; display: flex; flex-direction: column; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden; background: #16171a">
+<div style="display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; flex: none; border-bottom: 1px solid rgba(255,255,255,.07)"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f2a43a; flex: none"></span><h2 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: #f2a43a">In review</h2><span class="num" aria-label="0 sessions" style="margin-left: auto; font-size: 13px; color: #8d919a">0</span></div>
+<div style="flex: 1; padding: 12px; display: flex">
+<div style="flex: 1; border: 1px dashed rgba(255,255,255,.12); border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px">
+<span style="font-size: 13px; line-height: 18px; color: #8d919a">No sessions in review</span>
+<button type="button" class="hov" style="display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4; font-size: 13px; font-weight: 500"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 5v14M5 12h14"></path></svg>Task</button>
+</div>
+</div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

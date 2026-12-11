@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Project settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0f1012}
+a{color:#a9c4ff;text-decoration:none}a:hover{color:#d6e3ff}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #7aa7ff;outline-offset:2px}
+.mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+.num{font-variant-numeric:tabular-nums}
+.hov{transition:background-color .15s,color .15s}
+.hov:hover{background-color:rgba(255,255,255,.06)!important;color:#ececef!important}
+.frost{-webkit-backdrop-filter:blur(28px) saturate(160%);backdrop-filter:blur(28px) saturate(160%)}
+.veil{-webkit-backdrop-filter:blur(14px) saturate(120%);backdrop-filter:blur(14px) saturate(120%)}
+.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1.2s linear infinite;transform-origin:50% 50%}
+@keyframes shimmer{from{background-position:120% 0}to{background-position:-20% 0}}
+.shimmer{background-image:linear-gradient(90deg,#a7abb4 0%,#a7abb4 42%,#eaf1ff 50%,#a7abb4 58%,#a7abb4 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent!important;animation:shimmer 2.6s linear infinite}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+.think i{animation:blink 1.4s ease-in-out infinite}
+.think i:nth-child(3n+2){animation-delay:.2s}.think i:nth-child(3n){animation-delay:.4s}
+@media (prefers-reduced-motion:reduce){.spin,.shimmer,.think i{animation:none!important}.shimmer{color:#c4c8d0!important;background:none}.hov{transition:none}}
+</style>
+</helmet>
+<div style="position: relative; min-height: 940px; overflow: hidden; background: radial-gradient(1100px 620px at 88% -12%, rgba(58,112,142,.30), transparent 62%), radial-gradient(900px 560px at -8% 112%, rgba(126,84,58,.20), transparent 60%), #0f1012; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; color: #ececef; font-size: 14px; line-height: 20px">
+
+  <!-- The app behind the dialog: worker chat for speed-trap -->
+  <div aria-hidden="true" style="min-height: 940px; display: flex; flex-wrap: wrap">
+    <nav aria-label="Main" style="flex: 0 0 248px; box-sizing: border-box; padding: 10px 12px; display: flex; flex-direction: column; gap: 18px">
+      <div style="display: flex; align-items: center; gap: 8px; height: 32px">
+        <button type="button" tabindex="-1" aria-label="Toggle sidebar" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #8d919a"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg></button>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ececef" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3a9 9 0 0 1 9 9"></path><path d="M12 21a9 9 0 0 1-9-9"></path><path d="M5.6 5.6a9 9 0 0 1 4-2.3"></path></svg>
+        <span style="font-size: 15px; font-weight: 600">Orchestrator</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 2px">
+        <div style="display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4M16 3v4M12 13v3l2 1"></path></svg>Automations</div>
+        <div style="display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5z"></path><path d="M3 8v8l9 5 9-5V8M12 13v8"></path></svg>Artifacts</div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; font-size: 13px; font-weight: 500; color: #8d919a">Sessions<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></div>
+      <div style="display: flex; flex-direction: column; gap: 2px">
+        <div style="display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; font-size: 13px; font-weight: 500; color: #8d919a">Projects<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></div>
+        <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 6px 0 10px; border-radius: 8px">
+          <span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #7b61ff; color: #fff; font-size: 11px; font-weight: 700">c</span>
+          <span style="font-weight: 500">cctf-2</span>
+          <span style="margin-left: auto; position: relative; display: inline-flex; color: #8d919a"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="19" r="2"></circle><circle cx="12" cy="19" r="2"></circle><circle cx="19" cy="19" r="2"></circle><path d="M12 7v10M5 17v-3h14v3"></path></svg><span style="position: absolute; top: -2px; right: -3px; width: 6px; height: 6px; border-radius: 50%; background: #a58bff"></span></span>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 2px; padding-left: 14px">
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 8px; background: rgba(255,255,255,.07); color: #ececef"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span class="clip" style="flex: 1">OSINT multi : radar et plaque floutée (speed-trap)</span><span class="num" style="font-size: 12px; color: #8d919a">1m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"></path></svg><span class="clip" style="flex: 1">Forensics medium : reflet dans la boule de Noël (christmas-bauble)</span><span class="num" style="font-size: 12px; color: #8d919a">18m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><span style="display: inline-flex; width: 14px; justify-content: center"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f2a43a"></span></span><span class="clip" style="flex: 1">OSINT multi : traînées d'étoiles, durée et latitude (star-trails)</span><span class="num" style="font-size: 12px; color: #8d919a">22m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span class="clip" style="flex: 1">Stego multi : recadrage raté, EXIF et aCropalypse (cropped-out)</span><span class="num" style="font-size: 12px; color: #8d919a">4m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span class="clip" style="flex: 1">OSINT easy : footing de l'elfe en GPX (elf-run)</span><span class="num" style="font-size: 12px; color: #8d919a">4m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span class="clip" style="flex: 1">IoT hard : analyse de consommation AES (santa-badge)</span><span class="num" style="font-size: 12px; color: #8d919a">25m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f07ab8" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg><span class="clip" style="flex: 1">IoT multi : broker MQTT des rennes (reindeer-tracker)</span><span class="num" style="font-size: 12px; color: #8d919a">32m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f2a43a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path><path d="M8 10h.01M12 10h.01M16 10h.01"></path></svg><span class="clip" style="flex: 1">IoT easy : port de debug UART (toy-debug-port)</span><span class="num" style="font-size: 12px; color: #8d919a">34m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><span style="display: inline-flex; width: 14px; justify-content: center"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f2a43a"></span></span><span class="clip" style="flex: 1">IoT multi : bus CAN du traîneau (sleigh-bus)</span><span class="num" style="font-size: 12px; color: #8d919a">41m</span></div>
+          <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; color: #b9bcc4"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="6"></circle></svg><span class="clip" style="flex: 1">Liste des challenges</span><span class="num" style="font-size: 12px; color: #8d919a">2h</span></div>
+        </div>
+      </div>
+      <div style="margin-top: auto; display: flex; align-items: center; gap: 4px">
+        <div style="display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"></path></svg>Sign in</div>
+        <span style="margin-left: auto; display: inline-flex; width: 30px; justify-content: center; color: #8d919a"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"></rect><path d="M11 18h2"></path></svg></span>
+        <span style="display: inline-flex; width: 30px; justify-content: center; color: #8d919a"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg></span>
+      </div>
+    </nav>
+
+    <div style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column">
+      <header style="display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 12px 0 8px">
+        <div style="display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; max-width: 260px; border-radius: 9px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.06); color: #ececef"><span style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; border-radius: 5px; background: #e2773f; color: #1a0f08; font: 700 11px/1 Inter, sans-serif">C</span><span class="clip">OSINT multi : radar et plaque floutée (speed-trap)</span></div>
+        <div style="display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; border-radius: 9px; color: #8d919a"><span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #6f7cf6; color: #0b0d24; font: 700 10px/1 'JetBrains Mono', monospace">&gt;_</span>Reviewer</div>
+        <div style="margin-left: auto; display: flex; align-items: center; gap: 4px; color: #b9bcc4">
+          <span style="display: inline-flex; width: 34px; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="19" r="2"></circle><circle cx="12" cy="19" r="2"></circle><circle cx="19" cy="19" r="2"></circle><path d="M12 7v10M5 17v-3h14v3"></path></svg></span>
+          <span style="display: inline-flex; width: 34px; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></svg></span>
+          <span style="display: inline-flex; width: 34px; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16l13-8z"></path></svg></span>
+          <span style="display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; background: #26272c; color: #ececef"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path></svg></span>
+          <span style="display: inline-flex; width: 34px; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></span>
+          <span style="display: inline-flex; width: 34px; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path></svg></span>
+          <span style="display: inline-flex; width: 34px; justify-content: center; margin-left: 12px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+        </div>
+      </header>
+      <main style="flex: 1; min-width: 0; margin: 0 10px 10px 0; background: #16171a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 24px 60px rgba(0,0,0,.35); overflow: hidden; display: flex">
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+          <div style="flex: 1; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; padding: 28px 24px 16px; display: flex; flex-direction: column; gap: 14px; font-size: 15px; line-height: 24px">
+            <div style="display: flex; align-items: flex-start; gap: 10px">
+              <span style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; margin-top: 3px; border-radius: 5px; background: rgba(165,139,255,.16); color: #a58bff"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="19" r="2"></circle><circle cx="12" cy="19" r="2"></circle><circle cx="19" cy="19" r="2"></circle><path d="M12 7v10M5 17v-3h14v3"></path></svg></span>
+              <p style="margin: 0; flex: 1"><strong style="font-weight: 600">Orchestrator</strong> L'utilisateur a décidé : 3 essais maximum pour les flags issus d'une mesure. Correctif à faire sur la PR #95 : ajoute une section <span class="mono" style="font-size: 13px; color: #8fb8ff; background: rgba(110,160,255,.10); padding: 1px 6px; border-radius: 6px">[challenge.limits]</span> au bloc 2.</p>
+              <span class="num" style="font-size: 12px; color: #8d919a">21:14</span>
+            </div>
+            <div style="display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: #8d919a">Worked for 52s</div>
+            <p style="margin: 0">Le correctif est poussé sur la PR #95 en <span class="mono" style="font-size: 13px; color: #8fb8ff; background: rgba(110,160,255,.10); padding: 1px 6px; border-radius: 6px">065ae1e</span> : le flag 2 (la vitesse) accepte maintenant 3 essais. La CI tourne encore ; un watcher me réveillera quand elle aura fini, et j'enverrai le rapport final une fois tout au vert.</p>
+            <p style="margin: 0">Sur la fenêtre d'arrondi : le solveur mesure entre 59,6 et 61,1 km/h, et la vraie valeur de 60 tombe au milieu de sa fenêtre 55–65 km/h. Une mesure honnête ne laisse donc qu'une seule réponse plausible.</p>
+            <p style="margin: 0"><span class="mono" style="font-size: 13px; color: #8fb8ff; background: rgba(110,160,255,.10); padding: 1px 6px; border-radius: 6px">python3 tools/gzctf.py check</span> et les tests unitaires passent. Je n'ai rien changé d'autre et je n'ai rien mergé.</p>
+            <div style="background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; padding: 8px 16px; font-size: 14px">
+              <div style="display: flex; align-items: center; height: 36px; color: #b9bcc4">3 files changed<span style="margin-left: auto">Review</span></div>
+              <div style="display: flex; align-items: center; gap: 10px; height: 36px"><span style="color: #8d919a">osint_multi_speed-trap_qr/</span>challenge.toml<span class="mono" style="margin-left: auto; font-size: 13px; color: #45d08f">+3</span></div>
+              <div style="display: flex; align-items: center; gap: 10px; height: 36px"><span style="color: #8d919a">osint_multi_speed-trap_qr/</span>README.2.md<span class="mono" style="margin-left: auto; font-size: 13px; color: #45d08f">+1</span><span class="mono" style="font-size: 13px; color: #f26d6d">−1</span></div>
+              <div style="display: flex; align-items: center; gap: 10px; height: 36px"><span style="color: #8d919a">osint_multi_speed-trap_qr/</span>WRITEUP.md<span class="mono" style="margin-left: auto; font-size: 13px; color: #45d08f">+2</span><span class="mono" style="font-size: 13px; color: #f26d6d">−1</span></div>
+            </div>
+          </div>
+          <div style="width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; padding: 0 24px 20px">
+            <div style="background: #1e1f23; border: 1px solid rgba(255,255,255,.08); border-radius: 18px; padding: 14px 14px 10px 18px; box-shadow: 0 8px 30px rgba(0,0,0,.25)">
+              <div style="height: 48px; font-size: 15px; color: #8d919a">Ask anything about this project</div>
+              <div style="display: flex; align-items: center; gap: 6px">
+                <span style="display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; background: rgba(255,255,255,.06)"><span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #e2773f; color: #1a0f08; font: 700 11px/1 Inter, sans-serif">C</span><span style="font-weight: 500">Opus 5.5</span><span style="color: #8d919a">Xhigh</span></span>
+                <span style="margin-left: auto; color: #b9bcc4">Auto</span>
+                <span style="display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: #3a3c43; color: #8d919a"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Veil -->
+  <div class="veil" style="position: absolute; inset: 0; background: rgba(8,9,11,.45)"></div>
+
+  <!-- Modal -->
+  <div role="dialog" aria-modal="true" aria-label="Project settings" class="frost" style="position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(1000px, 100% - 48px); height: 620px; display: flex; background: rgba(30,31,35,.92); border: 1px solid rgba(255,255,255,.09); border-radius: 16px; box-shadow: 0 30px 80px rgba(0,0,0,.6); overflow: hidden">
+    <nav aria-label="Project settings sections" style="flex: 0 0 230px; box-sizing: border-box; background: rgba(255,255,255,.02); border-right: 1px solid rgba(255,255,255,.07); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px">
+      <div style="padding: 2px 10px 8px; font-size: 12px; line-height: 16px; color: #8d919a">Project settings</div>
+      <button type="button" class="hov" onClick="{{ goGeneral }}" aria-current="{{ ariaGeneral }}" style="{{ navGeneral }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>General</button>
+      <button type="button" class="hov" onClick="{{ goAgents }}" aria-current="{{ ariaAgents }}" style="{{ navAgents }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="3"></rect><path d="M12 4v4M9 13.5h.01M15 13.5h.01"></path></svg>Agents</button>
+      <button type="button" class="hov" onClick="{{ goScripts }}" aria-current="{{ ariaScripts }}" style="{{ navScripts }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.8-.7-.7-2.8z"></path></svg>Scripts</button>
+      <button type="button" class="hov" onClick="{{ goEnvironment }}" aria-current="{{ ariaEnvironment }}" style="{{ navEnvironment }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="m11 12 9-9M16 7l3 3"></path></svg>Environment</button>
+      <button type="button" class="hov" onClick="{{ goCues }}" aria-current="{{ ariaCues }}" style="{{ navCues }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg>Cues</button>
+    </nav>
+
+    <div style="flex: 1; min-width: 0; position: relative">
+
+      <!-- General -->
+      <sc-if value="{{ isGeneral }}" hint-placeholder-val="{{ true }}">
+        <div style="position: absolute; inset: 0; display: flex; flex-direction: column">
+          <div style="display: flex; align-items: center; padding: 22px 22px 6px 28px">
+            <h2 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">General</h2>
+            <button type="button" class="hov" aria-label="Close settings" style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+          </div>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 28px 28px">
+            <section>
+              <h3 style="margin: 0; padding-top: 8px; font-size: 15px; line-height: 20px; font-weight: 600">Project details</h3>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span>Project name</span>
+                <span style="margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: #b9bcc4">cctf-2<button type="button" class="hov" aria-label="Rename project" style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button></span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span>Project folder</span>
+                <span class="mono" style="margin-left: auto; padding-right: 32px; font-size: 13px; color: #b9bcc4">~/code/cctf-2</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box">
+                <span>Repository</span>
+                <span class="mono" style="margin-left: auto; padding-right: 32px; font-size: 13px; color: #b9bcc4">git@github.com:example/cctf-2.git</span>
+              </div>
+            </section>
+            <section>
+              <h3 style="margin: 0; padding-top: 20px; font-size: 15px; line-height: 20px; font-weight: 600">Worktrees</h3>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span style="display: flex; flex-direction: column"><span>Default branch</span><span style="font-size: 13px; line-height: 18px; color: #8d919a">New worktrees branch from it. Auto follows the remote's default branch.</span></span>
+                <span style="margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: #b9bcc4">auto<button type="button" class="hov" aria-label="Edit default branch" style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button></span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box">
+                <span style="display: flex; flex-direction: column"><span>Session prefix</span><span style="font-size: 13px; line-height: 18px; color: #8d919a">Branches are named <span class="mono" style="font-size: 12px">ao/&lt;session&gt;/root</span>.</span></span>
+                <span style="margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: #b9bcc4"><span class="mono" style="font-size: 13px">ao</span><button type="button" class="hov" aria-label="Edit session prefix" style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: #8d919a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button></span>
+              </div>
+            </section>
+            <section>
+              <h3 style="margin: 0; padding-top: 20px; font-size: 15px; line-height: 20px; font-weight: 600">Pull requests</h3>
+              <div style="display: flex; align-items: center; gap: 24px; min-height: 56px; padding: 12px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span style="display: flex; flex-direction: column; gap: 2px; max-width: 580px"><span>Auto review PRs</span><span style="font-size: 13px; line-height: 18px; color: #8d919a">When enabled, new worker sessions automatically review their pull requests. You can still toggle it per session after spawn.</span></span>
+                <button type="button" role="switch" aria-checked="false" aria-label="Auto review PRs" style="margin-left: auto; flex: none; width: 40px; height: 24px; border-radius: 999px; border: 0; padding: 2px; background: #3a3c43; display: inline-flex; justify-content: flex-start"><span style="width: 20px; height: 20px; border-radius: 50%; background: #ececef"></span></button>
+              </div>
+              <div style="display: flex; align-items: center; gap: 24px; min-height: 56px; padding: 12px 0; box-sizing: border-box">
+                <span style="display: flex; flex-direction: column; gap: 2px; max-width: 580px"><span>Workers request a built-in review</span><span style="font-size: 13px; line-height: 18px; color: #8d919a">When enabled, new workers start an orchestrator review of their own PR once it is ready, and again after each fix. When disabled, workers ask before starting one.</span></span>
+                <button type="button" role="switch" aria-checked="false" aria-label="Workers request a built-in review" style="margin-left: auto; flex: none; width: 40px; height: 24px; border-radius: 999px; border: 0; padding: 2px; background: #3a3c43; display: inline-flex; justify-content: flex-start"><span style="width: 20px; height: 20px; border-radius: 50%; background: #ececef"></span></button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Agents -->
+      <sc-if value="{{ isAgents }}" hint-placeholder-val="{{ false }}">
+        <div style="position: absolute; inset: 0; display: flex; flex-direction: column">
+          <div style="display: flex; align-items: center; padding: 22px 22px 6px 28px">
+            <h2 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">Agents</h2>
+            <button type="button" class="hov" aria-label="Close settings" style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+          </div>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 28px 28px">
+            <section>
+              <h3 style="margin: 0; padding-top: 8px; font-size: 15px; line-height: 20px; font-weight: 600">Worker</h3>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span>Agent</span>
+                <span style="margin-left: auto; display: inline-flex; gap: 8px">
+                  <button type="button" class="hov" aria-label="Worker agent: Claude Code" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px"><span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #e2773f; color: #1a0f08; font: 700 11px/1 Inter, sans-serif">C</span>Claude Code<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button type="button" class="hov" aria-label="Worker model: Opus 5.5 (1M context)" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">Opus 5.5 (1M context)<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                </span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box">
+                <span>Approval</span>
+                <button type="button" class="hov" aria-label="Worker approval: Auto" style="margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">Auto<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+              </div>
+            </section>
+            <section>
+              <h3 style="margin: 0; padding-top: 20px; font-size: 15px; line-height: 20px; font-weight: 600">Orchestrator agent</h3>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span>Agent</span>
+                <span style="margin-left: auto; display: inline-flex; gap: 8px">
+                  <button type="button" class="hov" aria-label="Orchestrator agent: Claude Code" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px"><span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #e2773f; color: #1a0f08; font: 700 11px/1 Inter, sans-serif">C</span>Claude Code<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button type="button" class="hov" aria-label="Orchestrator model: Opus 5.5 (1M context)" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">Opus 5.5 (1M context)<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                </span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box">
+                <span>Approval</span>
+                <button type="button" class="hov" aria-label="Orchestrator approval: Auto" style="margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">Auto<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+              </div>
+            </section>
+            <section>
+              <h3 style="margin: 0; padding-top: 20px; font-size: 15px; line-height: 20px; font-weight: 600">Reviewer</h3>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span>Agent</span>
+                <span style="margin-left: auto; display: inline-flex; gap: 8px">
+                  <button type="button" class="hov" aria-label="Reviewer agent: Codex" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px"><span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #6f7cf6; color: #0b0d24; font: 700 10px/1 'JetBrains Mono', monospace">&gt;_</span>Codex<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <button type="button" class="hov" aria-label="Reviewer model: GPT-6.2-Sol" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">GPT-6.2-Sol<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+                </span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; box-sizing: border-box">
+                <span>Approval</span>
+                <button type="button" class="hov" aria-label="Reviewer approval: Auto" style="margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">Auto<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Scripts -->
+      <sc-if value="{{ isScripts }}" hint-placeholder-val="{{ false }}">
+        <div style="position: absolute; inset: 0; display: flex; flex-direction: column">
+          <div style="display: flex; align-items: center; padding: 22px 22px 6px 28px">
+            <h2 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">Scripts</h2>
+            <button type="button" class="hov" aria-label="Close settings" style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+          </div>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 8px 28px 24px; display: flex; flex-direction: column; gap: 16px">
+            <div role="tablist" aria-label="Script" style="align-self: flex-start; display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: #1e1f23; border: 1px solid rgba(255,255,255,.07)">
+              <button type="button" role="tab" aria-selected="true" style="height: 30px; padding: 0 14px; border-radius: 7px; border: 0; font-size: 14px; background: #2e3036; color: #ececef; box-shadow: 0 1px 2px rgba(0,0,0,.4)">Setup</button>
+              <button type="button" role="tab" aria-selected="false" class="hov" style="height: 30px; padding: 0 14px; border-radius: 7px; border: 0; font-size: 14px; background: transparent; color: #8d919a">Cleanup</button>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 18px; color: #b9bcc4; max-width: 640px">
+              <p style="margin: 0">Runs before the agent starts in a new or recreated worktree.</p>
+              <p style="margin: 0">Steps run in order. A failed step stops launch. Each step runs for up to its time limit (30 minutes unless you change it), or an earlier deadline.</p>
+              <p style="margin: 0">Shell: sh (macOS/Linux) or cmd (Windows). The same steps run on every platform.</p>
+            </div>
+            <details>
+              <summary style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: #ececef; cursor: pointer; list-style: none"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>Path variables</summary>
+              <div class="mono" style="margin-top: 8px; display: grid; grid-template-columns: 200px minmax(0, 1fr); row-gap: 4px; font-size: 12.5px; line-height: 20px; color: #b9bcc4">
+                <span style="color: #8fb8ff">$ORCH_WORKTREE</span><span>The session's worktree, the working directory of every step</span>
+                <span style="color: #8fb8ff">$ORCH_PROJECT_ROOT</span><span>~/code/cctf-2</span>
+                <span style="color: #8fb8ff">$ORCH_BRANCH</span><span>The session branch, e.g. ao/speed-trap/root</span>
+              </div>
+            </details>
+            <div style="display: flex; flex-direction: column; gap: 10px">
+              <div style="display: flex; align-items: center; gap: 8px">
+                <span style="font-size: 14px; font-weight: 500">Step 1</span>
+                <input type="text" inputmode="numeric" aria-label="Step 1 time limit in minutes" value="30" class="num" style="margin-left: auto; width: 48px; height: 32px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: #1e1f23; color: #ececef; font-size: 14px; text-align: right">
+                <span style="font-size: 13px; color: #8d919a">min</span>
+                <button type="button" class="hov" aria-label="Delete step 1" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button>
+              </div>
+              <textarea aria-label="Step 1 command" rows="2" class="mono" style="width: 100%; box-sizing: border-box; resize: vertical; padding: 12px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: #1e1f23; color: #ececef; font-size: 12.5px; line-height: 20px; outline: 0">pnpm install --frozen-lockfile</textarea>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 10px">
+              <div style="display: flex; align-items: center; gap: 8px">
+                <span style="font-size: 14px; font-weight: 500">Step 2</span>
+                <input type="text" inputmode="numeric" aria-label="Step 2 time limit in minutes" value="10" class="num" style="margin-left: auto; width: 48px; height: 32px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: #1e1f23; color: #ececef; font-size: 14px; text-align: right">
+                <span style="font-size: 13px; color: #8d919a">min</span>
+                <button type="button" class="hov" aria-label="Delete step 2" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button>
+              </div>
+              <textarea aria-label="Step 2 command" rows="2" class="mono" style="width: 100%; box-sizing: border-box; resize: vertical; padding: 12px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: #1e1f23; color: #ececef; font-size: 12.5px; line-height: 20px; outline: 0">python3 tools/gzctf.py check</textarea>
+            </div>
+            <button type="button" class="hov" style="align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4; font-size: 14px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add step</button>
+          </div>
+          <div style="display: flex; align-items: center; gap: 12px; padding: 14px 22px 14px 28px; border-top: 1px solid rgba(255,255,255,.07); background: rgba(30,31,35,.6)">
+            <span style="font-size: 13px; color: #8d919a">Unsaved changes to Setup</span>
+            <button type="button" style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid rgba(0,0,0,.25); background: #ececef; color: #111214; font-size: 14px; font-weight: 600; box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0,0,0,.4)">Save changes</button>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Environment -->
+      <sc-if value="{{ isEnvironment }}" hint-placeholder-val="{{ false }}">
+        <div style="position: absolute; inset: 0; display: flex; flex-direction: column">
+          <div style="display: flex; align-items: center; padding: 22px 22px 6px 28px">
+            <h2 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">Environment</h2>
+            <button type="button" class="hov" aria-label="Close settings" style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+          </div>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 8px 28px 28px; display: flex; flex-direction: column; gap: 18px">
+            <p style="margin: 0; color: #b9bcc4">Variables for new agents, terminals and previews. Values are encrypted at rest and never shown after saving.</p>
+            <div style="display: flex; align-items: center; gap: 4px">
+              <span style="font-size: 13px; color: #8d919a">2 variables</span>
+              <button type="button" class="hov" style="margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4; font-size: 14px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"></path><path d="M14 3v5h5"></path></svg>Paste .env</button>
+              <button type="button" class="hov" style="display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4; font-size: 14px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add variable</button>
+            </div>
+            <div style="background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden">
+              <div style="display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 8px 0 16px; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span class="mono" style="flex: 0 0 180px; font-size: 13px; color: #ececef">GZCTF_URL</span>
+                <span class="mono clip" style="flex: 1; min-width: 0; font-size: 13px; color: #b9bcc4">http://localhost:8080</span>
+                <button type="button" class="hov" aria-label="Edit GZCTF_URL" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button>
+                <button type="button" class="hov" aria-label="Delete GZCTF_URL" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button>
+              </div>
+              <div style="display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 8px 0 16px">
+                <span class="mono" style="flex: 0 0 180px; font-size: 13px; color: #ececef">GZCTF_TOKEN</span>
+                <span style="flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 10px"><span class="mono" aria-label="Hidden value" style="font-size: 13px; color: #b9bcc4; letter-spacing: 1px">••••••••</span><span style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: #b9bcc4"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="m11 12 9-9M16 7l3 3"></path></svg>Secret</span></span>
+                <button type="button" class="hov" aria-label="Replace GZCTF_TOKEN" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button>
+                <button type="button" class="hov" aria-label="Delete GZCTF_TOKEN" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button>
+              </div>
+            </div>
+            <p style="margin: 0; font-size: 13px; line-height: 18px; color: #8d919a">Running sessions keep the values they started with. Restart a session to pick up a change.</p>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Cues -->
+      <sc-if value="{{ isCues }}" hint-placeholder-val="{{ false }}">
+        <div style="position: absolute; inset: 0; display: flex; flex-direction: column">
+          <div style="display: flex; align-items: center; padding: 22px 22px 6px 28px">
+            <h2 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">Cues</h2>
+            <button type="button" class="hov" aria-label="Close settings" style="margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+          </div>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 8px 28px 28px; display: flex; flex-direction: column; gap: 18px">
+            <p style="margin: 0; color: #b9bcc4">Save commands and agent prompts as reusable shortcuts for this project.</p>
+            <div style="display: flex; align-items: center; gap: 4px">
+              <span style="font-size: 13px; color: #8d919a">2 cues</span>
+              <button type="button" class="hov" style="margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4; font-size: 14px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>New cue</button>
+            </div>
+            <div style="background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden">
+              <div style="display: flex; align-items: center; gap: 14px; padding: 14px 8px 14px 16px; border-bottom: 1px solid rgba(255,255,255,.07)">
+                <span style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border-radius: 8px; background: #26272c; color: #b9bcc4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path></svg></span>
+                <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+                  <div style="display: flex; align-items: center; gap: 8px"><span style="font-weight: 500">Run checks</span><span style="font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 999px; background: rgba(106,165,255,.12); color: #a9c4ff">Command</span></div>
+                  <span class="mono clip" style="font-size: 12.5px; color: #b9bcc4">python3 tools/gzctf.py check</span>
+                </div>
+                <button type="button" class="hov" aria-label="Run the Run checks cue" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg></button>
+                <button type="button" class="hov" aria-label="Edit the Run checks cue" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button>
+                <button type="button" class="hov" aria-label="Delete the Run checks cue" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button>
+              </div>
+              <div style="display: flex; align-items: center; gap: 14px; padding: 14px 8px 14px 16px">
+                <span style="display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border-radius: 8px; background: rgba(165,139,255,.14); color: #a58bff"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path><path d="M8 10h.01M12 10h.01M16 10h.01"></path></svg></span>
+                <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+                  <div style="display: flex; align-items: center; gap: 8px"><span style="font-weight: 500">Review my changes</span><span style="font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 999px; background: rgba(165,139,255,.14); color: #a58bff">Prompt</span></div>
+                  <span class="clip" style="font-size: 13px; color: #b9bcc4">Relis le diff de ta branche, signale les bugs et tout flag qui fuiterait avant d'ouvrir la PR.</span>
+                </div>
+                <button type="button" class="hov" aria-label="Send the Review my changes cue" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg></button>
+                <button type="button" class="hov" aria-label="Edit the Review my changes cue" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></button>
+                <button type="button" class="hov" aria-label="Delete the Review my changes cue" style="display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button>
+              </div>
+            </div>
+            <p style="margin: 0; font-size: 13px; line-height: 18px; color: #8d919a">Cues show up in the composer's + menu. A command cue runs in the session's terminal; a prompt cue is sent to the agent as your message.</p>
+          </div>
+        </div>
+      </sc-if>
+
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":940}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const tab = (this.state && this.state.tab) || 'general';
+    const base = 'display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border: 0; border-radius: 8px; font-size: 14px; text-align: left; ';
+    const on = base + 'background: rgba(255,255,255,.07); color: #ececef';
+    const off = base + 'background: transparent; color: #b9bcc4';
+    const names = { general: 'General', agents: 'Agents', scripts: 'Scripts', environment: 'Environment', cues: 'Cues' };
+    const vals = {};
+    Object.keys(names).forEach((key) => {
+      const n = names[key];
+      const active = tab === key;
+      vals['is' + n] = active;
+      vals['nav' + n] = active ? on : off;
+      vals['aria' + n] = active ? 'page' : 'false';
+      vals['go' + n] = () => this.setState({ tab: key });
+    });
+    return vals;
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,138 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Session panel (mobile)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0f1012}
+a{color:#a9c4ff;text-decoration:none}a:hover{color:#d6e3ff}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #7aa7ff;outline-offset:2px}
+.mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+.num{font-variant-numeric:tabular-nums}
+.hov{transition:background-color .15s,color .15s}
+.hov:hover{background-color:rgba(255,255,255,.06)!important;color:#ececef!important}
+.frost{-webkit-backdrop-filter:blur(28px) saturate(160%);backdrop-filter:blur(28px) saturate(160%)}
+.veil{-webkit-backdrop-filter:blur(14px) saturate(120%);backdrop-filter:blur(14px) saturate(120%)}
+.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1.2s linear infinite;transform-origin:50% 50%}
+@keyframes shimmer{from{background-position:120% 0}to{background-position:-20% 0}}
+.shimmer{background-image:linear-gradient(90deg,#a7abb4 0%,#a7abb4 42%,#eaf1ff 50%,#a7abb4 58%,#a7abb4 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent!important;animation:shimmer 2.6s linear infinite}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+.think i{animation:blink 1.4s ease-in-out infinite}
+.think i:nth-child(3n+2){animation-delay:.2s}.think i:nth-child(3n){animation-delay:.4s}
+@media (prefers-reduced-motion:reduce){.spin,.shimmer,.think i{animation:none!important}.shimmer{color:#c4c8d0!important;background:none}.hov{transition:none}}
+</style>
+</head><body>
+
+<div style="position: relative; width: 390px; min-height: 844px; height: 844px; overflow: hidden; background: #16171a; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; color: #ececef; font-size: 14px; line-height: 20px">
+
+  <!-- The session behind the sheet -->
+  <div aria-hidden="true" style="height: 844px; display: flex; flex-direction: column">
+    <div style="flex: none; display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 4px; background: #0f1012; border-bottom: 1px solid rgba(255,255,255,.07)">
+      <span style="display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; color: #b9bcc4"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+        <span class="clip" style="font-size: 15px; font-weight: 600">OSINT multi : radar et plaque floutée (speed-trap)</span>
+        <span style="font-size: 12px; line-height: 16px; color: #6aa5ff">Working <span class="mono" style="color: #8d919a">· speed-trap</span></span>
+      </div>
+      <span style="display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 10px; background: #26272c; color: #ececef"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path></svg></span>
+    </div>
+    <div style="flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 14px; font-size: 15px; line-height: 24px">
+      <p style="margin: 0">L'utilisateur a décidé : 3 essais maximum pour les flags issus d'une mesure. Correctif à faire sur la PR #95.</p>
+      <p style="margin: 0">C'est noté. J'ajoute la limite dans challenge.toml et je relance gzctf.py check avant de pousser.</p>
+      <span style="font-size: 14px; color: #8d919a">Ran 2 tool calls</span>
+    </div>
+  </div>
+
+  <!-- Veil: tapping it closes the sheet -->
+  <a href="V2MobileSession.dc.html" class="veil" aria-label="Close the session panel" style="position: absolute; inset: 0; background: rgba(8,9,11,.45)"></a>
+
+  <!-- Bottom sheet -->
+  <section role="dialog" aria-modal="true" aria-label="Session panel" class="frost" style="position: absolute; left: 0; right: 0; bottom: 0; top: 40px; display: flex; flex-direction: column; background: rgba(30,31,35,.92); border: 1px solid rgba(255,255,255,.09); border-bottom: 0; border-radius: 20px 20px 0 0; box-shadow: 0 -20px 60px rgba(0,0,0,.5); overflow: hidden">
+    <div aria-hidden="true" style="flex: none; height: 22px; display: flex; align-items: center; justify-content: center"><span style="width: 36px; height: 5px; border-radius: 999px; background: rgba(255,255,255,.22)"></span></div>
+
+    <div style="flex: none; padding: 0 16px 12px">
+      <div role="tablist" aria-label="Panel" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 3px; gap: 2px; border-radius: 12px; background: #1e1f23; border: 1px solid rgba(255,255,255,.07)">
+        <button type="button" role="tab" aria-selected="true" style="height: 44px; border-radius: 9px; border: 0; font-size: 14px; background: #2e3036; color: #ececef; box-shadow: 0 1px 2px rgba(0,0,0,.4)">Info</button>
+        <button type="button" role="tab" aria-selected="false" style="height: 44px; border-radius: 9px; border: 0; font-size: 14px; background: transparent; color: #8d919a">Files</button>
+        <button type="button" role="tab" aria-selected="false" style="height: 44px; border-radius: 9px; border: 0; font-size: 14px; background: transparent; color: #8d919a">Review</button>
+        <button type="button" role="tab" aria-selected="false" style="height: 44px; border-radius: 9px; border: 0; font-size: 14px; background: transparent; color: #8d919a">Browser</button>
+      </div>
+    </div>
+
+    <div role="tabpanel" aria-label="Info" style="flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 20px">
+
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <button type="button" aria-expanded="true" style="display: flex; align-items: center; height: 44px; margin: -10px 0; padding: 0; border: 0; background: transparent; color: #b9bcc4; font-size: 15px; font-weight: 500; text-align: left">Pull request<svg style="margin-left: auto" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <div style="background: #26272c; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-size: 15px; line-height: 22px; font-weight: 600">feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge</div>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#45d08f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path></svg>
+            <a href="https://github.com/example/cctf-2/pull/95" style="display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin: -12px 0; color: #ececef; font-size: 14px; font-weight: 500">PR #95<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"></path></svg></a>
+            <span style="font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: #b9bcc4">open</span>
+          </div>
+          <div class="mono clip" style="font-size: 12.5px; color: #b9bcc4">ao/speed-trap/root <span style="color: #8d919a">→ main</span></div>
+          <div class="mono" style="font-size: 12.5px; color: #8d919a">50 files · <span style="color: #45d08f">+862</span></div>
+          <div style="height: 1px; margin: 6px 0; background: rgba(255,255,255,.07)"></div>
+          <div style="display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; align-items: center">
+            <svg class="spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg>
+            <span style="font-size: 14px; font-weight: 500; color: #6aa5ff">Checks running</span>
+            <span></span>
+            <span style="font-size: 13px; line-height: 18px; color: #8d919a">6 of 9 jobs passed · build, e2e and lint running</span>
+          </div>
+          <div style="display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; align-items: center; padding-top: 6px">
+            <span style="justify-self: center; width: 8px; height: 8px; border-radius: 50%; background: #f2a43a"></span>
+            <span style="font-size: 14px; font-weight: 500; color: #f2a43a">Review status</span>
+            <span></span>
+            <span style="font-size: 13px; line-height: 18px; color: #8d919a">Required review not submitted</span>
+            <span></span>
+            <a href="https://github.com/example/cctf-2/pull/95" style="justify-self: start; display: inline-flex; align-items: center; min-height: 44px; margin: -13px 0; font-size: 13px; line-height: 18px; color: #b9bcc4; text-decoration: underline; text-underline-offset: 3px">View review details ↗</a>
+          </div>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-direction: column">
+        <button type="button" aria-expanded="true" style="display: flex; align-items: center; height: 44px; margin: -10px 0 0; padding: 0; border: 0; background: transparent; color: #b9bcc4; font-size: 15px; font-weight: 500; text-align: left">Session controls<svg style="margin-left: auto" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <div style="display: flex; align-items: center; gap: 6px; height: 44px">
+          <span>Automatically fix CI failures</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg>
+          <button type="button" role="switch" aria-checked="true" aria-label="Automatically fix CI failures" style="margin-left: auto; margin-right: -6px; display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 44px; padding: 0; border: 0; background: transparent"><span style="width: 40px; height: 24px; box-sizing: border-box; border-radius: 999px; padding: 2px; background: #ececef; display: inline-flex; justify-content: flex-end"><span style="width: 20px; height: 20px; border-radius: 50%; background: #111214"></span></span></button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; height: 44px">
+          <span>Automatically fix review comments</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg>
+          <button type="button" role="switch" aria-checked="true" aria-label="Automatically fix review comments" style="margin-left: auto; margin-right: -6px; display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 44px; padding: 0; border: 0; background: transparent"><span style="width: 40px; height: 24px; box-sizing: border-box; border-radius: 999px; padding: 2px; background: #ececef; display: inline-flex; justify-content: flex-end"><span style="width: 20px; height: 20px; border-radius: 50%; background: #111214"></span></span></button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; height: 44px">
+          <span>Archive on merge</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg>
+          <button type="button" role="switch" aria-checked="false" aria-label="Archive on merge" style="margin-left: auto; margin-right: -6px; display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 44px; padding: 0; border: 0; background: transparent"><span style="width: 40px; height: 24px; box-sizing: border-box; border-radius: 999px; padding: 2px; background: #3a3c43; display: inline-flex; justify-content: flex-start"><span style="width: 20px; height: 20px; border-radius: 50%; background: #ececef"></span></span></button>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 10px">
+        <button type="button" aria-expanded="true" style="display: flex; align-items: center; height: 44px; margin: -10px 0 -6px; padding: 0; border: 0; background: transparent; color: #b9bcc4; font-size: 15px; font-weight: 500; text-align: left">Usage<svg style="margin-left: auto" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <div style="display: flex; align-items: center; font-size: 13px"><span style="color: #8d919a">Account</span><span style="margin-left: auto; color: #b9bcc4">you@example.com</span></div>
+
+        <div style="display: flex; align-items: center; gap: 10px; font-size: 13px">
+          <span style="flex: 0 0 96px; color: #ececef">Weekly</span>
+          <div role="meter" aria-label="Weekly usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="64" aria-valuetext="64% used, day 6 of 7, under pace" style="position: relative; flex: 1; height: 18px; display: flex; align-items: center">
+            <div style="position: relative; width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden"><div style="width: 64%; height: 100%; border-radius: 999px; background: #6aa5ff"></div></div>
+            <div title="Now: day 6 of 7" style="position: absolute; left: 85.7%; top: 2px; width: 2px; height: 14px; margin-left: -1px; border-radius: 1px; background: #ececef; box-shadow: 0 0 0 2px #1e1f23"></div>
+          </div>
+          <span class="num" style="flex: 0 0 64px; text-align: right; color: #b9bcc4">64% used</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; font-size: 13px">
+          <span style="flex: 0 0 96px; color: #ececef">Weekly · Fable</span>
+          <div role="meter" aria-label="Weekly Fable usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="88" aria-valuetext="88% used, day 6 of 7, ahead of pace" style="position: relative; flex: 1; height: 18px; display: flex; align-items: center">
+            <div style="position: relative; width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden"><div style="width: 88%; height: 100%; border-radius: 999px; background: #f2a43a"></div></div>
+            <div title="Now: day 6 of 7" style="position: absolute; left: 85.7%; top: 2px; width: 2px; height: 14px; margin-left: -1px; border-radius: 1px; background: #ececef; box-shadow: 0 0 0 2px #1e1f23"></div>
+          </div>
+          <span class="num" style="flex: 0 0 64px; text-align: right; color: #f2a43a">88% used</span>
+        </div>
+        <div class="num" style="display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: #8d919a"><span aria-hidden="true" style="width: 2px; height: 12px; border-radius: 1px; background: #ececef"></span>Now: day 6 of 7 · both reset Fri 19:00</div>
+      </div>
+    </div>
+  </section>
+</div>
+</body></html>
