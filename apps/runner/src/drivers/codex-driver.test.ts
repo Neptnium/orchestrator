@@ -25,6 +25,8 @@ class FakeAppServer {
   readonly received: Message[] = [];
   loggedIn = true;
   approvalDecision: unknown = null;
+  accountResponse: unknown;
+  turnScript?: (reply: (result: unknown) => void) => void;
   private nextServerId = 100;
   private readonly waiting = new Map<number, (result: unknown) => void>();
   private interrupted: (() => void) | null = null;
@@ -68,10 +70,12 @@ class FakeAppServer {
         });
         return;
       case 'account/read':
-        reply({
-          account: this.loggedIn ? { type: 'chatgpt', email: 'x@y' } : null,
-          requiresOpenaiAuth: true,
-        });
+        reply(
+          this.accountResponse ?? {
+            account: this.loggedIn ? { type: 'chatgpt', email: 'x@y' } : null,
+            requiresOpenaiAuth: true,
+          },
+        );
         return;
       case 'account/login/start':
         reply({
@@ -97,6 +101,10 @@ class FakeAppServer {
         this.interrupted?.();
         return;
       case 'turn/start':
+        if (this.turnScript !== undefined) {
+          this.turnScript(reply);
+          return;
+        }
         reply({ turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } });
         await this.runTurn();
         return;
@@ -310,6 +318,54 @@ describe('CodexDriver (app-server, scripted)', () => {
     expect(first?.type).toBe('assistant.delta');
     expect(first?.type === 'assistant.delta' && first.payload.text).toContain('ABCD-1234');
     await run.session.close();
+  });
+
+  it('F20: rejects a malformed account/read response before opening a thread', async () => {
+    const server = new FakeAppServer();
+    server.accountResponse = { requiresOpenaiAuth: 'true' };
+    await expect(runTurn(server, () => Promise.reject(new Error('unused')))).rejects.toThrow(
+      'account/read failed: invalid response payload',
+    );
+    expect(server.received.some((message) => message.method === 'thread/start')).toBe(false);
+  });
+
+  it('F20: scopes events and approvals to the acknowledged thread and turn', async () => {
+    const server = new FakeAppServer();
+    const current = { threadId: 'thr-1', turnId: 'turn-2' };
+    const stale = { ...current, turnId: 'turn-1' };
+    const complete = (threadId: string, id: string, status = 'completed') =>
+      server.notify('turn/completed', { threadId, turn: { id, status, items: [], error: null } });
+    const delta = (scope: typeof current, text: string) =>
+      server.notify('item/agentMessage/delta', { ...scope, itemId: 'msg-1', delta: text });
+    let staleApproval: Promise<unknown> | undefined;
+    server.turnScript = (reply) => {
+      complete(stale.threadId, stale.turnId, 'failed');
+      reply({ turn: { id: current.turnId, status: 'inProgress', items: [], error: null } });
+      delta(stale, 'stale turn');
+      delta({ ...current, threadId: 'unrelated' }, 'wrong thread');
+      server.notify('item/agentMessage/delta', { ...current, itemId: {}, delta: 'malformed' });
+      staleApproval = server.request('item/commandExecution/requestApproval', {
+        ...stale,
+        itemId: 'stale-command',
+        command: 'touch stale.txt',
+      });
+      delta(current, 'current turn');
+      complete(current.threadId, current.turnId);
+    };
+    const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));
+    try {
+      await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
+      await expect(staleApproval).resolves.toEqual({ decision: 'cancel' });
+      expect(run.requests).toEqual([]);
+      expect(run.events).toEqual([
+        {
+          type: 'assistant.delta',
+          payload: { turnId: 't-1', messageId: 'msg-1', text: 'current turn' },
+        },
+      ]);
+    } finally {
+      await run.session.close();
+    }
   });
 
   it('reports a missing codex binary as driver unavailable and prepares CODEX_HOME', async () => {
