@@ -9,8 +9,14 @@ export default defineConfig({
       ),
     },
   },
+  define: {
+    // Same constant as vite.config.ts; tests never need the dev routes.
+    __ORCH_DEV_ROUTES__: 'false',
+  },
   test: {
-    include: ['src/**/*.test.ts', 'vite-plugins/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}', 'test/**/*.test.{ts,tsx}', 'vite-plugins/**/*.test.ts'],
+    // Node by default; component tests opt into jsdom with a
+    // `// @vitest-environment jsdom` comment at the top of the file.
     environment: 'node',
   },
 });

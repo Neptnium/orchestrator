@@ -1,0 +1,307 @@
+/*
+ * V2 design tokens and base styles (docs/design/v2/SPEC.md, "Tokens", "Status
+ * colours" and "Base helmet").
+ *
+ * Every token is a Tailwind 4 theme variable: a CSS custom property on :root
+ * and a utility (`bg-panel`, `text-ink-3`, `border-line`, `rounded-card`,
+ * `shadow-popover`, `text-chat`, `w-sidebar`, `max-w-chat`, ...). `static`
+ * emits every variable even when no utility uses it, so components and inline
+ * styles can also read `var(--color-...)`.
+ *
+ * Tokens marked "derived" are not named in SPEC.md; their values come from
+ * SPEC's canonical component snippets (listed in the PR description).
+ */
+@theme static {
+  /* Fonts (fonts.css declares the self-hosted faces). */
+  --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surfaces. */
+  --color-ground: #0f1012;
+  --color-panel: #16171a;
+  --color-surface: #1e1f23;
+  --color-surface-2: #26272c;
+  --color-surface-3: #2e3036;
+  --color-line: rgba(255, 255, 255, 0.07);
+  --color-line-strong: rgba(255, 255, 255, 0.12);
+  /* Derived: border of popovers, modals, dropdown triggers and plan cards. */
+  --color-line-raised: rgba(255, 255, 255, 0.09);
+
+  /* Ink. */
+  --color-ink: #ececef;
+  --color-ink-2: #b9bcc4;
+  --color-ink-3: #8d919a;
+  --color-ink-4: #6c7079;
+  --color-code-ink: #8fb8ff;
+  --color-code-bg: rgba(110, 160, 255, 0.1);
+  /* Derived: dark ink on light fills (primary button, toggle knob, count badge). */
+  --color-on-light: #111214;
+
+  /* Status colours: dot, label text and spinner use the same hue. */
+  --color-blue: #6aa5ff;
+  --color-pink: #f07ab8;
+  --color-orange: #f2a43a;
+  --color-green: #45d08f;
+  --color-red: #f26d6d;
+  --color-violet: #a58bff;
+
+  /* Frosted layers. */
+  --color-popover: rgba(36, 37, 42, 0.8);
+  --color-modal: rgba(30, 31, 35, 0.92);
+  --color-veil: rgba(8, 9, 11, 0.45);
+
+  /* Derived: translucent fills used by SPEC's component snippets. */
+  --color-hover: rgba(255, 255, 255, 0.06);
+  --color-selected: rgba(255, 255, 255, 0.07);
+  --color-field: rgba(255, 255, 255, 0.05);
+  --color-badge: rgba(255, 255, 255, 0.08);
+  /* Derived: off toggle track and disabled filled controls. */
+  --color-control-off: #3a3c43;
+
+  /* Base helmet: links and the focus outline. */
+  --color-link: #a9c4ff;
+  --color-link-hover: #d6e3ff;
+  --color-focus: #7aa7ff;
+
+  /* Agent monograms (never the vendors' marks). */
+  --color-agent-claude: #e2773f;
+  --color-agent-claude-ink: #1a0f08;
+  --color-agent-codex: #6f7cf6;
+  --color-agent-codex-ink: #0b0d24;
+  --color-agent-orchestrator: rgba(165, 139, 255, 0.16);
+
+  /* Radii. */
+  --radius-panel: 14px;
+  --radius-modal: 16px;
+  --radius-card: 12px;
+  --radius-popover: 12px;
+  --radius-composer: 18px;
+  --radius-control: 8px;
+  --radius-nav: 8px;
+  --radius-chip: 6px;
+  --radius-pill: 999px;
+
+  /* Type scale (Inter, mono for the last two). */
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  --text-secondary: 13px;
+  --text-secondary--line-height: 18px;
+  --text-ui: 14px;
+  --text-ui--line-height: 20px;
+  --text-chat: 15px;
+  --text-chat--line-height: 24px;
+  --text-section: 16px;
+  --text-section--line-height: 22px;
+  --text-section--font-weight: 600;
+  --text-title: 18px;
+  --text-title--line-height: 24px;
+  --text-title--font-weight: 600;
+  --text-display: 30px;
+  --text-display--line-height: 36px;
+  --text-display--font-weight: 500;
+  --text-display--letter-spacing: -0.01em;
+  --text-mono: 13px;
+  --text-mono--line-height: 20px;
+  --text-code: 12.5px;
+  --text-code--line-height: 20px;
+
+  /* Elevation. */
+  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 24px 60px rgba(0, 0, 0, 0.35);
+  --shadow-popover: 0 18px 50px rgba(0, 0, 0, 0.55);
+  --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.6);
+  --shadow-composer: 0 8px 30px rgba(0, 0, 0, 0.25);
+  /* Derived: primary button and selected segment. */
+  --shadow-primary: inset 0 1px 0 #fff, 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  /* Layout constants (4-pt grid). */
+  --spacing-sidebar: 248px;
+  --spacing-topbar: 52px;
+  --spacing-side-panel: 400px;
+  --spacing-chat: 760px;
+
+  /* Backgrounds. */
+  --background-image-ambient:
+    radial-gradient(1100px 620px at 88% -12%, rgba(58, 112, 142, 0.3), transparent 62%),
+    radial-gradient(900px 560px at -8% 112%, rgba(126, 84, 58, 0.2), transparent 60%);
+}
+
+/* The ground's "wallpaper", so frost has something to show. */
+@utility bg-ambient {
+  background-color: var(--color-ground);
+  background-image: var(--background-image-ambient);
+}
+
+/*
+ * Base styles of V2 screens, scoped to `.v2` (the root of a V2 page and of each
+ * overlay portal) so the screens that predate V2 keep their look until they
+ * move into the new shell.
+ */
+@layer base {
+  .v2 {
+    color-scheme: dark;
+    font-family: var(--font-ui);
+    font-size: var(--text-ui);
+    line-height: var(--text-ui--line-height);
+    color: var(--color-ink);
+    /* The design is drawn with the browser's default smoothing (heavier than
+       the "antialiased" the pre-V2 body sets on macOS). */
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+  }
+
+  .v2 a {
+    color: var(--color-link);
+    text-decoration: none;
+  }
+
+  .v2 a:hover {
+    color: var(--color-link-hover);
+  }
+
+  .v2 button {
+    cursor: pointer;
+  }
+
+  .v2 button:disabled {
+    cursor: default;
+  }
+
+  .v2:focus-visible,
+  .v2 :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  /* Overscroll and the area under short pages show the ground, not white. */
+  body:has(.v2-page) {
+    background-color: var(--color-ground);
+  }
+}
+
+/* Helper classes of SPEC's base helmet, with the same names. */
+@layer components {
+  .mono {
+    font-family: var(--font-code);
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hov {
+    transition:
+      background-color 0.15s,
+      color 0.15s;
+  }
+
+  .hov:hover:not(:disabled) {
+    background-color: var(--color-hover) !important;
+    color: var(--color-ink) !important;
+  }
+
+  .frost {
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    backdrop-filter: blur(28px) saturate(160%);
+  }
+
+  .veil {
+    -webkit-backdrop-filter: blur(14px) saturate(120%);
+    backdrop-filter: blur(14px) saturate(120%);
+  }
+
+  .clip {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .spin {
+    animation: v2-spin 1.2s linear infinite;
+    transform-origin: 50% 50%;
+  }
+
+  .shimmer {
+    background-image: linear-gradient(
+      90deg,
+      #a7abb4 0%,
+      #a7abb4 42%,
+      #eaf1ff 50%,
+      #a7abb4 58%,
+      #a7abb4 100%
+    );
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent !important;
+    animation: v2-shimmer 2.6s linear infinite;
+  }
+
+  .think i {
+    animation: v2-blink 1.4s ease-in-out infinite;
+  }
+
+  .think i:nth-child(3n + 2) {
+    animation-delay: 0.2s;
+  }
+
+  .think i:nth-child(3n) {
+    animation-delay: 0.4s;
+  }
+
+  /* Visually hidden but read by screen readers (labels of icon-only fields). */
+  .v2-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spin,
+    .shimmer,
+    .think i {
+      animation: none !important;
+    }
+
+    .shimmer {
+      color: #c4c8d0 !important;
+      background: none;
+    }
+
+    .hov {
+      transition: none;
+    }
+  }
+}
+
+/* Prefixed so they cannot clash with Tailwind's own `spin` keyframes. */
+@keyframes v2-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes v2-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -20% 0;
+  }
+}
+
+@keyframes v2-blink {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}

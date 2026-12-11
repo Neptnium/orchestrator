@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@import './ui/fonts.css';
+@import './ui/theme.css';
 
 /* Light and dark follow the system setting (Tailwind's default `dark:` variant). */
 :root {
