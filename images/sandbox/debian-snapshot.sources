@@ -1,0 +1,15 @@
+# Apt verifies the archive signatures with the Debian keyring. The fixed
+# snapshot uses HTTP because installing CA certificates is part of this layer.
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20261211T000000Z/
+Suites: bookworm bookworm-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20261211T000000Z/
+Suites: bookworm-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no

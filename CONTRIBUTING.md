@@ -2,14 +2,23 @@
 
 ## Local setup
 
-Requirements: Node 24 (`.node-version`), pnpm 11 (`corepack enable` or a
-global install), Docker with Compose v2.
+Requirements: the exact Node release in `.node-version`, the pnpm release
+in `package.json` (`corepack enable` or a global install), and Docker with
+Compose v2.
 
 ```bash
 pnpm install
 pnpm hooks:install      # pre-commit secret check
 pnpm lint && pnpm typecheck && pnpm test
 ```
+
+CI reads `.node-version`. When updating Node, update the base tag and OCI
+base label in both Dockerfiles too. Pin GitHub Actions to full commit SHAs
+with their release tags in comments. `pnpm lint` checks these pins.
+
+The TypeDoc patch in `patches/` keeps package discovery working with the
+patched minimatch release. Remove it and the TypeDoc override in
+`pnpm-workspace.yaml` once an upstream TypeDoc release supports minimatch 11.
 
 ## Branches and commits
 

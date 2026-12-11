@@ -39,6 +39,17 @@ before starting sandboxes.
   `apps/runner/dist/runner.mjs` (a single self-contained ESM file).
 - **runtime** (`node:24.24.0-bookworm-slim`): `git`, `ca-certificates`,
   `sudo` (no SSH client, no build tools, no agent CLIs); apt lists removed.
+- **agents**: installs the CLI versions in `images/sandbox/package.json` and
+  their transitive dependencies with `npm ci` from the adjacent
+  `package-lock.json`. To update a CLI, edit the manifest and run
+  `npm --prefix images/sandbox install --package-lock-only` from the root.
+  Keep the platform packages in the lockfile.
+
+The runtime layer installs exact apt package versions from the signed Debian
+snapshot in `debian-snapshot.sources`. Update the snapshot timestamps and
+the package versions in the Dockerfile together. The snapshot is mounted
+only while building that layer. Interactive apt commands in a running
+sandbox use the base image's live Debian repositories.
 
 ## Contents
 
