@@ -14,12 +14,7 @@ import type { Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
-import {
-  AuthService,
-  LOGIN_WINDOW_SECONDS,
-  LoginThrottledException,
-  SESSION_COOKIE,
-} from './auth.service.js';
+import { AuthService, LoginThrottledException, SESSION_COOKIE } from './auth.service.js';
 
 /** Login, logout and current user. */
 @Controller('api/auth')
@@ -48,7 +43,7 @@ export class AuthController {
       result = await this.auth.login(email, password);
     } catch (error) {
       if (error instanceof LoginThrottledException) {
-        response.setHeader('Retry-After', LOGIN_WINDOW_SECONDS);
+        response.setHeader('Retry-After', error.retryAfterSeconds);
       }
       throw error;
     }

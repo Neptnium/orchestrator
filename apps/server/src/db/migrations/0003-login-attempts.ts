@@ -12,6 +12,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       expires_at timestamptz not null
     )
   `.execute(db);
+  await sql`create index login_attempts_expires_at_idx on login_attempts (expires_at)`.execute(db);
 }
 
 /**

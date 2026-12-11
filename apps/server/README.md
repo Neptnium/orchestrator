@@ -69,11 +69,12 @@ Login, session creation, prompts and permission answers require
 an empty request without a content type. A body sent to any mutation must use
 `application/json` or the server responds with 415.
 
-Login admits up to five attempts per case-insensitive email and 30 attempts
-across the installation in fixed 60-second windows. Postgres shares these
-quotas across server instances and restarts. Every admitted attempt counts,
-including successful logins and unknown emails. A throttled request receives
-`429 Too Many Requests` with `Retry-After: 60`.
+Login admits up to five attempts per case-insensitive email in fixed 60-second
+windows. Postgres shares the quota across server instances and restarts.
+Every admitted attempt counts, including successful logins and unknown
+emails. Requests over the quota receive `429 Too Many Requests` with
+`Retry-After: 60`. Each server also allows four password checks in flight.
+Busy servers return `429` with `Retry-After: 1` before charging the email quota.
 
 Open SSE streams recheck the login session in Postgres before sending event
 pages or status snapshots and every second while idle. The server ends the

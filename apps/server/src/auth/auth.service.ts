@@ -5,22 +5,24 @@ import { sql } from 'kysely';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig, PLACEHOLDER_ADMIN_PASSWORD } from '../config/config.js';
-import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { DATABASE, type Db } from '../db/database.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { type PasswordResetResult, resetUserPassword } from './password-reset.js';
 
 /** Name of the HTTP-only cookie that carries the login session token. */
 export const SESSION_COOKIE = 'orch_sid';
 
-/** Window for both login quotas and upper bound for the Retry-After header. */
-export const LOGIN_WINDOW_SECONDS = 60;
-
+const LOGIN_WINDOW_SECONDS = 60;
 const EMAIL_ATTEMPT_LIMIT = 5;
-const GLOBAL_ATTEMPT_LIMIT = 30;
+const MAX_ACTIVE_LOGIN_CHECKS = 4;
 
-/** A login request exceeded a shared quota. */
+/** A login request exceeded its email quota or the server has no verification slot. */
 export class LoginThrottledException extends HttpException {
-  constructor() {
+  /**
+   * Builds a throttle error with a retry delay for the HTTP response.
+   * @param retryAfterSeconds - Seconds to wait before retrying.
+   */
+  constructor(readonly retryAfterSeconds: number) {
     super('Too many login attempts', HttpStatus.TOO_MANY_REQUESTS);
   }
 }
@@ -48,6 +50,8 @@ export class AuthService {
   private readonly logger: JsonLogger;
   /** Hash used to keep the timing of unknown-email logins close to real ones. */
   private dummyHash: Promise<string> | null = null;
+  /** Login verifications in flight on this server. */
+  private activeLoginChecks = 0;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -122,8 +126,9 @@ export class AuthService {
    * Checks credentials and opens a login session.
    *
    * @remarks
-   * Reserves both Postgres-backed quotas before password verification, even
-   * for an unknown email. Each bucket resets at the end of its fixed window.
+   * Reserves a local verification slot and charges a Postgres-backed email
+   * quota before password verification, even for an unknown email. The slot
+   * is released after verification, and the quota resets after its window.
    *
    * The session is inserted in a transaction that holds a share lock on the
    * user row and checks that the stored hash is still the one verified. A
@@ -134,32 +139,11 @@ export class AuthService {
    * @param email - Email (case-insensitive).
    * @param password - Password.
    * @returns The session, or null when the credentials are wrong.
-   * @throws LoginThrottledException when a login quota is exhausted.
+   * @throws LoginThrottledException when the email quota or local slots are exhausted.
    */
   async login(email: string, password: string): Promise<LoginResult | null> {
-    const normalizedEmail = email.toLowerCase();
-    await this.db.transaction().execute(async (tx) => {
-      // Take the global row first on every server. A rejected email reservation
-      // rolls back the global increment, and no transaction waits on scrypt.
-      await consumeAttempt(tx, 'global', GLOBAL_ATTEMPT_LIMIT);
-      await consumeAttempt(tx, hashToken(normalizedEmail), EMAIL_ATTEMPT_LIMIT);
-      await tx
-        .deleteFrom('login_attempts')
-        .where('expires_at', '<=', sql<Date>`statement_timestamp()`)
-        .execute();
-    });
-
-    const user = await this.db
-      .selectFrom('users')
-      .select(['id', 'email', 'password_hash'])
-      .where('email', '=', normalizedEmail)
-      .executeTakeFirst();
-    if (user === undefined) {
-      this.dummyHash ??= hashPassword(randomToken());
-      await verifyPassword(password, await this.dummyHash);
-      return null;
-    }
-    if (!(await verifyPassword(password, user.password_hash))) return null;
+    const user = await this.verifyLogin(email.toLowerCase(), password);
+    if (user === null) return null;
     if (password === PLACEHOLDER_ADMIN_PASSWORD) this.warnPlaceholder(user.email);
     const token = randomToken();
     const expiresAt = new Date(Date.now() + this.config.sessionTtlHours * 3600_000);
@@ -212,6 +196,27 @@ export class AuthService {
     await this.db.deleteFrom('auth_sessions').where('token_hash', '=', hashToken(token)).execute();
   }
 
+  private async verifyLogin(email: string, password: string) {
+    if (this.activeLoginChecks >= MAX_ACTIVE_LOGIN_CHECKS) throw new LoginThrottledException(1);
+    this.activeLoginChecks++;
+    try {
+      await consumeAttempt(this.db, email);
+      const user = await this.db
+        .selectFrom('users')
+        .select(['id', 'email', 'password_hash'])
+        .where('email', '=', email)
+        .executeTakeFirst();
+      if (user === undefined) {
+        this.dummyHash ??= hashPassword(randomToken());
+        await verifyPassword(password, await this.dummyHash);
+        return null;
+      }
+      return (await verifyPassword(password, user.password_hash)) ? user : null;
+    } finally {
+      this.activeLoginChecks--;
+    }
+  }
+
   private warnPlaceholder(email: string): void {
     this.logger.warn(
       `*** The password of ${email} is still the placeholder from .env.example. ` +
@@ -221,16 +226,20 @@ export class AuthService {
   }
 }
 
-async function consumeAttempt(tx: Tx, bucket: string, limit: number): Promise<void> {
+async function consumeAttempt(db: Db, email: string): Promise<void> {
   const expired = sql<boolean>`login_attempts.expires_at <= statement_timestamp()`;
   const result = await sql<{ bucket: string }>`
     insert into login_attempts (bucket, attempts, expires_at)
-    values (${bucket}, 1, statement_timestamp() + ${LOGIN_WINDOW_SECONDS} * interval '1 second')
+    values (${hashToken(email)}, 1, statement_timestamp() + ${LOGIN_WINDOW_SECONDS} * interval '1 second')
     on conflict (bucket) do update set
       attempts = case when ${expired} then 1 else login_attempts.attempts + 1 end,
       expires_at = case when ${expired} then excluded.expires_at else login_attempts.expires_at end
-    where ${expired} or login_attempts.attempts < ${limit}
+    where ${expired} or login_attempts.attempts < ${EMAIL_ATTEMPT_LIMIT}
     returning bucket
-  `.execute(tx);
-  if (result.rows.length === 0) throw new LoginThrottledException();
+  `.execute(db);
+  if (result.rows.length === 0) throw new LoginThrottledException(LOGIN_WINDOW_SECONDS);
+  await db
+    .deleteFrom('login_attempts')
+    .where('expires_at', '<=', sql<Date>`statement_timestamp()`)
+    .execute();
 }

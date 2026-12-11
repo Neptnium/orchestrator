@@ -490,10 +490,11 @@ except login and health require the session cookie.
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
 
-Login returns `429 Too Many Requests` with `Retry-After: 60` when either
-quota is exhausted. The server admits five attempts per case-insensitive
-email and 30 attempts across the installation per fixed 60-second window.
-Both quotas apply before the password check, including for unknown emails.
+Login returns `429 Too Many Requests` with `Retry-After: 60` after five
+admitted attempts per case-insensitive email in a fixed 60-second window.
+The quota applies before password verification, including for unknown emails.
+A server with four password checks in flight returns `429` with
+`Retry-After: 1` and leaves the email quota available for a retry.
 
 Bodies extended with the projects, board and composer contracts (servers
 of this version accept the new fields and ignore them until the PR named in
