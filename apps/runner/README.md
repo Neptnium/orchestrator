@@ -34,14 +34,20 @@ for the wire format.
     `workspace.ready`, starts the driver and emits `session.ready`. A failed
     clone is a non-fatal `agent.error` (`clone_failed`); the session continues
     with the empty workspace. An unavailable driver is a fatal `agent.error`
-    (`driver_unavailable`).
+    (`driver_unavailable`). A driver that misses its startup deadline
+    is closed and reports a fatal `driver_start_failed`.
   - `session.prompt`: emits `user.message` at once; turns run one at a time
     per session, in order. Turn ids are `turn-<commandId>`.
   - `session.permission`: resolves the pending permission request.
-  - `session.cancel`: aborts the running turn (`turn.completed` with
-    `cancelled`; a pending permission resolves as `deny` / `cancelled`).
-  - `session.detach`: drops queued prompts, cancels the turn, closes the
-    driver, emits `session.detached` last. Later prompts are rejected.
+  - `session.cancel`: aborts the running turn. A pending permission resolves
+    as `deny` / `cancelled`. If the driver returns within the grace period,
+    the runner completes the turn with `cancelled`. Otherwise the runner
+    closes the driver, reports fatal `agent.error` (`driver_cancel_timeout`)
+    and completes the turn with `error`. Further prompts report
+    `driver_unavailable` until restart recovery starts the driver again.
+  - `session.detach`: drops queued prompts, aborts driver startup or
+    cancels the turn, closes the driver and emits `session.detached`
+    last. Later prompts are rejected.
 - **`session.closed`** (or a session in `welcome.closed`): stops the
   session's driver and turn, stops sending its events and deletes its buffer.
 - **Restart recovery.** On start, every session buffer is reloaded. A turn
@@ -73,18 +79,34 @@ to run `echo hello from the sandbox`, runs it if allowed (or reports
 
 The Codex driver validates inbound JSON-RPC and handles pipe failures. It limits
 frames to 8 MiB, enforces a 30-second RPC reply deadline, and scopes turn events
-and approvals by both thread and turn. See [Real agents](../../docs/real-agents.md).
+and approvals by both thread and turn. The per-request deadline also applies
+while the driver starts. See [Real agents](../../docs/real-agents.md).
 
 ## Configuration
 
-| Variable            | Default  | Meaning                                                                                    |
-| ------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `ORCH_SERVER_URL`   | required | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)                 |
-| `ORCH_SANDBOX_ID`   | required | Sandbox id (UUID)                                                                          |
-| `ORCH_RUNNER_TOKEN` | required | Bearer token of the sandbox. Never logged; removed from the environment of child processes |
-| `ORCH_DATA_DIR`     | `/data`  | Persistent volume (absolute path)                                                          |
-| `ORCH_FAKE_SPEED`   | `1`      | Multiplier of every fake driver delay (`0.02` in tests)                                    |
-| `ORCH_LOG_LEVEL`    | `info`   | `debug`, `info`, `warn`, `error` or `silent`                                               |
+| Variable                        | Default  | Meaning                                                                                    |
+| ------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `ORCH_SERVER_URL`               | required | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)                 |
+| `ORCH_SANDBOX_ID`               | required | Sandbox id (UUID)                                                                          |
+| `ORCH_RUNNER_TOKEN`             | required | Bearer token of the sandbox. Never logged; removed from the environment of child processes |
+| `ORCH_DATA_DIR`                 | `/data`  | Persistent volume (absolute path)                                                          |
+| `ORCH_FAKE_SPEED`               | `1`      | Multiplier of every fake driver delay (`0.02` in tests)                                    |
+| `ORCH_LOG_LEVEL`                | `info`   | `debug`, `info`, `warn`, `error` or `silent`                                               |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS` | `30000`  | Time to start the driver and open the agent session after workspace preparation.           |
+| `ORCH_AGENT_CANCEL_GRACE_MS`    | `15000`  | Time for a cancelled turn to finish while the session stays attached.                      |
+| `ORCH_AGENT_DETACH_GRACE_MS`    | `2000`   | Time for an active turn to finish when detaching or halting.                               |
+| `ORCH_AGENT_STOP_GRACE_MS`      | `3000`   | Time between SIGTERM and SIGKILL when closing an agent process.                            |
+
+With Compose, set the deadlines in `deploy/compose/.env` and recreate the
+server. It passes those values to newly created sandbox runners. For a
+standalone runner, set the variables in its process environment. Values are
+positive integers in milliseconds (up to 2147483647). A detach can shorten
+an ongoing cancellation grace. The default detach and process cleanup graces
+total 5 seconds, within the server's 10-second default wait for
+`session.detached`. Cleanup in the Linux sandbox signals the agent's process
+group, including when its leader exits first. A descendant that moved to
+another process group can survive until the sandbox stops. On Windows,
+cleanup signals the direct child.
 
 A missing or invalid variable makes the process exit with code 1 and one JSON
 log line listing every problem (names only, never values). Logs are JSON

@@ -1,6 +1,8 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentDriverId } from '@app/protocol';
+import { DEFAULT_AGENT_DEADLINES } from '../config.js';
 import { secrets, withoutSecrets } from '../secrets.js';
 import { sliceText } from '../session/event-bounds.js';
 
@@ -32,6 +34,7 @@ export interface AgentStreams {
  */
 export class AgentProcess {
   private readonly child: ChildProcessWithoutNullStreams;
+  private stopping: Promise<void> | null = null;
   private readonly stderrTail: string[] = [];
   /** Start of a stderr line whose end has not arrived yet. */
   private stderrPending = '';
@@ -49,9 +52,21 @@ export class AgentProcess {
    * @param args - Arguments.
    * @param cwd - Working directory (the session's workdir).
    * @param env - Full environment of the process.
+   * @param stopGraceMs - Delay between SIGTERM and SIGKILL.
    */
-  constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-    this.child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(
+    command: string,
+    args: string[],
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    private readonly stopGraceMs = DEFAULT_AGENT_DEADLINES.agentStopGraceMs,
+  ) {
+    this.child = spawn(command, args, {
+      cwd,
+      env,
+      detached: process.platform !== 'win32',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     this.child.stderr.setEncoding('utf8');
     // Whole lines are redacted before they are shortened: a secret split
     // across two reads, or across the length limit, is still caught (F07).
@@ -85,6 +100,9 @@ export class AgentProcess {
       });
       this.child.once('exit', (code, signal) => {
         resolve(`${command} exited (${signal ?? `code ${String(code)}`})`);
+        // Clean up any descendants immediately, while the group ID still
+        // belongs to this agent. A later close awaits the same cleanup.
+        void this.stop().catch(() => undefined);
       });
     });
   }
@@ -138,16 +156,54 @@ export class AgentProcess {
   }
 
   /**
-   * Stops the process: SIGTERM, then SIGKILL after a grace period.
+   * Stops the agent's process group: SIGTERM, then SIGKILL after a grace
+   * period if any member remains. On Windows, signals the direct child.
    *
    * @param graceMs - Delay before SIGKILL.
+   * @returns Resolves once the group exits or SIGKILL has been sent.
    */
-  async stop(graceMs = 3000): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-    this.child.kill('SIGTERM');
-    const timer = setTimeout(() => this.child.kill('SIGKILL'), graceMs);
-    await this.exited;
-    clearTimeout(timer);
+  stop(graceMs = this.stopGraceMs): Promise<void> {
+    return (this.stopping ??= this.stopGroup(graceMs));
+  }
+
+  private async stopGroup(graceMs: number): Promise<void> {
+    const deadline = performance.now() + graceMs;
+    let signal: NodeJS.Signals | 0 = 'SIGTERM';
+    for (;;) {
+      try {
+        if (!this.signal(signal)) return;
+        signal = 0;
+      } catch (error) {
+        // macOS can return EPERM for a group whose last member is exiting.
+        // Let it be reaped within the grace period, then surface any persistent error.
+        if (process.platform !== 'darwin' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+          throw error;
+        }
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await delay(Math.min(25, remaining));
+    }
+    this.signal('SIGKILL');
+  }
+
+  /**
+   * Signals the POSIX process group (or direct child on Windows).
+   *
+   * @param signal - Signal to send, or zero to check whether the target exists.
+   * @returns Whether the target was present.
+   * @throws Error if signaling fails while the target still exists.
+   */
+  private signal(signal: NodeJS.Signals | 0): boolean {
+    const pid = this.child.pid;
+    if (pid === undefined) return false;
+    if (process.platform === 'win32') return this.child.kill(signal);
+    try {
+      return process.kill(-pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+      throw error;
+    }
   }
 }
 

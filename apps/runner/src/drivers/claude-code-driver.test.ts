@@ -366,6 +366,34 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await run.session.close();
   });
 
+  it('F14: never sends a prompt for an already-cancelled turn', async () => {
+    const agent = scriptedAgent();
+    const controller = new AbortController();
+    controller.abort();
+    const run = await runTurn(
+      agent,
+      () => Promise.resolve({ decision: 'deny', optionId: null }),
+      controller,
+    );
+    try {
+      await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
+      expect(agent.seen.prompts).toEqual([]);
+    } finally {
+      await run.session.close();
+    }
+  });
+
+  it('F14: handles a rejected cancel notification when the transport closes during the write', async () => {
+    const agent = scriptedAgent({ waitForCancel: true });
+    const controller = new AbortController();
+    const run = await runTurn(agent, () => Promise.reject(new Error('unused')), controller);
+    await expect.poll(() => run.events.length).toBe(1);
+    controller.abort();
+    const closing = run.session.close();
+    await expect(run.result).rejects.toThrow('ACP connection closed');
+    await closing;
+  });
+
   describe('F06: Manual permission mode is enforced, not only requested', () => {
     const start = (agent: ReturnType<typeof scriptedAgent>, onFatal?: (error: Error) => void) =>
       new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) }).startSession({

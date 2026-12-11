@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfigFromEnv } from './config.js';
 import { createLogger } from './log.js';
@@ -17,7 +19,18 @@ describe('loadConfigFromEnv', () => {
       dataDir: '/data',
       fakeSpeed: 1,
       logLevel: 'info',
+      agentStartupTimeoutMs: 30_000,
+      agentCancelGraceMs: 15_000,
+      agentDetachGraceMs: 2000,
+      agentStopGraceMs: 3000,
     });
+  });
+
+  it('uses the same detach and cleanup defaults as the Compose example', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfigFromEnv({ ...example, ...valid })).toEqual(loadConfigFromEnv(valid));
   });
 
   it('reads optional variables and maps http to ws', () => {
@@ -36,6 +49,23 @@ describe('loadConfigFromEnv', () => {
     });
   });
 
+  it('F14: reads the agent startup, cancellation and process cleanup deadlines', () => {
+    expect(
+      loadConfigFromEnv({
+        ...valid,
+        ORCH_AGENT_STARTUP_TIMEOUT_MS: '10000',
+        ORCH_AGENT_CANCEL_GRACE_MS: '500',
+        ORCH_AGENT_DETACH_GRACE_MS: '750',
+        ORCH_AGENT_STOP_GRACE_MS: '1000',
+      }),
+    ).toMatchObject({
+      agentStartupTimeoutMs: 10000,
+      agentCancelGraceMs: 500,
+      agentDetachGraceMs: 750,
+      agentStopGraceMs: 1000,
+    });
+  });
+
   it('lists every problem without echoing values', () => {
     let error: unknown;
     try {
@@ -45,13 +75,17 @@ describe('loadConfigFromEnv', () => {
         ORCH_FAKE_SPEED: '-1',
         ORCH_LOG_LEVEL: 'loud',
         ORCH_DATA_DIR: 'relative',
+        ORCH_AGENT_STARTUP_TIMEOUT_MS: '0',
+        ORCH_AGENT_CANCEL_GRACE_MS: '1.5',
+        ORCH_AGENT_DETACH_GRACE_MS: '-1',
+        ORCH_AGENT_STOP_GRACE_MS: '2147483648',
       });
     } catch (caught) {
       error = caught;
     }
     expect(error).toBeInstanceOf(ConfigError);
     const { problems, message } = error as ConfigError;
-    expect(problems).toHaveLength(6);
+    expect(problems).toHaveLength(10);
     expect(message).toContain('ORCH_RUNNER_TOKEN is required');
     expect(message).not.toContain('ftp://nope');
     expect(message).not.toContain('not-a-uuid');

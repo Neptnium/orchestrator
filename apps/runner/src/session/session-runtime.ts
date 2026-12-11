@@ -8,6 +8,7 @@ import {
   type EventBody,
   type RunnerCommand,
 } from '@app/protocol';
+import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
 import {
   DRIVER_EVENT_TYPES,
   FatalDriverError,
@@ -19,6 +20,7 @@ import {
   type StopReason,
   type TokenUsage,
   type TurnContext,
+  type TurnResult,
 } from '../drivers/agent-driver.js';
 import { DriverUnavailableError } from '../drivers/agent-process.js';
 import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
@@ -45,6 +47,8 @@ export interface SessionRuntimeDeps {
   driverFactory: DriverFactory;
   /** Options passed to the driver factory. */
   driverOptions: DriverOptions;
+  /** Startup and shutdown timing overrides. */
+  agentDeadlines?: AgentDeadlines;
   /** Logger bound to the session. */
   log: Logger;
   /** Called after every event is on disk, so the runner can send it. */
@@ -112,6 +116,8 @@ export function turnIdFor(commandId: string): string {
  */
 export class SessionRuntime {
   private agent: AgentSession | null = null;
+  private closingAgent: Promise<void> | null = null;
+  private readonly agentDeadlines: AgentDeadlines;
   /** Why no agent is running, reported when a prompt arrives anyway. */
   private agentFailure: string | null = null;
   /** Prompts announced with `user.message` and waiting for their turn. */
@@ -121,7 +127,7 @@ export class SessionRuntime {
   private halted = false;
   /** Set when an event or the state could not be persisted: the runtime then stops for good. */
   private storageError: string | null = null;
-  /** Aborts workspace preparation (detach, halt). */
+  /** Aborts workspace preparation and driver startup (detach, halt). */
   private readonly attachAbort = new AbortController();
   /** Resolves once the attach procedure (or the driver restart) finished. */
   private readonly ready: Promise<void>;
@@ -133,6 +139,7 @@ export class SessionRuntime {
    * @param deps - Store, configuration, driver factory, logger and event callback.
    */
   constructor(private readonly deps: SessionRuntimeDeps) {
+    this.agentDeadlines = deps.agentDeadlines ?? DEFAULT_AGENT_DEADLINES;
     this.ready = new Promise((resolve) => {
       this.markReady = resolve;
     });
@@ -321,7 +328,7 @@ export class SessionRuntime {
 
   /**
    * Stops everything without writing more events: aborts workspace
-   * preparation and the running turn, drops queued prompts from memory and
+   * preparation, driver startup and the running turn, drops queued prompts from memory and
    * closes the driver. Used when the runner stops (an interrupted turn is
    * then closed by the next process) and when the server closed the session.
    *
@@ -403,24 +410,34 @@ export class SessionRuntime {
    */
   private async startAgent(workdir: string): Promise<boolean> {
     const { session } = this.store.state;
+    const shutdown = this.attachAbort.signal;
+    const deadline = new AbortController();
+    const startupSignal = AbortSignal.any([shutdown, deadline.signal]);
+    const timer = setTimeout(() => {
+      deadline.abort(new Error('Agent startup timed out'));
+    }, this.agentDeadlines.agentStartupTimeoutMs);
     try {
+      startupSignal.throwIfAborted();
       const driver = this.deps.driverFactory(session.driver, this.deps.driverOptions);
       this.agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
         log: this.deps.log.child({ driver: session.driver }),
+        startupSignal,
+        agentStopGraceMs: this.agentDeadlines.agentStopGraceMs,
         onFatal: (error) => {
           void this.failAgent(error, this.turn?.turnId ?? null);
         },
       });
-      if (this.halted) {
+      if (startupSignal.aborted) {
         // Stopped while the driver was starting: do not keep it running.
         await this.closeAgent();
-        return false;
+        startupSignal.throwIfAborted();
       }
       this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
       return true;
     } catch (error) {
+      if (shutdown.aborted) return false;
       this.agentFailure = errorMessage(error);
       this.deps.log.error('Agent driver failed to start', {
         driver: session.driver,
@@ -441,6 +458,8 @@ export class SessionRuntime {
         },
       });
       return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -454,9 +473,7 @@ export class SessionRuntime {
    * @param turnId - Turn running when it happened, or null.
    */
   private async failAgent(error: FatalDriverError, turnId: string | null): Promise<void> {
-    const agent = this.agent;
-    if (agent === null) return;
-    this.agent = null;
+    if (this.agent === null) return;
     this.agentFailure = error.message;
     this.deps.log.error('Agent driver stopped by a fatal error', {
       code: error.code,
@@ -466,13 +483,11 @@ export class SessionRuntime {
       this.turn.fatal = true;
       this.turn.controller.abort();
     }
-    await this.emit({
+    const reported = this.emit({
       type: 'agent.error',
       payload: { turnId, message: truncate(error.message), code: error.code, fatal: true },
     });
-    await agent.close().catch((closeError: unknown) => {
-      this.deps.log.warn('Closing the failed driver failed', { error: errorMessage(closeError) });
-    });
+    await Promise.all([reported, this.closeAgent()]);
   }
 
   /** Starts the turn loop if prompts are waiting and it is not running. */
@@ -547,7 +562,7 @@ export class SessionRuntime {
           },
         });
       } else {
-        const result = await this.agent.runTurn(this.turnContext(active, prompt.text));
+        const result = await this.runDriverTurn(this.agent, active, prompt.text);
         stopReason = signal.aborted ? 'cancelled' : result.stopReason;
         usage = result.usage;
       }
@@ -576,6 +591,62 @@ export class SessionRuntime {
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;
     await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
+  }
+
+  /**
+   * Allows a cooperative cancel first. If the driver is still waiting for a
+   * response at the deadline, closes it before another turn can start.
+   *
+   * @param agent - The running driver.
+   * @param active - The running turn.
+   * @param text - The prompt.
+   * @returns The turn result, or a cancelled result while detaching or halting.
+   * @throws FatalDriverError when a cancellation times out in an attached session.
+   */
+  private async runDriverTurn(
+    agent: AgentSession,
+    active: ActiveTurn,
+    text: string,
+  ): Promise<TurnResult> {
+    const signal = active.controller.signal;
+    if (signal.aborted) return { stopReason: 'cancelled', usage: null };
+    const shutdown = this.attachAbort.signal;
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+    let detachTimer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort!: () => void;
+    let onShutdown!: () => void;
+    const expired = new Promise<null>((resolve) => {
+      onAbort = () => {
+        if (!shutdown.aborted) {
+          cancelTimer = setTimeout(resolve, this.agentDeadlines.agentCancelGraceMs, null);
+        }
+      };
+      onShutdown = () => {
+        // A detach can follow a cancel. Keep the earlier deadline if it is sooner.
+        detachTimer = setTimeout(resolve, this.agentDeadlines.agentDetachGraceMs, null);
+      };
+    });
+    signal.addEventListener('abort', onAbort, { once: true });
+    shutdown.addEventListener('abort', onShutdown, { once: true });
+    let result: TurnResult | null;
+    try {
+      result = await Promise.race([agent.runTurn(this.turnContext(active, text)), expired]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      shutdown.removeEventListener('abort', onShutdown);
+      clearTimeout(cancelTimer);
+      clearTimeout(detachTimer);
+    }
+    if (result !== null) return result;
+    active.finished = true;
+    if (this.agent === agent && !this.halted && !this.store.state.detached) {
+      throw new FatalDriverError(
+        'Agent did not respond before the cancellation deadline',
+        'driver_cancel_timeout',
+      );
+    }
+    await this.closeAgent();
+    return { stopReason: 'cancelled', usage: null };
   }
 
   /**
@@ -739,8 +810,9 @@ export class SessionRuntime {
   }
 
   /**
-   * Detaches the session: drops queued prompts, cancels the running turn and
-   * waits for it, closes the driver and emits `session.detached` last.
+   * Detaches the session: drops queued prompts, aborts startup and cancels
+   * the running turn with a deadline, closes the driver and emits
+   * `session.detached` last.
    *
    * @param reason - Reason from the command, copied into the event.
    */
@@ -755,15 +827,18 @@ export class SessionRuntime {
     this.deps.log.info('Session detached', { reason });
   }
 
-  /** Closes the driver session, logging failures. */
+  /** Closes the driver session once and shares cleanup with concurrent callers. */
   private async closeAgent(): Promise<void> {
     const agent = this.agent;
-    this.agent = null;
-    try {
-      await agent?.close();
-    } catch (error) {
-      this.deps.log.warn('Agent driver failed to close', { error: errorMessage(error) });
+    if (agent !== null) {
+      this.agent = null;
+      this.closingAgent = Promise.resolve()
+        .then(() => agent.close())
+        .catch((error: unknown) => {
+          this.deps.log.warn('Agent driver failed to close', { error: errorMessage(error) });
+        });
     }
+    await this.closingAgent;
   }
 
   /**

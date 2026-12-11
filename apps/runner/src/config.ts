@@ -1,11 +1,31 @@
 import { IdSchema } from '@app/protocol';
 import { LOG_LEVELS, type LogLevel } from './log.js';
 
+/** Deadlines for starting an agent and shutting it down, in milliseconds. */
+export interface AgentDeadlines {
+  /** Total time for the driver to start and open its session. */
+  agentStartupTimeoutMs: number;
+  /** How long a cancelled turn can finish while the session stays attached. */
+  agentCancelGraceMs: number;
+  /** How long a cancelled turn can finish during detach or halt. */
+  agentDetachGraceMs: number;
+  /** How long the agent process group can exit after SIGTERM before SIGKILL. */
+  agentStopGraceMs: number;
+}
+
+/** Default agent deadlines for production and direct runtime callers. */
+export const DEFAULT_AGENT_DEADLINES: Readonly<AgentDeadlines> = {
+  agentStartupTimeoutMs: 30_000,
+  agentCancelGraceMs: 15_000,
+  agentDetachGraceMs: 2000,
+  agentStopGraceMs: 3000,
+};
+
 /**
  * Runner configuration, read from the environment by {@link loadConfigFromEnv}
  * or built directly by tests.
  */
-export interface RunnerConfig {
+export interface RunnerConfig extends AgentDeadlines {
   /** Base WebSocket URL of the server (`ws://server:3000`); the runner path is appended. */
   serverUrl: string;
   /** Id of the sandbox this runner serves (UUID), sent in `hello`. */
@@ -87,8 +107,68 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     else logLevel = level;
   }
 
+  const agentStartupTimeoutMs = parseDeadline(
+    env,
+    'ORCH_AGENT_STARTUP_TIMEOUT_MS',
+    DEFAULT_AGENT_DEADLINES.agentStartupTimeoutMs,
+    problems,
+  );
+  const agentCancelGraceMs = parseDeadline(
+    env,
+    'ORCH_AGENT_CANCEL_GRACE_MS',
+    DEFAULT_AGENT_DEADLINES.agentCancelGraceMs,
+    problems,
+  );
+  const agentDetachGraceMs = parseDeadline(
+    env,
+    'ORCH_AGENT_DETACH_GRACE_MS',
+    DEFAULT_AGENT_DEADLINES.agentDetachGraceMs,
+    problems,
+  );
+  const agentStopGraceMs = parseDeadline(
+    env,
+    'ORCH_AGENT_STOP_GRACE_MS',
+    DEFAULT_AGENT_DEADLINES.agentStopGraceMs,
+    problems,
+  );
+
   if (problems.length > 0) throw new ConfigError(problems);
-  return { serverUrl, sandboxId, runnerToken, dataDir, fakeSpeed, logLevel };
+  return {
+    serverUrl,
+    sandboxId,
+    runnerToken,
+    dataDir,
+    fakeSpeed,
+    logLevel,
+    agentStartupTimeoutMs,
+    agentCancelGraceMs,
+    agentDetachGraceMs,
+    agentStopGraceMs,
+  };
+}
+
+/**
+ * Parses a duration within the range supported by Node timers.
+ *
+ * @param env - Runner environment.
+ * @param key - Variable to read.
+ * @param fallback - Default when the variable is missing or empty.
+ * @param problems - Problem list to append to.
+ * @returns The duration in milliseconds.
+ */
+function parseDeadline(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  problems: string[],
+): number {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) {
+    problems.push(`${key} must be an integer from 1 to 2147483647 milliseconds`);
+  }
+  return value;
 }
 
 /**

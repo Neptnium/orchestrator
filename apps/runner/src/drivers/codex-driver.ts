@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
@@ -180,10 +181,12 @@ export class CodexDriver implements AgentDriver {
    * @throws Error when the process cannot start or the handshake fails.
    */
   async startSession(ctx: DriverSessionContext): Promise<AgentSession> {
+    ctx.startupSignal?.throwIfAborted();
     const codexHome = this.options.codexHome ?? join(this.dataDir, 'codex-home');
     let connection = this.options.connect?.(ctx.workdir);
     if (connection === undefined) {
       await prepareCodexHome(codexHome);
+      ctx.startupSignal?.throwIfAborted();
       const process = new AgentProcess(
         CODEX_COMMAND,
         ['app-server'],
@@ -192,15 +195,18 @@ export class CodexDriver implements AgentDriver {
           'OPENAI_API_KEY',
           'CODEX_API_KEY',
         ]),
+        ctx.agentStopGraceMs,
       );
       connection = { ...process.nodeStreams(), process };
     }
     const session = new CodexSession(ctx, connection.process);
     try {
       await session.open(connection.input, connection.output);
+      ctx.startupSignal?.throwIfAborted();
       session.throwIfFatal();
     } catch (error) {
       await session.close();
+      ctx.startupSignal?.throwIfAborted();
       throw error instanceof FatalDriverError
         ? error
         : agentFailure('codex', error, connection.process);
@@ -267,6 +273,15 @@ class CodexSession implements AgentSession {
       // Startup failures are reported by startSession before the runtime owns the driver.
       if (this.threadId !== null) this.ctx.onFatal?.(this.fatal);
     });
+    const signal = this.ctx.startupSignal;
+    using _abort =
+      signal === undefined
+        ? undefined
+        : addAbortListener(signal, () => {
+            // Close locally before the disconnect handler sees the transport end.
+            // startSession awaits the same shutdown when open rejects.
+            void this.close().catch(() => undefined);
+          });
     await rpc.request(
       'initialize',
       {
@@ -295,10 +310,14 @@ class CodexSession implements AgentSession {
 
   async runTurn(turn: TurnContext): Promise<TurnResult> {
     this.throwIfFatal();
+    turn.signal.throwIfAborted();
     const rpc = this.rpc;
     const threadId = this.threadId;
     if (rpc === null || threadId === null) throw new Error('Codex session is not open');
-    if (!this.loggedIn) await this.login(rpc, turn);
+    if (!this.loggedIn) {
+      await this.login(rpc, turn);
+      turn.signal.throwIfAborted();
+    }
     const state = new CodexTurn(turn);
     this.turn = state;
     const onAbort = (): void => {
@@ -384,18 +403,20 @@ class CodexSession implements AgentSession {
       },
     });
     const result = await new Promise<{ success: boolean; error: string | null }>((resolve) => {
-      const timer = setTimeout(() => {
-        resolve({ success: false, error: 'login timed out' });
-      }, LOGIN_TIMEOUT_MS);
-      const abort = (): void => {
-        resolve({ success: false, error: 'turn cancelled' });
-      };
-      turn.signal.addEventListener('abort', abort, { once: true });
-      this.loginWaiters.set(started.loginId, (success, error) => {
+      const finish = (success: boolean, error: string | null): void => {
         clearTimeout(timer);
         turn.signal.removeEventListener('abort', abort);
         resolve({ success, error });
-      });
+      };
+      const timer = setTimeout(() => {
+        finish(false, 'login timed out');
+      }, LOGIN_TIMEOUT_MS);
+      const abort = (): void => {
+        finish(false, 'turn cancelled');
+      };
+      this.loginWaiters.set(started.loginId, finish);
+      if (turn.signal.aborted) abort();
+      else turn.signal.addEventListener('abort', abort, { once: true });
     });
     this.loginWaiters.delete(started.loginId);
     if (!result.success) {
