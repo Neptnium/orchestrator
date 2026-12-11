@@ -76,7 +76,14 @@ export class RunnerGateway {
    */
   attach(server: Server): void {
     server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-      void this.handleUpgrade(request, socket, head);
+      // The whole handler is caught: any failure (a URL that does not parse,
+      // a database error during authentication) closes this socket only.
+      this.handleUpgrade(request, socket, head).catch((error: unknown) => {
+        this.logger.warn('runner upgrade failed', {
+          error: error instanceof Error ? error.message : 'unknown error',
+        });
+        socket.destroy();
+      });
     });
     this.unsubscribe = this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
       const connection = this.connections.get(sandboxId);
@@ -114,7 +121,7 @@ export class RunnerGateway {
       socket.destroy();
     };
     socket.on('error', onError);
-    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname;
     if (path !== RUNNER_WS_PATH) {
       socket.destroy();
       return;

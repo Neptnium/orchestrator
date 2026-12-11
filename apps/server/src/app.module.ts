@@ -64,7 +64,10 @@ export class AppModule {
       providers: [
         { provide: APP_CONFIG, useValue: config },
         { provide: LOGGER, useValue: logger },
-        { provide: DATABASE, useFactory: () => createDatabase(config.databaseUrl) },
+        {
+          provide: DATABASE,
+          useFactory: () => createDatabase(config.databaseUrl, 10, logger.child('database')),
+        },
         { provide: EVENT_BUS, useFactory: () => new InMemoryEventBus(logger.child('bus')) },
         { provide: BLOB_STORE, useFactory: () => new LocalDiskBlobStore(config.blob.dir) },
         { provide: SANDBOX_PROVIDER, useValue: sandboxProvider },

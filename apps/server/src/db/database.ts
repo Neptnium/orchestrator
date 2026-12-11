@@ -27,15 +27,38 @@ const MIGRATIONS: Record<string, Migration> = {
   '0001-initial': initial,
 };
 
+/** Receives errors of idle pooled connections. */
+export interface PoolErrorLogger {
+  /** Logs a warning with structured fields. */
+  warn(message: unknown, fields?: unknown): void;
+}
+
 /**
  * Creates the Kysely instance and its connection pool.
  *
+ * @remarks
+ * pg's pool emits `error` when an idle connection dies (database restart,
+ * network cut, `pg_terminate_backend`). Without a listener Node treats it as
+ * an uncaught exception and the server exits. The listener logs it; pg has
+ * already dropped the broken client, so the next query opens a new
+ * connection, and `/api/health` reports the database again once it answers.
+ *
  * @param connectionString - Postgres connection string.
  * @param maxConnections - Pool size.
+ * @param logger - Where idle-connection errors are logged.
  * @returns The database handle; call `destroy()` to close the pool.
  */
-export function createDatabase(connectionString: string, maxConnections = 10): Db {
+export function createDatabase(
+  connectionString: string,
+  maxConnections = 10,
+  logger?: PoolErrorLogger,
+): Db {
   const pool = new pg.Pool({ connectionString, max: maxConnections });
+  pool.on('error', (error) => {
+    logger?.warn('idle database connection failed; it will be replaced', {
+      error: error.message,
+    });
+  });
   return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
 }
 
