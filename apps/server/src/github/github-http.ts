@@ -16,6 +16,15 @@ const UNSPECIFIED_RATE_LIMIT_WAIT_MS = 60_000;
 /** Longest host-provided text copied into an error message. */
 const ERROR_DETAIL_CHARS = 300;
 
+/** Statuses whose `Location` header names where to send the request instead. */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** Redirects that ask for the same request again, method and body included. */
+const SAME_REQUEST_REDIRECT_STATUSES: ReadonlySet<number> = new Set([307, 308]);
+
+/** Most redirects followed for one attempt. */
+const MAX_REDIRECTS = 5;
+
 /** Minimal logger accepted by the GitHub client; `JsonLogger` satisfies it. */
 export interface GitHubLogger {
   /** Logs a debug line. */
@@ -136,6 +145,12 @@ type Attempt =
  *   without reaching the host, as GitHub requires of integrations.
  * - **Transient failures** (5xx, network): retried with exponential backoff
  *   when the call is safe to repeat. A timeout is not retried.
+ * - **Redirects**: followed here, one hop at a time, never by `fetch`, which
+ *   would follow a `Location` anywhere: with the request body to another
+ *   origin, and with the credential anywhere on the same origin. Every hop
+ *   must stay inside the configured API (origin and base path), otherwise
+ *   nothing is sent and the call fails. A `GET` follows 301, 302, 303, 307
+ *   and 308; a `POST` only 307 and 308, which keep the method and the body.
  * - **Errors**: always a {@link GitHostError}; see {@link GitHubHttp.request}.
  *
  * Messages are built from the method, the path and GitHub's `message` field.
@@ -273,8 +288,7 @@ export class GitHubHttp {
     const url = URL.parse(
       path.startsWith('/') ? `${this.base.href.replace(/\/+$/, '')}${path}` : path,
     );
-    const prefix = this.base.pathname.endsWith('/') ? this.base.pathname : `${this.base.pathname}/`;
-    if (url === null || url.origin !== this.base.origin || !url.pathname.startsWith(prefix)) {
+    if (url === null || !this.inside(url)) {
       throw new GitHostError(
         'server',
         'GitHub call refused: the URL is outside the configured API',
@@ -284,6 +298,62 @@ export class GitHubHttp {
       if (value !== undefined) url.searchParams.set(name, String(value));
     }
     return url;
+  }
+
+  /**
+   * Tells whether a URL is inside the configured API: same origin, below the
+   * base path, without credentials of its own. Only such a URL may receive a
+   * token or a request body.
+   *
+   * @param url - URL to check, already normalised (no dot segments).
+   * @returns True when a request may be sent there.
+   */
+  private inside(url: URL): boolean {
+    const prefix = this.base.pathname.endsWith('/') ? this.base.pathname : `${this.base.pathname}/`;
+    return (
+      url.origin === this.base.origin &&
+      url.pathname.startsWith(prefix) &&
+      url.username === '' &&
+      url.password === ''
+    );
+  }
+
+  /**
+   * Decides where a redirect leads, or refuses it.
+   *
+   * @param method - Method of the call.
+   * @param status - Redirect status the host answered.
+   * @param location - Its `Location` header.
+   * @param from - URL that answered.
+   * @param label - Call description for the error.
+   * @param hops - Redirects already followed for this attempt.
+   * @returns The next URL, inside the API.
+   * @throws GitHostError `server` when the target is outside the configured
+   *   API or not a URL, when the redirect would change the method of a
+   *   `POST`, or after too many hops. Nothing has been sent to the target.
+   */
+  private redirectTarget(
+    method: GitHubRequest['method'],
+    status: number,
+    location: string,
+    from: URL,
+    label: string,
+    hops: number,
+  ): URL {
+    const refuse = (reason: string): GitHostError =>
+      new GitHostError('server', `${label} answered ${status}: ${reason}`, { status });
+    if (hops >= MAX_REDIRECTS) throw refuse('too many redirects');
+    if (method !== 'GET' && !SAME_REQUEST_REDIRECT_STATUSES.has(status)) {
+      // Following it the usual way would send a GET in place of the POST.
+      throw refuse('a redirect that does not keep the method, not followed');
+    }
+    const target = URL.parse(location, from.href);
+    if (target === null) throw refuse('a redirect without a usable target');
+    if (!this.inside(target)) {
+      const where = this.redact(`${target.origin}${target.pathname}`.slice(0, ERROR_DETAIL_CHARS));
+      throw refuse(`redirected outside the configured API, to ${where}; not followed`);
+    }
+    return target;
   }
 
   private async attempt(
@@ -313,16 +383,35 @@ export class GitHubHttp {
     let responseHeaders: Headers;
     let text: string;
     try {
-      const response = await fetch(url, {
-        method: request.method,
-        headers,
-        body: request.body === undefined ? undefined : JSON.stringify(request.body),
-        signal,
-      });
-      status = response.status;
-      responseHeaders = response.headers;
-      text = await response.text();
+      const body = request.body === undefined ? undefined : JSON.stringify(request.body);
+      for (let target = url, hops = 0; ; hops += 1) {
+        const response = await fetch(target, {
+          method: request.method,
+          headers,
+          body,
+          signal,
+          // Each hop is checked by redirectTarget before anything is sent to it.
+          redirect: 'manual',
+        });
+        status = response.status;
+        const location = REDIRECT_STATUSES.has(status) ? response.headers.get('location') : null;
+        if (location === null) {
+          responseHeaders = response.headers;
+          text = await response.text();
+          break;
+        }
+        await response.body?.cancel();
+        const next = this.redirectTarget(request.method, status, location, target, label, hops);
+        this.logger?.debug('github call redirected', {
+          method: request.method,
+          path: target.pathname,
+          status,
+          to: next.pathname,
+        });
+        target = next;
+      }
     } catch (error) {
+      if (error instanceof GitHostError) throw error;
       if (request.signal?.aborted === true) {
         throw new GitHostError('transport', `${label}: aborted by the caller`);
       }

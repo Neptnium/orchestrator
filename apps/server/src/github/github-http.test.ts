@@ -772,19 +772,200 @@ describe('GitHubHttp: timeouts and aborts', () => {
 });
 
 describe('GitHubHttp: redirects', () => {
-  it('does not carry the token to another origin', async () => {
+  const pull = { title: 'A private title', head: 'feature', base: 'main' };
+
+  it('follows a redirect that stays inside the API, with the credential', async () => {
+    // What GitHub answers for a renamed repository; absolute and relative targets.
+    for (const location of [`${fake.url}${REPOSITORY}`, REPOSITORY]) {
+      fake.requests.length = 0;
+      fake.failNext({ method: 'GET', path: /old-name$/, status: 301, headers: { location } });
+      const { http } = client();
+      const response = await http.request({
+        method: 'GET',
+        path: '/repos/acme/old-name',
+        auth: auth(),
+      });
+      expect(response.body).toMatchObject({ full_name: 'acme/widgets' });
+      expect(fake.requests.map((request) => [request.path, request.status])).toEqual([
+        ['/repos/acme/old-name', 301],
+        [REPOSITORY, 200],
+      ]);
+      expect(fake.requests[1]?.headers.authorization).toBe(`Bearer ${token.token}`);
+    }
+  });
+
+  it.each([307, 308])('repeats a POST as it is on a %i inside the API', async (status) => {
+    fake.addBranch(repository, 'feature');
+    fake.failNext({
+      method: 'POST',
+      path: /old-name\/pulls$/,
+      status,
+      headers: { location: `${fake.url}${REPOSITORY}/pulls` },
+    });
+    const { http } = client();
+    const created = await http.request({
+      method: 'POST',
+      path: '/repos/acme/old-name/pulls',
+      body: pull,
+      auth: auth(),
+    });
+    expect(created.body).toMatchObject({ number: 1, title: 'A private title' });
+    expect(fake.requests.map((request) => [request.method, request.status])).toEqual([
+      ['POST', status],
+      ['POST', 201],
+    ]);
+    expect(fake.requests[1]?.body).toEqual(pull);
+    expect(repository.pulls).toHaveLength(1);
+  });
+
+  it.each([301, 302, 303])('does not turn a POST into a GET on a %i', async (status) => {
+    fake.addBranch(repository, 'feature');
+    fake.failNext({
+      method: 'POST',
+      status,
+      headers: { location: `${fake.url}${REPOSITORY}/pulls` },
+    });
+    const { http, sleeps } = client();
+    const error = await failure(
+      http.request({ method: 'POST', path: `${REPOSITORY}/pulls`, body: pull, auth: auth() }),
+      'server',
+    );
+    expect(error.status).toBe(status);
+    expect(error.message).toContain('redirect');
+    expect(fake.requests).toHaveLength(1);
+    expect(repository.pulls).toHaveLength(0);
+    expect(sleeps).toEqual([]);
+  });
+
+  it('does not follow a redirect to another origin: no credential, no request at all', async () => {
     const elsewhere = await FakeGitHub.start();
     try {
       fake.failNext({ status: 302, headers: { location: `${elsewhere.origin}${REPOSITORY}` } });
-      const { http } = client();
-      await http
-        .request({ method: 'GET', path: REPOSITORY, auth: auth() })
-        .catch((error: unknown) => error);
-      expect(elsewhere.requests).toHaveLength(1);
-      expect(elsewhere.requests[0]?.headers.authorization).toBeUndefined();
-      expect(elsewhere.requests[0]?.auth).toBe('none');
+      const { http, sleeps } = client();
+      const error = await failure(
+        http.request({ method: 'GET', path: REPOSITORY, auth: auth() }),
+        'server',
+      );
+      expect(error.status).toBe(302);
+      expect(error.message).toContain('redirected outside the configured API');
+      expect(elsewhere.requests).toHaveLength(0);
+      expect(fake.requests).toHaveLength(1);
+      expect(sleeps).toEqual([]);
     } finally {
       await elsewhere.close();
     }
+  });
+
+  it.each([307, 308])(
+    'does not send the body of a POST to another origin on a %i',
+    async (status) => {
+      const elsewhere = await FakeGitHub.start();
+      try {
+        fake.addBranch(repository, 'feature');
+        fake.failNext({
+          method: 'POST',
+          status,
+          headers: { location: `${elsewhere.origin}${REPOSITORY}/pulls` },
+        });
+        const { http } = client();
+        await failure(
+          http.request({ method: 'POST', path: `${REPOSITORY}/pulls`, body: pull, auth: auth() }),
+          'server',
+        );
+        expect(elsewhere.requests).toHaveLength(0);
+        expect(repository.pulls).toHaveLength(0);
+      } finally {
+        await elsewhere.close();
+      }
+    },
+  );
+
+  it('does not follow a redirect that leaves the API base path on the same origin', async () => {
+    const enterprise = await FakeGitHub.start({ basePath: '/api/v3' });
+    try {
+      const account = enterprise.addInstallation({ account: 'acme' });
+      const repo = enterprise.addRepository({ owner: 'acme', name: 'widgets' });
+      enterprise.addBranch(repo, 'feature');
+      const issued = enterprise.issueToken(account, [repo]);
+      const http = new GitHubHttp({ apiUrl: enterprise.url, userAgent: 'orch-test' });
+      const credential = { token: issued.token, scope: 'test', rateLimitKey: 'test' };
+
+      // Absolute, relative to the origin, and climbing out with dot segments.
+      for (const location of [
+        `${enterprise.origin}/outside${REPOSITORY}`,
+        `/outside${REPOSITORY}`,
+        '../../../../outside',
+        `${enterprise.origin}/api/v3-other${REPOSITORY}`,
+      ]) {
+        enterprise.requests.length = 0;
+        enterprise.failNext({ method: 'GET', status: 302, headers: { location } });
+        const error = await http
+          .request({ method: 'GET', path: REPOSITORY, auth: credential })
+          .catch((caught: unknown) => caught);
+        expect(error, location).toMatchObject({ kind: 'server', status: 302 });
+        expect((error as Error).message).toContain('redirected outside the configured API');
+        // The credential went to the API once, and nowhere else.
+        expect(enterprise.requests.map((request) => request.path)).toEqual([REPOSITORY]);
+      }
+
+      enterprise.requests.length = 0;
+      enterprise.failNext({
+        method: 'POST',
+        status: 307,
+        headers: { location: `/outside${REPOSITORY}/pulls` },
+      });
+      await expect(
+        http.request({
+          method: 'POST',
+          path: `${REPOSITORY}/pulls`,
+          body: pull,
+          auth: credential,
+        }),
+      ).rejects.toMatchObject({ kind: 'server', status: 307 });
+      expect(enterprise.requests).toHaveLength(1);
+
+      // Inside the base path it is still followed.
+      enterprise.requests.length = 0;
+      enterprise.failNext({
+        method: 'GET',
+        path: /old-name$/,
+        status: 301,
+        headers: { location: `/api/v3${REPOSITORY}` },
+      });
+      const moved = await http.request({
+        method: 'GET',
+        path: '/repos/acme/old-name',
+        auth: credential,
+      });
+      expect(moved.body).toMatchObject({ full_name: 'acme/widgets' });
+    } finally {
+      await enterprise.close();
+    }
+  });
+
+  it('gives up on a redirect loop, without retrying', async () => {
+    fake.failNext({ status: 302, headers: { location: `${fake.url}${REPOSITORY}` }, times: 50 });
+    const { http, sleeps } = client();
+    const error = await failure(
+      http.request({ method: 'GET', path: REPOSITORY, auth: auth() }),
+      'server',
+    );
+    expect(error.message).toContain('too many redirects');
+    expect(fake.requests).toHaveLength(6);
+    expect(sleeps).toEqual([]);
+  });
+
+  it('reports a redirect without a usable target as an unusable answer', async () => {
+    fake.failNext({ status: 302 });
+    fake.failNext({ status: 302, headers: { location: 'http://[not a url' } });
+    const { http } = client();
+    for (let index = 0; index < 2; index += 1) {
+      const error = await failure(
+        http.request({ method: 'GET', path: REPOSITORY, auth: auth() }),
+        'server',
+      );
+      expect(error.status).toBe(302);
+    }
+    expect(fake.requests).toHaveLength(2);
   });
 });

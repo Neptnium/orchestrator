@@ -132,6 +132,14 @@ token as the HTTPS password with the username `x-access-token`.
 - **Transient failures.** A 5xx answer or a network failure is retried with
   exponential backoff (250 ms, 500 ms, 1 s) for `GET` only: a `POST` that
   failed may have been applied. A timeout is not retried.
+- **Redirects.** Followed by the client itself, one hop at a time, at most
+  five. Before each hop the target must be inside the configured API (same
+  origin, below the base path); otherwise nothing is sent there and the call
+  fails with a `server` error. So a token never reaches another origin or a
+  path outside the API, and a request body is never sent elsewhere. A `GET`
+  follows 301, 302, 303, 307 and 308 (GitHub answers 301 for a renamed
+  repository). A `POST` follows only 307 and 308, which repeat it as it is;
+  a 301, 302 or 303 would turn it into a `GET` and is refused.
 - **Rejected token.** When GitHub answers 401 to a cached token (revoked, or
   expired early), the call runs once more with a new token.
 
