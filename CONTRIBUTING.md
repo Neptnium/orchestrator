@@ -12,9 +12,12 @@ pnpm hooks:install      # pre-commit secret check
 pnpm lint && pnpm typecheck && pnpm test
 ```
 
-CI reads `.node-version`. When updating Node, update the base tag and OCI
-base label in both Dockerfiles too. Pin GitHub Actions to full commit SHAs
-with their release tags in comments. `pnpm lint` checks these pins.
+CI reads `.node-version`. Update the Node version, the base image tag and
+multi-architecture digest in both Dockerfiles, the OCI base name labels,
+and the sandbox's Debian snapshot and apt package pins together. Verify
+that the pinned apt packages resolve against the new base. Pin GitHub
+Actions to full commit SHAs with their release tags in comments. `pnpm lint`
+checks these pins.
 
 The TypeDoc patch in `patches/` keeps package discovery working with the
 patched minimatch release. Remove it and the TypeDoc override in

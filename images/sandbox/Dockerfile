@@ -9,7 +9,7 @@
 # Nothing secret is ever baked in: the runner token and agent credentials are
 # passed as container environment variables when the server creates a sandbox.
 
-ARG NODE_IMAGE=node:24.24.0-bookworm-slim
+ARG NODE_IMAGE=node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 
 # ---------------------------------------------------------------------------
 # builder: install the runner's workspace dependencies and bundle it into a
