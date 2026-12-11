@@ -48,7 +48,7 @@ afterAll(async () => {
 async function attached() {
   const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'fencing' });
   const sandboxId = session.sandboxId ?? '';
-  await waitFor(() => (provider.specs.has(sandboxId) ? true : undefined), 'provisioning');
+  await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
   const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
   cleanups.push(() => runner.close());
   await runner.connect();

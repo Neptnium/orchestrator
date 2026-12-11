@@ -44,7 +44,7 @@ describe('F07: redaction keeps events valid', () => {
   it('keeps enum values and identifiers equal to a secret, and redacts free text', async () => {
     const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'redaction' });
     const sandboxId = session.sandboxId ?? '';
-    await waitFor(() => (provider.specs.has(sandboxId) ? true : undefined), 'provisioning');
+    await waitFor(() => (provider.started(sandboxId) ? true : undefined), 'sandbox started');
     const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
     await runner.connect();
     await runner.nextCommand('session.attach');
