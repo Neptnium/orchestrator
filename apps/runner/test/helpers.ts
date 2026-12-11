@@ -5,12 +5,20 @@ import { join } from 'node:path';
 import type { AgentDriverId, RunnerCommand, SessionEvent } from '@app/protocol';
 import { expect } from 'vitest';
 import type { RunnerConfig } from '../src/config.js';
-import type { DriverFactory } from '../src/drivers/registry.js';
+import { DriverUnavailableError } from '../src/drivers/agent-process.js';
+import { createDriver, type DriverFactory } from '../src/drivers/registry.js';
 import { createLogger, type LogLevel } from '../src/log.js';
 import { Runner } from '../src/runner.js';
 import { FakeServer, ServerStorage } from './fake-server.js';
 
 export const TOKEN = 'test-runner-token';
+
+// Default driver factory of test runners: the fake driver only. Real drivers
+// are reported unavailable, so no test can start a real agent CLI (F24).
+export const fakeOnlyDriverFactory: DriverFactory = (id, options) => {
+  if (id !== 'fake') throw new DriverUnavailableError(id, 'real agent CLIs never run in tests');
+  return createDriver(id, options);
+};
 
 // Fake driver speed in tests: a full turn takes about 0.3 s.
 export const TEST_SPEED = Number(process.env.TEST_FAKE_SPEED ?? '0.02');
@@ -120,7 +128,7 @@ export class Harness {
     const runner = new Runner({
       config: this.config(options.config),
       log: testLog,
-      ...(options.driverFactory ? { driverFactory: options.driverFactory } : {}),
+      driverFactory: options.driverFactory ?? fakeOnlyDriverFactory,
       timings: {
         reconnectInitialDelayMs: 50,
         reconnectMaxDelayMs: 200,

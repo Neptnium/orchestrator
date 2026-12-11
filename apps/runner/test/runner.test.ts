@@ -1,6 +1,8 @@
 import { MAX_FRAME_BYTES } from '@app/protocol';
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
@@ -155,6 +157,25 @@ describe('attach and turns', () => {
   });
 
   it('reports an unavailable driver as a fatal agent.error, and fails prompts', async () => {
+    // F24: independent of what is installed. A `codex` executable is put first
+    // on PATH; it records any start in a marker file. It must never run.
+    const bin = await mkdtemp(join(tmpdir(), 'orch-fake-cli-'));
+    const marker = join(bin, 'started');
+    await writeFile(join(bin, 'codex'), `#!/bin/sh\ntouch "${marker}"\nsleep 30\n`, {
+      mode: 0o755,
+    });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      await checkUnavailableDriver();
+    } finally {
+      process.env.PATH = previousPath;
+    }
+    expect(existsSync(marker)).toBe(false);
+    await rm(bin, { recursive: true, force: true });
+  });
+
+  async function checkUnavailableDriver(): Promise<void> {
     const sessionId = randomUUID();
     await h.startRunner();
     h.server.sendCommand({
@@ -173,7 +194,7 @@ describe('attach and turns', () => {
     expect(completed.payload.stopReason).toBe('error');
     expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(0);
     expectCompleteLog(h.storage, sessionId);
-  });
+  }
 });
 
 describe('F09: large events', () => {
