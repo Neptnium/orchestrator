@@ -107,6 +107,8 @@ export class SessionStore {
   /** Pending (not yet started) state write that new mutations can join. */
   private pendingSave: Promise<void> | null = null;
   private closed = false;
+  /** Set when a failed append could not be undone: no more events may be written. */
+  private broken: Error | null = null;
 
   private constructor(
     /** Session directory. */
@@ -117,6 +119,8 @@ export class SessionStore {
     /** Summary of the log found at load time (empty for a new session). */
     readonly recovered: LogSummary,
     private readonly events: FileHandle,
+    /** Bytes of `events.jsonl` known to hold complete, durable lines. */
+    private fileSize: number,
   ) {
     this.unacked = unacked;
     this.processed = new Set(state.processedCommandIds);
@@ -149,7 +153,8 @@ export class SessionStore {
     };
     await writeStateFile(dir, state);
     const events = await open(join(dir, EVENTS_FILE), 'a');
-    return new SessionStore(dir, state, [], emptySummary(), events);
+    const { size } = await events.stat();
+    return new SessionStore(dir, state, [], emptySummary(), events, size);
   }
 
   /**
@@ -177,7 +182,8 @@ export class SessionStore {
     state.ackedSeq = Math.min(state.ackedSeq, state.nextSeq - 1);
     const unacked = all.filter((event) => event.seq > state.ackedSeq);
     const events = await open(path, 'a');
-    return new SessionStore(dir, state, unacked, summary, events);
+    const { size } = await events.stat();
+    return new SessionStore(dir, state, unacked, summary, events, size);
   }
 
   /**
@@ -218,24 +224,66 @@ export class SessionStore {
   /**
    * Numbers an event, appends it to `events.jsonl` and flushes it to disk.
    *
+   * @remarks
+   * A failed, short or unflushed write leaves the file in an uncertain state:
+   * some bytes of the line may be on disk. Before the seq can be reused, the
+   * file is truncated back to its last known-good length and flushed. If that
+   * repair fails too, the store refuses every later append, so a seq is never
+   * written twice.
+   *
    * @param body - Event type and payload.
    * @returns The numbered event, once it is on disk.
-   * @throws Error when the store is closed or the write fails (the seq is then not consumed).
+   * @throws Error when the store is closed, broken, or the write fails (the
+   *   seq is then not consumed and the file is repaired).
    */
   append(body: EventBody): Promise<SessionEvent> {
     return this.enqueue(async () => {
+      if (this.broken !== null) throw this.broken;
       const event = {
         seq: this.state.nextSeq,
         type: body.type,
         payload: body.payload,
         ts: new Date().toISOString(),
       } as SessionEvent;
-      await this.events.write(`${JSON.stringify(event)}\n`);
-      await this.events.datasync();
+      const line = Buffer.from(`${JSON.stringify(event)}\n`, 'utf8');
+      try {
+        const { bytesWritten } = await this.events.write(line);
+        if (bytesWritten !== line.length) {
+          throw new Error(`short write: ${String(bytesWritten)} of ${String(line.length)} bytes`);
+        }
+        await this.events.datasync();
+      } catch (error) {
+        await this.repair(error);
+        throw error;
+      }
+      this.fileSize += line.length;
       this.state.nextSeq += 1;
       this.unacked.push(event);
       return event;
     });
+  }
+
+  /** True once a failed append could not be undone; see {@link SessionStore.append}. */
+  get isBroken(): boolean {
+    return this.broken !== null;
+  }
+
+  /**
+   * Undoes an uncertain append: truncates `events.jsonl` to its last
+   * known-good length and flushes. Marks the store broken when that fails.
+   *
+   * @param cause - The error of the failed append.
+   */
+  private async repair(cause: unknown): Promise<void> {
+    try {
+      await this.events.truncate(this.fileSize);
+      await this.events.datasync();
+    } catch (error) {
+      this.broken = new Error(
+        `events.jsonl could not be repaired after a failed write (${errorMessage(cause)}; ` +
+          `repair: ${errorMessage(error)}); no more events are written`,
+      );
+    }
   }
 
   /**

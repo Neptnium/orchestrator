@@ -111,6 +111,8 @@ export class SessionRuntime {
   private turn: ActiveTurn | null = null;
   private loop: Promise<void> | null = null;
   private halted = false;
+  /** Set when an event or the state could not be persisted: the runtime then stops for good. */
+  private storageError: string | null = null;
   /** Aborts workspace preparation (detach, halt). */
   private readonly attachAbort = new AbortController();
   /** Resolves once the attach procedure (or the driver restart) finished. */
@@ -259,6 +261,15 @@ export class SessionRuntime {
         return;
       }
     }
+  }
+
+  /**
+   * True once a persistence failure stopped this runtime (see {@link SessionRuntime.failStorage}).
+   *
+   * @returns Whether the runtime stopped on a storage failure.
+   */
+  get storageFailed(): boolean {
+    return this.storageError !== null;
   }
 
   /**
@@ -446,10 +457,24 @@ export class SessionRuntime {
       finished: false,
     };
     this.turn = active;
-    await this.emit({ type: 'turn.started', payload: { turnId } });
+    // The agent runs only once its turn is durable: turn.started on disk,
+    // then the prompt removed from the persisted queue. Either write failing
+    // stops the runtime first; the prompt then stays queued on disk.
+    if (!(await this.emit({ type: 'turn.started', payload: { turnId } }))) {
+      this.turn = null;
+      return;
+    }
     const { state } = this.store;
-    state.queuedPrompts = state.queuedPrompts.filter((p) => p.commandId !== prompt.commandId);
-    void this.store.save().catch(() => undefined);
+    const queued = state.queuedPrompts;
+    state.queuedPrompts = queued.filter((p) => p.commandId !== prompt.commandId);
+    try {
+      await this.store.save();
+    } catch (error) {
+      state.queuedPrompts = queued;
+      this.turn = null;
+      this.failStorage(error);
+      return;
+    }
 
     let stopReason: StopReason;
     let usage: TokenUsage | null = null;
@@ -645,22 +670,47 @@ export class SessionRuntime {
 
   /**
    * Appends an event to the buffer and notifies the runner. Does nothing once
-   * halted. A failed write is logged and the event dropped (its seq is not
-   * consumed, so the log stays contiguous).
+   * halted. A failed write stops the runtime ({@link SessionRuntime.failStorage}):
+   * the history would otherwise silently miss the event while the agent goes on.
    *
    * @param body - Event type and payload.
+   * @returns True when the event is on disk.
    */
-  private async emit(body: EventBody): Promise<void> {
-    if (this.halted) return;
+  private async emit(body: EventBody): Promise<boolean> {
+    if (this.halted) return false;
     try {
       await this.store.append(body);
       this.deps.onEvent(this.sessionId);
+      return true;
     } catch (error) {
       this.deps.log.error('Could not write an event to the buffer', {
         type: body.type,
         error: errorMessage(error),
       });
+      this.failStorage(error);
+      return false;
     }
+  }
+
+  /**
+   * Stops the runtime after a persistence failure: no further event, turn or
+   * command is processed, the running turn is aborted and the driver closed.
+   * What is already on disk (queued prompts included) stays there for the
+   * next runner process. Idempotent.
+   *
+   * @param error - The write error.
+   */
+  private failStorage(error: unknown): void {
+    if (this.storageError !== null) return;
+    this.storageError = errorMessage(error);
+    this.deps.log.error('Session stopped: its buffer cannot be written', {
+      error: this.storageError,
+    });
+    this.halted = true;
+    this.queue.length = 0;
+    this.attachAbort.abort();
+    this.turn?.controller.abort();
+    void this.closeAgent();
   }
 }
 
