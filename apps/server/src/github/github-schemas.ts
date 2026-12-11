@@ -36,9 +36,12 @@ export const AccessTokenSchema = z.object({
   expires_at: z.string(),
   permissions: z.record(z.string(), z.string()).optional(),
   repositories: z
-    .array(z.object({ name: z.string(), full_name: z.string().optional() }))
+    .array(z.object({ id: z.number(), name: z.string(), full_name: z.string().optional() }))
     .optional(),
 });
+
+/** The identity of a repository: `GET /repos/{owner}/{repo}`, reduced to its id. */
+export const RepositoryIdSchema = z.object({ id: z.number() });
 
 /** `GET /repos/{owner}/{repo}`. */
 export const RepositorySchema = z.object({

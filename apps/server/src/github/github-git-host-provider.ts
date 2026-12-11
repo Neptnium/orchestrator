@@ -151,6 +151,11 @@ export class GitHubGitHostProvider implements GitHostProvider {
   /**
    * Issues an installation access token for one repository.
    *
+   * @remarks
+   * A cached token is returned only after GitHub confirmed that the name
+   * still designates the repository the token is bound to (one request, a
+   * free 304 when nothing changed).
+   *
    * @param request - Repository, permissions, cache bypass.
    * @returns The credential; git uses it as an HTTPS password.
    * @throws GitHostError `validation` for an invalid repository name or no
@@ -172,6 +177,9 @@ export class GitHubGitHostProvider implements GitHostProvider {
     const token = await this.tokens.get(repository, permissions, {
       fresh: request.fresh,
       signal: request.signal,
+      // This token leaves the server: it must be the one of the repository
+      // the name designates now, not of one that had the name before.
+      verifyRepository: true,
     });
     return {
       username: GITHUB_TOKEN_USERNAME,

@@ -200,6 +200,85 @@ describe('GitHubGitHostProvider: repository credentials', () => {
     expect(fake.tokens).toHaveLength(3);
   });
 
+  it('never hands out a cached credential after another repository took the name', async () => {
+    const provider = github();
+    const request = { repository: WIDGETS, permissions: { contents: 'write' } } as const;
+    const first = await provider.issueRepositoryCredential(request);
+    expect(fake.tokens[0]?.repositoryIds).toEqual([widgets.id]);
+
+    // Within the hour: the repository is renamed and a new one takes its name.
+    widgets.name = 'widgets-archive';
+    const replacement = fake.addRepository({ owner: 'acme', name: 'widgets' });
+
+    const second = await provider.issueRepositoryCredential(request);
+    expect(second.token).not.toBe(first.token);
+    expect(fake.tokens.find((token) => token.token === second.token)?.repositoryIds).toEqual([
+      replacement.id,
+    ]);
+    expect(second.repository).toEqual(WIDGETS);
+    // What the first token really is: a credential for the renamed repository.
+    expect(await use(first.token, 'GET', '/repos/acme/widgets-archive')).toBe(200);
+    expect(await use(second.token, 'GET', '/repos/acme/widgets-archive')).toBe(404);
+    expect(await use(second.token, 'GET', '/repos/acme/widgets')).toBe(200);
+  });
+
+  it('never hands out a cached credential when the name designates another repository id', async () => {
+    const provider = github();
+    const request = { repository: WIDGETS, permissions: { contents: 'write' } } as const;
+    const first = await provider.issueRepositoryCredential(request);
+    // A public repository answers any valid token: only its id tells it apart.
+    fake.failNext({
+      method: 'GET',
+      path: /^\/repos\/acme\/widgets$/,
+      status: 200,
+      body: { id: widgets.id + 1_000_000, name: 'widgets', owner: { login: 'acme' } },
+    });
+    const second = await provider.issueRepositoryCredential(request);
+    expect(second.token).not.toBe(first.token);
+    expect(fake.tokens).toHaveLength(2);
+  });
+
+  it('checks the repository behind the name before reusing a credential, at no quota cost', async () => {
+    const provider = github();
+    const request = { repository: WIDGETS, permissions: { contents: 'write' } } as const;
+    const first = await provider.issueRepositoryCredential(request);
+    const before = fake.requests.length;
+    const second = await provider.issueRepositoryCredential(request);
+    const quota = fake.rateLimit.remaining;
+    const third = await provider.issueRepositoryCredential(request);
+    expect([second.token, third.token]).toEqual([first.token, first.token]);
+    // Asked with the cached token itself; the second time it is a free 304.
+    expect(
+      fake.requests.slice(before).map((made) => [made.method, made.path, made.status, made.token]),
+    ).toEqual([
+      ['GET', '/repos/acme/widgets', 200, first.token],
+      ['GET', '/repos/acme/widgets', 304, first.token],
+    ]);
+    expect(fake.rateLimit.remaining).toBe(quota);
+    expect(fake.tokens).toHaveLength(1);
+  });
+
+  it('replaces a cached credential the host no longer accepts, before handing it out', async () => {
+    const provider = github();
+    const request = { repository: WIDGETS, permissions: { contents: 'write' } } as const;
+    const first = await provider.issueRepositoryCredential(request);
+    fake.revokeToken(first.token);
+    const second = await provider.issueRepositoryCredential(request);
+    expect(second.token).not.toBe(first.token);
+    expect(await use(second.token, 'GET', '/repos/acme/widgets')).toBe(200);
+  });
+
+  it('does not hand out a cached credential it could not check', async () => {
+    const provider = github({ http: { maxRetries: 0 } });
+    const request = { repository: WIDGETS, permissions: { contents: 'write' } } as const;
+    await provider.issueRepositoryCredential(request);
+    fake.failNext({ method: 'GET', path: /^\/repos\/acme\/widgets$/, status: 503 });
+    await failure(provider.issueRepositoryCredential(request), 'server');
+    // Nothing was thrown away: the next request checks again and reuses it.
+    expect((await provider.issueRepositoryCredential(request)).token).toBe(fake.tokens[0]?.token);
+    expect(fake.tokens).toHaveLength(1);
+  });
+
   it('refuses a request without permission, or for a name that is not a repository', async () => {
     const provider = github();
     await failure(

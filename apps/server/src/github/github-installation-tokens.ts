@@ -2,7 +2,12 @@ import type { KeyObject } from 'node:crypto';
 import { GitHostError, type RepositoryRef } from '../git-host/git-host-provider.js';
 import { createAppJwt } from './github-app-jwt.js';
 import type { GitHubAuth, GitHubHttp, GitHubLogger } from './github-http.js';
-import { AccessTokenSchema, InstallationSchema, parseGitHub } from './github-schemas.js';
+import {
+  AccessTokenSchema,
+  InstallationSchema,
+  parseGitHub,
+  RepositoryIdSchema,
+} from './github-schemas.js';
 
 /** A repository permission of a GitHub App, as the REST API spells it. */
 export type GitHubPermissionName =
@@ -28,8 +33,10 @@ export interface InstallationToken {
   expiresAt: Date;
   /** Installation it belongs to. */
   installationId: number;
-  /** The one repository it can access, as GitHub names it. */
+  /** The one repository it can access, as GitHub named it when the token was issued. */
   repository: RepositoryRef;
+  /** GitHub's id of that repository: what the token is really bound to, whatever its name. */
+  repositoryId: number;
   /** The permissions it was requested with (GitHub adds `metadata: read`). */
   permissions: GitHubPermissions;
   /** Credential for {@link GitHubHttp} calls made with it. */
@@ -58,6 +65,14 @@ export interface GitHubInstallationTokensOptions {
 export interface InstallationTokenOptions {
   /** Drops the cached token and issues a new one. */
   fresh?: boolean;
+  /**
+   * Before a cached token is returned, asks GitHub whether the name still
+   * designates the repository the token was issued for, and issues a new one
+   * when it does not. For a token that is handed to someone else: a
+   * repository can be renamed and its name taken by another one while the
+   * token is cached. One request, free when nothing changed (a 304).
+   */
+  verifyRepository?: boolean;
   /** Stops waiting. The request to GitHub itself continues, for other waiters and the cache. */
   signal?: AbortSignal;
 }
@@ -79,6 +94,13 @@ export interface InstallationTokenOptions {
  * {@link DEFAULT_TOKEN_RENEWAL_MARGIN_MS} before their expiry, and concurrent
  * requests for the same one share a single call. The cache holds nothing that
  * cannot be issued again: after a restart the next request asks GitHub.
+ *
+ * The cache is looked up by name, but GitHub binds a token to a repository
+ * id. The two can come apart: a repository is renamed and another takes its
+ * name. A call the server makes itself with a stale token is then refused by
+ * GitHub (the name leads to a repository the token cannot access). A token
+ * that leaves the server must be checked first, see
+ * {@link InstallationTokenOptions.verifyRepository}.
  */
 export class GitHubInstallationTokens {
   private readonly appId: string;
@@ -112,7 +134,7 @@ export class GitHubInstallationTokens {
    *
    * @param repository - The repository; owner and name already validated.
    * @param permissions - Permissions of the token; at least one.
-   * @param options - Cache bypass and abort signal.
+   * @param options - Cache bypass, identity check and abort signal.
    * @returns A token valid for at least the renewal margin.
    * @throws GitHostError `validation` without permissions; `not_found` when
    *   the App is not installed on the repository; `validation` when the
@@ -144,7 +166,9 @@ export class GitHubInstallationTokens {
     if (options.fresh === true) this.cache.delete(scope);
     const cached = this.cache.get(scope);
     if (cached !== undefined && cached.expiresAt.getTime() - now > this.renewalMarginMs) {
-      return cached;
+      if (options.verifyRepository !== true) return cached;
+      if (await this.stillDesignates(repository, cached, options.signal)) return cached;
+      if (this.cache.get(scope) === cached) this.cache.delete(scope);
     }
     let pending = this.pending.get(scope);
     if (pending === undefined) {
@@ -165,6 +189,43 @@ export class GitHubInstallationTokens {
   invalidate(token: string): void {
     for (const [key, cached] of this.cache) {
       if (cached.token === token) this.cache.delete(key);
+    }
+  }
+
+  /**
+   * Asks GitHub, with the token itself, whether a name still designates the
+   * repository the token was issued for.
+   *
+   * @param repository - The name the caller asked a token for.
+   * @param token - The cached token.
+   * @param signal - Aborts the request.
+   * @returns False when the name now leads to another repository or to none
+   *   the token can access, or when GitHub rejects the token: a new token
+   *   settles each of these.
+   * @throws GitHostError when the check itself fails (network, rate limit,
+   *   5xx): an unchecked token is not handed out.
+   */
+  private async stillDesignates(
+    repository: RepositoryRef,
+    token: InstallationToken,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    try {
+      const found = await this.http.request({
+        method: 'GET',
+        path: `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`,
+        auth: token.auth,
+        signal,
+      });
+      return parseGitHub(RepositoryIdSchema, found.body, 'repository').id === token.repositoryId;
+    } catch (error) {
+      if (
+        error instanceof GitHostError &&
+        (error.kind === 'not_found' || error.kind === 'unauthorized')
+      ) {
+        return false;
+      }
+      throw error;
     }
   }
 
@@ -221,6 +282,7 @@ export class GitHubInstallationTokens {
       expiresAt,
       installationId: installation.id,
       repository: { owner: owner ?? repository.owner, name: name ?? only.name },
+      repositoryId: only.id,
       permissions,
       auth: {
         token: answer.token,
