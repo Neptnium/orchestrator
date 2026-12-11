@@ -253,6 +253,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F19** Session status is not a full projection of history: stopping and fatal driver errors are not events, and one resolved permission sets `running` while others may wait.
 - **F20** The Codex JSON-RPC transport does not validate message shapes, lacks stream error handlers and size limits, and correlates notifications by thread, not turn.
 - **F21** Runner logs, blobs and chunked-event reassembly (up to 128 Mi characters per event) are unbounded, and blob cleanup after a rolled-back ingest or a failed delete is not retried.
+- **F10 (rest)** The writer fence is in server memory (one server instance), and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored (two live runner processes sharing one token) treats that event as acknowledged and never sends it.
 - **F09 (rest)** A flush sends every pending frame at once, ignoring the socket's buffered amount, so a long backlog is held twice in runner memory.
 - **F23** A Codex login abort can leak its timer and waits up to 15 minutes if the transport closes; Claude marks open tools completed even when the turn was cancelled or refused.
 - **F25** Dev-only dependency advisories (minimatch), unused test packages, and floating CI action, Node, Dockerfile frontend and apt versions.

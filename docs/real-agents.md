@@ -147,7 +147,10 @@ The first real run found that the adapter starts sessions in `auto` mode
   during a turn) are covered by scripted-agent tests only. There is no test
   of a long Claude output or of an expired token's lifecycle. The Manual-mode
   enforcement and the permission choice rule were added after the real check
-  above and have not been run against the real Claude Code. The first
+  above and have not been run against the real Claude Code. The "leave plan
+  mode" request is tested against a scripted agent that copies the pinned
+  adapter's options and the mode each one sets (read from the 0.117.0
+  package source, never run), not against the adapter itself. The first
   `tool.call` title is the adapter's placeholder ("Preparing file…"); the
   permission card has the real title.
 - Token usage is not reported (`usage: null`) for either real driver.
