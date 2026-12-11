@@ -149,6 +149,44 @@ describe('F10: superseded runner sockets are fenced', () => {
     ]);
   });
 
+  // The test server keeps 1,024 bytes of a tool output inline; the rest goes to a blob.
+  const toolResult = (output: string) => ({
+    type: 'tool.result' as const,
+    payload: {
+      turnId: 't1',
+      toolCallId: 'c1',
+      status: 'completed' as const,
+      output,
+      truncated: false,
+      blobKey: null,
+    },
+  });
+
+  it('reports a resend whose offloaded output differs after the inline copy', async () => {
+    const { session, runner } = await attached();
+    const [stored] = await runner.emit(session.id, 2, [toolResult('a'.repeat(3000))]);
+    // Same seq, type, timestamp and inline prefix; different bytes in the blob part.
+    runner.send({
+      type: 'events',
+      sessionId: session.id,
+      events: [{ ...toolResult(`${'a'.repeat(2000)}${'b'.repeat(1000)}`), seq: 2, ts: stored!.ts }],
+    });
+    await waitFor(() => (runner.socket?.readyState === 3 ? true : undefined), 'connection closed');
+    expect(runner.received.some((m) => m.type === 'error' && m.code === 'seq_conflict')).toBe(true);
+  });
+
+  it('accepts an identical resend of an offloaded output that starts with a BOM', async () => {
+    const { session, runner } = await attached();
+    const sent = await runner.emit(session.id, 2, [toolResult(`\uFEFF${'x'.repeat(3000)}`)]);
+    runner.send({ type: 'events', sessionId: session.id, events: sent });
+    await waitFor(
+      () => (runner.received.filter((m) => m.type === 'ack').length >= 2 ? true : undefined),
+      'second ack',
+    );
+    expect(runner.received.some((m) => m.type === 'error')).toBe(false);
+    expect(runner.socket?.readyState).toBe(1);
+  });
+
   it('still accepts an identical resend as a harmless duplicate', async () => {
     const { session, runner } = await attached();
     const sent = await runner.emit(session.id, 2, [

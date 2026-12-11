@@ -273,10 +273,41 @@ export class EventLogService {
     for (const event of seen) {
       const row = stored.get(event.seq);
       const incoming = secrets.redactDeep(event.payload) as unknown;
-      if (row === undefined || !sameStoredEvent(row, event.type, event.ts, incoming))
+      if (row === undefined || !(await this.sameStoredEvent(row, event.type, event.ts, incoming)))
         return event.seq;
     }
     return null;
+  }
+
+  /**
+   * Tells whether a stored row is the same event as an incoming one: same type,
+   * same timestamp and same payload. A tool output moved to the blob store is
+   * compared byte for byte with the blob: the inline copy is only a prefix.
+   *
+   * @param row - Stored row (type, payload, created_at).
+   * @param type - Incoming type.
+   * @param ts - Incoming timestamp.
+   * @param payload - Incoming payload, redacted like stored payloads.
+   * @returns True for an identical resend; false when it differs or its blob is missing.
+   */
+  private async sameStoredEvent(
+    row: { type: string; payload: unknown; created_at: Date },
+    type: string,
+    ts: string,
+    payload: unknown,
+  ): Promise<boolean> {
+    if (row.type !== type || row.created_at.getTime() !== Date.parse(ts)) return false;
+    const kept = row.payload as Record<string, unknown>;
+    const sent = payload as Record<string, unknown>;
+    const blobKey = kept.blobKey;
+    if (type === 'tool.result' && kept.truncated === true && typeof blobKey === 'string') {
+      const { output: _o1, truncated: _t1, blobKey: _b1, ...keptRest } = kept;
+      const { output: sentOutput, truncated: _t2, blobKey: _b2, ...sentRest } = sent;
+      if (typeof sentOutput !== 'string' || !deepEqual(keptRest, sentRest)) return false;
+      const bytes = await this.blobs.get(blobKey);
+      return bytes !== null && bytes.equals(Buffer.from(sentOutput, 'utf8'));
+    }
+    return deepEqual(kept, sent);
   }
 
   private lockSession(tx: Tx, sessionId: string): Promise<SessionRow | undefined> {
@@ -339,44 +370,12 @@ export class EventLogService {
     if (bytes.length <= limit) return event;
     const blobKey = `sessions/${sessionId}/events/${event.seq.toString()}/output.txt`;
     await this.blobs.put(blobKey, bytes);
-    const inline = new TextDecoder('utf-8', { fatal: false })
+    // `ignoreBOM` keeps a leading U+FEFF: the inline copy is an exact prefix.
+    const inline = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
       .decode(bytes.subarray(0, limit))
       .replace(/�$/, '');
     return { ...event, payload: { ...event.payload, output: inline, truncated: true, blobKey } };
   }
-}
-
-/**
- * Tells whether a stored row is the same event as an incoming one: same type,
- * same timestamp and same payload. A tool output moved to the blob store is
- * compared on its inline prefix.
- *
- * @param row - Stored row (type, payload, created_at).
- * @param type - Incoming type.
- * @param ts - Incoming timestamp.
- * @param payload - Incoming payload, redacted like stored payloads.
- * @returns True for an identical resend.
- */
-function sameStoredEvent(
-  row: { type: string; payload: unknown; created_at: Date },
-  type: string,
-  ts: string,
-  payload: unknown,
-): boolean {
-  if (row.type !== type || row.created_at.getTime() !== Date.parse(ts)) return false;
-  const kept = row.payload as Record<string, unknown>;
-  const sent = payload as Record<string, unknown>;
-  if (type === 'tool.result' && kept.truncated === true && typeof kept.blobKey === 'string') {
-    const { output: keptOutput, truncated: _t1, blobKey: _b1, ...keptRest } = kept;
-    const { output: sentOutput, truncated: _t2, blobKey: _b2, ...sentRest } = sent;
-    return (
-      typeof keptOutput === 'string' &&
-      typeof sentOutput === 'string' &&
-      sentOutput.startsWith(keptOutput) &&
-      deepEqual(keptRest, sentRest)
-    );
-  }
-  return deepEqual(kept, sent);
 }
 
 /**
