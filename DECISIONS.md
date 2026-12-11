@@ -284,3 +284,69 @@ deterministic key keeps resends idempotent. `GET
   `agent.error` `driver_unavailable` (fatal) instead of a crash.
 - ACP `max_turn_requests` maps to `max_tokens` (the protocol has no closer
   stop reason). Token usage is not reported by either driver yet.
+
+## 2026-12-11 — Review fixes (branch `fix/review-1`)
+
+The first code review (`REVIEW.md`) found that several earlier entries claim
+more than the code does. Corrections first, then the decisions of this pass.
+
+### Corrections to earlier entries
+
+- **Sessions and sandboxes are separate (Phase 1 answer 2)**: the schema and
+  protocol allow several sessions per sandbox, but the code still assumes one
+  in places: the workspace path is per sandbox (repositories with the same
+  name would share a directory), credentials and the image are chosen per
+  sandbox, and final-stop and delete cleanup count the other sessions outside
+  a sandbox lock.
+- **Single-instance assumptions "isolated in two places"**: there are more.
+  The runner-writer fence (F10) lives in server memory, command delivery is
+  woken by a local signal (F12), blobs are on local disk, the runner
+  connection flag is reset at startup, and the crash monitor has no leader
+  election. Replacing the EventBus alone is not enough for several servers.
+- **"Credentials are never logged or put in events"**: until this pass, an
+  agent's stderr could carry a credential into logs and `agent.error` events.
+  Now known secret values are redacted (below); a credential the processes
+  never held is not caught, and the Codex device code is shown in the session
+  history on purpose.
+- **"Minimal default sandbox image"**: compose built the last Dockerfile stage
+  (`agents`), so the default image contained both CLIs. Fixed (F22).
+
+### Decisions
+
+- **F05 — one choice rule in the protocol.** `choosePermissionOption` is used
+  by the server, the runner and both drivers: an explicit option must exist
+  and agree with the decision, anything else resolves to deny. The server
+  answers 409 to a contradictory API request rather than silently changing it.
+- **F06 — a mode change is fatal.** Drivers get `FatalDriverError` and an
+  `onFatal` callback; the runtime records a fatal `agent.error`, aborts the
+  turn, closes the driver and refuses later prompts. The session status is
+  not changed (status from fatal errors is F19, not fixed here).
+- **F01 — stop rather than continue without history.** A failed append or
+  state save stops the runtime; queued prompts stay on disk for the next
+  runner process. The store repairs an uncertain append by truncating to the
+  last known-good length; if it cannot, it refuses further appends.
+- **F09 — chunk instead of truncate.** Oversized events are sent as ordered
+  `event.chunk` parts and reassembled by the server, so no data is lost. To
+  bound one event, the runner caps an event's text at 16 Mi characters
+  (marked truncated). Frame budget 1 MiB, server frame limit 8 MiB.
+- **F11 — an explicit reset command, no overwrite on boot.**
+  `reset-admin-password` reads the new password from stdin and revokes all
+  login sessions. `ORCH_ADMIN_PASSWORD` still only seeds the first boot. The
+  placeholder warning checks the stored hash.
+- **F02 — offload inside the ingest transaction.** Blob writes happen after
+  the locked checks and only for newly inserted events; runner-supplied keys
+  are a protocol error.
+- **F03 — a marker, not recovery.** `session.history_incomplete` before the
+  terminal event of a forced stop or a crash.
+- **F07 — exact-value redaction in one shared class.** `SecretRedactor` in the
+  protocol package, one instance per process, applied at the output points.
+  No pattern-based guessing.
+- **F10 — in-memory fence, close on conflict.** Good enough for one server; a
+  database-backed writer generation is needed for several servers. A
+  conflicting event closes the connection with `seq_conflict`; nothing at that
+  seq is overwritten.
+- **F24 — fake-only test harness.** The runner tests' default driver factory
+  is fake-only and a Vitest setup file redirects spawns of agent CLIs.
+- **Commits without the pre-commit hook in this pass.** The hook reads
+  `.env.secrets`, which this pass may not read; each commit's staged diff was
+  instead scanned for token patterns.

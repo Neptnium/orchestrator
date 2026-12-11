@@ -106,16 +106,25 @@ add tests that run the shared contract tests if they exist.
 - **SandboxProvider** creates, starts, stops, inspects, lists and removes
   sandboxes. The server never talks to agents through it: no exec, no attach.
 - **EventBus** carries small signals, never data: "events appended for session
-  X", "commands pending for sandbox Y". Receivers always re-read Postgres, so a
-  lost or duplicated signal costs latency, never correctness.
+  X", "commands pending for sandbox Y". Receivers re-read Postgres. For SSE a
+  lost signal only costs latency (streams also re-read every 10 s). For
+  commands it can cost more: delivery is woken only by a signal or a runner
+  reconnection, so a lost signal can delay a command until the runner
+  reconnects (see Known limitations, F12).
 - **BlobStore** stores opaque byte blobs by key. Tonight it stores large tool
-  outputs referenced from events (payloads above a size threshold).
+  outputs referenced from events (payloads above a size threshold). Only the
+  server creates keys (`sessions/<session>/events/<seq>/output.txt`), only for
+  an event it is inserting for the first time; a runner-supplied reference is
+  refused, and an output is served only from its own session's namespace.
 
 ## Event log and resend protocol
 
 `session_events(session_id, seq, type, payload jsonb, created_at)`, primary key
-`(session_id, seq)`. Rows are never updated or deleted. Inserts use
-`ON CONFLICT DO NOTHING`, so a resent event is harmless.
+`(session_id, seq)`. Rows are never updated. They are deleted only with their
+session, when a terminal session is deleted (`DELETE /api/sessions/:id`),
+which removes its whole history on purpose. An identical resend of a stored
+event is a harmless duplicate; a different event at a stored seq is reported
+(`seq_conflict`) and closes the connection instead of being skipped.
 
 Who assigns `seq`:
 
@@ -125,32 +134,53 @@ Who assigns `seq`:
   attach (`session.created`) and after a terminal state (`session.stopped`,
   `session.crashed`, `session.failed`), using `max(seq) + 1`. After a terminal
   state, runner events for that session are rejected. This keeps a single
-  total order per session without races.
+  total order per session without races. When a terminal event may hide
+  events the runner never delivered (a stop forced after the detach deadline,
+  or any crash), the server first writes `session.history_incomplete`: the
+  loss is visible, not recovered.
+- Only the sandbox's current runner connection writes: a connection replaced
+  by a newer one has its queued messages dropped, and the ingest re-checks
+  this under the session lock. The fence lives in server memory, so it holds
+  for one server instance only.
 
 Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
 
-- `events.jsonl`: every event, appended (and flushed) before it is sent.
-- `state.json`: `nextSeq`, `ackedSeq`, processed command ids.
+- `events.jsonl`: every event, appended (and flushed) before it is sent. A
+  failed, short or unflushed append is truncated back before its seq can be
+  reused; if that repair fails, the store refuses all further appends.
+- `state.json`: `nextSeq`, `ackedSeq`, processed command ids, queued prompts.
+
+A failed append or state save stops the session's runtime before the agent
+runs again (the running turn is aborted, the driver closed); queued prompts
+stay on disk. What this does **not** cover: a corrupt or missing state file or
+volume (F15), and the bounded receipt cache of processed command ids (F12).
 
 On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
 server `welcome {acked: {sessionId: lastStoredSeq}}` → runner resends every
-buffered event with `seq > acked`, in order, then continues live. The server
+buffered event with `seq > acked`, in order, then continues live. Frames are
+planned by encoded size (about 1 MiB); an event too large for one frame is
+sent as ordered `event.chunk` parts that the server reassembles. The server
 acks cumulatively (`ack {sessionId, upToSeq}`) after the insert commits. The
 runner reconnects with exponential backoff (capped) forever, so a server
 restart only delays events.
 
-Commands are rows in `runner_commands` (pending → delivered → acked). They are
-resent on every connection until acked; the runner ignores ids it already
-processed. SSE clients resume with `Last-Event-ID` (or `?after=`): the server
-replays rows with `seq > id`, then follows live.
+Commands are rows in `runner_commands` (pending → acked or rejected; there is
+no durable "delivered" state and no execution receipt). They are resent on
+every connection until acked; the runner ignores ids it remembers having
+processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
+`?after=`): the server replays rows with `seq > id`, then follows live.
 
 ## Security model (tonight)
 
 - **Users**: one admin, password hashed with scrypt, opaque random session
   token in an HTTP-only, `SameSite=Lax` cookie, stored hashed in
-  `auth_sessions`. Mutating requests require `Content-Type: application/json`
-  and a same-origin `Origin` when present. `AuthService` is the only place
-  that knows how users are authenticated (OIDC later).
+  `auth_sessions`. Mutating requests are refused when `Sec-Fetch-Site` says
+  cross-site or when `Origin`'s host differs from `Host` (or
+  `X-Forwarded-Host`); the scheme is not compared, JSON is not enforced and the
+  forwarded host is trusted without a proxy allowlist (F16). `AuthService` is
+  the only place that knows how users are authenticated (OIDC later). The
+  admin password is changed with the `reset-admin-password` command, which
+  also revokes every login session.
 - **Runners**: one random token per sandbox, only its hash stored, presented
   as a bearer token on the WebSocket upgrade. A runner can only write to
   sessions attached to its sandbox.
@@ -185,9 +215,34 @@ replays rows with `seq > id`, then follows live.
 - **Agent credentials**: none stored by the server. `CLAUDE_CODE_OAUTH_TOKEN`
   comes from the server's environment (compose loads `.env.secrets`) and is
   passed only to sandboxes of `claude-code` sessions, only as container
-  environment at creation. Codex logs in with a device code inside its
-  sandbox and keeps its credentials on the sandbox volume. See
+  environment at creation. Inside the sandbox only the Claude adapter gets it
+  (not git, not shell commands, not Codex). Codex logs in with a device code
+  inside its sandbox and keeps its credentials on the sandbox volume; the
+  device code is shown in the session history on purpose. See
   docs/real-agents.md.
+- **Redaction**: the exact values of known secrets (runner token, credential
+  environment variables, the admin and database passwords) are replaced by
+  `[redacted]` in runner and server log lines, in every stored event and in
+  frames the runner sends. Only known values are caught: a credential the
+  server and runner never held (for example one a tool prints from a file)
+  is not.
+
+## Known limitations
+
+Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
+
+- **F12** Command receipts are recorded in memory before the state save, the 1,000-id cache can evict ids the server has not settled, delivery has no ack deadline or periodic re-read, and input accepted just before a stop can be cancelled after a 202.
+- **F13** Expired or concurrent jobs are not fenced, Docker calls have no deadline, and a stop whose retries are exhausted can stay `stopping`.
+- **F14** Detach and cancel wait for driver startup and RPCs without a deadline, and cleanup signals the agent process, not its process group.
+- **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
+- **F16** Mutations do not enforce a JSON content type, the origin check ignores the scheme, and `X-Forwarded-Host` is trusted without a proxy allowlist.
+- **F17** Login is not throttled, and an open SSE stream keeps receiving events after logout or session expiry.
+- **F18** SSE replay ignores write backpressure, so a slow reader can hold a large buffer in server memory.
+- **F19** Session status is not a full projection of history: stopping and fatal driver errors are not events, and one resolved permission sets `running` while others may wait.
+- **F20** The Codex JSON-RPC transport does not validate message shapes, lacks stream error handlers and size limits, and correlates notifications by thread, not turn.
+- **F21** Runner logs, blobs and chunked-event reassembly (up to 128 Mi characters per event) are unbounded, and blob cleanup after a rolled-back ingest or a failed delete is not retried.
+- **F23** A Codex login abort can leak its timer and waits up to 15 minutes if the transport closes; Claude marks open tools completed even when the turn was cancelled or refused.
+- **F25** Dev-only dependency advisories (minimatch), unused test packages, and floating CI action, Node, Dockerfile frontend and apt versions.
 
 ## Planned next (not built tonight)
 
