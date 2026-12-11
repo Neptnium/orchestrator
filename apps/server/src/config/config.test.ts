@@ -1,7 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from './config.js';
+import { DEFAULT_GITHUB_API_URL, loadConfig } from './config.js';
 
 const base = {
   ORCH_DATABASE_URL: 'postgres://x',
@@ -68,5 +71,166 @@ describe('config', () => {
     expect(() => loadConfig({ ORCH_ADMIN_PASSWORD: 'short' })).toThrow(
       /ORCH_DATABASE_URL.*ORCH_ADMIN_EMAIL.*ORCH_ADMIN_PASSWORD/,
     );
+  });
+});
+
+describe('config: git host', () => {
+  // Generated for this run: no key is ever committed, not even a test one.
+  const pem = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ type: 'pkcs1', format: 'pem' })
+    .toString();
+  const app = { ...base, ORCH_GITHUB_APP_ID: '424242', ORCH_GITHUB_APP_PRIVATE_KEY: pem };
+
+  function problem(env: Record<string, string>): string {
+    try {
+      loadConfig(env);
+    } catch (error) {
+      const message = (error as Error).message;
+      // Whatever is wrong, the key never appears in the message.
+      for (const line of pem.split('\n').filter((part) => part.length > 20)) {
+        expect(message).not.toContain(line);
+      }
+      return message;
+    }
+    throw new Error('expected the configuration to be refused');
+  }
+
+  it('is not configured by default: the server needs no GitHub setting', () => {
+    expect(loadConfig(base).gitHost).toEqual({ provider: 'none' });
+  });
+
+  it('treats empty variables as unset (compose passes NAME= for nothing)', () => {
+    const config = loadConfig({
+      ...base,
+      ORCH_GIT_HOST: '',
+      ORCH_GITHUB_APP_ID: '',
+      ORCH_GITHUB_APP_PRIVATE_KEY: '',
+      ORCH_GITHUB_APP_PRIVATE_KEY_FILE: '',
+      ORCH_GITHUB_API_URL: '',
+      ORCH_GITHUB_WEBHOOK_SECRET: '',
+    });
+    expect(config.gitHost).toEqual({ provider: 'none' });
+  });
+
+  it('selects GitHub as soon as the App is configured', () => {
+    expect(loadConfig(app).gitHost).toEqual({
+      provider: 'github',
+      github: {
+        appId: '424242',
+        privateKey: pem,
+        apiUrl: DEFAULT_GITHUB_API_URL,
+        webhookSecret: null,
+      },
+    });
+    expect(DEFAULT_GITHUB_API_URL).toBe('https://api.github.com');
+    expect(loadConfig({ ...app, ORCH_GIT_HOST: 'github' }).gitHost.provider).toBe('github');
+  });
+
+  it('ignores the GitHub settings when the git host is explicitly none', () => {
+    expect(loadConfig({ ...app, ORCH_GIT_HOST: 'none' }).gitHost).toEqual({ provider: 'none' });
+    expect(
+      loadConfig({ ...base, ORCH_GIT_HOST: 'none', ORCH_GITHUB_APP_PRIVATE_KEY: 'not a key' })
+        .gitHost,
+    ).toEqual({ provider: 'none' });
+  });
+
+  it('accepts a key on one line with literal \\n, a client id, and a webhook secret', () => {
+    const config = loadConfig({
+      ...base,
+      ORCH_GITHUB_APP_ID: 'Iv23liSYNTHETICid',
+      ORCH_GITHUB_APP_PRIVATE_KEY: pem.trim().replaceAll('\n', '\\n'),
+      ORCH_GITHUB_WEBHOOK_SECRET: 'synthetic-webhook-secret',
+    });
+    expect(config.gitHost).toMatchObject({
+      provider: 'github',
+      github: {
+        appId: 'Iv23liSYNTHETICid',
+        privateKey: pem,
+        webhookSecret: 'synthetic-webhook-secret',
+      },
+    });
+  });
+
+  it('reads the key from a file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orch-key-'));
+    try {
+      const file = join(dir, 'app.pem');
+      writeFileSync(file, pem.replaceAll('\n', '\r\n'), { mode: 0o600 });
+      const config = loadConfig({
+        ...base,
+        ORCH_GITHUB_APP_ID: '424242',
+        ORCH_GITHUB_APP_PRIVATE_KEY_FILE: file,
+      });
+      expect(config.gitHost).toMatchObject({ provider: 'github', github: { privateKey: pem } });
+
+      expect(
+        problem({
+          ...base,
+          ORCH_GITHUB_APP_ID: '424242',
+          ORCH_GITHUB_APP_PRIVATE_KEY_FILE: join(dir, 'missing.pem'),
+        }),
+      ).toBe(
+        'Invalid configuration: ORCH_GITHUB_APP_PRIVATE_KEY_FILE: cannot read the file (ENOENT)',
+      );
+      expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY_FILE: file })).toContain(
+        'set either this or ORCH_GITHUB_APP_PRIVATE_KEY_FILE, not both',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an incomplete GitHub App configuration', () => {
+    expect(problem({ ...base, ORCH_GIT_HOST: 'github' })).toBe(
+      'Invalid configuration: ORCH_GITHUB_APP_ID: required for the GitHub git host; ' +
+        'ORCH_GITHUB_APP_PRIVATE_KEY: required for the GitHub git host (or ORCH_GITHUB_APP_PRIVATE_KEY_FILE)',
+    );
+    expect(problem({ ...base, ORCH_GITHUB_APP_ID: '424242' })).toContain(
+      'ORCH_GITHUB_APP_PRIVATE_KEY: required',
+    );
+    expect(problem({ ...base, ORCH_GITHUB_APP_PRIVATE_KEY: pem })).toContain(
+      'ORCH_GITHUB_APP_ID: required',
+    );
+  });
+
+  it('refuses a key that does not parse, without quoting it', () => {
+    const lines = pem.split('\n');
+    const damaged = [lines[0], 'AAAA', ...lines.slice(2)].join('\n');
+    expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY: damaged })).toBe(
+      'Invalid configuration: ORCH_GITHUB_APP_PRIVATE_KEY: not an unencrypted PEM private key',
+    );
+    const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    expect(problem({ ...app, ORCH_GITHUB_APP_PRIVATE_KEY: ec })).toContain('not an RSA key');
+  });
+
+  it('normalises the API URL and refuses what is not an API base URL', () => {
+    const url = (value: string): string => {
+      const { gitHost } = loadConfig({ ...app, ORCH_GITHUB_API_URL: value });
+      return gitHost.provider === 'github' ? gitHost.github.apiUrl : '';
+    };
+    expect(url('https://ghe.example.com/api/v3/')).toBe('https://ghe.example.com/api/v3');
+    expect(url('https://api.github.com/')).toBe('https://api.github.com');
+    expect(url('http://127.0.0.1:4010')).toBe('http://127.0.0.1:4010');
+    for (const bad of [
+      'api.github.com',
+      'ftp://api.github.com',
+      'https://user:synthetic-pass@api.github.com',
+      'https://api.github.com/?token=x',
+      'https://api.github.com/#x',
+    ]) {
+      const message = problem({ ...app, ORCH_GITHUB_API_URL: bad });
+      expect(message).toContain('ORCH_GITHUB_API_URL: must be an http(s) URL');
+      expect(message).not.toContain('synthetic-pass');
+    }
+  });
+
+  it('refuses a weak webhook secret, an unknown host and a malformed App id', () => {
+    const weak = problem({ ...app, ORCH_GITHUB_WEBHOOK_SECRET: 'short-secret' });
+    expect(weak).toContain('ORCH_GITHUB_WEBHOOK_SECRET');
+    expect(weak).not.toContain('short-secret');
+    expect(problem({ ...app, ORCH_GIT_HOST: 'gitlab' })).toContain('ORCH_GIT_HOST');
+    expect(problem({ ...app, ORCH_GITHUB_APP_ID: 'a b/c' })).toContain('ORCH_GITHUB_APP_ID');
   });
 });

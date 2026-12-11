@@ -1,0 +1,488 @@
+/** Injection token of the configured {@link GitHostProvider}. */
+export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
+
+/** Names a repository on the git host. */
+export interface RepositoryRef {
+  /** Account (user or organisation) owning the repository. */
+  owner: string;
+  /** Repository name, without the owner. */
+  name: string;
+}
+
+/** Access level of one permission. `write` includes `read`. */
+export type AccessLevel = 'read' | 'write';
+
+/**
+ * What a repository credential may do. Absent means no access.
+ *
+ * @remarks
+ * Ask for the least that the caller needs: `contents: 'write'` and
+ * `pullRequests: 'write'` for a worker that pushes a branch and opens a pull
+ * request, `contents: 'read'` for a clone. Reading repository metadata is
+ * always included. A host that cannot grant exactly this set refuses the
+ * request instead of granting more.
+ */
+export interface RepositoryPermissions {
+  /** Repository content: git fetch (`read`) and push (`write`). */
+  contents?: AccessLevel;
+  /** Pull requests, their reviews and review comments. */
+  pullRequests?: AccessLevel;
+  /** Check runs (CI results reported by apps). */
+  checks?: AccessLevel;
+  /** Commit statuses. */
+  statuses?: AccessLevel;
+  /** CI workflow runs and their logs. */
+  actions?: AccessLevel;
+  /** Changing CI workflow files; hosts only know `write` here. */
+  workflows?: 'write';
+}
+
+/** Options accepted by every {@link GitHostProvider} operation. */
+export interface GitHostCallOptions {
+  /** Aborts the operation, including waits between retries. */
+  signal?: AbortSignal;
+}
+
+/** Asks for a credential limited to one repository. */
+export interface RepositoryCredentialRequest extends GitHostCallOptions {
+  /** The one repository the credential is valid for. */
+  repository: RepositoryRef;
+  /** Permissions of the credential; at least one. */
+  permissions: RepositoryPermissions;
+  /**
+   * Issues a new credential instead of a cached one. Use it after the host
+   * rejected the previous one (revoked, or expired early).
+   */
+  fresh?: boolean;
+}
+
+/**
+ * A short-lived credential for one repository.
+ *
+ * @remarks
+ * `token` is a secret: pass it to the one consumer that needs it and nowhere
+ * else. Never store it in Postgres, an event or an error message. Its value
+ * is registered with the server's redactor when it is issued, so a log line
+ * or a stored event that contains it shows `[redacted]`.
+ */
+export interface RepositoryCredential {
+  /** Username to present with the token for git over HTTPS. */
+  username: string;
+  /** The token (HTTPS password, or bearer token of the host's API). */
+  token: string;
+  /** When the host stops accepting the token. */
+  expiresAt: Date;
+  /** The repository it is valid for, as the host names it. */
+  repository: RepositoryRef;
+  /** The permissions it carries. */
+  permissions: RepositoryPermissions;
+}
+
+/** A repository, as the host describes it. */
+export interface Repository {
+  /** Host identifier; stable across renames. */
+  id: string;
+  /** Owning account. */
+  owner: string;
+  /** Repository name. */
+  name: string;
+  /** False when anyone can read it. */
+  private: boolean;
+  /** True when the host made it read-only. */
+  archived: boolean;
+  /** Branch pull requests target by default. */
+  defaultBranch: string;
+  /** HTTPS URL for git clone, fetch and push. */
+  cloneUrl: string;
+  /** Web page of the repository. */
+  url: string;
+}
+
+/** One side of a pull request. */
+export interface PullRequestBranch {
+  /** Branch name. */
+  ref: string;
+  /** Commit the branch points at. */
+  sha: string;
+  /** Repository holding the branch; null when it was deleted (a removed fork). */
+  repository: RepositoryRef | null;
+}
+
+/** A pull request, with the fields every host listing provides. */
+export interface PullRequest {
+  /** Number within the repository. */
+  number: number;
+  /** Web page of the pull request. */
+  url: string;
+  /** Title. */
+  title: string;
+  /** Description; null when empty. */
+  body: string | null;
+  /** `merged` is a closed pull request whose commits reached the base branch. */
+  state: 'open' | 'closed' | 'merged';
+  /** True while it is marked as not ready for review. */
+  draft: boolean;
+  /** Login of the account that opened it; null when the account is gone. */
+  author: string | null;
+  /** Branch with the changes. */
+  head: PullRequestBranch;
+  /** Branch the changes go into. */
+  base: PullRequestBranch;
+  /** Creation time (ISO 8601). */
+  createdAt: string;
+  /** Last change (ISO 8601). */
+  updatedAt: string;
+  /** When it was closed or merged (ISO 8601), otherwise null. */
+  closedAt: string | null;
+  /** When it was merged (ISO 8601), otherwise null. */
+  mergedAt: string | null;
+}
+
+/**
+ * Whether a pull request can be merged, as the host last computed it.
+ *
+ * @remarks
+ * Hosts compute this in the background after every push. `mergeable: null`
+ * with `state: 'unknown'` means the answer is not ready: read the pull
+ * request again a little later.
+ */
+export interface Mergeability {
+  /** True when head merges into base without conflict; null while the host computes it. */
+  mergeable: boolean | null;
+  /**
+   * - `clean`: can be merged now.
+   * - `unstable`: no conflict, but a check failed or is still running.
+   * - `blocked`: a branch rule (required review or check) forbids the merge.
+   * - `behind`: the head branch must be updated with the base branch first.
+   * - `conflicting`: conflicts with the base branch.
+   * - `draft`: the pull request is a draft.
+   * - `unknown`: not computed yet, or a state this server does not know.
+   */
+  state: 'clean' | 'unstable' | 'blocked' | 'behind' | 'conflicting' | 'draft' | 'unknown';
+}
+
+/** A pull request read on its own: {@link PullRequest} plus what listings omit. */
+export interface PullRequestDetails extends PullRequest {
+  /** Whether it can be merged. */
+  mergeability: Mergeability;
+  /** Number of commits; null when the host does not report it. */
+  commitCount: number | null;
+  /** Lines added; null when the host does not report it. */
+  additions: number | null;
+  /** Lines removed; null when the host does not report it. */
+  deletions: number | null;
+  /** Files changed; null when the host does not report it. */
+  changedFiles: number | null;
+}
+
+/** Selects pull requests by their head branch. */
+export interface PullRequestHeadQuery {
+  /** Head branch name. */
+  branch: string;
+  /** Account owning the head branch; the repository's owner when absent (a fork has another). */
+  owner?: string;
+  /** `open` (default) or every state. */
+  state?: 'open' | 'all';
+}
+
+/** A pull request to open. */
+export interface NewPullRequest {
+  /** Title. */
+  title: string;
+  /** Head branch, in the same repository. */
+  head: string;
+  /** Base branch. */
+  base: string;
+  /** Description. */
+  body?: string;
+  /** Opens it as a draft. */
+  draft?: boolean;
+}
+
+/** A commit of a pull request. */
+export interface PullRequestCommit {
+  /** Commit id. */
+  sha: string;
+  /** Full commit message. */
+  message: string;
+  /** Author name recorded in the commit; null when absent. */
+  authorName: string | null;
+  /** Host login of the author; null when the commit matches no account. */
+  authorLogin: string | null;
+  /** Author date (ISO 8601); null when absent. */
+  authoredAt: string | null;
+  /** Web page of the commit. */
+  url: string;
+}
+
+/** A check run: one CI job result reported on a commit. */
+export interface CheckRun {
+  /** Host identifier. */
+  id: string;
+  /** Name shown to users. */
+  name: string;
+  /** Commit it ran on. */
+  headSha: string;
+  /** Progress. */
+  status: 'queued' | 'in_progress' | 'completed';
+  /**
+   * Result once `completed`, otherwise null. `unknown` is a result this
+   * server does not know: never treat it as a success.
+   */
+  conclusion:
+    | 'success'
+    | 'failure'
+    | 'neutral'
+    | 'cancelled'
+    | 'skipped'
+    | 'timed_out'
+    | 'action_required'
+    | 'stale'
+    | 'unknown'
+    | null;
+  /** Slug of the app that reported it (for example the host's own CI); null when unknown. */
+  app: string | null;
+  /** Web page of the run; null when absent. */
+  url: string | null;
+  /** Short result title written by the app; null when absent. */
+  title: string | null;
+  /** Result summary written by the app (Markdown); null when absent. */
+  summary: string | null;
+  /** Start time (ISO 8601); null when not started. */
+  startedAt: string | null;
+  /** End time (ISO 8601); null when not completed. */
+  completedAt: string | null;
+}
+
+/** A commit status: the latest result one context reported on a commit. */
+export interface CommitStatus {
+  /** Name of the reporting context. */
+  context: string;
+  /** Result. */
+  state: 'success' | 'failure' | 'error' | 'pending';
+  /** Short text written by the reporter; null when absent. */
+  description: string | null;
+  /** Link to the details; null when absent. */
+  targetUrl: string | null;
+  /** Last report time (ISO 8601). */
+  updatedAt: string;
+}
+
+/**
+ * The commit statuses of a ref, combined by the host.
+ *
+ * @remarks
+ * Check runs are separate ({@link GitHostProvider.listCheckRuns}). A commit
+ * without any status is reported `pending` with an empty list.
+ */
+export interface CombinedStatus {
+  /** Commit the ref resolved to. */
+  sha: string;
+  /** `failure` when any context failed or errored, `pending` when one is pending or none exists. */
+  state: 'success' | 'failure' | 'pending';
+  /** Latest status of each context. */
+  statuses: CommitStatus[];
+}
+
+/** A review of a pull request. */
+export interface Review {
+  /** Host identifier. */
+  id: string;
+  /** Reviewer login; null when the account is gone. */
+  author: string | null;
+  /** Verdict. `pending` is a review its author has not submitted yet. */
+  state: 'approved' | 'changes_requested' | 'commented' | 'dismissed' | 'pending';
+  /** Review text; empty when none. */
+  body: string;
+  /** Commit that was reviewed; null when unknown. */
+  commitSha: string | null;
+  /** Submission time (ISO 8601); null while pending. */
+  submittedAt: string | null;
+  /** Web page of the review; null when absent. */
+  url: string | null;
+}
+
+/** A review comment: a comment on a line of a pull request's diff. */
+export interface ReviewComment {
+  /** Host identifier. */
+  id: string;
+  /** Review it belongs to; null for a comment outside a review. */
+  reviewId: string | null;
+  /** Comment it replies to; null for the first comment of a thread. */
+  inReplyToId: string | null;
+  /** Author login; null when the account is gone. */
+  author: string | null;
+  /** Comment text. */
+  body: string;
+  /** File the comment is on. */
+  path: string;
+  /** Line in the current diff; null when the comment is outdated or about the whole file. */
+  line: number | null;
+  /** Side of the diff: `left` is the base version; null when unknown. */
+  side: 'left' | 'right' | null;
+  /** Commit the comment currently applies to. */
+  commitSha: string;
+  /** Diff excerpt the comment was written on; null when absent. */
+  diffHunk: string | null;
+  /** Creation time (ISO 8601). */
+  createdAt: string;
+  /** Last edit (ISO 8601). */
+  updatedAt: string;
+  /** Web page of the comment. */
+  url: string;
+}
+
+/**
+ * Why a git host operation failed.
+ *
+ * - `not_configured`: no git host is configured on this server.
+ * - `not_found`: the repository or object does not exist, or the server's
+ *   identity on the host cannot see it (not installed on that repository).
+ * - `unauthorized`: the host rejected the server's credentials.
+ * - `forbidden`: the credentials are valid but lack the permission.
+ * - `rate_limited`: the host's rate limit; `retryAt` says when to try again.
+ * - `validation`: the host refused the request as invalid (bad input, or a
+ *   conflict such as a pull request that already exists).
+ * - `server`: the host failed (5xx) or answered something unusable.
+ * - `transport`: no answer (network failure, or the caller aborted).
+ * - `timeout`: no answer within the time limit.
+ */
+export type GitHostErrorKind =
+  | 'not_configured'
+  | 'not_found'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'rate_limited'
+  | 'validation'
+  | 'server'
+  | 'transport'
+  | 'timeout';
+
+/**
+ * Error raised by every {@link GitHostProvider} operation.
+ *
+ * @remarks
+ * The message names the operation and carries the host's reason. It never
+ * contains a credential, and the underlying error is deliberately not
+ * attached as `cause`, so no request detail (headers, tokens) can leak
+ * through error serialization.
+ */
+export class GitHostError extends Error {
+  /** Failure category; callers branch on it. */
+  readonly kind: GitHostErrorKind;
+  /** HTTP status of the host's answer, if it answered. */
+  readonly status: number | null;
+  /** For `rate_limited`: the earliest time a retry can succeed. */
+  readonly retryAt: Date | null;
+
+  /**
+   * Creates the error.
+   *
+   * @param kind - Failure category.
+   * @param message - Human-readable reason, free of credentials.
+   * @param details - HTTP status and retry time, when known.
+   */
+  constructor(
+    kind: GitHostErrorKind,
+    message: string,
+    details: { status?: number | null; retryAt?: Date | null } = {},
+  ) {
+    super(message);
+    this.name = 'GitHostError';
+    this.kind = kind;
+    this.status = details.status ?? null;
+    this.retryAt = details.retryAt ?? null;
+  }
+}
+
+/**
+ * The git hosting service the server works with: issues short-lived
+ * repository credentials and reads and opens pull requests.
+ *
+ * @remarks
+ * A pluggable interface, like `SandboxProvider`: the rest of the server
+ * depends on it, never on a host's API. Implementations:
+ * `GitHubGitHostProvider` (a GitHub App), and `UnconfiguredGitHostProvider`
+ * when no host is configured. Selected by `ORCH_GIT_HOST`.
+ *
+ * Every operation rejects with a {@link GitHostError}. Read operations are
+ * safe to call often: implementations revalidate with the host instead of
+ * downloading unchanged data again. Nothing is kept except rebuildable
+ * caches; state that matters belongs in Postgres, written by the caller.
+ */
+export interface GitHostProvider {
+  /** Host name, for example `github`; `none` when no host is configured. */
+  readonly name: string;
+
+  /** False when no git host is configured: every operation then fails with `not_configured`. */
+  readonly configured: boolean;
+
+  /**
+   * Issues a credential valid for one repository and exactly the requested
+   * permissions, for the shortest lifetime the host offers. A cached one is
+   * returned while it stays valid long enough to be used.
+   */
+  issueRepositoryCredential(request: RepositoryCredentialRequest): Promise<RepositoryCredential>;
+
+  /** Reads a repository. */
+  getRepository(repository: RepositoryRef, options?: GitHostCallOptions): Promise<Repository>;
+
+  /** Reads one pull request, with its mergeability. */
+  getPullRequest(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails>;
+
+  /** Lists the pull requests of a head branch, newest first. Empty when there is none. */
+  findPullRequestsByHead(
+    repository: RepositoryRef,
+    head: PullRequestHeadQuery,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequest[]>;
+
+  /**
+   * Opens a pull request. Fails with `validation` when the head branch does
+   * not exist or already has an open pull request for the same base.
+   */
+  createPullRequest(
+    repository: RepositoryRef,
+    input: NewPullRequest,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestDetails>;
+
+  /** Lists the commits of a pull request, oldest first. */
+  listPullRequestCommits(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<PullRequestCommit[]>;
+
+  /** Lists the latest check run of each name on a commit, branch or tag. */
+  listCheckRuns(
+    repository: RepositoryRef,
+    ref: string,
+    options?: GitHostCallOptions,
+  ): Promise<CheckRun[]>;
+
+  /** Reads the combined commit status of a commit, branch or tag. */
+  getCombinedStatus(
+    repository: RepositoryRef,
+    ref: string,
+    options?: GitHostCallOptions,
+  ): Promise<CombinedStatus>;
+
+  /** Lists the reviews of a pull request, oldest first. */
+  listReviews(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<Review[]>;
+
+  /** Lists the review comments of a pull request, oldest first. */
+  listReviewComments(
+    repository: RepositoryRef,
+    number: number,
+    options?: GitHostCallOptions,
+  ): Promise<ReviewComment[]>;
+}

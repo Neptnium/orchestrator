@@ -21,7 +21,10 @@ through the socket proxy.
 | `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, command delivery           |
 | `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
 | `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
-| `test/`                 | Integration harness: test Postgres, stub provider, scripted runner      |
+| `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration     |
+| `src/github/`           | GitHub App: JWT, single-repository tokens, REST client, webhook check   |
+| `test/`                 | Integration harness: test Postgres, stub provider, scripted runner,     |
+|                         | fake GitHub server (`fake-github.ts`)                                   |
 
 ## Sandbox jobs and recovery
 
@@ -102,6 +105,16 @@ node apps/server/dist/main.js
 With `unix://` the server talks to Docker directly, without the proxy's
 allowlist: development only. This recipe is not covered by the automated
 tests (compose is).
+
+## Git host (GitHub App)
+
+Optional. With `ORCH_GITHUB_APP_ID` and a private key the server acts as a
+GitHub App: it issues short-lived tokens limited to one repository and to the
+permissions a caller names, opens pull requests and reads their commits,
+checks, statuses, reviews and mergeability. Without them the provider reports
+"not configured" and everything else works. Setup, variables and behaviour:
+[docs/github.md](../../docs/github.md). Tests use the fake server in
+`test/fake-github.ts`; none calls github.com.
 
 ## Resetting a password
 

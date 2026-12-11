@@ -1,0 +1,544 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { GitHostError } from '../git-host/git-host-provider.js';
+
+/** REST API version requested with every call. */
+export const GITHUB_API_VERSION = '2022-11-28';
+
+/** Wait before the first retry of a transient failure; doubles with every attempt. */
+const TRANSIENT_BACKOFF_MS = 250;
+
+/**
+ * Wait assumed for a rate limit that says neither when it ends nor how long
+ * to wait: GitHub asks for at least one minute.
+ */
+const UNSPECIFIED_RATE_LIMIT_WAIT_MS = 60_000;
+
+/** Longest host-provided text copied into an error message. */
+const ERROR_DETAIL_CHARS = 300;
+
+/** Minimal logger accepted by the GitHub client; `JsonLogger` satisfies it. */
+export interface GitHubLogger {
+  /** Logs a debug line. */
+  debug(message: string, fields?: Record<string, unknown>): void;
+  /** Logs an informational line. */
+  info(message: string, fields?: Record<string, unknown>): void;
+  /** Logs a warning. */
+  warn(message: string, fields?: Record<string, unknown>): void;
+}
+
+/** Settings of a {@link GitHubHttp}. */
+export interface GitHubHttpOptions {
+  /** Base URL of the REST API, without a trailing slash. */
+  apiUrl: string;
+  /** `User-Agent` header; GitHub refuses requests without one. */
+  userAgent: string;
+  /** Logger. Lines carry method, path, status and timing, never a header or a body. */
+  logger?: GitHubLogger;
+  /** Removes known secrets from host-provided text before it enters an error message. */
+  redact?: (text: string) => string;
+  /** Time limit of one attempt, body included. Default 15 s. */
+  timeoutMs?: number;
+  /** Retries after the first attempt, for rate limits and transient failures. Default 3. */
+  maxRetries?: number;
+  /**
+   * Longest wait accepted before a retry. A rate limit that asks for more
+   * fails at once with `rate_limited` and its `retryAt`. Default 20 s.
+   */
+  maxRetryWaitMs?: number;
+  /** Size of the conditional-request cache, in characters of response text. Default 8 million. */
+  responseCacheChars?: number;
+  /** Most pages followed for one list. Default 50. */
+  maxPages?: number;
+  /** Clock, milliseconds since the epoch (tests replace it). */
+  now?: () => number;
+  /** Waits between retries (tests replace it). Rejects when the signal aborts. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+/** The credential of one request. */
+export interface GitHubAuth {
+  /** Bearer token: an App JWT or an installation access token. Secret. */
+  token: string;
+  /**
+   * Names what the token may access, without being secret (tokens rotate,
+   * their scope does not). Cached responses are kept per scope, so a body
+   * fetched with one scope is never returned to another.
+   */
+  scope: string;
+  /** Names the rate limit the token counts against: the App, or one installation. */
+  rateLimitKey: string;
+}
+
+/** One REST call. */
+export interface GitHubRequest {
+  /** HTTP method. */
+  method: 'GET' | 'POST';
+  /**
+   * Path below the API base URL, starting with `/`, with every variable part
+   * percent-encoded. A following page is requested with the absolute URL the
+   * host gave; it must stay inside the API.
+   */
+  path: string;
+  /** Query parameters; absent values are skipped. */
+  query?: Record<string, string | number | undefined>;
+  /** JSON body. */
+  body?: unknown;
+  /** Credential. */
+  auth: GitHubAuth;
+  /** Aborts the call, waits included. */
+  signal?: AbortSignal;
+  /**
+   * Whether repeating the call is harmless, so a 5xx answer or a network
+   * failure may be retried. Defaults to true for `GET` only: a `POST` that
+   * failed without an answer may have been applied.
+   */
+  retryTransient?: boolean;
+}
+
+/** A successful answer. */
+export interface GitHubResponse {
+  /** Parsed JSON body; null when the body is empty. */
+  body: unknown;
+  /** True when the host answered 304 and `body` is the cached copy. */
+  notModified: boolean;
+  /** URL of the next page of a list; null on the last page. */
+  nextUrl: string | null;
+}
+
+interface CachedResponse {
+  etag: string;
+  text: string;
+  link: string | null;
+  chars: number;
+}
+
+/** Result of one attempt: an answer, or a failure that may be retried after a wait. */
+type Attempt =
+  | { done: true; response: GitHubResponse }
+  | { done: false; retry: boolean; waitMs: number; error: GitHostError };
+
+/**
+ * HTTP transport of the GitHub client, on Node's `fetch`.
+ *
+ * @remarks
+ * What every call gets:
+ * - **Timeout**: each attempt, body included, is aborted after `timeoutMs`
+ *   (`AbortSignal`); the caller's signal aborts attempts and waits.
+ * - **Conditional requests**: a `GET` answer with an `ETag` is kept in a
+ *   bounded in-memory cache and revalidated with `If-None-Match`. GitHub does
+ *   not count a 304 against the rate limit, which makes polling cheap. The
+ *   host is asked every time: the cache never answers on its own, so it
+ *   cannot serve stale data, and losing it (a restart) only costs quota.
+ * - **Rate limits**: primary (`x-ratelimit-remaining: 0`, wait until
+ *   `x-ratelimit-reset`) and secondary (`retry-after`). The call waits and
+ *   retries when the wait is short, otherwise fails with `rate_limited` and
+ *   `retryAt`. Until then every call on the same limit fails the same way
+ *   without reaching the host, as GitHub requires of integrations.
+ * - **Transient failures** (5xx, network): retried with exponential backoff
+ *   when the call is safe to repeat. A timeout is not retried.
+ * - **Errors**: always a {@link GitHostError}; see {@link GitHubHttp.request}.
+ *
+ * Messages are built from the method, the path and GitHub's `message` field.
+ * Request headers and response bodies never enter a message or a log line.
+ */
+export class GitHubHttp {
+  private readonly base: URL;
+  private readonly userAgent: string;
+  private readonly logger: GitHubLogger | undefined;
+  private readonly redact: (text: string) => string;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly maxRetryWaitMs: number;
+  private readonly cacheLimit: number;
+  private readonly maxPages: number;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+
+  private readonly cache = new Map<string, CachedResponse>();
+  private cacheChars = 0;
+  /** Rate limit key to the time before which the host refuses calls. */
+  private readonly limitedUntil = new Map<string, number>();
+
+  /**
+   * Creates the transport.
+   *
+   * @param options - Base URL, limits and test seams.
+   * @throws Error when `apiUrl` is not a URL.
+   */
+  constructor(options: GitHubHttpOptions) {
+    this.base = new URL(options.apiUrl);
+    this.userAgent = options.userAgent;
+    this.logger = options.logger;
+    this.redact = options.redact ?? ((text) => text);
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetryWaitMs = options.maxRetryWaitMs ?? 20_000;
+    this.cacheLimit = options.responseCacheChars ?? 8_000_000;
+    this.maxPages = options.maxPages ?? 50;
+    this.now = options.now ?? Date.now;
+    this.sleep = options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
+  }
+
+  /**
+   * Sends one call, waiting and retrying as described on the class.
+   *
+   * @param request - The call.
+   * @returns The answer, from the host or revalidated from the cache.
+   * @throws GitHostError `unauthorized` (401), `forbidden` (403 that is not a
+   *   rate limit), `not_found` (404, 410), `rate_limited` (403 or 429 with a
+   *   rate limit), `validation` (other 4xx), `server` (5xx, or an answer that
+   *   cannot be used), `timeout`, `transport`.
+   */
+  async request(request: GitHubRequest): Promise<GitHubResponse> {
+    const url = this.resolve(request.path, request.query);
+    const label = `GitHub ${request.method} ${url.pathname}`;
+    const key = request.auth.rateLimitKey;
+    // Network attempts made, and the rate limit deadline this call already
+    // waited for: once waited out, the host is asked again whatever the
+    // clock says (a timer can fire a little early).
+    let attempts = 0;
+    let waitedOut = 0;
+    for (let round = 0; ; round += 1) {
+      const limitedUntil = this.limitedUntil.get(key) ?? 0;
+      const limitedMs = limitedUntil === waitedOut ? 0 : limitedUntil - this.now();
+      let outcome: Attempt;
+      if (limitedMs > 0) {
+        outcome = this.rateLimited(label, limitedMs, null);
+      } else {
+        outcome = await this.attempt(request, url, label, attempts);
+        attempts += 1;
+      }
+      if (outcome.done) return outcome.response;
+      if (
+        !outcome.retry ||
+        attempts > this.maxRetries ||
+        round > 2 * this.maxRetries ||
+        outcome.waitMs > this.maxRetryWaitMs
+      ) {
+        throw outcome.error;
+      }
+      if (outcome.error.kind === 'rate_limited') waitedOut = this.limitedUntil.get(key) ?? 0;
+      this.logger?.warn('github call will be retried', {
+        method: request.method,
+        path: url.pathname,
+        reason: outcome.error.kind,
+        waitMs: outcome.waitMs,
+        attempts,
+      });
+      try {
+        await this.sleep(outcome.waitMs, request.signal);
+      } catch {
+        throw new GitHostError('transport', `${label}: aborted by the caller`);
+      }
+    }
+  }
+
+  /**
+   * Reads every page of a list, following the `Link` header.
+   *
+   * @param request - The call for the first page.
+   * @returns The body of each page, in order.
+   * @throws GitHostError as {@link GitHubHttp.request}, and `server` when the
+   *   list has more pages than `maxPages`: a truncated list would be read as
+   *   complete.
+   */
+  async requestAllPages(request: GitHubRequest): Promise<unknown[]> {
+    const pages: unknown[] = [];
+    let next = request;
+    for (;;) {
+      const response = await this.request(next);
+      pages.push(response.body);
+      if (response.nextUrl === null) return pages;
+      if (pages.length >= this.maxPages) {
+        const path = this.resolve(request.path, undefined).pathname;
+        throw new GitHostError(
+          'server',
+          `GitHub ${request.method} ${path}: more than ${this.maxPages} pages`,
+        );
+      }
+      next = { ...request, path: response.nextUrl, query: undefined };
+    }
+  }
+
+  /**
+   * Builds the URL of a call and checks that it stays inside the API, so a
+   * token is never sent anywhere else (a `Link` header is host-provided).
+   *
+   * @param path - Path below the base URL, or an absolute URL.
+   * @param query - Query parameters.
+   * @returns The URL.
+   * @throws GitHostError `server` when the URL is outside the API.
+   */
+  private resolve(path: string, query: GitHubRequest['query']): URL {
+    const url = URL.parse(
+      path.startsWith('/') ? `${this.base.href.replace(/\/+$/, '')}${path}` : path,
+    );
+    const prefix = this.base.pathname.endsWith('/') ? this.base.pathname : `${this.base.pathname}/`;
+    if (url === null || url.origin !== this.base.origin || !url.pathname.startsWith(prefix)) {
+      throw new GitHostError(
+        'server',
+        'GitHub call refused: the URL is outside the configured API',
+      );
+    }
+    for (const [name, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) url.searchParams.set(name, String(value));
+    }
+    return url;
+  }
+
+  private async attempt(
+    request: GitHubRequest,
+    url: URL,
+    label: string,
+    attempt: number,
+  ): Promise<Attempt> {
+    const cacheKey = request.method === 'GET' ? `${request.auth.scope} ${url.href}` : null;
+    const cached = cacheKey === null ? undefined : this.cache.get(cacheKey);
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.github+json',
+      authorization: `Bearer ${request.auth.token}`,
+      'user-agent': this.userAgent,
+      'x-github-api-version': GITHUB_API_VERSION,
+    };
+    if (cached !== undefined) headers['if-none-match'] = cached.etag;
+    if (request.body !== undefined) headers['content-type'] = 'application/json';
+
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const signal =
+      request.signal === undefined ? timeout : AbortSignal.any([timeout, request.signal]);
+    const startedAt = performance.now();
+    const transientWaitMs = TRANSIENT_BACKOFF_MS * 2 ** attempt;
+    const retryTransient = request.retryTransient ?? request.method === 'GET';
+    let status: number;
+    let responseHeaders: Headers;
+    let text: string;
+    try {
+      const response = await fetch(url, {
+        method: request.method,
+        headers,
+        body: request.body === undefined ? undefined : JSON.stringify(request.body),
+        signal,
+      });
+      status = response.status;
+      responseHeaders = response.headers;
+      text = await response.text();
+    } catch (error) {
+      if (request.signal?.aborted === true) {
+        throw new GitHostError('transport', `${label}: aborted by the caller`);
+      }
+      if (timeout.aborted) {
+        throw new GitHostError('timeout', `${label}: no answer within ${this.timeoutMs} ms`);
+      }
+      return {
+        done: false,
+        retry: retryTransient,
+        waitMs: transientWaitMs,
+        error: new GitHostError('transport', `${label}: ${describeFetchFailure(error)}`),
+      };
+    }
+    this.logger?.debug('github call', {
+      method: request.method,
+      path: url.pathname,
+      status,
+      ms: Math.round(performance.now() - startedAt),
+    });
+
+    if (status === 304) {
+      if (cacheKey === null || cached === undefined) {
+        throw new GitHostError('server', `${label}: 304 without a conditional request`, { status });
+      }
+      // Most recently used last: eviction removes from the front.
+      if (this.cache.get(cacheKey) === cached) {
+        this.cache.delete(cacheKey);
+        this.cache.set(cacheKey, cached);
+      }
+      return {
+        done: true,
+        response: {
+          body: parseBody(cached.text, label, status),
+          notModified: true,
+          nextUrl: nextPageUrl(cached.link),
+        },
+      };
+    }
+    if (status >= 200 && status < 300) {
+      const body = parseBody(text, label, status);
+      const link = responseHeaders.get('link');
+      if (cacheKey !== null) this.remember(cacheKey, responseHeaders.get('etag'), text, link);
+      return { done: true, response: { body, notModified: false, nextUrl: nextPageUrl(link) } };
+    }
+
+    const detail = this.redact(describeErrorBody(text));
+    if (status === 403 || status === 429) {
+      const waitMs = this.rateLimitWaitMs(status, responseHeaders, detail);
+      if (waitMs !== null) {
+        this.limitedUntil.set(request.auth.rateLimitKey, this.now() + waitMs);
+        return this.rateLimited(label, waitMs, status);
+      }
+    }
+    if (status >= 500) {
+      return {
+        done: false,
+        retry: retryTransient,
+        waitMs: transientWaitMs,
+        error: new GitHostError('server', `${label} answered ${status}: ${detail}`, { status }),
+      };
+    }
+    const kind =
+      status === 401
+        ? 'unauthorized'
+        : status === 403
+          ? 'forbidden'
+          : status === 404 || status === 410
+            ? 'not_found'
+            : status >= 400
+              ? 'validation'
+              : 'server';
+    throw new GitHostError(kind, `${label} answered ${status}: ${detail}`, { status });
+  }
+
+  private rateLimited(label: string, waitMs: number, status: number | null): Attempt {
+    const retryAt = new Date(this.now() + waitMs);
+    return {
+      done: false,
+      retry: true,
+      waitMs,
+      error: new GitHostError(
+        'rate_limited',
+        `${label}: rate limited by GitHub until ${retryAt.toISOString()}`,
+        { status, retryAt },
+      ),
+    };
+  }
+
+  /**
+   * Tells whether a 403 or 429 answer is a rate limit, and how long to wait.
+   *
+   * @remarks
+   * `retry-after` wins (secondary limits). Otherwise an exhausted quota waits
+   * until `x-ratelimit-reset`, measured against the answer's own `date`
+   * header so a local clock that is off does not shorten the wait.
+   *
+   * @param status - 403 or 429.
+   * @param headers - Response headers.
+   * @param detail - GitHub's error message.
+   * @returns Milliseconds to wait, or null when the answer is not a rate limit.
+   */
+  private rateLimitWaitMs(status: number, headers: Headers, detail: string): number | null {
+    const retryAfter = headers.get('retry-after');
+    const exhausted = headers.get('x-ratelimit-remaining') === '0';
+    if (status !== 429 && retryAfter === null && !exhausted && !/rate limit/i.test(detail)) {
+      return null;
+    }
+    const seconds = retryAfter === null ? Number.NaN : Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+    const reset = Number(headers.get('x-ratelimit-reset') ?? Number.NaN);
+    if (exhausted && Number.isFinite(reset)) {
+      const hostNow = Date.parse(headers.get('date') ?? '');
+      // One more second: both header values are whole seconds.
+      return Math.max(0, reset * 1000 - (Number.isNaN(hostNow) ? this.now() : hostNow)) + 1000;
+    }
+    return UNSPECIFIED_RATE_LIMIT_WAIT_MS;
+  }
+
+  private remember(key: string, etag: string | null, text: string, link: string | null): void {
+    const previous = this.cache.get(key);
+    if (previous !== undefined) {
+      this.cache.delete(key);
+      this.cacheChars -= previous.chars;
+    }
+    if (etag === null) return;
+    const chars = key.length + etag.length + text.length + (link?.length ?? 0);
+    if (chars > this.cacheLimit) return;
+    this.cache.set(key, { etag, text, link, chars });
+    this.cacheChars += chars;
+    for (const [oldestKey, oldest] of this.cache) {
+      if (this.cacheChars <= this.cacheLimit) break;
+      this.cache.delete(oldestKey);
+      this.cacheChars -= oldest.chars;
+    }
+  }
+}
+
+/**
+ * Parses a JSON response body.
+ *
+ * @param text - Body text.
+ * @param label - Call description for the error.
+ * @param status - HTTP status for the error.
+ * @returns The parsed value; null for an empty body.
+ * @throws GitHostError `server` when the body is not JSON. The body is not quoted.
+ */
+function parseBody(text: string, label: string, status: number): unknown {
+  if (text === '') return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new GitHostError('server', `${label} answered ${status} with a body that is not JSON`, {
+      status,
+    });
+  }
+}
+
+/**
+ * Extracts the URL of the next page from a `Link` header.
+ *
+ * @param header - Header value, or null.
+ * @returns The URL marked `rel="next"`, or null.
+ */
+export function nextPageUrl(header: string | null): string | null {
+  if (header === null) return null;
+  for (const match of header.matchAll(/<([^>]*)>((?:\s*;\s*[^;,]+)*)/g)) {
+    const rel = /;\s*rel\s*=\s*"?([^";]*)"?/i.exec(match[2] ?? '');
+    if (rel?.[1]?.split(/\s+/).includes('next') === true) return match[1] ?? null;
+  }
+  return null;
+}
+
+/**
+ * Summarises GitHub's error body: its `message` and the `errors` list.
+ *
+ * @param text - Response body.
+ * @returns A short text; `no detail` when the body is not GitHub's JSON error shape.
+ */
+function describeErrorBody(text: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return 'no detail';
+  }
+  if (!isRecord(parsed)) return 'no detail';
+  const parts: string[] = [];
+  if (typeof parsed.message === 'string') parts.push(parsed.message);
+  if (Array.isArray(parsed.errors)) {
+    for (const item of parsed.errors as unknown[]) {
+      if (typeof item === 'string') parts.push(item);
+      else if (isRecord(item)) {
+        const fields = typeof item.message === 'string' ? [item.message] : [item.field, item.code];
+        const described = fields.filter((field) => typeof field === 'string').join(' ');
+        if (described !== '') parts.push(described);
+      }
+    }
+  }
+  const detail = parts.join('; ');
+  if (detail === '') return 'no detail';
+  return detail.length > ERROR_DETAIL_CHARS ? `${detail.slice(0, ERROR_DETAIL_CHARS)}…` : detail;
+}
+
+/**
+ * Describes why `fetch` rejected, with the system error code only: the
+ * error's own message can quote the request.
+ *
+ * @param error - What `fetch` rejected with.
+ * @returns A short reason, for example `network failure (ECONNREFUSED)`.
+ */
+function describeFetchFailure(error: unknown): string {
+  const cause = error instanceof Error ? (error.cause ?? error) : error;
+  const code = isRecord(cause) && typeof cause.code === 'string' ? cause.code : null;
+  return code === null ? 'network failure' : `network failure (${code})`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object';
+}

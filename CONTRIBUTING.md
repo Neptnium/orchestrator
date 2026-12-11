@@ -85,6 +85,23 @@ The EventBus (`apps/server/src/bus`) and BlobStore (`apps/server/src/blob`)
 follow the same pattern: interface file, implementation, config value,
 selection in `apps/server/src/app.module.ts`.
 
+## Adding a git host
+
+The interface is `apps/server/src/git-host/git-host-provider.ts`;
+`apps/server/src/github/github-git-host-provider.ts` is the reference
+implementation (docs/github.md).
+
+1. Implement `GitHostProvider`. Every failure is a `GitHostError` with one
+   of its kinds; no message, log line or error may carry a credential.
+2. Issue credentials for one repository and exactly the permissions asked.
+   Refuse when the host cannot limit them: never return a broader one.
+3. Add a value to `ORCH_GIT_HOST` and the host's settings in
+   `apps/server/src/config/config.ts`, register its secrets in
+   `apps/server/src/common/secrets.ts`, and add a branch in
+   `apps/server/src/git-host/create-git-host-provider.ts`.
+4. Test against an in-process fake of the host, modelled on
+   `apps/server/test/fake-github.ts`. No test may call the real service.
+
 ## Renaming the project
 
 "Orchestrator" is a working name. The name is defined in two places only:

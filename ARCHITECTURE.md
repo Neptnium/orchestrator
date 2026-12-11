@@ -84,7 +84,7 @@ belongs to the sandbox.
    writes `session.crashed {reason, exitCode, oomKilled}` to each of its
    sessions.
 
-## The four interfaces
+## The pluggable interfaces
 
 Each interface lives with its implementations and is selected by configuration
 in the server's (or runner's) module wiring. Adding an implementation means:
@@ -97,6 +97,7 @@ add tests that run the shared contract tests if they exist.
 | `SandboxProvider` | server  | `DockerSandboxProvider`                                                                   | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                        |
 | `EventBus`        | server  | `InMemoryEventBus`                                                                        | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY) |
 | `BlobStore`       | server  | `LocalDiskBlobStore`                                                                      | `ORCH_BLOB_STORE`            | S3                                |
+| `GitHostProvider` | server  | `GitHubGitHostProvider` (a GitHub App), or none                                           | `ORCH_GIT_HOST`              | other git hosts                   |
 
 - **AgentDriver** is shaped around structured events (assistant chunks, tool
   calls and results, permission requests with allow/deny, turn completed,
@@ -116,6 +117,12 @@ add tests that run the shared contract tests if they exist.
   server creates keys (`sessions/<session>/events/<seq>/output.txt`), only for
   an event it is inserting for the first time; a runner-supplied reference is
   refused, and an output is served only from its own session's namespace.
+- **GitHostProvider** is the git hosting service: it issues a short-lived
+  credential for one repository and the permissions a caller names, opens
+  pull requests, and reads their commits, check runs, statuses, reviews and
+  mergeability. Optional: without configuration it reports "not configured".
+  Nothing calls it yet (see docs/github.md); it keeps only rebuildable caches
+  (tokens until shortly before expiry, answers for conditional requests).
 
 ## Event log and resend protocol
 
@@ -232,10 +239,19 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   inside its sandbox and keeps its credentials on the sandbox volume; the
   device code is shown in the session history on purpose. See
   docs/real-agents.md.
+- **Git host credentials**: the GitHub App private key and webhook secret
+  come from the server's environment and stay in the server. The key only
+  signs JWTs that live nine minutes and obtain installation access tokens;
+  each token is limited to one repository and to the permissions asked,
+  lasts one hour, is checked against the request before use, and is never
+  written to Postgres, a log or an error. No sandbox receives one yet. See
+  docs/github.md.
 - **Redaction**: the exact values of known secrets (runner token, credential
-  environment variables, the admin and database passwords) are replaced by
-  `[redacted]` in runner and server log lines, in every stored event and in
-  frames the runner sends. In events, only free-form content is rewritten
+  environment variables, the admin and database passwords, the GitHub App key
+  and webhook secret, and every git host token from the moment it is issued
+  until a day after it expires) are replaced by `[redacted]` in runner and
+  server log lines, in every stored event and in frames the runner sends. In
+  events, only free-form content is rewritten
   (text, titles, outputs, tool inputs with their property names): enum
   values and identifiers stay as they are, so an event stays valid even when
   a secret equals a protocol value. Only known values are caught: a
@@ -275,7 +291,9 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   buffer already survives on the volume).
 - Git credentials: never a long-lived secret in a sandbox; short-lived,
   single-repository tokens issued by the server (GitHub App installation
-  tokens).
+  tokens). The server side that issues them exists (`GitHostProvider`,
+  docs/github.md); handing them to sandboxes, opening pull requests from
+  sessions and tracking them are next.
 - Optional mode where the agent runs in a separate host service and executes
   tools in remote sandboxes.
 - Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,

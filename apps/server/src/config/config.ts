@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 
 /** Injection token of the validated {@link AppConfig}. */
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -10,6 +12,20 @@ export const PLACEHOLDER_ADMIN_PASSWORD = 'change-me-now';
 const bool = z
   .enum(['true', 'false', '1', '0'])
   .transform((value) => value === 'true' || value === '1');
+
+/**
+ * An optional variable where an empty value means "not set": compose passes
+ * `NAME=` for a variable it interpolates from nothing.
+ *
+ * @param schema - Schema of a set value.
+ * @returns The schema, accepting an empty string as absent.
+ */
+function optional<T extends z.ZodType>(schema: T) {
+  return z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+}
+
+/** Default REST API of github.com; GitHub Enterprise Server uses `https://HOST/api/v3`. */
+export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
 
 const ConfigSchema = z.object({
   ORCH_DATABASE_URL: z.string().min(1),
@@ -63,7 +79,38 @@ const ConfigSchema = z.object({
     .int()
     .min(256)
     .default(16 * 1024),
+  ORCH_GIT_HOST: optional(z.enum(['none', 'github'])),
+  ORCH_GITHUB_APP_ID: optional(z.string().regex(/^[A-Za-z0-9._-]+$/)),
+  ORCH_GITHUB_APP_PRIVATE_KEY: optional(z.string()),
+  ORCH_GITHUB_APP_PRIVATE_KEY_FILE: optional(z.string()),
+  ORCH_GITHUB_API_URL: optional(z.string()),
+  ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string().min(16)),
 });
+
+/**
+ * Settings of the GitHub App the server acts as (`ORCH_GITHUB_*`).
+ *
+ * @remarks
+ * `privateKey` and `webhookSecret` are secrets: registered for redaction at
+ * start, never logged, never stored in the database.
+ */
+export interface GitHubAppConfig {
+  /** App id (or client id): the issuer of the App's JWTs. */
+  appId: string;
+  /** The App's private key, PEM text. */
+  privateKey: string;
+  /** Base URL of the REST API, without a trailing slash. */
+  apiUrl: string;
+  /** Secret that signs the App's webhook deliveries; null when webhooks are not set up. */
+  webhookSecret: string | null;
+}
+
+/**
+ * The git host the server works with (`ORCH_GIT_HOST`) and its settings.
+ * `none` when no host is configured: the git host features report
+ * "not configured" and everything else works.
+ */
+export type GitHostConfig = { provider: 'none' } | { provider: 'github'; github: GitHubAppConfig };
 
 /**
  * Validated server configuration, read from `ORCH_*` environment variables.
@@ -124,6 +171,8 @@ export interface AppConfig {
   blob: { store: 'local'; dir: string; toolOutputInlineBytes: number };
   /** Directory of the built web app, served at `/`. */
   webDist: string;
+  /** Git host integration. */
+  gitHost: GitHostConfig;
 }
 
 /**
@@ -142,6 +191,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
+  const gitHost = resolveGitHost(c);
   const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
   for (const key of [
     'ORCH_FAKE_SPEED',
@@ -187,5 +237,119 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       toolOutputInlineBytes: c.ORCH_TOOL_OUTPUT_INLINE_BYTES,
     },
     webDist: c.ORCH_WEB_DIST,
+    gitHost,
   };
+}
+
+/**
+ * Selects the git host and checks its settings.
+ *
+ * @remarks
+ * `ORCH_GIT_HOST` chooses; when it is absent, GitHub is selected as soon as a
+ * GitHub App id or key is set, so configuring the App is enough. With `none`
+ * the GitHub variables are ignored. Messages name variables only: the key and
+ * the webhook secret never appear in an error.
+ *
+ * @param c - Parsed environment.
+ * @returns The git host configuration.
+ * @throws Error listing every missing or invalid GitHub variable.
+ */
+function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
+  const hasApp =
+    c.ORCH_GITHUB_APP_ID !== undefined ||
+    c.ORCH_GITHUB_APP_PRIVATE_KEY !== undefined ||
+    c.ORCH_GITHUB_APP_PRIVATE_KEY_FILE !== undefined;
+  const provider = c.ORCH_GIT_HOST ?? (hasApp ? 'github' : 'none');
+  if (provider === 'none') return { provider };
+
+  const problems: string[] = [];
+  if (c.ORCH_GITHUB_APP_ID === undefined) {
+    problems.push('ORCH_GITHUB_APP_ID: required for the GitHub git host');
+  }
+  let privateKey = '';
+  if (
+    c.ORCH_GITHUB_APP_PRIVATE_KEY !== undefined &&
+    c.ORCH_GITHUB_APP_PRIVATE_KEY_FILE !== undefined
+  ) {
+    problems.push(
+      'ORCH_GITHUB_APP_PRIVATE_KEY: set either this or ORCH_GITHUB_APP_PRIVATE_KEY_FILE, not both',
+    );
+  } else if (c.ORCH_GITHUB_APP_PRIVATE_KEY !== undefined) {
+    privateKey = checkedPrivateKey(
+      'ORCH_GITHUB_APP_PRIVATE_KEY',
+      c.ORCH_GITHUB_APP_PRIVATE_KEY,
+      problems,
+    );
+  } else if (c.ORCH_GITHUB_APP_PRIVATE_KEY_FILE !== undefined) {
+    let text: string | null = null;
+    try {
+      text = readFileSync(c.ORCH_GITHUB_APP_PRIVATE_KEY_FILE, 'utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'error';
+      problems.push(`ORCH_GITHUB_APP_PRIVATE_KEY_FILE: cannot read the file (${code})`);
+    }
+    if (text !== null) {
+      privateKey = checkedPrivateKey('ORCH_GITHUB_APP_PRIVATE_KEY_FILE', text, problems);
+    }
+  } else {
+    problems.push(
+      'ORCH_GITHUB_APP_PRIVATE_KEY: required for the GitHub git host (or ORCH_GITHUB_APP_PRIVATE_KEY_FILE)',
+    );
+  }
+  const apiUrl = checkedApiUrl(c.ORCH_GITHUB_API_URL ?? DEFAULT_GITHUB_API_URL, problems);
+  if (problems.length > 0 || c.ORCH_GITHUB_APP_ID === undefined) {
+    throw new Error(`Invalid configuration: ${problems.join('; ')}`);
+  }
+  return {
+    provider,
+    github: {
+      appId: c.ORCH_GITHUB_APP_ID,
+      privateKey,
+      apiUrl,
+      webhookSecret: c.ORCH_GITHUB_WEBHOOK_SECRET ?? null,
+    },
+  };
+}
+
+/**
+ * Normalises a configured private key and checks that it parses.
+ *
+ * @param name - Variable the key came from, for the problem message.
+ * @param value - The key as configured.
+ * @param problems - Receives a message when the key is invalid.
+ * @returns The PEM text.
+ */
+function checkedPrivateKey(name: string, value: string, problems: string[]): string {
+  const pem = normalizePrivateKeyPem(value);
+  try {
+    parseAppPrivateKey(pem);
+  } catch (error) {
+    problems.push(`${name}: ${(error as Error).message}`);
+  }
+  return pem;
+}
+
+/**
+ * Checks the API base URL and removes its trailing slashes.
+ *
+ * @param value - Configured URL.
+ * @param problems - Receives a message when the URL is invalid.
+ * @returns The base URL without a trailing slash.
+ */
+function checkedApiUrl(value: string, problems: string[]): string {
+  const url = URL.parse(value);
+  const valid =
+    url !== null &&
+    (url.protocol === 'https:' || url.protocol === 'http:') &&
+    url.username === '' &&
+    url.password === '' &&
+    url.search === '' &&
+    url.hash === '';
+  if (!valid) {
+    problems.push(
+      'ORCH_GITHUB_API_URL: must be an http(s) URL without credentials, query or fragment',
+    );
+    return value;
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }

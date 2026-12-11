@@ -11,6 +11,8 @@ import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
 import { createDatabase, DATABASE } from './db/database.js';
 import { EventLogService } from './events/event-log.service.js';
+import { createGitHostProvider } from './git-host/create-git-host-provider.js';
+import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
@@ -39,8 +41,8 @@ export interface AppModuleOptions {
  * @remarks
  * A dynamic module so the configuration and the selected interface
  * implementations are chosen by the caller (`main.ts` or a test), not by
- * module-level side effects. The EventBus and BlobStore implementations are
- * picked from the configuration here.
+ * module-level side effects. The EventBus, BlobStore and GitHostProvider
+ * implementations are picked from the configuration here.
  */
 @Module({})
 export class AppModule {
@@ -71,6 +73,10 @@ export class AppModule {
         { provide: EVENT_BUS, useFactory: () => new InMemoryEventBus(logger.child('bus')) },
         { provide: BLOB_STORE, useFactory: () => new LocalDiskBlobStore(config.blob.dir) },
         { provide: SANDBOX_PROVIDER, useValue: sandboxProvider },
+        {
+          provide: GIT_HOST_PROVIDER,
+          useFactory: () => createGitHostProvider(config.gitHost, logger.child('git-host')),
+        },
         { provide: APP_GUARD, useClass: AuthGuard },
         AuthService,
         EventLogService,

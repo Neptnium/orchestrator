@@ -1,0 +1,296 @@
+import type { KeyObject } from 'node:crypto';
+import { GitHostError, type RepositoryRef } from '../git-host/git-host-provider.js';
+import { createAppJwt } from './github-app-jwt.js';
+import type { GitHubAuth, GitHubHttp, GitHubLogger } from './github-http.js';
+import { AccessTokenSchema, InstallationSchema, parseGitHub } from './github-schemas.js';
+
+/** A repository permission of a GitHub App, as the REST API spells it. */
+export type GitHubPermissionName =
+  'metadata' | 'contents' | 'pull_requests' | 'checks' | 'statuses' | 'actions' | 'workflows';
+
+/** Permissions of an installation access token. */
+export type GitHubPermissions = Readonly<Partial<Record<GitHubPermissionName, 'read' | 'write'>>>;
+
+/**
+ * How long before its expiry a cached token stops being handed out.
+ *
+ * @remarks
+ * Whoever receives a token must be able to finish what it starts with it (a
+ * git push, a few API calls). GitHub tokens last one hour.
+ */
+export const DEFAULT_TOKEN_RENEWAL_MARGIN_MS = 5 * 60 * 1000;
+
+/** An installation access token valid for one repository. */
+export interface InstallationToken {
+  /** The token. Secret. */
+  token: string;
+  /** When GitHub stops accepting it. */
+  expiresAt: Date;
+  /** Installation it belongs to. */
+  installationId: number;
+  /** The one repository it can access, as GitHub names it. */
+  repository: RepositoryRef;
+  /** The permissions it was requested with (GitHub adds `metadata: read`). */
+  permissions: GitHubPermissions;
+  /** Credential for {@link GitHubHttp} calls made with it. */
+  auth: GitHubAuth;
+}
+
+/** Settings of {@link GitHubInstallationTokens}. */
+export interface GitHubInstallationTokensOptions {
+  /** App id (or client id). */
+  appId: string;
+  /** The App's private key. */
+  privateKey: KeyObject;
+  /** Transport. */
+  http: GitHubHttp;
+  /** Logger. Lines name the repository and the permissions, never a token. */
+  logger?: GitHubLogger;
+  /** Called with every new token before anything else can see it (central redaction). */
+  registerSecret?: (token: string, expiresAt: Date) => void;
+  /** See {@link DEFAULT_TOKEN_RENEWAL_MARGIN_MS}. */
+  renewalMarginMs?: number;
+  /** Clock, milliseconds since the epoch (tests replace it). */
+  now?: () => number;
+}
+
+/** Options of {@link GitHubInstallationTokens.get}. */
+export interface InstallationTokenOptions {
+  /** Drops the cached token and issues a new one. */
+  fresh?: boolean;
+  /** Stops waiting. The request to GitHub itself continues, for other waiters and the cache. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Issues installation access tokens of a GitHub App, each limited to one
+ * repository and to the permissions the caller names.
+ *
+ * @remarks
+ * Flow: App JWT, then the installation of the repository
+ * (`GET /repos/{owner}/{repo}/installation`), then
+ * `POST /app/installations/{id}/access_tokens` with `repositories: [name]`
+ * and the `permissions` asked. The answer is checked before the token is
+ * returned: exactly that repository, exactly those permissions (plus the
+ * `metadata: read` GitHub always adds). A broader token is refused, never
+ * handed out.
+ *
+ * Tokens are cached in memory per repository and permission set until
+ * {@link DEFAULT_TOKEN_RENEWAL_MARGIN_MS} before their expiry, and concurrent
+ * requests for the same one share a single call. The cache holds nothing that
+ * cannot be issued again: after a restart the next request asks GitHub.
+ */
+export class GitHubInstallationTokens {
+  private readonly appId: string;
+  private readonly privateKey: KeyObject;
+  private readonly http: GitHubHttp;
+  private readonly logger: GitHubLogger | undefined;
+  private readonly registerSecret: (token: string, expiresAt: Date) => void;
+  private readonly renewalMarginMs: number;
+  private readonly now: () => number;
+
+  private readonly cache = new Map<string, InstallationToken>();
+  private readonly pending = new Map<string, Promise<InstallationToken>>();
+
+  /**
+   * Creates the token issuer.
+   *
+   * @param options - App identity, transport and test seams.
+   */
+  constructor(options: GitHubInstallationTokensOptions) {
+    this.appId = options.appId;
+    this.privateKey = options.privateKey;
+    this.http = options.http;
+    this.logger = options.logger;
+    this.registerSecret = options.registerSecret ?? (() => undefined);
+    this.renewalMarginMs = options.renewalMarginMs ?? DEFAULT_TOKEN_RENEWAL_MARGIN_MS;
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Returns a token for one repository and one permission set.
+   *
+   * @param repository - The repository; owner and name already validated.
+   * @param permissions - Permissions of the token; at least one.
+   * @param options - Cache bypass and abort signal.
+   * @returns A token valid for at least the renewal margin.
+   * @throws GitHostError `validation` without permissions; `not_found` when
+   *   the App is not installed on the repository; `validation` when the
+   *   installation lacks a permission; `server` when GitHub issues a token
+   *   whose scope differs from the request; and the transport's errors.
+   */
+  async get(
+    repository: RepositoryRef,
+    permissions: GitHubPermissions,
+    options: InstallationTokenOptions = {},
+  ): Promise<InstallationToken> {
+    // Only what is really asked, in one order: `{ checks: undefined }` asks nothing
+    // (the type of `Object.entries` hides that a property can be present and unset).
+    const entries: [string, 'read' | 'write' | undefined][] = Object.entries(permissions);
+    const asked = entries
+      .filter(([, level]) => level !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    if (asked.length === 0) {
+      // Without `permissions` GitHub grants everything the installation has.
+      throw new GitHostError('validation', 'A repository token needs at least one permission');
+    }
+    const requested = Object.fromEntries(asked) as GitHubPermissions;
+    const fullName = `${repository.owner}/${repository.name}`.toLowerCase();
+    const scope = `${fullName} ${asked.map(([name, level]) => `${name}=${level}`).join(',')}`;
+    const now = this.now();
+    for (const [key, cached] of this.cache) {
+      if (cached.expiresAt.getTime() <= now) this.cache.delete(key);
+    }
+    if (options.fresh === true) this.cache.delete(scope);
+    const cached = this.cache.get(scope);
+    if (cached !== undefined && cached.expiresAt.getTime() - now > this.renewalMarginMs) {
+      return cached;
+    }
+    let pending = this.pending.get(scope);
+    if (pending === undefined) {
+      pending = this.issue(repository, requested, scope).finally(() => {
+        this.pending.delete(scope);
+      });
+      this.pending.set(scope, pending);
+    }
+    return waitUnlessAborted(pending, options.signal);
+  }
+
+  /**
+   * Forgets a cached token that GitHub rejected (revoked, or expired early),
+   * so the next {@link GitHubInstallationTokens.get} issues a new one.
+   *
+   * @param token - The rejected token.
+   */
+  invalidate(token: string): void {
+    for (const [key, cached] of this.cache) {
+      if (cached.token === token) this.cache.delete(key);
+    }
+  }
+
+  private async issue(
+    repository: RepositoryRef,
+    permissions: GitHubPermissions,
+    scope: string,
+  ): Promise<InstallationToken> {
+    const path = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
+    const found = await this.http.request({
+      method: 'GET',
+      path: `${path}/installation`,
+      auth: this.appAuth(),
+    });
+    const installation = parseGitHub(InstallationSchema, found.body, 'installation');
+    const created = await this.http.request({
+      method: 'POST',
+      path: `/app/installations/${installation.id}/access_tokens`,
+      body: { repositories: [repository.name], permissions },
+      auth: this.appAuth(),
+      // Creating a second token is harmless: the unused one expires.
+      retryTransient: true,
+    });
+    const answer = parseGitHub(AccessTokenSchema, created.body, 'installation access token');
+    const expiresAt = new Date(answer.expires_at);
+    const expiry = expiresAt.getTime();
+    // First of all, so nothing below can leak it through a log line or an error.
+    this.registerSecret(answer.token, Number.isNaN(expiry) ? new Date(this.now()) : expiresAt);
+
+    const what = `repository ${repository.owner}/${repository.name}`;
+    if (Number.isNaN(expiry) || expiry <= this.now()) {
+      throw new GitHostError('server', `GitHub issued an already expired token for ${what}`);
+    }
+    const [only, ...others] = answer.repositories ?? [];
+    const sameRepository =
+      only !== undefined &&
+      others.length === 0 &&
+      only.name.toLowerCase() === repository.name.toLowerCase() &&
+      (only.full_name === undefined ||
+        only.full_name.toLowerCase() === `${repository.owner}/${repository.name}`.toLowerCase());
+    if (!sameRepository) {
+      throw new GitHostError('server', `GitHub issued a token that is not limited to ${what}`);
+    }
+    if (!samePermissions(permissions, answer.permissions ?? {})) {
+      throw new GitHostError(
+        'server',
+        `GitHub issued a token for ${what} whose permissions differ from the request`,
+      );
+    }
+
+    const [owner, name] = only.full_name?.split('/') ?? [];
+    const token: InstallationToken = {
+      token: answer.token,
+      expiresAt,
+      installationId: installation.id,
+      repository: { owner: owner ?? repository.owner, name: name ?? only.name },
+      permissions,
+      auth: {
+        token: answer.token,
+        scope: `installation:${installation.id} ${scope}`,
+        rateLimitKey: `installation:${installation.id}`,
+      },
+    };
+    this.cache.set(scope, token);
+    this.logger?.info('github installation token issued', {
+      repository: `${token.repository.owner}/${token.repository.name}`,
+      installationId: installation.id,
+      permissions: scope.slice(scope.indexOf(' ') + 1),
+      expiresAt: expiresAt.toISOString(),
+    });
+    return token;
+  }
+
+  /**
+   * Returns the credential of an App-level call, with a newly signed JWT.
+   *
+   * @returns The credential.
+   */
+  private appAuth(): GitHubAuth {
+    return {
+      token: createAppJwt(this.appId, this.privateKey, this.now()),
+      scope: 'app',
+      rateLimitKey: 'app',
+    };
+  }
+}
+
+/**
+ * Tells whether the permissions GitHub granted are the ones requested.
+ *
+ * @param requested - Permissions asked.
+ * @param granted - Permissions in GitHub's answer.
+ * @returns True when they match, ignoring the `metadata: read` GitHub adds to every token.
+ */
+function samePermissions(requested: GitHubPermissions, granted: Record<string, string>): boolean {
+  const asked = requested as Readonly<Record<string, string | undefined>>;
+  for (const [name, level] of Object.entries(granted)) {
+    if (asked[name] !== level && !(name === 'metadata' && level === 'read')) return false;
+  }
+  return Object.entries(asked).every(([name, level]) => granted[name] === level);
+}
+
+/**
+ * Waits for a shared promise, giving up when the caller's signal aborts.
+ *
+ * @param promise - The shared work.
+ * @param signal - The caller's signal.
+ * @returns The promise's value.
+ * @throws GitHostError `transport` when the signal aborts first.
+ */
+function waitUnlessAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  const aborted = (): GitHostError =>
+    new GitHostError('transport', 'GitHub installation token: aborted by the caller');
+  if (signal.aborted) {
+    // The shared work goes on for other waiters; its failure is theirs to see.
+    void promise.catch(() => undefined);
+    return Promise.reject(aborted());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(aborted());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void promise.then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', onAbort);
+    });
+  });
+}
