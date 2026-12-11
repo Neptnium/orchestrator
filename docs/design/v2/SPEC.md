@@ -1,0 +1,383 @@
+# V2 design spec: shared tokens and canonical markup
+
+This is the contract every V2 artboard follows. Copy the snippets; do not invent
+new colours, radii or font sizes. If something you need is missing, derive it
+from these tokens and say so in your report.
+
+## What we are designing
+
+A self-hosted orchestrator for AI coding agents (a PWA, desktop-first, also on
+phones). Product name: **Orchestrator** (display name; our own wordmark and
+glyph below). Each project has two views:
+
+- **Board**: kanban of sessions by stage (Building, Validating, In review, Ready).
+- **Orchestrator**: a chat with an orchestrator agent that spawns worker
+  sessions (each on its own branch) and talks to them.
+
+Worker sessions are chats with a switchable right side panel: Info (PR,
+session controls, activity, usage), Files (workspace tree), Browser (live
+view of what the agent opened), Review (review controls + summary).
+
+The reference screenshots stayed with the user (they show private account data);
+the boards in `boards/` (canvas source) and `preview/` (plain HTML: open
+`preview/V2Board.html` etc. in a browser at 1440 px wide) capture what they
+showed. The settings dialog has one preview per tab
+(`preview/V2Settings-General.html` …). Match their structure, density and
+behaviour closely. Do NOT use another product's logo or the agents' real
+brand marks: use our glyph and the monogram agent badges below. Never show a real email address: the account is
+`you@example.com`.
+
+Sample content: the user's CTF project `cctf-2`. Chrome (labels, buttons) is
+English; agent and orchestrator messages are French, like the references.
+Paths: `~/code/cctf-2`, never a real home folder. Session prefix `ao`.
+Worker titles (reuse these, same branches):
+
+| Title | Branch | PR | State |
+|---|---|---|---|
+| OSINT easy : footing de l'elfe en GPX (elf-run) | elf-run | — | Working, Building |
+| OSINT multi : traînées d'étoiles, durée et latitude (star-trails) | star-trails | #96 | Awaiting review, In review |
+| Forensics medium : reflet dans la boule de Noël (christmas-bauble) | christmas-bauble | #94 | Approved, Ready |
+| Stego multi : recadrage raté, EXIF et aCropalypse (cropped-out) | cropped-stego | — | Working, Building |
+| OSINT multi : radar et plaque floutée (speed-trap) | speed-trap | #95 | Checks running, In review |
+| IoT multi : broker MQTT des rennes (reindeer-tracker) | iot-mqtt-chal | #90 | Fixing CI failures, Validating |
+| IoT hard : analyse de consommation AES (santa-badge) | santa-badge-cpa | — | Working, Building |
+| IoT easy : port de debug UART (toy-debug-port) | uart-capture | — | Needs your input, Building |
+| IoT multi : bus CAN du traîneau (sleigh-bus) | challenge-ideas | #87 | Awaiting review, In review |
+| Liste des challenges | — | — | Idle (orchestrator-free chat) |
+
+## Canvas file rules (from the Design type; these fail silently)
+
+- Each artboard is ONE file `/private/tmp/claude-501/s/382983934373/scratchpad/design/project/V2<Name>.dc.html`.
+  Flat in `project/`, stem starts with `V2`. Never touch other files.
+- Skeleton, exactly (keep the `support.js` line byte for byte):
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Board with sessions by stage</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  …BASE HELMET (below), verbatim…
+</helmet>
+<div …root…>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":940}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
+```
+
+- Close every non-void element; quote every attribute. All UI is markup inside
+  `<x-dc>`; never build DOM from script (`innerHTML`, `appendChild`).
+- `{{ hole }}` is a dotted lookup into `renderVals()` only, never an
+  expression. `<sc-for list="{{ items }}" as="it" hint-placeholder-count="3">`
+  and `<sc-if value="{{ flag }}" hint-placeholder-val="{{ true }}">` exist;
+  events: `onClick="{{ fn }}"` with `fn` from `renderVals()`. Static markup is
+  preferred for comps; only the boards your brief marks interactive need state.
+- `data-props` is single-quoted JSON; `&amp;` for `&`, `&#39;` for `'`.
+- Styling: inline `style="…"` on elements for everything visual. The helmet
+  `<style>` holds only the base block below (page basics, link colours,
+  keyframes, the few helper classes). Do not add more helmet rules unless a
+  state truly can't be inline (hover, focus, animation): then add a short,
+  clearly named class at the END of the helmet style.
+- Lay out sibling groups with flex/grid + `gap`, never whitespace or margins
+  between siblings. Grids: `grid-template-columns: repeat(N, minmax(0, 1fr))`.
+- Real controls: `<button type="button">`, `<a href>`, `<input>` with a
+  `<label>` (visually hidden label is fine: use `aria-label` on the input).
+  Icon-only buttons get `aria-label`. Decorative SVG gets `aria-hidden="true"`.
+- No emoji, no images, no iframes, no fake OS status bars, no traffic lights.
+- Desktop SCREENS are pages: root is fluid (no px width), `min-height: 940px`
+  (or the height in your brief), and the canvas entry will get
+  `"expand":"fill"`. COMPONENT SHEETS and MOBILE boards are fixed size: root has
+  explicit `width` and `min-height` = the frame size in your brief.
+
+## Base helmet (copy verbatim into every artboard)
+
+```html
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0f1012}
+a{color:#a9c4ff;text-decoration:none}a:hover{color:#d6e3ff}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #7aa7ff;outline-offset:2px}
+.mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+.num{font-variant-numeric:tabular-nums}
+.hov{transition:background-color .15s,color .15s}
+.hov:hover{background-color:rgba(255,255,255,.06)!important;color:#ececef!important}
+.frost{-webkit-backdrop-filter:blur(28px) saturate(160%);backdrop-filter:blur(28px) saturate(160%)}
+.veil{-webkit-backdrop-filter:blur(14px) saturate(120%);backdrop-filter:blur(14px) saturate(120%)}
+.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1.2s linear infinite;transform-origin:50% 50%}
+@keyframes shimmer{from{background-position:120% 0}to{background-position:-20% 0}}
+.shimmer{background-image:linear-gradient(90deg,#a7abb4 0%,#a7abb4 42%,#eaf1ff 50%,#a7abb4 58%,#a7abb4 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent!important;animation:shimmer 2.6s linear infinite}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+.think i{animation:blink 1.4s ease-in-out infinite}
+.think i:nth-child(3n+2){animation-delay:.2s}.think i:nth-child(3n){animation-delay:.4s}
+@media (prefers-reduced-motion:reduce){.spin,.shimmer,.think i{animation:none!important}.shimmer{color:#c4c8d0!important;background:none}.hov{transition:none}}
+</style>
+```
+
+## Tokens
+
+Fonts: `font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif`
+on every root. Mono via `class="mono"`. Tabular figures via `class="num"`.
+
+| Token | Value | Use |
+|---|---|---|
+| ground | `#0f1012` | window ground (sidebar and top bar sit on it) |
+| ambient | `radial-gradient(1100px 620px at 88% -12%, rgba(58,112,142,.30), transparent 62%), radial-gradient(900px 560px at -8% 112%, rgba(126,84,58,.20), transparent 60%), #0f1012` | the ground's "wallpaper" so frost has something to show. Screens use it on the root. |
+| panel | `#16171a` | the inset content panel (the rounded window the user loves) |
+| panel border | `1px solid rgba(255,255,255,.07)` | |
+| panel shadow | `0 1px 0 rgba(255,255,255,.04) inset, 0 24px 60px rgba(0,0,0,.35)` | |
+| surface | `#1e1f23` | cards, composer, code blocks, inputs |
+| surface-2 | `#26272c` | selected nav pill, hover fill on surface, chips |
+| surface-3 | `#2e3036` | pressed / selected item inside a popover |
+| line | `rgba(255,255,255,.07)` | hairlines, dividers |
+| line-strong | `rgba(255,255,255,.12)` | input borders, card borders on hover |
+| ink | `#ececef` | primary text |
+| ink-2 | `#b9bcc4` | secondary text, body of agent messages is ink |
+| ink-3 | `#8d919a` | muted: counts, times, labels, tool-call lines |
+| ink-4 | `#6c7079` | only decoration (disabled icons), never needed text |
+| code ink | `#8fb8ff` on `rgba(110,160,255,.10)` | inline code chips |
+| popover | `background: rgba(36,37,42,.80)` + class `frost` + border `1px solid rgba(255,255,255,.09)` + `box-shadow: 0 18px 50px rgba(0,0,0,.55)` + radius 12 | menus, pickers, hover cards, notifications |
+| modal veil | `background: rgba(8,9,11,.45)` + class `veil` over the whole screen | behind dialogs: the frosted look the user loves |
+| modal | `background: rgba(30,31,35,.92)` + class `frost`, border `1px solid rgba(255,255,255,.09)`, radius 16, shadow `0 30px 80px rgba(0,0,0,.6)` | settings dialog |
+
+Status colours (dot, label text and spinner use the same hue):
+
+| Stage / state | Colour |
+|---|---|
+| Building, Working | blue `#6aa5ff` |
+| Validating, Fixing CI failures | pink `#f07ab8` |
+| In review, Awaiting review, Needs your input | orange `#f2a43a` |
+| Ready, Approved, Checks passing | green `#45d08f` |
+| Failed, Not mergeable, deletions | red `#f26d6d` |
+| Idle | ink-3 `#8d919a` (hollow circle) |
+| Orchestrator (its own identity) | violet `#a58bff` |
+| additions | green `#45d08f` |
+
+Radii: panel 14 · modal 16 · card 12 · popover 12 · composer 18 ·
+control/button/input 8 · nav item 8 · chip 6 · pill/badge 999.
+
+Type scale (Inter): 12/16 small and meta · 13/18 secondary · 14/20 UI base
+(sidebar, buttons, panel rows) · 15/24 chat text · 16/22 section titles
+(600) · 18/24 card/modal titles (600) · 30/36 empty-state question (500,
+letter-spacing -0.01em). Mono 13/20, in code blocks 12.5/20.
+
+Spacing: 4-pt grid. Sidebar 248px. Top bar 52px. Side panel 400px (browser
+view 52% of the content width). Chat column max 760px, centred.
+
+## Icons
+
+Inline stroke SVG, `width="16" height="16" viewBox="0 0 24 24" fill="none"
+stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+stroke-linejoin="round" aria-hidden="true"`. Use these paths (Lucide shapes):
+
+- plus `<path d="M12 5v14M5 12h14"></path>`
+- search `<circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>`
+- bell `<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>`
+- sidebar `<rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path>`
+- panel-right `<rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path>`
+- orchestrator (tree) `<circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="19" r="2"></circle><circle cx="12" cy="19" r="2"></circle><circle cx="19" cy="19" r="2"></circle><path d="M12 7v10M5 17v-3h14v3"></path>`
+- board `<rect x="3" y="4" width="5" height="16" rx="1.5"></rect><rect x="10" y="4" width="5" height="11" rx="1.5"></rect><rect x="17" y="4" width="4" height="14" rx="1.5"></rect>`
+- play `<path d="M7 4v16l13-8z"></path>`
+- list `<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path>`
+- folder `<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>`
+- globe `<circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path>`
+- review (check-circle) `<circle cx="12" cy="12" r="9"></circle><path d="m8.5 12 2.5 2.5 4.5-5"></path>`
+- branch `<circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 4-6 3-12 8"></path>`
+- pull request `<circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="19" r="2"></circle><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3l-2 3 2 3"></path>`
+- chevron-down `<path d="m6 9 6 6 6-6"></path>` · chevron-right `<path d="m9 6 6 6-6 6"></path>` · chevron-up `<path d="m6 15 6-6 6 6"></path>`
+- x `<path d="M6 6l12 12M18 6 6 18"></path>`
+- pin `<path d="M12 17v5M9 3h6l-1 6 4 4H6l4-4z"></path>`
+- archive `<rect x="3" y="4" width="18" height="5" rx="1"></rect><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"></path>`
+- copy `<rect x="8" y="8" width="13" height="13" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path>`
+- undo `<path d="M9 14 4 9l5-5"></path><path d="M4 9h11a5 5 0 0 1 0 10h-3"></path>`
+- fork `<circle cx="6" cy="5" r="2"></circle><circle cx="18" cy="5" r="2"></circle><circle cx="12" cy="19" r="2"></circle><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5"></path>`
+- terminal `<rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path>`
+- file `<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"></path><path d="M14 3v5h5"></path>`
+- shield `<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"></path><path d="m9 12 2 2 4-4"></path>`
+- arrow-up `<path d="M12 19V5M5 12l7-7 7 7"></path>` · arrow-down `<path d="M12 5v14M5 12l7 7 7-7"></path>`
+- external `<path d="M7 17 17 7M8 7h9v9"></path>`
+- info `<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path>`
+- gear `<circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path>`
+- automations `<rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4M16 3v4M12 13v3l2 1"></path>`
+- artifacts `<path d="M12 3 3 8l9 5 9-5z"></path><path d="M3 8v8l9 5 9-5V8M12 13v8"></path>`
+- more-vertical `<path d="M12 5h.01M12 12h.01M12 19h.01"></path>` (stroke-width 3)
+- check `<path d="m5 12 5 5 9-10"></path>` · double-check `<path d="m2 12 5 5 9-10M12 15l2 2 8-9"></path>`
+- message `<path d="M4 5h16v11H9l-5 4z"></path><path d="M8 10h.01M12 10h.01M16 10h.01"></path>`
+- trash `<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path>`
+- key `<circle cx="8" cy="15" r="4"></circle><path d="m11 12 9-9M16 7l3 3"></path>`
+- cue (play-outline) `<path d="M8 5v14l11-7z"></path>`
+- wrench `<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.8-.7-.7-2.8z"></path>`
+- monitor `<rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path>`
+- refresh `<path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"></path>`
+- arrow-left `<path d="M19 12H5M11 6l-6 6 6 6"></path>` · arrow-right `<path d="M5 12h14M13 6l6 6-6 6"></path>`
+- expand `<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path>`
+- cursor-pick `<path d="m4 4 7 16 2-7 7-2z"></path>`
+- sign-in `<path d="M10 17l5-5-5-5M15 12H3M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"></path>`
+- phone `<rect x="7" y="2" width="10" height="20" rx="2"></rect><path d="M11 18h2"></path>`
+- commit `<circle cx="12" cy="12" r="3"></circle><path d="M3 12h6M15 12h6"></path>`
+- plan `<path d="M10 6h10M10 12h10M10 18h10"></path><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"></path>`
+- sparkle `<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"></path>`
+- flask `<path d="M9 3h6M10 3v6L5 19a1 1 0 0 0 1 1.5h12a1 1 0 0 0 1-1.5L14 9V3"></path>`
+- route `<circle cx="6" cy="18" r="2"></circle><circle cx="18" cy="6" r="2"></circle><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"></path>`
+- scan `<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"></path><circle cx="12" cy="12" r="2"></circle>`
+
+## Brand marks
+
+Our glyph (app logo), 20px, stroke `#ececef`:
+`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ececef" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3a9 9 0 0 1 9 9"></path><path d="M12 21a9 9 0 0 1-9-9"></path><path d="M5.6 5.6a9 9 0 0 1 4-2.3"></path></svg>`
+followed by `Orchestrator` 15px 600.
+
+Agent badges (monograms, never the vendors' logos):
+
+- Claude Code: `<span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #e2773f; color: #1a0f08; font: 700 11px/1 Inter, sans-serif">C</span>`
+- Codex: `<span style="display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: #6f7cf6; color: #0b0d24; font: 700 10px/1 'JetBrains Mono', monospace">&gt;_</span>`
+- Orchestrator (as a chat author): 18px tile, `background: rgba(165,139,255,.16); color: #a58bff`, with the orchestrator tree icon at 12px.
+Sizes: 18px in lists and pills; 22px in cards' title row; 28px tiles in the model picker's agent row.
+
+## Canonical components (copy these)
+
+### Status dot
+`<span style="width: 8px; height: 8px; border-radius: 50%; background: #6aa5ff; flex: none"></span>`
+
+### Working spinner (dotted ring), 14px, in the state colour
+`<svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6aa5ff" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg>`
+
+### Idle circle
+`<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8d919a" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="6"></circle></svg>`
+
+### Thinking indicator (dot grid)
+```html
+<div style="display: flex; align-items: center; gap: 10px; color: #b9bcc4; font-size: 15px">
+<span class="think" aria-hidden="true" style="display: grid; grid-template-columns: repeat(3, 4px); gap: 2px"><i style="width: 4px; height: 4px; border-radius: 1px; background: #b9bcc4"></i>…9 × i…</span>
+<span>Thinking</span><span style="color: #8d919a">· 7m</span>
+</div>
+```
+
+### Primary button (light, like "+ Task")
+`<button type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(0,0,0,.25); background: #ececef; color: #111214; font-size: 14px; font-weight: 600; box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0,0,0,.4)">+icon Task</button>`
+
+### Ghost button / top-bar icon button
+`<button type="button" class="hov" aria-label="Notifications" style="display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: #b9bcc4">…icon…</button>`
+Active (selected panel switch): `background: #26272c; color: #ececef`.
+Text ghost button (e.g. "Orchestrator" in the top bar): same, with `padding: 0 10px; gap: 8px; width: auto; font-size: 14px`.
+
+### Segmented control (Setup | Cleanup)
+Track `display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: #1e1f23; border: 1px solid rgba(255,255,255,.07)`; item `height: 30px; padding: 0 14px; border-radius: 7px; border: 0; font-size: 14px`; selected `background: #2e3036; color: #ececef; box-shadow: 0 1px 2px rgba(0,0,0,.4)`; other `background: transparent; color: #8d919a`.
+
+### Toggle
+`<button type="button" role="switch" aria-checked="true" aria-label="Automatically fix CI failures" style="width: 40px; height: 24px; border-radius: 999px; border: 0; padding: 2px; background: #ececef; display: inline-flex; justify-content: flex-end"><span style="width: 20px; height: 20px; border-radius: 50%; background: #111214"></span></button>`
+Off: `background: #3a3c43; justify-content: flex-start`, knob `#ececef`.
+
+### Dropdown trigger (settings rows, approval)
+`<button type="button" class="hov" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.09); background: #1e1f23; color: #ececef; font-size: 14px">…badge… Claude Code …chevron-down 14px ink-3…</button>`
+
+### Settings row
+Row: `display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.07)`; label 14px ink; optional description under the label 13px/18px ink-3; control pushed right with `margin-left: auto`. Section heading above a group: 15px 600 ink, `padding-top: 20px`.
+
+### Sidebar
+Width 248px, transparent on the ambient ground, `padding: 10px 12px`, column, gap 18px.
+- Header row: sidebar-toggle icon button, our glyph + "Orchestrator".
+- Nav item: `display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; font-size: 14px; color: #b9bcc4` (+ class `hov`); icon 16px. Selected: `background: rgba(255,255,255,.07); color: #ececef`.
+- Group header ("Sessions", "Projects"): 13px 500 ink-3, chevron-down 12px after the word, a `+` icon button (28px) on the right.
+- Project row: 32px, avatar 18px (rounded 5px tile, project colour `#7b61ff` with a white initial "c"), name 14px 500 ink, on the right the orchestrator tree icon button (with a 6px violet activity dot at its top right when the orchestrator is active) and a more-vertical button. Selected project row: `background: rgba(255,255,255,.07)`.
+- Session row (indented 14px under the project): 32px, status icon 14px (spinner / idle circle / orange message icon for needs input / green check for ready), title 14px ink-2 with class `clip`, time 12px ink-3 right. Working title: wrap the title text in `<span class="shimmer">`. Selected: `background: rgba(255,255,255,.07); color: #ececef`. Hover state (draw it on one row in comps): fill + the time replaced by pin and archive icon buttons (24px, ink-3).
+- Footer: "Sign in" nav item left; phone icon button and gear icon button right.
+
+### Top bar (52px, on the ground, not inside the panel)
+`display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 12px 0 8px`.
+- Board / Orchestrator pages: page title 18px 600 ("Board") or a session tab; then `margin-left: auto` group: search field (280px, 34px tall, `background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07); border-radius: 9px`, search icon, placeholder "Search through board" ink-3 14px), "Orchestrator" text ghost button with tree icon (+ 6px violet dot when active), primary "+ Task", bell icon button.
+- Session pages: session tabs on the left. Tab: `display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; max-width: 260px; border-radius: 9px; font-size: 14px`; active tab `background: rgba(255,255,255,.07); color: #ececef; border: 1px solid rgba(255,255,255,.06)`; inactive `color: #8d919a`; agent badge, title (`clip`), more-vertical 14px. Then a `+` icon button. Right group: orchestrator tree icon button, an "Open in editor" icon button (use the monitor icon) with a chevron-down 12px, play button, then the panel switches as a group (list = Info, folder = Files with a count badge, review = Review, globe = Browser; the active one gets `background: #26272c`), a gap of 16px, the panel-right toggle (active), bell. A count badge on the folder icon: absolute 16px circle top-right, `background: #ececef; color: #111214; font: 600 10px/16px Inter`.
+
+### Inset content panel
+`flex: 1; min-width: 0; margin: 0 10px 10px 0; background: #16171a; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 24px 60px rgba(0,0,0,.35); overflow: hidden; display: flex`.
+In session pages the panel holds the chat column and, separated by a vertical hairline, the side panel (400px, `background: rgba(255,255,255,.015)`).
+
+### Screen shell (desktop pages)
+```html
+<div style="min-height: 940px; display: flex; flex-wrap: wrap; background: AMBIENT; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; color: #ececef; font-size: 14px; line-height: 20px">
+  <nav aria-label="Main" style="flex: 0 0 248px; …sidebar…"></nav>
+  <div style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column">
+    <header style="…top bar…"></header>
+    <main style="…inset panel…"></main>
+  </div>
+</div>
+```
+At phone width the nav stacks above (flex-wrap); that is acceptable for a comp.
+
+### Board card (kanban)
+`background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden` (+ hover: border `rgba(255,255,255,.14)`).
+Body `padding: 14px 16px; display: flex; flex-direction: column; gap: 10px`: title row (agent badge 22px + title 14px/20px 600 ink, 2 lines max), branch row (branch icon 14px + mono 12.5px ink-3), optional PR row (pull-request icon in green `#45d08f` + "#94" 14px 500 ink).
+Footer `border-top: 1px solid rgba(255,255,255,.07); padding: 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px`: status (spinner or nothing + label in the state colour, 500) and time on the right (ink-3, `num`).
+Column header: `display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,.07)`: 8px dot + stage name 14px 500 in the stage colour + count right 13px ink-3. Columns are separated by vertical hairlines; 4 equal columns; cards stack with 10px gap, column padding 12px.
+
+### Hover card (session preview)
+Popover style, `width: 300px; padding: 14px 16px`, same content as a board card (title row, branch, PR) with the status line at the bottom, no inner border.
+
+### Composer
+`background: #1e1f23; border: 1px solid rgba(255,255,255,.08); border-radius: 18px; padding: 14px 14px 10px 18px; box-shadow: 0 8px 30px rgba(0,0,0,.25)`.
+- Textarea area: `<textarea aria-label="Message" rows="2" placeholder="Ask anything about this project" style="width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: #ececef; font-size: 15px; line-height: 24px"></textarea>`.
+- Bottom bar `display: flex; align-items: center; gap: 6px`: `+` icon button (32px), [working only: 16px spinner ring `stroke: #6aa5ff`], model pill (`height: 32px; padding: 0 10px; border-radius: 8px; background: rgba(255,255,255,.06)`; agent badge 18px, "Opus 5.5" 14px 500 ink, effort "Xhigh" 14px ink-3 when not default), spacer, approval dropdown (shield icon + "Auto" + chevron, ghost, ink-2), send button 34px circle (`background: #ececef; color: #111214`, arrow-up; disabled: `background: #3a3c43; color: #8d919a`). While the agent works the placeholder reads "Next message you send will be queued" and the send button becomes a stop button (34px circle `#ececef`, a 10px `#111214` rounded square inside, aria-label "Stop").
+- Under it, optionally, the project strip: `margin: -1px 14px 0; padding: 10px 14px; background: #191a1e; border: 1px solid rgba(255,255,255,.07); border-top: 0; border-radius: 0 0 14px 14px`, folder icon + "cctf-2" ink-2.
+
+### Model picker popover (opens upward over the composer)
+Popover, `width: 320px; padding: 8px`. Search field at the top (36px, surface `#1e1f23`, radius 9, search icon, "Search agents and models"). Agent row: 28px agent tiles (selected one on a 40px `#2e3036` rounded tile), tooltip "Codex" under a hovered tile (small popover chip), filter/settings icon right. Divider. Model rows 40px, radius 8, 14px ink; selected `background: #2e3036`. Divider. "Effort" row: label ink-3 when default ("Default" ink-3) or ink, value right + chevron-right.
+Claude Code models: Fable 5.2, Opus 5.5, Opus 5.5 (1M context), Sonnet 5.5. Codex models: GPT-6.2-Astra, GPT-6.2-Sol, GPT-6.1 Terra, GPT-6.1-Sol. Effort values: Default, Low, Medium, High, Xhigh.
+Approval menu items: "Approve for me" (asks before risky tools), "Auto" (runs safe tools, asks for the rest), "Auto-approve" (never asks), each with a one-line ink-3 description.
+
+### Chat blocks (column max 760px, 15px/24px)
+- User message: right-aligned bubble `max-width: 80%; background: #26272c; border-radius: 14px; padding: 10px 16px; color: #ececef`; actions under it on hover (copy, undo) 28px icon buttons ink-3.
+- Agent text: unboxed paragraphs, ink, 15/24, gap 12px between blocks. Inline code chip: `class="mono"` `font-size: 13px; color: #8fb8ff; background: rgba(110,160,255,.10); padding: 1px 6px; border-radius: 6px`. File chip: same plus a 12px file icon before the path.
+- Collapsed line (tool calls, worked for, claimed PR): `display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: #8d919a` with a leading 15px icon when it is a single action ("Listed sessions", "Wrote r5.md", "Ran sp", "Created branch …") and a trailing chevron-right 12px (chevron-down when expanded). Grouped: "Ran 2 tool calls". Turn fold: "Worked for 52s".
+- Expanded command block: `background: #1e1f23; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; overflow: hidden`; command part `padding: 12px 16px; class mono; font-size: 12.5px; line-height: 20px; color: #ececef; white-space: pre; overflow-x: auto`; output part under a hairline, same but `color: #b9bcc4`.
+- Orchestrator message inside a worker chat: row with the orchestrator badge 18px, "Orchestrator" 15px 600 ink, the message inline after it, time 12px ink-3 right; long ones end with "Show more" + chevron-down (ink-3).
+- Message actions row: copy, undo, fork icon buttons (28px, ink-3) + time 12px ink-3.
+- Plan card: `border: 1px solid rgba(255,255,255,.09); border-radius: 12px; padding: 14px 18px`; header: plan icon, "Plan" 15px 600, right "2/5" ink-3 `num` + chevron-up. Step row 36px: icon 16px + text 15px. Pending: dashed circle (`<circle cx="12" cy="12" r="8" stroke-dasharray="3 3">` ink-3), text ink-2. In progress: blue spinner, text ink. Done: green filled circle with a check (`fill: rgba(69,208,143,.15)`, stroke `#45d08f`), text ink-3 with `text-decoration: line-through; text-decoration-color: rgba(255,255,255,.25)`.
+- Spawned agents: header line "Spawned 4 agents" collapsed line; expanded: fork icon + "Spawned 1 agent" then child rows 36px: spinner/status icon, session title 15px ink, status text right in its colour (14px).
+- Files changed card: surface card radius 12: header row "3 files changed" 14px ink-2 + "Review" ghost link right; file rows 40px: file icon ink-3, folder part ink-3 + name ink (14px), `+3` green `−1` red (mono 13px) right.
+- Background task strip (just above the composer): `display: flex; align-items: center; gap: 10px; margin: 0 14px; padding: 10px 14px; background: #1b1c20; border: 1px solid rgba(255,255,255,.07); border-bottom: 0; border-radius: 12px 12px 0 0`; terminal icon, text 14px ink, duration ink-3 `num`, stop button (14px rounded square icon, ink-2, aria-label "Stop task").
+- Jump to latest: 36px circle, popover style, arrow-down, centred above the composer.
+
+### Side panel sections (400px, padding 18px 20px, sections separated by 28px)
+Section header: 15px 500 ink-2 + chevron-down 14px ink-3 right.
+- Pull request: branch line (branch icon + mono 13px `ao/speed-trap/root → main`, arrow and `main` ink-3). PR card (surface, radius 12, padding 16): title 15/22 600; "PR #95 ↗" 14px + "open" pill (`font-size: 12px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: #b9bcc4`); head → base mono 13px ink-2; author line; "50 files · +862" mono 13px with the number green. Hairline. Status rows: dot 8px + label 14px 500 in colour (+ ↗) and an ink-3 13px explanation under it; "View review details ↗" link underlined ink-2.
+- Commits row: commit icon + "3 commits" ink + "pushed" ink-3 13px, right "+862 −0" mono green/red + chevron-right.
+- Session controls: rows 44px, label 14px ink + info icon 14px ink-3, toggle right.
+- Activity: timeline rows 40px: 6px dot (blue for current "Working", ink-3 otherwise), label 14px ink (verb) + detail ink-3 `clip`, time right mono 12px ink-3 ("8m ago"). Current state first.
+- Account / usage: "Account" 13px ink-3 + `you@example.com` right ink-2. Then usage meters (below).
+
+### Usage meter with pace marker (the user's favourite detail)
+The fill shows how much of the weekly limit is used; a vertical white tick shows how far through the week we are ("now"). Fill left of the tick = under pace (safe); fill past the tick = burning faster than the week.
+```html
+<div style="display: flex; flex-direction: column; gap: 6px">
+  <div style="display: flex; align-items: baseline; gap: 8px; font-size: 13px"><span style="color: #ececef">Weekly</span><span style="color: #8d919a">Resets Fri 19:00</span><span class="num" style="margin-left: auto; color: #b9bcc4">8% used</span></div>
+  <div style="position: relative; height: 18px; display: flex; align-items: center">
+    <div style="position: relative; width: 100%; height: 8px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden"><div style="width: 8%; height: 100%; border-radius: 999px; background: #6aa5ff"></div></div>
+    <div title="Now: day 6 of 7" style="position: absolute; left: 85.7%; top: 0; width: 2px; height: 18px; margin-left: -1px; border-radius: 1px; background: #ececef; box-shadow: 0 0 0 2px #16171a"></div>
+  </div>
+  <div style="position: relative; height: 16px"><span class="num" style="position: absolute; left: 85.7%; transform: translateX(-50%); font-size: 12px; color: #8d919a; white-space: nowrap">Now: day 6 of 7</span></div>
+</div>
+```
+Fill colour: blue `#6aa5ff` when used% ≤ elapsed%, orange `#f2a43a` when used% > elapsed% (ahead of pace), red `#f26d6d` when used% ≥ 90%. Show a second meter for the "Fable" model line ("Weekly · Fable").
+
+### Notifications popover
+Popover anchored under the bell, `width: 440px`, max-height with scroll. Header `padding: 14px 18px; border-bottom: hairline`: bell icon, "Notifications" 15px 600, count badge (`font: 500 12px/18px 'JetBrains Mono'; padding: 0 7px; border-radius: 6px; background: rgba(255,255,255,.08); color: #b9bcc4`), "Clear all" ghost ink-2 right. Items `padding: 14px 18px; display: grid; grid-template-columns: 22px minmax(0,1fr) auto; column-gap: 12px; border-bottom: hairline`: type icon (orange message for needs input, green double-check for review complete, pink for CI failed, blue for PR opened), title 15px 500 ink (+ external icon when it links a PR), description 14px ink-3, context line 13px ink-3 `clip` ("cctf-2 · Forensics medium : reflet…"), time right ink-3 13px. Unread item: `background: rgba(255,255,255,.04)`. Empty state: centred 44px rounded tile (`background: #26272c`) with a double-check icon, "No notifications yet." 14px ink-3; "Clear all" greyed (ink-4).
+
+### Modal (project settings)
+Over the full screen: a rendering of the app behind, then the veil (`position: absolute; inset: 0; background: rgba(8,9,11,.45)` + class `veil`), then the modal centred (`width: min(1000px, 100% - 48px); height: 620px`), two columns: left nav 230px (`background: rgba(255,255,255,.02); border-right: hairline; padding: 14px 10px`): "Project settings" 12px ink-3 label, nav items like the sidebar's; right content `padding: 22px 28px`: title 20px 600 + close icon button right; content scrolls; Scripts has a sticky footer with "Save changes" (primary button).

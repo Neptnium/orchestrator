@@ -32,6 +32,7 @@ Run the stack: see README.md, "Quick start".
   `drivers/` (AgentDriver, fake driver, registry).
 - `apps/web/src`: `routes/`, `components/`, `lib/` (API client, SSE hook,
   timeline fold).
+- `docs/design/v2`: the target interface. `SPEC.md` (tokens, components, rules), `preview/*.html` (mockups: open at 1440 px wide, 390 px for mobile), `boards/*.dc.html` (their source). The "Canvas file rules" section in `SPEC.md` applies to the design tool, and the path it lists is the tool's scratchpad. Put repository artboards in `docs/design/v2/boards/`.
 - `deploy/compose`, `images/server`, `images/sandbox`: deployment.
   `docs/docker.md`: the socket proxy allowlist.
 - `scripts/e2e.sh` + `scripts/e2e/scenario.mjs`: end-to-end test.
