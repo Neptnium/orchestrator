@@ -1,0 +1,415 @@
+{
+  "description": "Events and messages in the shape the rich timeline, workspace RPC and usage additions defined them (protocol version 1, December 2026). Payloads are as the server stores them: parsed, defaults included. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
+  "logs": {
+    "rich-turn-with-task-and-usage": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "speed-trap",
+          "repoUrl": null,
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001"
+        },
+        "ts": "2026-12-10T22:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-10T22:01:00.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "usage.updated",
+        "payload": {
+          "driver": "claude-code",
+          "accountLabel": "you@example.com",
+          "planLabel": "Claude Max",
+          "meters": [
+            {
+              "meterId": "five_hour",
+              "label": "5-hour limit",
+              "model": null,
+              "windowSeconds": 18000,
+              "usedPercent": 12.5,
+              "resetsAt": "2026-12-11T01:00:00.000Z",
+              "status": "ok"
+            },
+            {
+              "meterId": "seven_day",
+              "label": "Weekly limit",
+              "model": null,
+              "windowSeconds": 604800,
+              "usedPercent": 10,
+              "resetsAt": "2026-12-18T19:00:00.000Z",
+              "status": "ok"
+            },
+            {
+              "meterId": "seven_day_fable",
+              "label": "Fable weekly",
+              "model": "Fable",
+              "windowSeconds": 604800,
+              "usedPercent": 5,
+              "resetsAt": "2026-12-18T19:00:00.000Z",
+              "status": null
+            },
+            {
+              "meterId": "monthly_cap",
+              "label": "Monthly spend limit",
+              "model": null,
+              "windowSeconds": null,
+              "usedPercent": null,
+              "resetsAt": null,
+              "status": null
+            }
+          ]
+        },
+        "ts": "2026-12-10T22:02:00.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+          "text": "Limit flag 2 to 3 attempts"
+        },
+        "ts": "2026-12-10T22:03:00.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f"
+        },
+        "ts": "2026-12-10T22:04:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "plan.updated",
+        "payload": {
+          "turnId": "t-1",
+          "planId": "plan",
+          "entries": [
+            {
+              "content": "Add [challenge.limits] to block 2",
+              "status": "in_progress",
+              "priority": "medium"
+            },
+            {
+              "content": "Update README.2.md",
+              "status": "pending",
+              "priority": "medium"
+            }
+          ],
+          "explanation": null
+        },
+        "ts": "2026-12-10T22:05:00.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "name": "Write",
+          "title": "Preparing file…",
+          "kind": "edit",
+          "input": null
+        },
+        "ts": "2026-12-10T22:06:00.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "tool.updated",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "title": "Write r5.md",
+          "input": {
+            "file_path": "/tmp/cctf-iot.zEx8/r5.md"
+          },
+          "paths": [
+            {
+              "path": "/tmp/cctf-iot.zEx8/r5.md",
+              "line": null
+            }
+          ]
+        },
+        "ts": "2026-12-10T22:07:00.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "status": "completed",
+          "output": "",
+          "truncated": false,
+          "blobKey": null,
+          "files": [
+            {
+              "path": "/tmp/cctf-iot.zEx8/r5.md",
+              "added": 11,
+              "removed": 0
+            }
+          ]
+        },
+        "ts": "2026-12-10T22:08:00.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "name": "Bash",
+          "title": "ao session ls --project cctf-2",
+          "kind": "execute",
+          "input": {
+            "command": "ao session ls --project cctf-2",
+            "description": "List sessions"
+          },
+          "command": "ao session ls --project cctf-2",
+          "description": "List sessions"
+        },
+        "ts": "2026-12-10T22:09:00.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "status": "completed",
+          "output": "SESSION  BRANCH",
+          "truncated": false,
+          "blobKey": null,
+          "exitCode": 0
+        },
+        "ts": "2026-12-10T22:10:00.000Z"
+      },
+      {
+        "seq": 12,
+        "type": "task.started",
+        "payload": {
+          "taskId": "bg-1",
+          "turnId": "t-1",
+          "toolCallId": "c-3",
+          "kind": "shell",
+          "title": "Wait until every PR #95 check reaches a final state",
+          "command": "gh pr checks 95 --watch",
+          "canStop": true
+        },
+        "ts": "2026-12-10T22:11:00.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "task.updated",
+        "payload": {
+          "taskId": "bg-1",
+          "summary": "3 of 5 checks done"
+        },
+        "ts": "2026-12-10T22:12:00.000Z"
+      },
+      {
+        "seq": 14,
+        "type": "files.changed",
+        "payload": {
+          "turnId": "t-1",
+          "files": [
+            {
+              "path": "osint_multi_speed-trap_qr/challenge.toml",
+              "change": "modified",
+              "previousPath": null,
+              "added": 3,
+              "removed": 0
+            },
+            {
+              "path": "osint_multi_speed-trap_qr/README.2.md",
+              "change": "modified",
+              "previousPath": null,
+              "added": 1,
+              "removed": 1
+            },
+            {
+              "path": "osint_multi_speed-trap_qr/WRITEUP.md",
+              "change": "modified",
+              "previousPath": null,
+              "added": 2,
+              "removed": 1
+            }
+          ],
+          "totalFiles": 3,
+          "linesAdded": 6,
+          "linesRemoved": 2
+        },
+        "ts": "2026-12-10T22:13:00.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-10T22:14:00.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "task.ended",
+        "payload": {
+          "taskId": "bg-1",
+          "status": "stopped",
+          "exitCode": null,
+          "summary": null,
+          "commandId": "9e6b0000-0000-4000-8000-000000000002"
+        },
+        "ts": "2026-12-10T22:15:00.000Z"
+      },
+      {
+        "seq": 17,
+        "type": "plan.updated",
+        "payload": {
+          "turnId": null,
+          "planId": "plan",
+          "entries": [],
+          "explanation": null
+        },
+        "ts": "2026-12-10T22:16:00.000Z"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "kind": "session.stop_task",
+      "commandId": "9e6b0000-0000-4000-8000-000000000002",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "taskId": "bg-1"
+    }
+  ],
+  "serverMessages": [
+    {
+      "type": "workspace.request",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "request": {
+        "op": "list",
+        "path": ""
+      }
+    },
+    {
+      "type": "workspace.request",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "request": {
+        "op": "read",
+        "path": "osint_multi_speed-trap_qr/challenge.toml",
+        "maxBytes": 524288
+      }
+    },
+    {
+      "type": "workspace.request",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "request": {
+        "op": "git_summary"
+      }
+    }
+  ],
+  "runnerMessages": [
+    {
+      "type": "workspace.response",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "list",
+          "path": "",
+          "entries": [
+            {
+              "name": "challenges",
+              "type": "directory",
+              "size": null,
+              "git": "modified"
+            },
+            {
+              "name": "IDEAS.md",
+              "type": "file",
+              "size": 812,
+              "git": "new"
+            },
+            {
+              "name": "README.md",
+              "type": "file",
+              "size": 2048,
+              "git": "modified"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "workspace.response",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "read",
+          "path": "osint_multi_speed-trap_qr/challenge.toml",
+          "size": 1200,
+          "kind": "text",
+          "content": "[challenge]\n",
+          "truncated": true,
+          "git": "modified"
+        }
+      }
+    },
+    {
+      "type": "workspace.response",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "git_summary",
+          "isRepository": true,
+          "branch": "ao/speed-trap/root",
+          "headCommit": "065ae1e",
+          "upstream": "origin/ao/speed-trap/root",
+          "ahead": 0,
+          "behind": 0,
+          "changes": {
+            "modified": 1,
+            "new": 1,
+            "deleted": 0,
+            "conflicted": 0
+          },
+          "changedFiles": 2
+        }
+      }
+    },
+    {
+      "type": "workspace.response",
+      "requestId": "5d1e0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "result": {
+        "status": "error",
+        "error": {
+          "code": "not_found",
+          "message": "No such file or directory: a.txt"
+        }
+      }
+    }
+  ]
+}

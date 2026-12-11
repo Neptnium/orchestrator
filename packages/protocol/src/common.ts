@@ -57,6 +57,12 @@ export function hasDefinedField(value: object): boolean {
 /** Schema of an entity identifier (UUID, any version). */
 export const IdSchema = z.uuid();
 
+/**
+ * Schema of a non-empty identifier chosen by a runner or driver (turn,
+ * message, tool call, request, plan, task, usage meter).
+ */
+export const LocalIdSchema = z.string().min(1).max(200);
+
 /** Schema of an ISO 8601 timestamp with time zone, as produced by `Date.prototype.toISOString`. */
 export const TimestampSchema = z.iso.datetime({ offset: true });
 

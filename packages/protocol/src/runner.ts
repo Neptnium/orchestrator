@@ -4,12 +4,14 @@ import { AttachmentListSchema } from './attachments.js';
 import {
   AgentDriverIdSchema,
   IdSchema,
+  LocalIdSchema,
   MAX_PROMPT_LENGTH,
   PROTOCOL_VERSION,
   SeqSchema,
 } from './common.js';
 import { SessionEventSchema } from './events.js';
 import { EventChunkMessageSchema } from './frames.js';
+import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
 /*
  * Runner ↔ server WebSocket messages and runner commands.
@@ -36,6 +38,16 @@ import { EventChunkMessageSchema } from './frames.js';
  * - `approval_modes`: the runner applies {@link decideApproval} with the
  *   session's approval mode.
  * - `agent.models`: the runner emits `agent.models`.
+ * - `plan.updated`: the runner emits `plan.updated`.
+ * - `tool.updated`: the runner emits `tool.updated` and fills the detail
+ *   fields of `tool.call` and `tool.result` (`command`, `description`,
+ *   `paths`, `exitCode`, `files`) when its driver knows them.
+ * - `tasks`: the runner emits `task.started`, `task.updated` and
+ *   `task.ended`, and handles the `session.stop_task` command.
+ * - `files.changed`: the runner emits `files.changed` at the end of turns.
+ * - `usage.updated`: the runner emits `usage.updated` when its driver
+ *   reports usage.
+ * - `workspace.rpc`: the runner answers `workspace.request` messages.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -46,6 +58,12 @@ export const RUNNER_CAPABILITIES = [
   'prompt.attachments',
   'approval_modes',
   'agent.models',
+  'plan.updated',
+  'tool.updated',
+  'tasks',
+  'files.changed',
+  'usage.updated',
+  'workspace.rpc',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -121,6 +139,18 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     approvalMode: ApprovalModeSchema.optional(),
   }),
   z.object({ ...commandBase, kind: z.literal('session.detach'), reason: z.string() }),
+  /**
+   * Stops a running background task. The runner answers with `task.ended`
+   * (status `stopped`, naming this command). A task that is unknown, already
+   * ended or cannot be stopped is rejected. Sent only to runners announcing
+   * `tasks`.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.stop_task'),
+    /** Id of the task, as in its `task.started`. */
+    taskId: LocalIdSchema,
+  }),
 ]);
 
 /** A command sent by the server to a runner. */
@@ -154,6 +184,7 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     commandId: IdSchema,
     message: z.string(),
   }),
+  WorkspaceResponseMessageSchema,
 ]);
 
 /** A message sent by a runner to the server. */
@@ -184,6 +215,7 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     reason: z.string(),
   }),
   z.object({ type: z.literal('error'), code: z.string(), message: z.string() }),
+  WorkspaceRequestMessageSchema,
 ]);
 
 /** A message sent by the server to a runner. */

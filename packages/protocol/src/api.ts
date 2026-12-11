@@ -23,6 +23,7 @@ import { SessionEventSchema } from './events.js';
 import { ProjectScopeSchema } from './projects.js';
 import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
+import { WorkspaceErrorCodeSchema } from './workspace.js';
 
 /*
  * REST API request and response bodies. All routes live under `/api`.
@@ -272,6 +273,16 @@ export const ApiErrorSchema = z.object({
 
 /** An API error body. */
 export type ApiError = z.infer<typeof ApiErrorSchema>;
+
+/**
+ * Schema of the error body of the workspace routes
+ * (`GET /api/sessions/:id/workspace/...`): the usual API error, plus the
+ * workspace error code (its HTTP status is `WORKSPACE_ERROR_HTTP_STATUS`).
+ */
+export const WorkspaceApiErrorSchema = ApiErrorSchema.extend({ code: WorkspaceErrorCodeSchema });
+
+/** Error body of a workspace route. */
+export type WorkspaceApiError = z.infer<typeof WorkspaceApiErrorSchema>;
 
 /**
  * SSE event names used by `GET /api/sessions/:id/stream`.

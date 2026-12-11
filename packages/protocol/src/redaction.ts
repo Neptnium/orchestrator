@@ -1,16 +1,24 @@
 import { z } from 'zod';
 import { MediaTypeSchema } from './attachments.js';
-import { IdSchema } from './common.js';
-import { EventPayloadSchemas, LocalIdSchema, type SessionEventType } from './events.js';
+import { IdSchema, LocalIdSchema, TimestampSchema } from './common.js';
+import { EventPayloadSchemas, type SessionEventType } from './events.js';
+import { WorkspaceEntryPathSchema, WorkspacePathSchema } from './workspace.js';
 
 /** Text that replaces a redacted secret. */
 export const REDACTED = '[redacted]';
 
 /**
- * Schemas of identifiers in event payloads. Their values are kept as they are
- * by {@link SecretRedactor.redactEventPayload}.
+ * Schemas of identifiers and other checked keys in event payloads: ids,
+ * timestamps and workspace paths. Their values are kept as they are by
+ * {@link SecretRedactor.redactEventPayload}.
  */
-const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([IdSchema, LocalIdSchema]);
+const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
+  IdSchema,
+  LocalIdSchema,
+  TimestampSchema,
+  WorkspacePathSchema,
+  WorkspaceEntryPathSchema,
+]);
 
 /**
  * Media type that replaces an attachment media type containing a secret: a
@@ -164,7 +172,9 @@ export class SecretRedactor {
    *   by definition;
    * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
    *   are opaque correlation keys (a permission answer names its request and
-   *   option by them);
+   *   option by them); so are timestamps ({@link TimestampSchema}) and
+   *   workspace paths ({@link WorkspacePathSchema}): a rewritten one would
+   *   no longer be valid or name its file;
    * - free-form strings (text, titles, outputs, messages) are redacted, then
    *   cut back to their schema's maximum length when they have one (the
    *   replacement can be longer than the secret);
