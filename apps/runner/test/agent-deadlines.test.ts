@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
 import { foldSessionActivity } from '@app/protocol';
 import { expect, it, vi } from 'vitest';
-import type { TurnResult } from '../src/drivers/agent-driver.js';
+import type { TurnContext, TurnResult } from '../src/drivers/agent-driver.js';
 import { ClaudeCodeDriver } from '../src/drivers/claude-code-driver.js';
 import { CodexDriver } from '../src/drivers/codex-driver.js';
 import { attachCommand, Harness, TEST_SPEED, typesOf, waitFor } from './helpers.js';
@@ -93,20 +93,29 @@ it.each([
   }
 });
 
-it.each(['session.cancel', 'session.detach'] as const)(
-  'F14: %s closes a driver that ignores cancellation before completing the turn',
-  async (kind) => {
+it.each([
+  { kind: 'session.cancel', alreadyCancelled: false },
+  { kind: 'session.detach', alreadyCancelled: false },
+  { kind: 'session.detach', alreadyCancelled: true },
+] as const)(
+  'F14: $kind closes a driver that ignores cancellation (already cancelled: $alreadyCancelled)',
+  async ({ kind, alreadyCancelled }) => {
     const h = await Harness.create();
     const sessionId = randomUUID();
     let release: (result: TurnResult) => void = () => undefined;
     const stuck = new Promise<TurnResult>((resolve) => {
       release = resolve;
     });
-    const runTurn = vi.fn(() => stuck);
+    const runTurn = vi.fn((_turn: TurnContext) => stuck);
     const close = vi.fn(() => Promise.resolve());
+    const config = {
+      ...deadlines,
+      agentCancelGraceMs: kind === 'session.cancel' ? 50 : 60_000,
+      agentDetachGraceMs: 50,
+    };
     try {
       await h.startRunner({
-        config: deadlines,
+        config,
         driverFactory: () => ({
           id: 'fake',
           startSession: () => Promise.resolve({ runTurn, close }),
@@ -120,6 +129,14 @@ it.each(['session.cancel', 'session.detach'] as const)(
         text: 'wait',
       });
       await waitFor(() => runTurn.mock.calls.length === 1, 'running turn', testDeadline);
+      if (alreadyCancelled) {
+        h.server.sendCommand({ kind: 'session.cancel', commandId: randomUUID(), sessionId });
+        await waitFor(
+          () => runTurn.mock.calls[0]?.[0].signal.aborted === true,
+          'cancellation before detach',
+          testDeadline,
+        );
+      }
       const command = { commandId: randomUUID(), sessionId };
       h.server.sendCommand(
         kind === 'session.cancel'

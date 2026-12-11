@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config.js';
 
@@ -44,12 +46,22 @@ describe('config', () => {
     const deadlines = {
       ORCH_AGENT_STARTUP_TIMEOUT_MS: '45000',
       ORCH_AGENT_CANCEL_GRACE_MS: '3500',
+      ORCH_AGENT_DETACH_GRACE_MS: '1250',
       ORCH_AGENT_STOP_GRACE_MS: '4500',
     };
     expect(loadConfig({ ...base, ...deadlines }).sandbox.runnerEnv).toEqual({
       ORCH_LOG_LEVEL: 'info',
       ...deadlines,
     });
+  });
+
+  it('F14: leaves time to drain a default Compose runner before stopping its sandbox', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    const detachBudgetMs =
+      Number(example.ORCH_AGENT_DETACH_GRACE_MS) + Number(example.ORCH_AGENT_STOP_GRACE_MS);
+    expect(detachBudgetMs).toBeLessThan(loadConfig(base).sandbox.stopTimeoutSeconds * 1000);
   });
 
   it('lists every invalid variable', () => {
