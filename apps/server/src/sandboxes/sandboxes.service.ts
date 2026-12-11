@@ -1,6 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
-import { isTerminalSessionStatus, type SandboxStatus, type SessionEvent } from '@app/protocol';
+import {
+  isTerminalSessionStatus,
+  SERVER_EVENT_TYPES,
+  type SandboxStatus,
+  type SessionEvent,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import type { Job } from 'pg-boss';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -514,15 +519,64 @@ export class SandboxesService {
     reason: 'forced_stop' | 'crash',
     message: string,
   ): Promise<void> {
+    // Locked first: a concurrent ingest cannot move last_seq past the value
+    // the marker reports.
     const row = await tx
       .selectFrom('sessions')
       .select('last_seq')
       .where('id', '=', sessionId)
+      .forUpdate()
       .executeTakeFirst();
+    if (row === undefined || !(await this.runnerMayHoldEvents(tx, sessionId, row.last_seq))) {
+      return;
+    }
     await this.eventLog.appendServerEvent(tx, sessionId, {
       type: 'session.history_incomplete',
-      payload: { reason, lastStoredSeq: row?.last_seq ?? 0, message },
+      payload: { reason, lastStoredSeq: row.last_seq, message },
     });
+  }
+
+  /**
+   * Tells whether a runner may hold events of a session that the server
+   * never received.
+   *
+   * @remarks
+   * No when the runner's last event, `session.detached`, is stored (events
+   * are stored in seq order, so nothing before it is missing). No when no
+   * runner ever acknowledged the attach and no runner event is stored: no
+   * runner held the session. (A runner that crashed right after sending its
+   * ack, before the ack and any event arrived, is not covered.)
+   *
+   * @param tx - Open transaction.
+   * @param sessionId - Session.
+   * @param lastSeq - Its highest stored seq.
+   * @returns True when events may be missing.
+   */
+  private async runnerMayHoldEvents(tx: Tx, sessionId: string, lastSeq: number): Promise<boolean> {
+    const detached = await tx
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'session.detached')
+      .executeTakeFirst();
+    if (detached !== undefined) return false;
+    const runnerEvents = await tx
+      .selectFrom('session_events')
+      .select('seq')
+      .where('session_id', '=', sessionId)
+      .where('seq', '<=', lastSeq)
+      .where('type', 'not in', [...SERVER_EVENT_TYPES])
+      .limit(1)
+      .executeTakeFirst();
+    if (runnerEvents !== undefined) return true;
+    const attachAcked = await tx
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', sessionId)
+      .where('kind', '=', 'session.attach')
+      .where('status', '=', 'acked')
+      .executeTakeFirst();
+    return attachAcked !== undefined;
   }
 
   private connectTimedOut(sandbox: SandboxRow): boolean {

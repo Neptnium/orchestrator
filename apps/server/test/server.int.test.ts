@@ -441,6 +441,21 @@ describe('stop, crash and delete', () => {
     ]);
   });
 
+  it('F03: no loss marker for a session that no runner ever held', async () => {
+    // No runner connects: the attach is never acknowledged, no runner event exists.
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'never held' });
+    await api.json('POST', `/api/sessions/${session.id}/stop`);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'stopped' ? true : undefined;
+    }, 'stopped');
+    const page = await api.json<{ events: { type: string }[] }>(
+      'GET',
+      `/api/sessions/${session.id}/events`,
+    );
+    expect(page.events.map((e) => e.type)).toEqual(['session.created', 'session.stopped']);
+  });
+
   it('F03: a crash records a loss marker before session.crashed', async () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());
