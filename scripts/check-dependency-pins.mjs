@@ -58,9 +58,12 @@ for (const path of ['images/server/Dockerfile', 'images/sandbox/Dockerfile']) {
     /^# syntax=docker\/dockerfile:\d+\.\d+\.\d+(?:@sha256:[0-9a-f]{64})?$/m.test(dockerfile),
     `${path}: pin the Dockerfile frontend to a patch release`,
   );
+  const baseNodeVersion = dockerfile.match(
+    /^ARG NODE_IMAGE=node:(\d+\.\d+\.\d+)-bookworm-slim@sha256:[0-9a-f]{64}$/m,
+  )?.[1];
   check(
-    dockerfile.split('\n').includes(`ARG NODE_IMAGE=node:${nodeVersion}-bookworm-slim`),
-    `${path}: match the base image's Node version to .node-version`,
+    baseNodeVersion === nodeVersion,
+    `${path}: match .node-version and pin the Node base image to a full SHA-256 digest`,
   );
   for (const [, args] of dockerfile
     .replace(/\\\r?\n/g, '')
