@@ -365,8 +365,10 @@ export class Runner {
             error: errorMessage(error),
           });
           this.resendNeeded.add(store.sessionId);
-          if (runtime.storageFailed) this.onStorageFailed(store.sessionId);
-          else runtime.reportStorageFailure(error);
+          // A runtime that already failed has a reload pending or running,
+          // which consumes the mark; scheduling another could reload (and
+          // interrupt) the healthy runtime that reload is about to start.
+          if (!runtime.storageFailed) runtime.reportStorageFailure(error);
           if (epoch !== this.epoch) return;
           continue;
         }
