@@ -669,22 +669,30 @@ describe('F01: recovery after a storage failure', () => {
     await h.attach(healthy);
     await runTurn(broken, 'allow');
     const total = h.storage.list(healthy).length;
+    const totalBroken = h.storage.list(broken).length;
     // Database restored from an older backup: both sessions must be rewound.
     h.storage.truncate(broken, 3);
     h.storage.truncate(healthy, 2);
     // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
     const rewind = SessionStore.prototype.rewindAck;
+    let failures = 0;
     vi.spyOn(SessionStore.prototype, 'rewindAck').mockImplementation(function (
       this: SessionStore,
       ...args
     ) {
-      return this.sessionId === broken
-        ? Promise.reject(new Error('synthetic EIO'))
-        : rewind.apply(this, args);
+      // Fails once on a healthy store (a read error, or a full disk on save).
+      if (this.sessionId === broken && failures === 0) {
+        failures += 1;
+        return Promise.reject(new Error('synthetic EIO'));
+      }
+      return rewind.apply(this, args);
     });
     h.server.killConnections();
     await waitFor(() => h.storage.list(healthy).length === total, 'healthy session resent');
     await runTurn(healthy, 'allow');
     expectCompleteLog(h.storage, healthy);
+    // The failed session is reloaded, then resent on a new connection.
+    await waitFor(() => h.storage.list(broken).length === totalBroken, 'failed session resent');
+    expectCompleteLog(h.storage, broken);
   });
 });

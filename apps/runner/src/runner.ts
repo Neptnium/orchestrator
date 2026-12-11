@@ -357,13 +357,16 @@ export class Runner {
         try {
           await store.rewindAck(serverSeq, this.log);
         } catch (error) {
-          // One session (storage failed, reload pending) must not stop the
-          // others: it is resent on the connection after its reload.
+          // One session must not stop the others. Treated as a storage
+          // failure of that session: it is reloaded from disk, then resent
+          // on a new connection.
           this.log.error('Could not rewind a session; it is resent after its reload', {
             sessionId: store.sessionId,
             error: errorMessage(error),
           });
           this.resendNeeded.add(store.sessionId);
+          if (runtime.storageFailed) this.onStorageFailed(store.sessionId);
+          else runtime.reportStorageFailure(error);
           if (epoch !== this.epoch) return;
           continue;
         }

@@ -294,6 +294,17 @@ export class SessionRuntime {
   }
 
   /**
+   * Stops this runtime on a storage failure detected outside it (for
+   * example a failed rewind when the runner was welcomed), so that the
+   * runner reloads the session like after any other storage failure.
+   *
+   * @param error - The failure.
+   */
+  reportStorageFailure(error: unknown): void {
+    this.failStorage(error);
+  }
+
+  /**
    * True once a persistence failure stopped this runtime (see `failStorage`).
    *
    * @returns Whether the runtime stopped on a storage failure.
