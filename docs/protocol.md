@@ -8,6 +8,32 @@ runner or driver (`turnId`, `messageId`, `toolCallId`, `requestId`,
 
 Protocol version: `1` (`PROTOCOL_VERSION`).
 
+## Compatibility rules
+
+`session_events` is append-only, and the server and the runners in existing
+sandboxes can run different versions, so the protocol only grows:
+
+- A field added to an existing **event payload** is optional (absent means
+  its documented default). It never gets a schema default: the server
+  compares a resent event with the stored JSON as is (resend rule 2), and a
+  default would make an event stored before the field existed differ from
+  its parsed resend (a false `seq_conflict`).
+- A field added to a **runner command or message** is optional too. A new
+  command kind, or a new command field an older runner would mishandle, is
+  sent only to runners that announce the matching capability in `hello`
+  (see "Capabilities").
+- A field added to a **REST request or response** has a schema default:
+  older clients omit it, and a client parsing an older server's answer gets
+  the default. Servers always send every field.
+- Stored events are served as stored: consumers parse them with the
+  protocol schemas and treat an absent optional field as its default.
+- A new event type is deployed to the server before any runner writes it
+  (a server refuses types it does not know).
+
+`packages/protocol/test/fixtures` keeps events, commands and bodies in their
+earlier shape; `compat.test.ts` checks that they keep parsing, and that
+parsing an earlier event adds nothing to it.
+
 ## Session events
 
 A session's history is an append-only list of events, stored in
@@ -34,9 +60,12 @@ A session's history is an append-only list of events, stored in
 | ---------------------------- | ------ | -------------------------------------- |
 | `session.created`            | server | provisioning                           |
 | `session.ready`              | runner | ready                                  |
+| `session.configured`         | runner | unchanged                              |
+| `agent.models`               | runner | unchanged                              |
 | `workspace.cloning`          | runner | unchanged                              |
 | `workspace.ready`            | runner | unchanged                              |
 | `user.message`               | runner | unchanged                              |
+| `prompt.cancelled`           | runner | unchanged                              |
 | `turn.started`               | runner | running                                |
 | `assistant.delta`            | runner | unchanged                              |
 | `reasoning.delta`            | runner | unchanged                              |
@@ -55,6 +84,11 @@ A session's history is an append-only list of events, stored in
 A terminal status never changes. While `stopping`, only a terminal event
 changes the status.
 
+The writer of an event also assigns its `seq`: the server for server events
+(it writes only while no runner owns the session), the runner for the
+others, as for every runner event. The activity state the sidebar shows is
+projected alongside the status, see "Session metadata".
+
 ### Payload examples
 
 `session.created`: the session exists and has a sandbox. Always seq 1.
@@ -64,7 +98,50 @@ changes the status.
   "name": "Fix login bug",
   "repoUrl": "https://github.com/octocat/Hello-World.git",
   "driver": "fake",
-  "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001"
+  "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001",
+  "model": "opus",
+  "effort": null,
+  "approvalMode": "auto"
+}
+```
+
+`model`, `effort` and `approvalMode` are optional (added with the composer):
+the agent settings asked at creation. Absent or `null` model or effort: the
+driver's default; absent approval mode: `approve_for_me`. Events written
+before they existed have none of them.
+
+`session.configured` (runner, seq from the runner): the runner applied a
+`session.configure` command. The payload is the whole configuration from
+now on. The approval mode applies to permission requests raised after this
+event (a request already waiting stays waiting); model and effort apply
+from the next `turn.started` (a running turn keeps its own). A driver that
+then cannot use the model reports a non-fatal `agent.error` with code
+`model_unavailable` and keeps its previous model.
+
+```json
+{ "commandId": "8b3e…", "model": "opus", "effort": "xhigh", "approvalMode": "auto" }
+```
+
+`agent.models` (runner, seq from the runner): the models the driver really
+offers, written after `session.ready` and again whenever the list changes.
+The server keeps the last report per driver; `GET /api/drivers` lists it
+instead of its static fallback (`modelsSource: "reported"`).
+`currentModelId` is the model the session runs now (its choice, or what
+the default resolved to), or `null` when the driver does not say.
+
+```json
+{
+  "driver": "claude-code",
+  "models": [
+    {
+      "id": "opus",
+      "label": "Opus 5.5",
+      "isDefault": true,
+      "supportedEfforts": ["low", "medium", "high", "xhigh"]
+    },
+    { "id": "sonnet", "label": "Sonnet 5.5", "isDefault": false, "supportedEfforts": [] }
+  ],
+  "currentModelId": "opus"
 }
 ```
 
@@ -83,18 +160,33 @@ the checked-out commit, or `null` for an empty workspace.
 ```
 
 `user.message`: the runner accepted a prompt command. `commandId` links it to
-the `POST /api/sessions/:id/prompts` response.
+the `POST /api/sessions/:id/prompts` response. The prompt is now **queued**
+(see "Prompt queue"). `attachments` (optional, added with the composer) are
+the files attached to the prompt, copied from the command; absent: none.
 
 ```json
 { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "Add a health check" }
+{ "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "Plot this trace",
+  "attachments": [ { "id": "5d1e…", "name": "trace.csv", "mediaType": "text/csv", "size": 2048 } ] }
+```
+
+`prompt.cancelled` (runner, seq from the runner): a queued prompt was
+dropped before its turn started: on the user's request (`user`, after a
+`session.cancel_prompt` command) or because the session was detached with
+prompts still queued (`detached`, written before `session.detached`).
+
+```json
+{ "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "reason": "user" }
 ```
 
 `turn.started` / `turn.completed`: a turn's boundaries. `stopReason` is one of
 `end_turn`, `cancelled`, `max_tokens`, `refusal`, `error`; `usage` may be
-`null`.
+`null`. `turn.started` takes the prompt out of the queue; its `commandId`
+(optional, added with the composer) names the prompt. Events written before
+it existed have none: prompts then started in `user.message` order.
 
 ```json
-{ "turnId": "t-1" }
+{ "turnId": "t-1", "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f" }
 { "turnId": "t-1", "stopReason": "end_turn", "usage": { "inputTokens": 1200, "outputTokens": 340 } }
 ```
 
@@ -117,8 +209,11 @@ in the blob store under `blobKey`.
 
 `permission.requested` / `permission.resolved`: the turn blocks until the user
 answers. Option `kind` is one of `allow_once`, `allow_always`, `reject_once`,
-`reject_always`. `source` is `user` or `cancelled` (turn cancelled or session
-stopped while waiting).
+`reject_always`. `source` is `user`, `approval_mode` (allowed by the
+session's approval mode at once, see "Approval modes"; added with the
+composer) or `cancelled` (turn cancelled or session stopped while waiting).
+A request resolved by the approval mode is still written, followed at once
+by its `permission.resolved`, so the history shows what ran without asking.
 
 ```json
 { "turnId": "t-1", "requestId": "p-1", "toolCallId": "c-2", "title": "Run `npm test`", "description": "The agent wants to execute a shell command.",
@@ -198,9 +293,13 @@ runner holds for each session (0 if none yet).
   "protocolVersion": 1,
   "sandboxId": "3b4f…0001",
   "runnerVersion": "0.0.0",
-  "sessions": [{ "sessionId": "0190…2e5f", "lastSeq": 42 }]
+  "sessions": [{ "sessionId": "0190…2e5f", "lastSeq": 42 }],
+  "capabilities": ["session.configure", "session.cancel_prompt"]
 }
 ```
+
+`capabilities` (optional) lists the features the runner supports, see
+"Capabilities"; absent: none. Unknown values are ignored.
 
 `events`: 1 to 500 consecutive events of one session, in seq order. Runners
 plan frames by encoded size (about 1 MiB, see `planEventFrames`); the server
@@ -292,13 +391,15 @@ lists sessions the server considers terminal: the runner drops them.
 
 Every command has `commandId`, `sessionId` and `kind`.
 
-| Kind                 | Extra fields                           | Effect                                                                                 |
-| -------------------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
-| `session.attach`     | `name`, `driver`, `repoUrl`, `nextSeq` | Prepare workspace, start driver, emit `session.ready`. Use `nextSeq` as the first seq. |
-| `session.prompt`     | `text`                                 | Emit `user.message`, run a turn. Queued if a turn is running.                          |
-| `session.permission` | `requestId`, `decision`, `optionId`    | Resolve a pending permission request (see `choosePermissionOption`).                   |
-| `session.cancel`     | (none)                                 | Cancel the running turn (`turn.completed` with `cancelled`).                           |
-| `session.detach`     | `reason`                               | Cancel, close the driver, emit `session.detached`.                                     |
+| Kind                    | Extra fields                                                                       | Effect                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session.attach`        | `name`, `driver`, `repoUrl`, `nextSeq`; optional `model`, `effort`, `approvalMode` | Prepare workspace, start driver with these settings, emit `session.ready`. Use `nextSeq` as the first seq.                                                 |
+| `session.prompt`        | `text`; optional `attachments`                                                     | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                     |
+| `session.permission`    | `requestId`, `decision`, `optionId`                                                | Resolve a pending permission request (see `choosePermissionOption`).                                                                                       |
+| `session.cancel`        | (none)                                                                             | Cancel the running turn only (`turn.completed` with `cancelled`); queued prompts stay queued and the next one starts.                                      |
+| `session.cancel_prompt` | `promptCommandId`                                                                  | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                 |
+| `session.configure`     | optional `model`, `effort`, `approvalMode`                                         | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                 |
+| `session.detach`        | `reason`                                                                           | Cancel, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver, emit `session.detached`. |
 
 Permission answers follow one rule everywhere (`choosePermissionOption`): an
 explicit `optionId` must exist and agree with `decision`, otherwise the answer
@@ -312,8 +413,30 @@ the decided kind.
 { "type": "command", "command": { "kind": "session.prompt", "commandId": "7a2d…", "sessionId": "0190…2e5f", "text": "Add a health check" } }
 { "type": "command", "command": { "kind": "session.permission", "commandId": "8b3e…", "sessionId": "0190…2e5f", "requestId": "p-1", "decision": "deny", "optionId": null } }
 { "type": "command", "command": { "kind": "session.cancel", "commandId": "9c4f…", "sessionId": "0190…2e5f" } }
+{ "type": "command", "command": { "kind": "session.cancel_prompt", "commandId": "9d5a…", "sessionId": "0190…2e5f", "promptCommandId": "7a2d…" } }
+{ "type": "command", "command": { "kind": "session.configure", "commandId": "9e6b…", "sessionId": "0190…2e5f", "effort": "xhigh" } }
 { "type": "command", "command": { "kind": "session.detach", "commandId": "ad50…", "sessionId": "0190…2e5f", "reason": "stop_requested" } }
 ```
+
+### Capabilities
+
+A runner lists what it supports in `hello.capabilities`
+(`RUNNER_CAPABILITIES`). The server sends a command an older runner would
+not understand only to a runner that announced its capability (an older
+runner fails to parse an unknown command kind, and the command would be
+resent on every connection):
+
+| Capability              | Means the runner                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `session.configure`     | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach` |
+| `session.cancel_prompt` | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                    |
+| `prompt.attachments`    | handles `attachments` on `session.prompt`                                                                        |
+| `approval_modes`        | applies the session's approval mode to permission requests (`decideApproval`)                                    |
+| `agent.models`          | writes `agent.models`                                                                                            |
+
+The current runner announces none, and rejects (`command.reject`)
+`session.configure` and `session.cancel_prompt` if it receives them, so a
+stray one is not resent forever.
 
 ### Resend rules
 
@@ -363,6 +486,40 @@ except login and health require the session cookie.
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
 
+Bodies extended with the projects, board and composer contracts (servers
+of this version accept the new fields and ignore them until the PR named in
+"Planned routes" implements them):
+
+- `POST /api/sessions` (`CreateSessionRequest`) also takes `projectId`,
+  `role` (default `worker`), `title`, `parentSessionId`, `model`, `effort`
+  (null: default) and `approvalMode` (default `approve_for_me`).
+- `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
+  `attachmentIds` (default `[]`, at most 10, no duplicates).
+- `GET /api/drivers` (`DriverInfo`) also returns `models` and
+  `modelsSource` (see "Driver catalog"); today `[]` and `static`.
+- `SessionSummary` and `SessionDetail` also return the session metadata
+  (see "Session metadata"); today with their defaults, the activity derived
+  from the status alone and `lastActivityAt` equal to `updatedAt`.
+
+### Planned routes
+
+Contracts defined in `packages/protocol`; each is implemented by a later
+pull request.
+
+| Method and path                               | Body                                 | Response                                                      |
+| --------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
+| `GET /api/projects`                           |                                      | `Project[]` (`ProjectListSchema`), by name                    |
+| `POST /api/projects`                          | `CreateProjectRequest`               | 201 `Project`                                                 |
+| `GET /api/projects/:id`                       |                                      | `Project`                                                     |
+| `PATCH /api/projects/:id`                     | `UpdateProjectRequest`               | `Project`                                                     |
+| `GET /api/projects/:id/board`                 |                                      | `Board` (`buildBoard`)                                        |
+| `GET /api/projects/:scope/stream`             |                                      | SSE, see "Project stream"; `:scope` is a project id or `none` |
+| `GET /api/sessions?projectId=&archived=`      | query: `SessionListQuery`            | `SessionSummary[]`                                            |
+| `PATCH /api/sessions/:id`                     | `UpdateSessionRequest`               | `SessionDetail`                                               |
+| `POST /api/sessions/:id/config`               | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                     |
+| `DELETE /api/sessions/:id/prompts/:commandId` |                                      | 202 `{ commandId }`; 409 when the prompt is not queued        |
+| `POST /api/attachments`                       | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                           |
+
 Example `SessionDetail`:
 
 ```json
@@ -376,6 +533,19 @@ Example `SessionDetail`:
   "lastSeq": 12,
   "createdAt": "2026-12-10T22:00:00.000Z",
   "updatedAt": "2026-12-10T22:00:05.000Z",
+  "projectId": null,
+  "role": "worker",
+  "title": null,
+  "branch": null,
+  "parentSessionId": null,
+  "pinnedAt": null,
+  "archivedAt": null,
+  "model": null,
+  "effort": null,
+  "approvalMode": "approve_for_me",
+  "activity": "working",
+  "lastActivityAt": "2026-12-10T22:00:05.000Z",
+  "pullRequest": null,
   "sandbox": {
     "id": "3b4f…0001",
     "status": "running",
@@ -410,3 +580,263 @@ data: {"seq":13,"type":"assistant.delta","payload":{…},"ts":"…"}
 - `status` frames carry a `SessionDetail` snapshot, sent on connect and on
   every change; they have no id and are not replayed.
 - A comment line is sent every 15 s to keep proxies from closing the stream.
+
+## Projects
+
+A project is a repository and its settings (`packages/protocol/src/projects.ts`).
+Sessions belong to a project, or to none (project-less chats).
+
+```json
+{
+  "id": "7c1d…",
+  "name": "cctf-2",
+  "repoUrl": "https://github.com/octocat/Hello-World.git",
+  "defaultBranch": "main",
+  "branchPrefix": "orch",
+  "color": "#7b61ff",
+  "initial": "c",
+  "settings": {},
+  "createdAt": "2026-12-10T22:00:00.000Z",
+  "updatedAt": "2026-12-10T22:00:00.000Z",
+  "archivedAt": null
+}
+```
+
+- `CreateProjectRequest`: `name` and `repoUrl` (public `https`, as for
+  sessions) are required. Without `defaultBranch` the server reads the
+  repository's `HEAD` and uses `main` when it cannot. `branchPrefix`
+  defaults to `orch` (`DEFAULT_BRANCH_PREFIX`); `color` and `initial`
+  default to `defaultProjectColor(name)` and `projectInitial(name)`.
+- `UpdateProjectRequest`: any of `name`, `defaultBranch`, `branchPrefix`,
+  `color`, `initial`, `archived` (sets or clears `archivedAt`), at least
+  one. The repository never changes: create another project.
+- Worker branches are `<branchPrefix>/<slug>/root` (`workerBranchName`),
+  where the slug comes from the session name (`sessionSlug`: `Fix login
+(v2)` gives `fix-login-v2`). The server makes the slug unique in the
+  project (`elf-run`, `elf-run-2`). `root` leaves room for sibling branches
+  of the same worker.
+- `settings` is the extension point for the agents per role, scripts,
+  environment and cues: a later protocol change adds them as optional
+  fields, so a stored `{}` keeps parsing.
+- A project scope (`ProjectScopeSchema`) is a project id or `none` (the
+  project-less sessions), in `GET /api/sessions?projectId=` and the project
+  stream path.
+
+## Session metadata
+
+Fields of `SessionSummary` added for the sidebar, the board and the
+composer. Every one has a default, so an older server's answer still
+parses.
+
+| Field             | Default          | Meaning                                                                                      |
+| ----------------- | ---------------- | -------------------------------------------------------------------------------------------- |
+| `projectId`       | `null`           | Project, or null for a project-less chat                                                     |
+| `role`            | `worker`         | `worker`, `orchestrator` or `reviewer`                                                       |
+| `title`           | `null`           | Display title; null shows `name` (`sessionDisplayTitle`). `name` stays short: it is the slug |
+| `branch`          | `null`           | Worker branch, once the server created it                                                    |
+| `parentSessionId` | `null`           | The orchestrator session that spawned this one                                               |
+| `pinnedAt`        | `null`           | Set by `PATCH { pinned: true }`                                                              |
+| `archivedAt`      | `null`           | Set by `PATCH { archived: true }`; archiving does not stop the session                       |
+| `model`           | `null`           | Model id; null is the driver's default                                                       |
+| `effort`          | `null`           | `low`, `medium`, `high`, `xhigh`; null is "Default"                                          |
+| `approvalMode`    | `approve_for_me` | See "Approval modes"                                                                         |
+| `activity`        | `idle`           | Sidebar state, below                                                                         |
+| `lastActivityAt`  | `null`           | `ts` of the last event, or time of the last status change; null only from older servers      |
+| `pullRequest`     | `null`           | `SessionPullRequest`, see "Board"                                                            |
+
+`model`, `effort` and `approvalMode` are a projection of `session.created`
+and `session.configured`, so the session shows a change once the runner
+applied it.
+
+### Activity
+
+`activity` is projected like the status (`nextSessionActivity`), in the same
+transaction as the event; a status set without an event (`stopping`, on a
+stop request) applies with `event: null`. `foldSessionActivity` replays a
+whole log, for backfills.
+
+| Status               | Activity                                                                                                                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provisioning`       | `starting`                                                                                                                                                 |
+| `running`            | `working`                                                                                                                                                  |
+| `waiting_permission` | `needs_input`                                                                                                                                              |
+| `ready`              | `failed` after a fatal `agent.error` or a `turn.completed` with `error`, until the next turn starts; `idle` after any other `turn.completed` and otherwise |
+| `stopping`           | `stopping`                                                                                                                                                 |
+| `stopped`            | `stopped`                                                                                                                                                  |
+| `crashed`, `failed`  | `failed`                                                                                                                                                   |
+
+The sidebar's green "ready" check is not an activity: it is the board state
+of a worker whose pull request is ready (approved, checks passing, merged).
+A sidebar row shows the board state of a worker on the board, and the
+activity otherwise.
+
+## Board
+
+`packages/protocol/src/board.ts`. Four columns: `building`, `validating`,
+`in_review`, `ready`. Only workers that are not archived are on the board:
+orchestrator and reviewer sessions have their own views, archived sessions
+are listed under "Archived sessions", project-less sessions have no board.
+Stopped workers stay, so their pull requests stay visible.
+
+The pull request inputs are minimal enums the full GitHub DTOs will reuse:
+
+| Field               | Values                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| `state`             | `draft`, `open`, `closed` (unmerged), `merged`                                        |
+| `checks`            | `none`, `pending`, `passing`, `failing`                                               |
+| `review`            | `none` (no review needed), `required`, `approved`, `changes_requested`                |
+| `mergeable`         | `unknown`, `mergeable`, `conflicting`                                                 |
+| `autoFixInProgress` | an automatic fix (failing checks, conflicts or review comments) runs; default `false` |
+
+The server maps the provider's review decision and the project's settings
+to `review`: `none` only when the project needs no review.
+
+**Stage** (`boardStageOf`), from the pull request alone: none, draft or
+closed: `building`; merged: `ready`; open: `validating` when checks fail or
+it conflicts, else `in_review` while checks run or a review is required or
+asked changes, else `ready`.
+
+**State** (`deriveBoardPlacement`), the first that applies:
+
+1. `needs_input`: a permission request waits;
+2. `failed`: the session or its last turn failed;
+3. an automatic fix on an open or draft pull request: `fixing_ci` (checks
+   failing), `fixing_conflicts`, `fixing_review` (changes requested), or
+   `working` when the pull request shows none of them;
+4. `working`, `starting`;
+5. the pull request's own state (`pullRequestBoardState`): `merged`,
+   `closed`, and when open: `checks_failed`, `not_mergeable`,
+   `checks_running`, `changes_requested`, `awaiting_review`, `approved`, or
+   with no review needed `checks_passing` (checks passed) or
+   `ready_to_merge` (no checks);
+6. `stopped` (stopping or stopped), else `idle`.
+
+`BOARD_STATE_INFO` gives each state its label ("Fixing CI failures",
+"Needs your input"…), colour family (`progress` blue, `fixing` pink,
+`attention` orange, `success` green, `danger` red, `neutral` grey) and
+whether it spins.
+
+`GET /api/projects/:id/board` returns a `Board`, built by `buildBoard` from
+the project's sessions (the web app rebuilds it the same way from the
+project stream). Cards in a column are sorted by session creation time, so
+they do not jump while sessions work.
+
+```json
+{
+  "projectId": "7c1d…",
+  "columns": [
+    {
+      "stage": "building",
+      "cards": [
+        {
+          "sessionId": "0190…2e5f",
+          "title": "OSINT easy : footing de l'elfe en GPX (elf-run)",
+          "driver": "claude-code",
+          "branch": "orch/elf-run/root",
+          "pullRequest": null,
+          "stage": "building",
+          "state": "working",
+          "updatedAt": "2026-12-10T22:00:05.000Z"
+        }
+      ]
+    },
+    { "stage": "validating", "cards": [] },
+    { "stage": "in_review", "cards": [] },
+    { "stage": "ready", "cards": [] }
+  ]
+}
+```
+
+## Project stream
+
+`GET /api/projects/:scope/stream` (`text/event-stream`) keeps the sidebar and
+the board live for one project, or for the project-less sessions with
+`:scope` = `none`. The server-side EventBus still carries signals only
+(`session.changed`, and a new `project.changed` with `{ projectId }`): on a
+signal the server re-reads the rows from Postgres and sends the data.
+Frames have no id and are never replayed: a reconnecting client gets a new
+`snapshot`.
+
+| Event             | Data                                                  | Sent                                                                                         |
+| ----------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `snapshot`        | `{ project \| null, sessions, archivedSessionCount }` | first, on every connection; `sessions` are the scope's sessions that are not archived        |
+| `project`         | `Project`                                             | the project changed                                                                          |
+| `session`         | `{ session: SessionSummary, archivedSessionCount }`   | a session of the scope was created or changed; upsert by id, an archived one leaves the list |
+| `session-removed` | `{ sessionId, archivedSessionCount }`                 | a session was deleted                                                                        |
+
+The server sends at most one `session` frame per session per second
+(`PROJECT_STREAM_COALESCE_MS`, keeping the last state), so a session
+streaming events stays cheap and `lastActivityAt` may lag by up to a second.
+A comment line every 15 s keeps proxies from closing the stream. The
+sidebar opens the stream of the selected project and of `none` only (each
+stream holds a connection).
+
+## Composer
+
+### Driver catalog
+
+`DriverInfo.models` lists `AgentModel`s: `id` (passed to the driver),
+`label`, `isDefault` (the model a `null` choice uses) and
+`supportedEfforts`. Efforts are `low`, `medium`, `high`, `xhigh`; "Default"
+is `null` everywhere. Until a runner reported the real list (`agent.models`)
+the server returns its static fallback (`modelsSource: "static"`, possibly
+empty); after, the last reported list (`"reported"`).
+
+### Approval modes
+
+How the runner treats a permission request (`decideApproval`, run in the
+runner with the session's mode). It decides by the kind of the `tool.call`
+the request names (`toolCallId`); a request without one, or naming a call
+the runner has not seen, has no kind.
+
+| Mode             | Composer label, description                | Allowed without asking                        |
+| ---------------- | ------------------------------------------ | --------------------------------------------- |
+| `approve_for_me` | Approve for me, "Asks before risky tools"  | `read`, `search`, `think`                     |
+| `auto`           | Auto, "Runs safe tools, asks for the rest" | also `edit`, `move` (workspace, git can undo) |
+| `auto_approve`   | Auto-approve, "Never asks"                 | every kind, and requests without a kind       |
+
+An allowed request goes through `choosePermissionOption` with its
+`allow_once` option, so a mode never grants more than the one action; a
+request without an `allow_once` option is asked whatever the mode, since a
+lasting grant would outlive a later, stricter mode. A mode never denies by
+itself. Allowed requests are recorded as `permission.requested` followed
+at once by `permission.resolved` with source `approval_mode`.
+
+### Changing settings on a running session
+
+`POST /api/sessions/:id/config` with any of `model`, `effort`,
+`approvalMode` (absent: unchanged; `null` model or effort: default) queues a
+`session.configure` command; the runner answers with `session.configured`.
+The driver cannot change on a running session.
+
+### Prompt queue
+
+A prompt is queued from its `user.message` until the `turn.started` naming
+it (`commandId`), or until a `prompt.cancelled`. Older logs without
+`turn.started.commandId` start prompts in `user.message` order.
+`session.detached` and terminal events empty the queue. `queuedPrompts`
+computes the queue from the events; the composer shows it, and while a turn
+runs its placeholder reads "Next message you send will be queued".
+`DELETE /api/sessions/:id/prompts/:commandId` drops a queued prompt
+(`session.cancel_prompt`).
+
+### Cancelling the current turn
+
+`POST /api/sessions/:id/cancel` (existing, `session.cancel`) cancels the
+running turn without stopping the session: `turn.completed` with
+`cancelled`, any waiting permission request resolved with source
+`cancelled`. Queued prompts stay queued, and the next one starts. The
+composer's stop button uses it.
+
+### Attachments
+
+`AttachmentRef` is `{ id, name, mediaType, size }`: `id` assigned by the
+server, `name` for display only (no path), `mediaType` a lowercase
+`type/subtype` without parameters, `size` in bytes (at most 25 MiB, 10
+files per prompt). Upload is `POST /api/attachments` with the file's bytes
+(the bytes go to the BlobStore; the server derives name and media type from
+the request and normalizes them). A prompt names uploaded files by id
+(`attachmentIds`); the server checks they belong to the user and copies the
+references into `session.prompt.attachments`, which the runner copies into
+`user.message.attachments`. Media types are never redacted (they are
+normalized by the server, and a redacted one would no longer be valid).

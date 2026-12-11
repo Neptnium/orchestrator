@@ -40,6 +40,20 @@ export const AgentDriverIdSchema = z.enum(AGENT_DRIVER_IDS);
 /** Identifier of an agent driver, see {@link AGENT_DRIVER_IDS}. */
 export type AgentDriverId = z.infer<typeof AgentDriverIdSchema>;
 
+/**
+ * Tells whether an object has at least one field that is not `undefined`.
+ *
+ * @remarks
+ * Used by the update request schemas, which need at least one change: a
+ * body like `{ "name": undefined }` (or `{}`) changes nothing.
+ *
+ * @param value - Parsed object.
+ * @returns True when some field is defined.
+ */
+export function hasDefinedField(value: object): boolean {
+  return Object.values(value as Record<string, unknown>).some((field) => field !== undefined);
+}
+
 /** Schema of an entity identifier (UUID, any version). */
 export const IdSchema = z.uuid();
 

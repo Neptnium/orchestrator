@@ -24,10 +24,17 @@ const TS = '2026-12-10T22:00:00.000Z';
 const EXAMPLES: Record<SessionEventType, unknown> = {
   'session.created': { name: 'Fix bug', repoUrl: null, driver: 'fake', sandboxId: ID2 },
   'session.ready': { workdir: '/data/workspace', driver: 'fake', runnerVersion: '0.0.0' },
+  'session.configured': { commandId: ID, model: 'opus', effort: 'xhigh', approvalMode: 'auto' },
+  'agent.models': {
+    driver: 'claude-code',
+    models: [{ id: 'opus', label: 'Opus 5.5', isDefault: true, supportedEfforts: ['low', 'high'] }],
+    currentModelId: 'opus',
+  },
   'workspace.cloning': { repoUrl: 'https://github.com/octocat/Hello-World.git' },
   'workspace.ready': { path: '/data/workspace', repoUrl: null, commit: null },
   'user.message': { commandId: ID, text: 'hello' },
-  'turn.started': { turnId: 't1' },
+  'prompt.cancelled': { commandId: ID, reason: 'user' },
+  'turn.started': { turnId: 't1', commandId: ID },
   'assistant.delta': { turnId: 't1', messageId: 'm1', text: 'Hel' },
   'reasoning.delta': { turnId: 't1', messageId: 'r1', text: 'Thinking' },
   'tool.call': {
@@ -164,6 +171,23 @@ describe('runner messages', () => {
     );
   });
 
+  it('carries capabilities in hello, as plain strings', () => {
+    const hello = parseRunnerMessage(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: 1,
+        sandboxId: ID2,
+        runnerVersion: '0.0.0',
+        sessions: [],
+        capabilities: ['session.configure', 'some.future.feature'],
+      }),
+    );
+    expect(hello.type === 'hello' && hello.capabilities).toEqual([
+      'session.configure',
+      'some.future.feature',
+    ]);
+  });
+
   it('rejects malformed frames', () => {
     expect(() => parseRunnerMessage('not json')).toThrow(SyntaxError);
     expect(() =>
@@ -205,6 +229,19 @@ describe('runner messages', () => {
       { type: 'command', command: { kind: 'session.cancel', commandId: ID2, sessionId: ID } },
       {
         type: 'command',
+        command: {
+          kind: 'session.cancel_prompt',
+          commandId: ID2,
+          sessionId: ID,
+          promptCommandId: ID,
+        },
+      },
+      {
+        type: 'command',
+        command: { kind: 'session.configure', commandId: ID2, sessionId: ID, effort: null },
+      },
+      {
+        type: 'command',
         command: { kind: 'session.detach', commandId: ID2, sessionId: ID, reason: 'stop' },
       },
       { type: 'session.closed', sessionId: ID, reason: 'stopped' },
@@ -232,6 +269,13 @@ describe('REST DTOs', () => {
       name: 'demo',
       repoUrl: null,
       driver: 'fake',
+      projectId: null,
+      role: 'worker',
+      title: null,
+      parentSessionId: null,
+      model: null,
+      effort: null,
+      approvalMode: 'approve_for_me',
     });
     expect(CreateSessionRequestSchema.safeParse({ name: '' }).success).toBe(false);
     expect(CreateSessionRequestSchema.safeParse({ name: 'x', driver: 'other' }).success).toBe(

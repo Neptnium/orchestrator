@@ -5,6 +5,9 @@ import type { AppConfig } from '../config/config.js';
  * Tells which agent drivers sessions can use on this server, and why not.
  *
  * @remarks
+ * No model list yet: every driver reports an empty static list, so the
+ * picker offers only the driver's default model.
+ *
  * `claude-code` needs a Claude subscription token in the server environment
  * (`CLAUDE_CODE_OAUTH_TOKEN`), passed to its sandboxes at creation. `codex`
  * needs no server-side credential: the user logs in from inside the sandbox
@@ -20,8 +23,10 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
         id,
         available: false,
         reason: 'CLAUDE_CODE_OAUTH_TOKEN is not configured on the server',
+        models: [],
+        modelsSource: 'static',
       };
     }
-    return { id, available: true, reason: null };
+    return { id, available: true, reason: null, models: [], modelsSource: 'static' };
   });
 }

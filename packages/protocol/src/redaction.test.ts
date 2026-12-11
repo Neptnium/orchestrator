@@ -102,10 +102,26 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
   const samples: Record<SessionEventType, unknown> = {
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
     'session.ready': { workdir: '/w', driver: 'claude-code', runnerVersion: '1' },
+    'session.configured': {
+      commandId: UUID,
+      model: 'm',
+      effort: 'medium',
+      approvalMode: 'approve_for_me',
+    },
+    'agent.models': {
+      driver: 'claude-code',
+      models: [{ id: 'm', label: 'l', isDefault: true, supportedEfforts: ['medium'] }],
+      currentModelId: null,
+    },
     'workspace.cloning': { repoUrl: 'https://example.com/r.git' },
     'workspace.ready': { path: '/w', repoUrl: null, commit: null },
-    'user.message': { commandId: UUID, text: 't' },
-    'turn.started': { turnId: ID },
+    'user.message': {
+      commandId: UUID,
+      text: 't',
+      attachments: [{ id: UUID, name: 'n', mediaType: 'application/vnd.secret-type', size: 1 }],
+    },
+    'prompt.cancelled': { commandId: UUID, reason: 'detached' },
+    'turn.started': { turnId: ID, commandId: UUID },
     'assistant.delta': { turnId: ID, messageId: ID, text: 't' },
     'reasoning.delta': { turnId: ID, messageId: ID, text: 't' },
     'tool.call': { turnId: ID, toolCallId: ID, name: 'n', title: 't', kind: 'execute', input: 1 },
@@ -126,7 +142,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
       requestId: ID,
       decision: 'allow',
       optionId: ID,
-      source: 'cancelled',
+      source: 'approval_mode',
     },
     'turn.completed': { turnId: ID, stopReason: 'max_tokens', usage: null },
     'agent.error': { turnId: ID, message: 'm', code: null, fatal: false },
@@ -147,6 +163,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     for (const value of enumValues()) redactor.add(value);
     redactor.add(UUID);
     redactor.add(ID);
+    redactor.add('application/vnd.secret-type');
     for (const type of SESSION_EVENT_TYPES) {
       const payload = parseEventPayload(type, samples[type]);
       const redacted = redactor.redactEventPayload(type, payload);

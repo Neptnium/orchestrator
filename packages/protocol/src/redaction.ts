@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MediaTypeSchema } from './attachments.js';
 import { IdSchema } from './common.js';
 import { EventPayloadSchemas, LocalIdSchema, type SessionEventType } from './events.js';
 
@@ -6,10 +7,15 @@ import { EventPayloadSchemas, LocalIdSchema, type SessionEventType } from './eve
 export const REDACTED = '[redacted]';
 
 /**
- * Schemas of identifiers in event payloads. Their values are kept as they are
- * by {@link SecretRedactor.redactEventPayload}.
+ * Schemas of identifiers in event payloads, and of media types (normalized
+ * by the server, and a redacted one would no longer match its pattern).
+ * Their values are kept as they are by {@link SecretRedactor.redactEventPayload}.
  */
-const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([IdSchema, LocalIdSchema]);
+const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
+  IdSchema,
+  LocalIdSchema,
+  MediaTypeSchema,
+]);
 
 /**
  * Environment variables that hold credentials. Their values are registered
@@ -143,7 +149,7 @@ export class SecretRedactor {
    *   by definition;
    * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
    *   are opaque correlation keys (a permission answer names its request and
-   *   option by them);
+   *   option by them); so are attachment media types ({@link MediaTypeSchema});
    * - free-form strings (text, titles, outputs, messages) are redacted;
    * - arbitrary JSON (a tool's `input`) and anything else is redacted in
    *   full with {@link SecretRedactor.redactDeep}, property names included;

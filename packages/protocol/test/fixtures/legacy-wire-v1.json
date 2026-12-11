@@ -1,0 +1,82 @@
+{
+  "description": "Messages and bodies in the shape used before the projects/board/composer protocol additions (December 2026): runner commands as stored in runner_commands, a runner hello, REST request and response bodies. Never edit: they must keep parsing, with the documented defaults.",
+  "runnerCommands": [
+    {
+      "kind": "session.attach",
+      "commandId": "6f1c0000-0000-4000-8000-000000000001",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "name": "Fix login bug",
+      "driver": "fake",
+      "repoUrl": null,
+      "nextSeq": 2
+    },
+    {
+      "kind": "session.prompt",
+      "commandId": "6f1c0000-0000-4000-8000-000000000002",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "text": "Add a health check"
+    },
+    {
+      "kind": "session.permission",
+      "commandId": "6f1c0000-0000-4000-8000-000000000003",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "requestId": "p-1",
+      "decision": "deny",
+      "optionId": null
+    },
+    {
+      "kind": "session.cancel",
+      "commandId": "6f1c0000-0000-4000-8000-000000000004",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f"
+    },
+    {
+      "kind": "session.detach",
+      "commandId": "6f1c0000-0000-4000-8000-000000000005",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "reason": "stop_requested"
+    }
+  ],
+  "hello": {
+    "type": "hello",
+    "protocolVersion": 1,
+    "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001",
+    "runnerVersion": "0.0.0",
+    "sessions": [{ "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "lastSeq": 42 }]
+  },
+  "createSessionRequest": {
+    "name": "Fix login bug",
+    "repoUrl": "https://github.com/octocat/Hello-World.git",
+    "driver": "fake"
+  },
+  "promptRequest": { "text": "Add a health check" },
+  "sessionDetail": {
+    "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+    "name": "Fix login bug",
+    "status": "running",
+    "driver": "fake",
+    "repoUrl": null,
+    "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001",
+    "lastSeq": 12,
+    "createdAt": "2026-12-10T22:00:00.000Z",
+    "updatedAt": "2026-12-10T22:00:05.000Z",
+    "sandbox": {
+      "id": "3b4f6a1d-0000-4000-8000-000000000001",
+      "status": "running",
+      "provider": "docker",
+      "providerRef": "orch-sbx-3b4f6a1d0000",
+      "runnerConnected": true,
+      "statusReason": null,
+      "createdAt": "2026-12-10T22:00:00.000Z",
+      "updatedAt": "2026-12-10T22:00:04.000Z"
+    }
+  },
+  "drivers": [
+    { "id": "fake", "available": true, "reason": null },
+    {
+      "id": "claude-code",
+      "available": false,
+      "reason": "CLAUDE_CODE_OAUTH_TOKEN is not configured on the server"
+    },
+    { "id": "codex", "available": true, "reason": null }
+  ]
+}

@@ -1,4 +1,11 @@
-import type { AgentDriverId, SandboxSummary, SessionDetail, SessionSummary } from '@app/protocol';
+import {
+  type AgentDriverId,
+  DEFAULT_APPROVAL_MODE,
+  nextSessionActivity,
+  type SandboxSummary,
+  type SessionDetail,
+  type SessionSummary,
+} from '@app/protocol';
 import type { SandboxRow, SessionRow } from '../db/schema.js';
 
 /**
@@ -32,6 +39,12 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
 /**
  * Converts a `sessions` row to its API shape.
  *
+ * @remarks
+ * Projects, roles, titles, branches, pins, archives, agent settings and
+ * pull requests are not stored yet: their fields carry the protocol's
+ * defaults. The activity is derived from the status alone, and the last
+ * activity is the row's last update.
+ *
  * @param row - Database row.
  * @returns The API representation.
  */
@@ -46,6 +59,19 @@ export function toSessionSummary(row: SessionRow): SessionSummary {
     lastSeq: row.last_seq,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
+    projectId: null,
+    role: 'worker',
+    title: null,
+    branch: null,
+    parentSessionId: null,
+    pinnedAt: null,
+    archivedAt: null,
+    model: null,
+    effort: null,
+    approvalMode: DEFAULT_APPROVAL_MODE,
+    activity: nextSessionActivity('idle', row.status, null),
+    lastActivityAt: row.updated_at.toISOString(),
+    pullRequest: null,
   };
 }
 

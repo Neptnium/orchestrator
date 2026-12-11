@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
+import { AttachmentListSchema } from './attachments.js';
 import {
   AgentDriverIdSchema,
   IdSchema,
@@ -12,7 +14,42 @@ import { EventChunkMessageSchema } from './frames.js';
 /*
  * Runner ↔ server WebSocket messages and runner commands.
  * Every message is one JSON text frame with a `type` discriminator.
+ *
+ * Compatibility: commands are stored in `runner_commands` and resent, and the
+ * runner and the server can run different versions. A field added to an
+ * existing message is `.optional()` (absent means its documented default);
+ * a new command kind is only sent to a runner that announced the matching
+ * capability in `hello` (see {@link RUNNER_CAPABILITIES}).
  */
+
+/**
+ * Features a runner may announce in `hello.capabilities`.
+ *
+ * @remarks
+ * The server sends a command kind, or a field, that an older runner would
+ * not understand only to runners announcing its capability:
+ * - `session.configure`: the `session.configure` command and the
+ *   `session.configured` event; also the agent settings of `session.attach`.
+ * - `session.cancel_prompt`: the `session.cancel_prompt` command and the
+ *   `prompt.cancelled` event.
+ * - `prompt.attachments`: `attachments` on `session.prompt`.
+ * - `approval_modes`: the runner applies {@link decideApproval} with the
+ *   session's approval mode.
+ * - `agent.models`: the runner emits `agent.models`.
+ *
+ * Capabilities are plain strings on the wire, so a newer runner's unknown
+ * ones are ignored, not refused.
+ */
+export const RUNNER_CAPABILITIES = [
+  'session.configure',
+  'session.cancel_prompt',
+  'prompt.attachments',
+  'approval_modes',
+  'agent.models',
+] as const;
+
+/** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
+export type RunnerCapability = (typeof RUNNER_CAPABILITIES)[number];
 
 /** Fields shared by every runner command. */
 const commandBase = {
@@ -38,11 +75,19 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     repoUrl: z.string().nullable(),
     /** First seq the runner must use for this session (the server wrote the ones before). */
     nextSeq: SeqSchema,
+    /** Model to start with; `null` or absent: the driver's default. */
+    model: ModelIdSchema.nullable().optional(),
+    /** Effort to start with; `null` or absent: the default. */
+    effort: AgentEffortSchema.nullable().optional(),
+    /** Approval mode to start with; absent: `DEFAULT_APPROVAL_MODE`. */
+    approvalMode: ApprovalModeSchema.optional(),
   }),
   z.object({
     ...commandBase,
     kind: z.literal('session.prompt'),
     text: z.string().min(1).max(MAX_PROMPT_LENGTH),
+    /** Files attached to the prompt, copied into `user.message`; absent: none. */
+    attachments: AttachmentListSchema.optional(),
   }),
   z.object({
     ...commandBase,
@@ -51,7 +96,30 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     decision: z.enum(['allow', 'deny']),
     optionId: z.string().nullable(),
   }),
+  /** Cancels the running turn only; queued prompts stay queued and the next one starts. */
   z.object({ ...commandBase, kind: z.literal('session.cancel') }),
+  /**
+   * Drops a queued prompt before its turn starts (`prompt.cancelled`). A
+   * prompt whose turn already started, or unknown, is rejected.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.cancel_prompt'),
+    /** Command id of the `session.prompt` to drop. */
+    promptCommandId: IdSchema,
+  }),
+  /**
+   * Changes the agent settings of a running session. Absent fields keep
+   * their value; `null` resets model or effort to the default. Answered by
+   * `session.configured`.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.configure'),
+    model: ModelIdSchema.nullable().optional(),
+    effort: AgentEffortSchema.nullable().optional(),
+    approvalMode: ApprovalModeSchema.optional(),
+  }),
   z.object({ ...commandBase, kind: z.literal('session.detach'), reason: z.string() }),
 ]);
 
@@ -70,6 +138,8 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     runnerVersion: z.string(),
     /** Highest seq the runner holds for each session it knows. */
     sessions: z.array(z.object({ sessionId: IdSchema, lastSeq: z.int().min(0) })),
+    /** Features this runner supports, see `RUNNER_CAPABILITIES`; absent: none. */
+    capabilities: z.array(z.string().min(1).max(100)).max(100).optional(),
   }),
   z.object({
     type: z.literal('events'),
