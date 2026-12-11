@@ -4,7 +4,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunnerCommand } from '@app/protocol';
-import type { AgentSession, TurnContext, TurnResult } from '../src/drivers/agent-driver.js';
+import type {
+  AgentSession,
+  DriverSessionContext,
+  TurnContext,
+  TurnResult,
+} from '../src/drivers/agent-driver.js';
 import { SessionRuntime } from '../src/session/session-runtime.js';
 import { SessionStore } from '../src/store/session-store.js';
 import { testLog, waitFor } from './helpers.js';
@@ -27,7 +32,7 @@ export interface RuntimeHarness {
  */
 export async function runtimeHarness(
   turn: (ctx: TurnContext) => Promise<TurnResult>,
-  options: { startSession?: () => Promise<AgentSession> } = {},
+  options: { startSession?: (ctx: DriverSessionContext) => Promise<AgentSession> } = {},
 ): Promise<RuntimeHarness> {
   const root = await mkdtemp(join(tmpdir(), 'orch-runtime-'));
   const sessionId = randomUUID();

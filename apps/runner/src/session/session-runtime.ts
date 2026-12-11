@@ -9,6 +9,7 @@ import {
 } from '@app/protocol';
 import {
   DRIVER_EVENT_TYPES,
+  FatalDriverError,
   type AgentSession,
   type DriverEvent,
   type PermissionDecision,
@@ -71,6 +72,8 @@ interface ActiveTurn {
   controller: AbortController;
   permissions: Map<string, PendingPermission>;
   finished: boolean;
+  /** Set when a fatal driver error stopped this turn: reported with stop reason `error`. */
+  fatal?: boolean;
 }
 
 /**
@@ -345,6 +348,9 @@ export class SessionRuntime {
         sessionId: this.sessionId,
         workdir,
         log: this.deps.log.child({ driver: session.driver }),
+        onFatal: (error) => {
+          void this.failAgent(error, this.turn?.turnId ?? null);
+        },
       });
       this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
       return true;
@@ -360,12 +366,47 @@ export class SessionRuntime {
           turnId: null,
           message: truncate(this.agentFailure),
           code:
-            error instanceof DriverUnavailableError ? 'driver_unavailable' : 'driver_start_failed',
+            error instanceof DriverUnavailableError
+              ? 'driver_unavailable'
+              : error instanceof FatalDriverError
+                ? error.code
+                : 'driver_start_failed',
           fatal: true,
         },
       });
       return false;
     }
+  }
+
+  /**
+   * Stops the driver for good after a fatal driver error: records a fatal
+   * `agent.error`, aborts the running turn (reported with stop reason
+   * `error`) and closes the driver. Later prompts get `driver_unavailable`.
+   * Idempotent.
+   *
+   * @param error - The fatal error.
+   * @param turnId - Turn running when it happened, or null.
+   */
+  private async failAgent(error: FatalDriverError, turnId: string | null): Promise<void> {
+    const agent = this.agent;
+    if (agent === null) return;
+    this.agent = null;
+    this.agentFailure = error.message;
+    this.deps.log.error('Agent driver stopped by a fatal error', {
+      code: error.code,
+      error: error.message,
+    });
+    if (this.turn !== null) {
+      this.turn.fatal = true;
+      this.turn.controller.abort();
+    }
+    await this.emit({
+      type: 'agent.error',
+      payload: { turnId, message: truncate(error.message), code: error.code, fatal: true },
+    });
+    await agent.close().catch((closeError: unknown) => {
+      this.deps.log.warn('Closing the failed driver failed', { error: errorMessage(closeError) });
+    });
   }
 
   /** Starts the turn loop if prompts are waiting and it is not running. */
@@ -431,7 +472,10 @@ export class SessionRuntime {
         usage = result.usage;
       }
     } catch (error) {
-      if (signal.aborted) {
+      if (error instanceof FatalDriverError) {
+        await this.failAgent(error, turnId);
+        stopReason = 'error';
+      } else if (signal.aborted) {
         stopReason = 'cancelled';
       } else {
         stopReason = 'error';
@@ -447,6 +491,7 @@ export class SessionRuntime {
         });
       }
     }
+    if (active.fatal === true) stopReason = 'error';
     active.finished = true;
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;

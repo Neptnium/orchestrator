@@ -1,7 +1,12 @@
 import * as acp from '@agentclientprotocol/sdk';
 import { describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
-import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
+import {
+  type DriverEvent,
+  FatalDriverError,
+  type PermissionDecision,
+  type PermissionRequest,
+} from './agent-driver.js';
 import { ClaudeCodeDriver } from './claude-code-driver.js';
 
 /**
@@ -9,7 +14,20 @@ import { ClaudeCodeDriver } from './claude-code-driver.js';
  * real SDK: it streams text, reports a read tool, asks permission for a
  * command, and reports the command's outcome according to the answer.
  */
-function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: boolean } = {}) {
+interface AgentOptions {
+  failSessionNew?: boolean;
+  waitForCancel?: boolean;
+  /** Mode catalog returned by session/new (default: Auto current, Manual available). */
+  modes?: 'auto-with-manual' | 'absent' | 'no-manual' | 'already-manual';
+  /** session/set_mode answers with an error. */
+  setModeFails?: boolean;
+  /** session/set_mode succeeds but the agent then reports this mode. */
+  setModeReports?: string;
+  /** The agent reports this mode in the middle of a turn. */
+  modeDuringTurn?: string;
+}
+
+function scriptedAgent(options: AgentOptions = {}) {
   const seen = {
     initialize: 0,
     cancels: 0,
@@ -29,19 +47,31 @@ function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: bool
         throw acp.RequestError.authRequired();
       }
       seen.cwd = params.cwd;
+      const catalog = options.modes ?? 'auto-with-manual';
+      if (catalog === 'absent') return { sessionId: 'acp-1' };
       return {
         sessionId: 'acp-1',
         modes: {
-          currentModeId: 'auto',
-          availableModes: [
-            { id: 'auto', name: 'Auto' },
-            { id: 'default', name: 'Manual' },
-          ],
+          currentModeId: catalog === 'already-manual' ? 'default' : 'auto',
+          availableModes:
+            catalog === 'no-manual'
+              ? [{ id: 'auto', name: 'Auto' }]
+              : [
+                  { id: 'auto', name: 'Auto' },
+                  { id: 'default', name: 'Manual' },
+                ],
         },
       };
     })
-    .onRequest(acp.methods.agent.session.setMode, ({ params }) => {
+    .onRequest(acp.methods.agent.session.setMode, async ({ params, client }) => {
       seen.modes.push(params.modeId);
+      if (options.setModeFails === true) throw acp.RequestError.internalError();
+      if (options.setModeReports !== undefined) {
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'current_mode_update', currentModeId: options.setModeReports },
+        });
+      }
       return {};
     })
     .onNotification(acp.methods.agent.session.cancel, () => {
@@ -56,6 +86,16 @@ function scriptedAgent(options: { failSessionNew?: boolean; waitForCancel?: bool
           sessionId: params.sessionId,
           update: u,
         });
+      if (options.modeDuringTurn !== undefined) {
+        await update({
+          sessionUpdate: 'current_mode_update',
+          currentModeId: options.modeDuringTurn,
+        });
+        await new Promise<void>((resolve) => {
+          cancelled = resolve;
+        });
+        return { stopReason: 'cancelled' as const };
+      }
       if (options.waitForCancel === true) {
         await update({
           sessionUpdate: 'agent_message_chunk',
@@ -239,6 +279,70 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     await expect(run.result).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(agent.seen.cancels).toBe(1);
     await run.session.close();
+  });
+
+  describe('F06: Manual permission mode is enforced, not only requested', () => {
+    const start = (agent: ReturnType<typeof scriptedAgent>, onFatal?: (error: Error) => void) =>
+      new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) }).startSession({
+        sessionId: 's',
+        workdir: '/w',
+        log: createLogger('silent'),
+        ...(onFatal === undefined ? {} : { onFatal }),
+      });
+
+    it('refuses to start when the mode catalog is absent', async () => {
+      await expect(start(scriptedAgent({ modes: 'absent' }))).rejects.toThrow(FatalDriverError);
+    });
+
+    it('refuses to start when Manual is not offered', async () => {
+      await expect(start(scriptedAgent({ modes: 'no-manual' }))).rejects.toThrow(/Manual/);
+    });
+
+    it('refuses to start when the switch fails', async () => {
+      await expect(start(scriptedAgent({ setModeFails: true }))).rejects.toThrow(FatalDriverError);
+    });
+
+    it('refuses to start when the agent reports another mode after the switch', async () => {
+      const agent = scriptedAgent({ setModeReports: 'auto' });
+      await expect(start(agent)).rejects.toThrow(/auto/);
+      expect(agent.seen.modes).toEqual(['default']);
+    });
+
+    it('starts without a switch when the session is already in Manual', async () => {
+      const agent = scriptedAgent({ modes: 'already-manual' });
+      const session = await start(agent);
+      expect(agent.seen.modes).toEqual([]);
+      await session.close();
+    });
+
+    it('stops the session when the mode changes during a turn', async () => {
+      const agent = scriptedAgent({ modeDuringTurn: 'bypassPermissions' });
+      const fatal: Error[] = [];
+      const session = await start(agent, (error) => fatal.push(error));
+      const turn = session.runTurn({
+        turnId: 't-1',
+        text: 'hi',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+      });
+      await expect(turn).rejects.toThrow(FatalDriverError);
+      expect(fatal).toHaveLength(1);
+      expect((fatal[0] as FatalDriverError).code).toBe('permission_mode_changed');
+      expect(agent.seen.cancels).toBe(1);
+      // The session stays unusable.
+      await expect(
+        session.runTurn({
+          turnId: 't-2',
+          text: 'again',
+          signal: new AbortController().signal,
+          emit: () => undefined,
+          requestPermission: () => Promise.resolve({ decision: 'deny', optionId: null }),
+        }),
+      ).rejects.toThrow(FatalDriverError);
+      expect(agent.seen.prompts).toEqual(['hi']);
+      await session.close();
+    });
   });
 
   it('fails to start when the agent requires authentication', async () => {
