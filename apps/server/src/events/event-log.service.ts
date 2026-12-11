@@ -11,13 +11,14 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
+import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
+import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 
 /** Result of ingesting a batch of runner events. */
 export interface IngestResult {
@@ -65,6 +66,7 @@ export class EventLogService {
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('event-log');
@@ -165,101 +167,118 @@ export class EventLogService {
         superseded: false,
       };
     }
-    const nothing = { gap: false, changed: false, conflictSeq: null, superseded: false };
+    const nothing = {
+      gap: false,
+      changed: false,
+      conflictSeq: null,
+      superseded: false,
+      rejected: null,
+    };
     const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
-    const writing = this.db.transaction().execute(async (tx) => {
-      const session = await this.lockSession(tx, sessionId);
-      // Checked under the lock: a connection replaced while this batch waited
-      // must not write (F10).
-      if (!isCurrentWriter()) return superseded;
-      if (session?.sandbox_id !== sandboxId) {
-        return { ...nothing, upToSeq: 0, closedReason: 'unknown session' };
-      }
-      if (isTerminalSessionStatus(session.status)) {
-        return {
-          ...nothing,
-          upToSeq: session.last_seq,
-          closedReason: `session is ${session.status}`,
-        };
-      }
-      const conflictSeq = await this.findConflict(tx, sessionId, session.last_seq, events);
-      if (conflictSeq !== null) {
-        return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
-      }
-      let lastSeq = session.last_seq;
-      let projection: SessionProjection | null = null;
-      let gap = false;
-      for (const event of events) {
-        if (event.seq <= lastSeq) continue;
-        if (event.seq !== lastSeq + 1) {
-          gap = true;
-          break;
-        }
-        if (isServerEventType(event.type)) {
-          this.logger.warn('runner sent a server-only event type; ignored', {
-            sessionId,
-            type: event.type,
-            seq: event.seq,
-          });
-          gap = true;
-          break;
-        }
-        // Offloaded only now: the sandbox owns the session, the session is
-        // live and this seq is new, so no rejected or duplicate event can
-        // replace the bytes of a committed one.
-        // Known secret values never enter the history (F07).
-        const clean = {
+    const clean = events.map(
+      (event) =>
+        ({
           ...event,
           payload: secrets.redactEventPayload(event.type, event.payload),
-        } as SessionEvent;
-        await this.insert(tx, sessionId, await this.offloadLargePayloads(sessionId, clean));
-        if (clean.type === 'session.configured') {
-          const { model, effort, approvalMode } = clean.payload;
-          await tx
-            .updateTable('sessions')
-            .set({ model, effort, approval_mode: approvalMode })
-            .where('id', '=', sessionId)
-            .execute();
-        } else if (
-          clean.type === 'agent.models' &&
-          clean.payload.driver === session.driver &&
-          clean.payload.models.length > 0
-        ) {
-          const catalog = { driver: session.driver, models: JSON.stringify(clean.payload.models) };
-          await tx
-            .insertInto('driver_model_catalogs')
-            .values(catalog)
-            .onConflict((conflict) =>
-              conflict.column('driver').doUpdateSet({ models: catalog.models }),
-            )
-            .execute();
+        }) as SessionEvent,
+    );
+    const needsBlobs = clean.some(
+      (event) =>
+        event.type === 'tool.result' &&
+        Buffer.byteLength(event.payload.output) > this.config.blob.toolOutputInlineBytes,
+    );
+    const write = (prefix: string | null) =>
+      this.db.transaction().execute(async (tx) => {
+        if (prefix !== null) await this.blobCleanup.keepOnCommit(tx, prefix);
+        const session = await this.lockSession(tx, sessionId);
+        // Checked under the lock: a connection replaced while this batch waited
+        // must not write (F10).
+        if (!isCurrentWriter()) return superseded;
+        if (session?.sandbox_id !== sandboxId) {
+          return { ...nothing, upToSeq: 0, closedReason: 'unknown session' };
         }
-        lastSeq = event.seq;
-        const previous: SessionProjection = projection ?? {
-          status: session.status,
-          activity: session.activity,
-          lastActivityAt: event.ts,
-        };
-        const status = nextSessionStatus(previous.status, event.type);
-        projection = {
-          status,
-          activity: nextSessionActivity(previous.activity, status, clean),
-          lastActivityAt: event.ts,
-        };
-      }
-      const changed = projection !== null;
-      if (projection !== null) {
-        await this.advance(tx, session, lastSeq, projection);
-        // Checked again just before commit: a connection replaced while this
-        // batch was being written (a blob, the rows) rolls it back. A
-        // replacement registered during the commit itself waits for it
-        // before reading its watermarks (`RunnerGateway`, hello).
-        if (!isCurrentWriter()) throw new SupersededWrite();
-      }
-      return { ...nothing, upToSeq: lastSeq, closedReason: null, gap, changed };
-    });
+        if (isTerminalSessionStatus(session.status)) {
+          return {
+            ...nothing,
+            upToSeq: session.last_seq,
+            closedReason: `session is ${session.status}`,
+          };
+        }
+        const conflictSeq = await this.findConflict(tx, sessionId, session.last_seq, clean);
+        if (conflictSeq !== null) {
+          return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
+        }
+        let lastSeq = session.last_seq;
+        let projection: SessionProjection | null = null;
+        let gap = false;
+        for (const event of clean) {
+          if (event.seq <= lastSeq) continue;
+          if (event.seq !== lastSeq + 1) {
+            gap = true;
+            break;
+          }
+          if (isServerEventType(event.type)) {
+            this.logger.warn('runner sent a server-only event type; ignored', {
+              sessionId,
+              type: event.type,
+              seq: event.seq,
+            });
+            gap = true;
+            break;
+          }
+          // Offloaded only now: the sandbox owns the session, the session is
+          // live and this seq is new, so no rejected or duplicate event can
+          // replace the bytes of a committed one.
+          await this.insert(tx, sessionId, await this.offloadLargePayloads(prefix, event));
+          if (event.type === 'session.configured') {
+            const { model, effort, approvalMode } = event.payload;
+            await tx
+              .updateTable('sessions')
+              .set({ model, effort, approval_mode: approvalMode })
+              .where('id', '=', sessionId)
+              .execute();
+          } else if (
+            event.type === 'agent.models' &&
+            event.payload.driver === session.driver &&
+            event.payload.models.length > 0
+          ) {
+            const catalog = {
+              driver: session.driver,
+              models: JSON.stringify(event.payload.models),
+            };
+            await tx
+              .insertInto('driver_model_catalogs')
+              .values(catalog)
+              .onConflict((conflict) =>
+                conflict.column('driver').doUpdateSet({ models: catalog.models }),
+              )
+              .execute();
+          }
+          lastSeq = event.seq;
+          const status = nextSessionStatus(projection?.status ?? session.status, event.type);
+          projection = {
+            status,
+            activity: nextSessionActivity(projection?.activity ?? session.activity, status, event),
+            lastActivityAt: event.ts,
+          };
+        }
+        const changed = projection !== null;
+        if (projection !== null) {
+          await this.advance(tx, session, lastSeq, projection);
+          // Checked again just before commit: a connection replaced while this
+          // batch was being written (a blob, the rows) rolls it back. A
+          // replacement registered during the commit itself waits for it
+          // before reading its watermarks (`RunnerGateway`, hello).
+          if (!isCurrentWriter()) throw new SupersededWrite();
+        }
+        return { ...nothing, upToSeq: lastSeq, closedReason: null, gap, changed };
+      });
+    const writing = needsBlobs ? this.blobCleanup.stage(sessionId, write) : write(null);
     const result = await writing.catch((error: unknown) => {
       if (error instanceof SupersededWrite) return superseded;
+      if (error instanceof BlobLimitError) {
+        return { ...nothing, upToSeq: 0, closedReason: null, rejected: error.message };
+      }
       throw error;
     });
     if (result.changed) this.notifyAppended(sessionId);
@@ -267,7 +286,7 @@ export class EventLogService {
       upToSeq: result.upToSeq,
       closedReason: result.closedReason,
       gap: result.gap,
-      rejected: null,
+      rejected: result.rejected,
       conflictSeq: result.conflictSeq,
       superseded: result.superseded,
     };
@@ -362,8 +381,10 @@ export class EventLogService {
     const stored = new Map(rows.map((row) => [row.seq, row]));
     for (const event of seen) {
       const row = stored.get(event.seq);
-      const incoming = secrets.redactEventPayload(event.type, event.payload) as unknown;
-      if (row === undefined || !(await this.sameStoredEvent(row, event.type, event.ts, incoming)))
+      if (
+        row === undefined ||
+        !(await this.sameStoredEvent(row, event.type, event.ts, event.payload))
+      )
         return event.seq;
     }
     return null;
@@ -394,8 +415,16 @@ export class EventLogService {
       const { output: _o1, truncated: _t1, blobKey: _b1, ...keptRest } = kept;
       const { output: sentOutput, truncated: _t2, blobKey: _b2, ...sentRest } = sent;
       if (typeof sentOutput !== 'string' || !deepEqual(keptRest, sentRest)) return false;
-      const bytes = await this.blobs.get(blobKey);
-      return bytes !== null && bytes.equals(Buffer.from(sentOutput, 'utf8'));
+      const stream = await this.blobs.open(blobKey);
+      if (stream === null) return false;
+      const expected = Buffer.from(sentOutput, 'utf8');
+      let offset = 0;
+      for await (const data of stream) {
+        const chunk = data as Buffer;
+        if (!chunk.equals(expected.subarray(offset, offset + chunk.length))) return false;
+        offset += chunk.length;
+      }
+      return offset === expected.length;
     }
     return deepEqual(kept, sent);
   }
@@ -449,19 +478,19 @@ export class EventLogService {
    * inline. Called only for an event being inserted for the first time, so
    * the blob of a committed event is never rewritten.
    *
-   * @param sessionId - Session of the event.
+   * @param prefix - Blob namespace of this ingest attempt, if one is needed.
    * @param event - Event to inspect.
    * @returns The event, possibly with a truncated output and a blob key.
    */
   private async offloadLargePayloads(
-    sessionId: string,
+    prefix: string | null,
     event: SessionEvent,
   ): Promise<SessionEvent> {
-    if (event.type !== 'tool.result') return event;
+    if (event.type !== 'tool.result' || prefix === null) return event;
     const limit = this.config.blob.toolOutputInlineBytes;
     const bytes = Buffer.from(event.payload.output, 'utf8');
     if (bytes.length <= limit) return event;
-    const blobKey = `sessions/${sessionId}/events/${event.seq.toString()}/output.txt`;
+    const blobKey = `${prefix}/${event.seq.toString()}/output.txt`;
     await this.blobs.put(blobKey, bytes);
     // `ignoreBOM` keeps a leading U+FEFF: the inline copy is an exact prefix.
     const inline = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })

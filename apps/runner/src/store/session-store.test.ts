@@ -189,6 +189,52 @@ describe('SessionStore', () => {
     }
   });
 
+  it('F21: keeps composer recovery metadata when its events are compacted', async () => {
+    const store = await newStore(2, 1024);
+    const promptId = randomUUID();
+    const finishedId = randomUUID();
+    const configId = randomUUID();
+    const configured = {
+      type: 'session.configured',
+      payload: { commandId: configId, model: null, effort: null, approvalMode: 'auto' },
+    } as const;
+    const catalog = { driver: 'fake' as const, models: [], currentModelId: null };
+    try {
+      store.state.queuedPrompts.push({ commandId: promptId, text: 'queued' });
+      store.state.pendingComposerEvent = configured;
+      await store.append({
+        type: 'user.message',
+        payload: { commandId: promptId, text: 'queued' },
+      });
+      await store.append({
+        type: 'user.message',
+        payload: { commandId: finishedId, text: 'done' },
+      });
+      await store.append({
+        type: 'prompt.cancelled',
+        payload: { commandId: promptId, reason: 'user' },
+      });
+      await store.append(configured);
+      await store.append({ type: 'agent.models', payload: catalog });
+      const last = store.lastSeq;
+      store.ack(last);
+      await store.append(delta('x'.repeat(650)));
+      expect(store.state.checkpoint?.throughSeq).toBe(last);
+    } finally {
+      await store.close();
+    }
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.hasCommand(finishedId)).toBe(true);
+      expect(loaded.recovered.cancelledPromptIds.has(promptId)).toBe(true);
+      expect(loaded.recovered.configuredCommandIds.has(configId)).toBe(true);
+      expect(loaded.recovered.lastModelReport).toEqual(catalog);
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('writes state.json atomically, leaving no temporary file', async () => {
     const store = await newStore();
     store.state.queuedPrompts.push({ commandId: randomUUID(), text: 'hi' });

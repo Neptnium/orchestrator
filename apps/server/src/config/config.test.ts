@@ -18,7 +18,11 @@ describe('config', () => {
     expect(config.listenPort).toBe(3000);
     expect(config.admin.email).toBe('admin@example.com');
     expect(config.sandbox.memoryBytes).toBe(2048 * 1024 * 1024);
-    expect(config.sandbox.runnerEnv).toEqual({ ORCH_LOG_LEVEL: 'info' });
+    expect(config.sandbox.runnerEnv).toEqual({
+      ORCH_LOG_LEVEL: 'info',
+      ORCH_RUNNER_CHUNK_MAX_BYTES: String(32 * 1024 ** 2),
+      ORCH_RUNNER_EVENT_LOG_MAX_BYTES: String(256 * 1024 ** 2),
+    });
   });
 
   it('passes the fake speed to runners', () => {
@@ -54,6 +58,8 @@ describe('config', () => {
     };
     expect(loadConfig({ ...base, ...deadlines }).sandbox.runnerEnv).toEqual({
       ORCH_LOG_LEVEL: 'info',
+      ORCH_RUNNER_CHUNK_MAX_BYTES: String(32 * 1024 ** 2),
+      ORCH_RUNNER_EVENT_LOG_MAX_BYTES: String(256 * 1024 ** 2),
       ...deadlines,
     });
   });

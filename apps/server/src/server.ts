@@ -13,6 +13,7 @@ import { JsonLogger } from './common/logger.js';
 import { registerConfigSecrets } from './common/secrets.js';
 import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
+import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
@@ -73,6 +74,8 @@ export async function startServer(
   const server = app.getHttpServer() as Server;
   const gateway = app.get(RunnerGateway);
   gateway.attach(server);
+  const blobCleanup = app.get(BlobCleanupService);
+  blobCleanup.start();
   const address = server.address() as AddressInfo;
   const host = config.listenHost === '0.0.0.0' ? '127.0.0.1' : config.listenHost;
   const url = `http://${host}:${address.port.toString()}`;
@@ -86,6 +89,7 @@ export async function startServer(
       closing ??= (async () => {
         gateway.close();
         sandboxes.stop();
+        await blobCleanup.stop();
         await jobs.stop();
         // SSE responses never end on their own.
         server.closeAllConnections();

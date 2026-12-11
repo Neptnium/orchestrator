@@ -93,6 +93,35 @@ project and get their activity from their history.
   snapshot. Each refresh reads its data in one repeatable-read
   transaction. Keep-alive comment every 15 s.
 
+## Runner and blob budgets
+
+The server accepts these limits in bytes. Compose exposes the same settings in
+its `.env`. The event log and per-event chunk settings are passed to new runner
+containers. The runner's chunk budget is capped at the server-wide budget.
+
+| Variable                          |               Default | Scope                                                             |
+| --------------------------------- | --------------------: | ----------------------------------------------------------------- |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`     |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`  |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`      |   `33554432` (32 MiB) | One stored blob                                                   |
+| `ORCH_BLOB_MAX_SESSION_BYTES`     | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
+| `ORCH_BLOB_MAX_STORE_BYTES`       |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
+
+A chunk or blob quota breach closes the runner connection with a protocol error.
+The rejected event remains unacknowledged. If a blob quota rejects an ingest
+batch, the entire batch rolls back. The runner can retry once the quota allows
+the write. Local quotas count existing files, including legacy blobs and files
+awaiting cleanup. Full tool output downloads stream from disk.
+Pending events written under larger limits retain their original size on resend.
+
+Migration `0013-blob-deletions` adds a durable queue. Ingest records a cleanup
+intent for its unique blob prefix before creating files and cancels it in the
+transaction that commits the events. Deleting a session commits its blob cleanup
+intent with the database deletion. The server processes both kinds of intent in
+the background and retries failures across restarts. Files orphaned before this
+migration require manual cleanup.
+
 ## Commands
 
 ```bash

@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ import {
   type SessionEvent,
 } from '@app/protocol';
 import { z } from 'zod';
-import { errorMessage, type Logger } from '../log.js';
+import { createLogger, errorMessage, type Logger } from '../log.js';
 
 const LOG_READ_BYTES = 64 * 1024;
 const MAX_SENT_REPLAY_CHECKPOINTS = 64;
@@ -24,8 +25,13 @@ const NEWLINE = 0x0a;
 /** How many processed command ids a session remembers, for idempotency. */
 export const MAX_PROCESSED_COMMAND_IDS = 1000;
 
-/** Name of the append-only event file in a session directory. */
+/** Name of the event buffer in a session directory. */
 export const EVENTS_FILE = 'events.jsonl';
+
+const COMPACTION_FILE = `${EVENTS_FILE}.tmp`;
+
+/** Default per-session byte budget for {@link EVENTS_FILE}. */
+export const DEFAULT_EVENT_LOG_MAX_BYTES = 256 * 1024 ** 2;
 
 /** Name of the state file in a session directory. */
 export const STATE_FILE = 'state.json';
@@ -75,6 +81,19 @@ export const SessionStateSchema = z.object({
       }),
     ])
     .optional(),
+  /** Recovery state for the acknowledged prefix removed from the log. */
+  checkpoint: z
+    .object({
+      throughSeq: z.int().min(0),
+      openTurn: z.object({ turnId: z.string(), pendingRequestIds: z.array(z.string()) }).nullable(),
+      startedTurnIds: z.array(z.string()),
+      userMessageCommandIds: z.array(z.string()),
+      cancelledPromptIds: z.array(z.string()).optional(),
+      configuredCommandIds: z.array(z.string()).optional(),
+      lastModelReport: EventPayloadSchemas['agent.models'].nullable().optional(),
+      detachedEmitted: z.boolean(),
+    })
+    .optional(),
 });
 
 /**
@@ -94,15 +113,27 @@ export type QueuedPrompt = SessionState['queuedPrompts'][number];
 export type SessionMetadata = SessionState['session'];
 
 /**
+ * Derives a turn id from a prompt command so the runner can recognise a turn on recovery.
+ * @param commandId - Prompt command id.
+ * @returns The turn id.
+ */
+export function turnIdFor(commandId: string): string {
+  return `turn-${commandId}`;
+}
+
+/** The server's watermark predates the prefix already compacted on disk. */
+export class CompactedHistoryError extends Error {}
+
+/**
  * What the event log says about unfinished work, computed when a store is
  * loaded after a runner restart.
  */
 export interface LogSummary {
   /** The turn that was started but not completed, with its unanswered permission requests. */
   openTurn: { turnId: string; pendingRequestIds: string[] } | null;
-  /** Every turn id that has a `turn.started` event. */
+  /** Started turn ids still relevant to recovering queued prompts. */
   startedTurnIds: Set<string>;
-  /** Command ids of every `user.message` event. */
+  /** Emitted user message ids still relevant to recovering queued prompts. */
   userMessageCommandIds: Set<string>;
   /** Queued prompt ids already cancelled in the log. */
   cancelledPromptIds: Set<string>;
@@ -133,9 +164,13 @@ export function sessionsRoot(dataDir: string): string {
  * nothing the server has not acknowledged can be lost by a runner or server
  * crash. `state.json` is replaced atomically (temporary file, fsync, rename).
  * Appends and state writes go through one queue, so they hit the disk in call
- * order. Replay reads durable events in pages from the log.
+ * order. Replay reads durable events in pages from the log. When the file
+ * reaches its budget, acknowledged events can be replaced by a recovery
+ * checkpoint, leaving only the unacknowledged suffix on disk.
  */
 export class SessionStore {
+  /** Bytes removed by compaction since this store opened, keeping replay offsets stable. */
+  private logStart = 0;
   /** Latest line boundary covered by a server acknowledgement. */
   private ackedReplayCheckpoint = { seq: 0, offset: 0 };
   /** A bounded set of later line boundaries, ordered by offset. */
@@ -157,9 +192,12 @@ export class SessionStore {
     readonly state: SessionState,
     /** Startup recovery summary, with accepted prompt ids also recorded on live appends. */
     readonly recovered: LogSummary,
-    private readonly events: FileHandle,
+    private events: FileHandle,
     /** Bytes of `events.jsonl` known to hold complete, durable lines. */
     private fileSize: number,
+    private oldestSeq: number,
+    private readonly maxLogBytes: number,
+    private readonly log: Logger,
   ) {
     this.processed = new Set(state.processedCommandIds);
   }
@@ -174,7 +212,14 @@ export class SessionStore {
    */
   static async create(
     root: string,
-    init: { sessionId: string; nextSeq: number; session: SessionMetadata; commandId: string },
+    init: {
+      sessionId: string;
+      nextSeq: number;
+      session: SessionMetadata;
+      commandId: string;
+      maxLogBytes?: number;
+      log?: Logger;
+    },
   ): Promise<SessionStore> {
     const dir = join(root, init.sessionId);
     await mkdir(dir, { recursive: true });
@@ -192,7 +237,16 @@ export class SessionStore {
     await writeStateFile(dir, state);
     const events = await open(join(dir, EVENTS_FILE), 'a+');
     const { size } = await events.stat();
-    return new SessionStore(dir, state, emptySummary(), events, size);
+    return new SessionStore(
+      dir,
+      state,
+      checkpointSummary(),
+      events,
+      size,
+      state.nextSeq,
+      init.maxLogBytes ?? DEFAULT_EVENT_LOG_MAX_BYTES,
+      init.log ?? createLogger('silent'),
+    );
   }
 
   /**
@@ -205,20 +259,30 @@ export class SessionStore {
    *
    * @param dir - Session directory.
    * @param log - Logger for skipped lines.
+   * @param maxLogBytes - Byte budget for the event file.
    * @returns The store.
    * @throws Error when `state.json` is missing or invalid.
    */
-  static async load(dir: string, log: Logger): Promise<SessionStore> {
+  static async load(
+    dir: string,
+    log: Logger,
+    maxLogBytes = DEFAULT_EVENT_LOG_MAX_BYTES,
+  ): Promise<SessionStore> {
     const state = SessionStateSchema.parse(
       JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8')),
     );
+    // An interrupted compaction may leave the unpublished replacement behind.
+    await rm(join(dir, COMPACTION_FILE), { force: true });
     const events = await open(join(dir, EVENTS_FILE), 'a+');
+    let store: SessionStore | undefined;
     try {
       const { size } = await events.stat();
-      const summary = emptySummary();
-      const store = new SessionStore(dir, state, summary, events, size);
+      const summary = checkpointSummary(state.checkpoint);
+      const throughSeq = state.checkpoint?.throughSeq ?? 0;
+      store = new SessionStore(dir, state, summary, events, size, state.nextSeq, maxLogBytes, log);
       let offset = 0;
-      let lastSeq = 0;
+      let lastSeq = throughSeq;
+      let oldestSeq: number | undefined;
       while (offset < size) {
         const page = await store.readPage(offset, log);
         if (page.nextOffset === offset) {
@@ -228,16 +292,20 @@ export class SessionStore {
         }
         offset = page.nextOffset;
         for (const event of page.events) {
+          oldestSeq ??= event.seq;
           lastSeq = Math.max(lastSeq, event.seq);
-          summarize(summary, event);
+          if (event.seq > throughSeq) summarizeEvent(summary, event);
         }
         if (lastSeq <= state.ackedSeq) store.rememberReplayOffset(lastSeq, offset);
       }
       state.nextSeq = Math.max(state.nextSeq, lastSeq + 1);
       state.ackedSeq = Math.min(state.ackedSeq, state.nextSeq - 1);
+      store.oldestSeq = oldestSeq ?? state.nextSeq;
+      if (store.fileSize > maxLogBytes) await store.compact();
       return store;
     } catch (error) {
-      await events.close();
+      if (store === undefined) await events.close();
+      else await store.close({ save: false });
       throw error;
     }
   }
@@ -248,15 +316,20 @@ export class SessionStore {
    *
    * @param root - Sessions root, see {@link sessionsRoot}.
    * @param log - Logger.
+   * @param maxLogBytes - Byte budget for each event file.
    * @returns The stores.
    */
-  static async loadAll(root: string, log: Logger): Promise<SessionStore[]> {
+  static async loadAll(
+    root: string,
+    log: Logger,
+    maxLogBytes = DEFAULT_EVENT_LOG_MAX_BYTES,
+  ): Promise<SessionStore[]> {
     await mkdir(root, { recursive: true });
     const stores: SessionStore[] = [];
     for (const entry of await readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       try {
-        stores.push(await SessionStore.load(join(root, entry.name), log));
+        stores.push(await SessionStore.load(join(root, entry.name), log, maxLogBytes));
       } catch (error) {
         log.error('Skipping unreadable session buffer', {
           dir: entry.name,
@@ -277,9 +350,9 @@ export class SessionStore {
     return this.state.nextSeq - 1;
   }
 
-  /** Byte offset immediately after the last durable line. */
+  /** Replay position immediately after the last durable line. */
   get logEnd(): number {
-    return this.fileSize;
+    return this.logStart + this.fileSize;
   }
 
   /**
@@ -296,7 +369,7 @@ export class SessionStore {
    *
    * @param body - Event type and payload.
    * @returns The numbered event, once it is on disk.
-   * @throws Error when the store is closed, an earlier append failed, or the
+   * @throws Error when the budget is full, the store is closed, an earlier append failed, or the
    *   write fails (the seq is then not consumed and the file is repaired).
    */
   append(body: EventBody): Promise<SessionEvent> {
@@ -309,6 +382,15 @@ export class SessionStore {
         ts: new Date().toISOString(),
       } as SessionEvent;
       const line = Buffer.from(`${JSON.stringify(event)}\n`, 'utf8');
+      if (line.length <= this.maxLogBytes && this.fileSize + line.length > this.maxLogBytes) {
+        await this.compact().catch((error: unknown) => {
+          this.markFailed(error);
+          throw error;
+        });
+      }
+      if (this.fileSize + line.length > this.maxLogBytes) {
+        throw new Error(`Event log byte limit (${String(this.maxLogBytes)}) exceeded`);
+      }
       try {
         const { bytesWritten } = await this.events.write(line);
         if (bytesWritten !== line.length) {
@@ -328,6 +410,89 @@ export class SessionStore {
         this.recovered.userMessageCommandIds.add(event.payload.commandId);
       return event;
     });
+  }
+
+  private async compact(): Promise<void> {
+    const throughSeq = this.state.ackedSeq;
+    const previous = this.state.checkpoint?.throughSeq ?? 0;
+    if (throughSeq < this.oldestSeq) return;
+    const summary = checkpointSummary(this.state.checkpoint);
+    const path = join(this.dir, EVENTS_FILE);
+    const tmp = join(this.dir, COMPACTION_FILE);
+    const replacement = await open(tmp, 'w+');
+    let size = 0;
+    let oldestSeq: number | undefined;
+    let keepFrom = this.fileSize;
+    try {
+      await scanEventFile(path, this.log, (event, offset) => {
+        if (event.seq > throughSeq) {
+          oldestSeq = event.seq;
+          keepFrom = offset;
+          return false;
+        }
+        if (event.seq > previous) summarizeEvent(summary, event);
+      });
+      // Copy the suffix byte for byte so cursors held by an in-flight replay stay valid.
+      if (keepFrom < this.fileSize) {
+        for await (const data of createReadStream(path, {
+          start: keepFrom,
+          end: this.fileSize - 1,
+        })) {
+          const bytes = data as Buffer;
+          const { bytesWritten } = await replacement.write(bytes);
+          if (bytesWritten !== bytes.length)
+            throw new Error('Short write compacting the event log');
+          size += bytesWritten;
+        }
+        if (size !== this.fileSize - keepFrom)
+          throw new Error('Unexpected end compacting the event log');
+      }
+      await replacement.datasync();
+      const queued = this.state.queuedPrompts.map(({ commandId }) => commandId);
+      const queuedIds = new Set(queued);
+      const userMessages = [...summary.userMessageCommandIds];
+      const pending = this.state.pendingComposerEvent;
+      const cancelled = new Set(queued);
+      if (pending?.type === 'prompt.cancelled') cancelled.add(pending.payload.commandId);
+      this.state.checkpoint = {
+        throughSeq,
+        openTurn: summary.openTurn,
+        startedTurnIds: queued.map(turnIdFor).filter((id) => summary.startedTurnIds.has(id)),
+        userMessageCommandIds: userMessages.filter(
+          (id, index) =>
+            queuedIds.has(id) || index >= userMessages.length - MAX_PROCESSED_COMMAND_IDS,
+        ),
+        cancelledPromptIds: [...cancelled].filter((id) => summary.cancelledPromptIds.has(id)),
+        configuredCommandIds:
+          pending?.type === 'session.configured' &&
+          summary.configuredCommandIds.has(pending.payload.commandId)
+            ? [pending.payload.commandId]
+            : [],
+        lastModelReport: summary.lastModelReport,
+        detachedEmitted: summary.detachedEmitted,
+      };
+      // Recovery ignores checkpointed lines if interrupted before the log rename.
+      await writeStateFile(this.dir, this.state);
+      const directory = await open(this.dir, 'r');
+      try {
+        await directory.sync();
+        await rename(tmp, path);
+        const old = this.events;
+        this.events = replacement;
+        this.logStart += keepFrom;
+        this.fileSize = size;
+        this.oldestSeq = oldestSeq ?? this.state.nextSeq;
+        await old.close();
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
+    } finally {
+      if (this.events !== replacement) {
+        await replacement.close();
+        await rm(tmp, { force: true });
+      }
+    }
   }
 
   /**
@@ -373,10 +538,10 @@ export class SessionStore {
    * @returns A line boundary at or before the first event greater than `seq`.
    */
   replayOffset(seq: number): number {
-    if (seq >= this.lastSeq) return this.fileSize;
+    if (seq >= this.lastSeq) return this.logEnd;
     const acked = this.ackedReplayCheckpoint;
     const sent = this.sentReplayCheckpoints.findLast((checkpoint) => checkpoint.seq <= seq);
-    return Math.max(acked.seq <= seq ? acked.offset : 0, sent?.offset ?? 0);
+    return Math.max(this.logStart, acked.seq <= seq ? acked.offset : 0, sent?.offset ?? 0);
   }
 
   /**
@@ -410,7 +575,11 @@ export class SessionStore {
    * @throws Error when the log cannot be read.
    */
   readPage(offset: number, log: Logger): Promise<{ events: SessionEvent[]; nextOffset: number }> {
-    return this.enqueue(() => readEventPage(this.events, offset, this.fileSize, log));
+    return this.enqueue(async () => {
+      const position = Math.max(0, offset - this.logStart);
+      const page = await readEventPage(this.events, position, this.fileSize, log);
+      return { events: page.events, nextOffset: page.nextOffset + this.logStart };
+    });
   }
 
   /**
@@ -441,11 +610,17 @@ export class SessionStore {
    *
    * @param seq - Highest seq the server now holds.
    * @returns Resolves once the new acknowledgement is saved.
-   * @throws Error when the store is closed or the state cannot be saved.
+   * @throws Error when the store is closed, the state cannot be saved or the history was compacted.
    */
   rewindAck(seq: number): Promise<void> {
     return this.enqueue(() => {
       if (seq >= this.state.ackedSeq) return;
+      const throughSeq = this.state.checkpoint?.throughSeq ?? 0;
+      if (seq < throughSeq) {
+        throw new CompactedHistoryError(
+          `Event history through seq ${String(throughSeq)} was compacted`,
+        );
+      }
       this.state.ackedSeq = seq;
       if (this.ackedReplayCheckpoint.seq > seq) {
         this.ackedReplayCheckpoint = { seq: 0, offset: 0 };
@@ -498,7 +673,14 @@ export class SessionStore {
     const write = this.enqueue(async () => {
       this.pendingSave = null;
       if (this.broken !== null) throw this.broken;
-      await writeStateFile(this.dir, this.state);
+      if (this.fileSize > this.maxLogBytes && this.oldestSeq <= this.state.ackedSeq) {
+        await this.compact().catch((error: unknown) => {
+          this.markFailed(error);
+          throw error;
+        });
+      } else {
+        await writeStateFile(this.dir, this.state);
+      }
     });
     this.pendingSave = write;
     // A write that never started (store closed) must not be joined forever.
@@ -632,29 +814,68 @@ function parseEventLines(text: string, log: Logger): SessionEvent[] {
 }
 
 /**
- * Returns a summary with nothing unfinished.
- *
- * @returns An empty {@link LogSummary}.
+ * Visits complete event lines in order until the visitor returns false.
+ * @param path - Event file path.
+ * @param log - Logger for invalid or partial lines.
+ * @param visit - Receives each validated event and its byte offset in the file.
  */
-function emptySummary(): LogSummary {
+async function scanEventFile(
+  path: string,
+  log: Logger,
+  visit: (event: SessionEvent, offset: number) => false | void,
+): Promise<void> {
+  let completeBytes = 0;
+  let parts: Buffer[] = [];
+  for await (const data of createReadStream(path)) {
+    const chunk = data as Buffer;
+    let offset = 0;
+    for (let newline = chunk.indexOf(10); newline !== -1; newline = chunk.indexOf(10, offset)) {
+      const end = newline + 1;
+      const tail = chunk.subarray(offset, end);
+      const line = parts.length === 0 ? tail : Buffer.concat([...parts, tail]);
+      parts = [];
+      offset = end;
+      completeBytes += line.length;
+      if (line.length === 1) continue;
+      let event: SessionEvent;
+      try {
+        event = parseSessionEvent(JSON.parse(line.toString('utf8')));
+      } catch (error) {
+        log.error('Skipping an invalid line of the event buffer', {
+          path,
+          error: errorMessage(error),
+        });
+        continue;
+      }
+      if (visit(event, completeBytes - line.length) === false) return;
+    }
+    if (offset < chunk.length) parts.push(chunk.subarray(offset));
+  }
+}
+
+/**
+ * Restores recovery metadata without mutating the on-disk checkpoint.
+ * @param checkpoint - Stored summary, when any history was compacted.
+ * @returns Mutable recovery metadata for scanning the remaining log.
+ */
+function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary {
   return {
-    openTurn: null,
-    startedTurnIds: new Set(),
-    userMessageCommandIds: new Set(),
-    cancelledPromptIds: new Set(),
-    configuredCommandIds: new Set(),
-    lastModelReport: null,
-    detachedEmitted: false,
+    openTurn: structuredClone(checkpoint?.openTurn ?? null),
+    startedTurnIds: new Set(checkpoint?.startedTurnIds),
+    userMessageCommandIds: new Set(checkpoint?.userMessageCommandIds),
+    cancelledPromptIds: new Set(checkpoint?.cancelledPromptIds),
+    configuredCommandIds: new Set(checkpoint?.configuredCommandIds),
+    lastModelReport: checkpoint?.lastModelReport ?? null,
+    detachedEmitted: checkpoint?.detachedEmitted ?? false,
   };
 }
 
 /**
- * Updates what a session log leaves unfinished.
- *
- * @param summary - Summary through the previous event.
- * @param event - Next event, in log order.
+ * Applies one event to the recovery summary.
+ * @param summary - Summary to update.
+ * @param event - The next event in sequence order.
  */
-function summarize(summary: LogSummary, event: SessionEvent): void {
+function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
   switch (event.type) {
     case 'turn.started':
       summary.openTurn = { turnId: event.payload.turnId, pendingRequestIds: [] };

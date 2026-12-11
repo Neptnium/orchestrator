@@ -1,5 +1,6 @@
 import { IdSchema } from '@app/protocol';
 import { LOG_LEVELS, type LogLevel } from './log.js';
+import { DEFAULT_EVENT_LOG_MAX_BYTES } from './store/session-store.js';
 
 /** Deadlines for starting an agent and shutting it down, in milliseconds. */
 export interface AgentDeadlines {
@@ -38,10 +39,17 @@ export interface RunnerConfig extends AgentDeadlines {
   fakeSpeed: number;
   /** Minimum log level. */
   logLevel: LogLevel;
+  /** Max bytes of one session's event buffer; defaults to 256 MiB. */
+  eventLogMaxBytes?: number;
+  /** Max UTF-8 bytes of a reassembled event; defaults to 32 MiB. */
+  chunkMaxBytes?: number;
 }
 
 /** Default root of the persistent volume inside a sandbox. */
 export const DEFAULT_DATA_DIR = '/data';
+
+/** Default byte budget for an event assembled from chunks. */
+export const DEFAULT_CHUNK_MAX_BYTES = 32 * 1024 ** 2;
 
 /**
  * Thrown when the environment does not hold a usable configuration.
@@ -132,6 +140,18 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     problems,
   );
 
+  const eventLogMaxBytes = byteLimit(
+    env,
+    'ORCH_RUNNER_EVENT_LOG_MAX_BYTES',
+    DEFAULT_EVENT_LOG_MAX_BYTES,
+    problems,
+  );
+  const chunkMaxBytes = byteLimit(
+    env,
+    'ORCH_RUNNER_CHUNK_MAX_BYTES',
+    DEFAULT_CHUNK_MAX_BYTES,
+    problems,
+  );
   if (problems.length > 0) throw new ConfigError(problems);
   return {
     serverUrl,
@@ -144,6 +164,8 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     agentCancelGraceMs,
     agentDetachGraceMs,
     agentStopGraceMs,
+    eventLogMaxBytes,
+    chunkMaxBytes,
   };
 }
 
@@ -168,6 +190,26 @@ function parseDeadline(
   if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) {
     problems.push(`${key} must be an integer from 1 to 2147483647 milliseconds`);
   }
+  return value;
+}
+
+/**
+ * Reads a configured byte limit with room for an event envelope.
+ * @param env - Runner environment.
+ * @param key - Variable name.
+ * @param fallback - Default size in bytes.
+ * @param problems - Configuration errors to report together.
+ * @returns The parsed limit.
+ */
+function byteLimit(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  problems: string[],
+): number {
+  const value = Number(env[key] ?? fallback);
+  if (!Number.isSafeInteger(value) || value < 1024)
+    problems.push(`${key} must be an integer of at least 1024`);
   return value;
 }
 

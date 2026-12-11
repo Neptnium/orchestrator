@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+
 /** Injection token of the configured {@link BlobStore}. */
 export const BLOB_STORE = Symbol('BLOB_STORE');
 
@@ -8,7 +10,7 @@ export const BLOB_STORE = Symbol('BLOB_STORE');
  * One of the four pluggable interfaces: local disk tonight, S3 later. Used for
  * content too large to keep inline in an event payload (full tool outputs).
  * Keys are slash-separated paths made of `[A-Za-z0-9._-]` segments. Only the
- * server creates them (`sessions/<session>/events/<seq>/...`), only for an
+ * server creates them (`sessions/<session>/events/<attempt>/<seq>/...`), only for an
  * event it is inserting for the first time; a runner can never supply one,
  * and an output is served only from its own session's namespace.
  */
@@ -19,9 +21,15 @@ export interface BlobStore {
   /** Reads a blob, or returns null when it does not exist. */
   get(key: string): Promise<Buffer | null>;
 
+  /** Opens a bounded-memory read stream, or returns null when the blob is absent. */
+  open(key: string): Promise<Readable | null>;
+
   /** Deletes every blob whose key starts with `prefix`. */
   deletePrefix(prefix: string): Promise<void>;
 }
+
+/** A blob write would exceed an object, session or store byte limit. */
+export class BlobLimitError extends Error {}
 
 /**
  * Validates a blob key.

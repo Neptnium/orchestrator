@@ -161,6 +161,12 @@ export interface AttachmentsTable {
   sha256: string;
 }
 
+/** Durable cleanup for one blob namespace or one failed ingest attempt. */
+export interface BlobDeletionsTable {
+  prefix: string;
+  retry_at: GeneratedTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database {
   users: UsersTable;
@@ -173,6 +179,7 @@ export interface Database {
   runner_commands: RunnerCommandsTable;
   driver_model_catalogs: DriverModelCatalogsTable;
   attachments: AttachmentsTable;
+  blob_deletions: BlobDeletionsTable;
 }
 
 /** A selected `sessions` row. */

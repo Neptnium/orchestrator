@@ -79,6 +79,36 @@ const ConfigSchema = z.object({
   ORCH_EVENT_BUS: z.enum(['memory']).default('memory'),
   ORCH_BLOB_STORE: z.enum(['local']).default('local'),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
+  ORCH_BLOB_MAX_OBJECT_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(32 * 1024 ** 2),
+  ORCH_BLOB_MAX_SESSION_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(512 * 1024 ** 2),
+  ORCH_BLOB_MAX_STORE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(8 * 1024 ** 3),
+  ORCH_RUNNER_CHUNK_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(32 * 1024 ** 2),
+  ORCH_RUNNER_CHUNKS_TOTAL_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(64 * 1024 ** 2),
+  ORCH_RUNNER_EVENT_LOG_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(256 * 1024 ** 2),
   ORCH_WEB_DIST: z.string().default(fileURLToPath(new URL('../../../web/dist', import.meta.url))),
   ORCH_STOP_TIMEOUT_SECONDS: z.coerce.number().int().min(0).default(10),
   ORCH_MONITOR_INTERVAL_MS: z.coerce.number().int().min(100).default(2000),
@@ -180,7 +210,16 @@ export interface AppConfig {
   /** Event bus implementation. */
   eventBus: 'memory';
   /** Blob store settings. */
-  blob: { store: 'local'; dir: string; toolOutputInlineBytes: number };
+  blob: {
+    store: 'local';
+    dir: string;
+    toolOutputInlineBytes: number;
+    maxObjectBytes: number;
+    maxSessionBytes: number;
+    maxStoreBytes: number;
+  };
+  /** UTF-8 byte budgets for chunk reassembly per event and across all connections. */
+  runnerChunks: { maxEventBytes: number; maxTotalBytes: number };
   /** Directory of the built web app, served at `/`. */
   webDist: string;
   /** Git host integration. */
@@ -223,6 +262,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     const value = c[key];
     if (value !== undefined) runnerEnv[key] = value;
   }
+  runnerEnv.ORCH_RUNNER_CHUNK_MAX_BYTES = String(
+    Math.min(c.ORCH_RUNNER_CHUNK_MAX_BYTES, c.ORCH_RUNNER_CHUNKS_TOTAL_BYTES),
+  );
+  runnerEnv.ORCH_RUNNER_EVENT_LOG_MAX_BYTES = String(c.ORCH_RUNNER_EVENT_LOG_MAX_BYTES);
   return {
     databaseUrl: c.ORCH_DATABASE_URL,
     listenHost: c.ORCH_LISTEN_HOST,
@@ -255,6 +298,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       store: c.ORCH_BLOB_STORE,
       dir: c.ORCH_BLOB_DIR,
       toolOutputInlineBytes: c.ORCH_TOOL_OUTPUT_INLINE_BYTES,
+      maxObjectBytes: c.ORCH_BLOB_MAX_OBJECT_BYTES,
+      maxSessionBytes: c.ORCH_BLOB_MAX_SESSION_BYTES,
+      maxStoreBytes: c.ORCH_BLOB_MAX_STORE_BYTES,
+    },
+    runnerChunks: {
+      maxEventBytes: c.ORCH_RUNNER_CHUNK_MAX_BYTES,
+      maxTotalBytes: c.ORCH_RUNNER_CHUNKS_TOTAL_BYTES,
     },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
