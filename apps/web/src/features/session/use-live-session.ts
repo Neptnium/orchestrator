@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { buildTimeline, type Timeline } from '../../lib/timeline';
 import { useSessionStream, type StreamState } from '../../lib/use-session-stream';
-import { authKeys } from '../auth/queries';
+import { meQuery } from '../auth/queries';
 import { sessionStreamPath } from './api';
 import { sessionKeys, sessionQuery } from './queries';
 
@@ -50,7 +50,7 @@ function patchList(
  * Follows one session live: its snapshot query and its SSE stream (replay,
  * then live, with resume). `status` frames update the snapshot and the
  * sidebar list; the end of the stream refreshes the snapshot; a stream the
- * browser gave up on re-checks the login.
+ * browser gave up on re-checks the login with a request of its own.
  *
  * @param sessionId - Session to follow; mount the caller with `key={sessionId}`.
  * @returns Snapshot, timeline, status, activity and stream state.
@@ -71,7 +71,11 @@ export function useLiveSession(sessionId: string): LiveSession {
       void queryClient.invalidateQueries({ queryKey: sessionKeys.sessions });
     },
     onClosed: () => {
-      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      // Often an expired login. Fetch it even when nothing observes the query
+      // (the account footer is in a sidebar that may be hidden, and invalidating
+      // only refetches observed queries): a 401 then reaches the query cache's
+      // error handler, which opens the login page.
+      void queryClient.query({ ...meQuery(), staleTime: 0 }).catch(() => undefined);
     },
   });
   const timeline = useMemo(() => buildTimeline(stream.events), [stream.events]);

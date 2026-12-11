@@ -57,6 +57,50 @@ describe('login', () => {
     expect(alert.getAttribute('role')).toBe('alert');
   });
 
+  /** Layouts where the account footer, the only observer of the login query, is hidden. */
+  const hiddenFooter: { layout: string; mobile: boolean; storage: Record<string, string> }[] = [
+    { layout: 'a phone with the drawer closed', mobile: true, storage: {} },
+    {
+      layout: 'a desktop with the sidebar hidden',
+      mobile: false,
+      storage: { 'shell.sidebarOpen': 'false' },
+    },
+  ];
+
+  it.each(hiddenFooter)(
+    'goes to the login page when the stream closes on an expired login, on $layout',
+    async ({ mobile, storage }) => {
+      // Nothing on the page observes the login query then (the account footer is
+      // in the hidden sidebar), so the stream itself must check it.
+      for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, value);
+      const target = `/sessions/${workerBySlug('elf-run').summary.id}`;
+      let expired = false;
+      const { router, streams } = await renderApp({
+        route: target,
+        mobile,
+        respond: (request) =>
+          expired && request.pathname === '/api/auth/me'
+            ? {
+                status: 401,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                  statusCode: 401,
+                  error: 'Unauthorized',
+                  message: 'Not logged in',
+                }),
+              }
+            : undefined,
+      });
+      await waitFor(() => hasText('Le checker valide le flag.'));
+      expect(hasText('you@example.com')).toBe(false);
+
+      expired = true;
+      streams[0]!.fail();
+      await waitFor(() => router.state.location.pathname === '/login');
+      expect(router.state.location.search).toEqual({ redirect: target });
+    },
+  );
+
   it('logs out from the sidebar footer and clears the cache', async () => {
     const { router, requests } = await renderApp({ route: '/' });
     expect(hasText('you@example.com', document.querySelector('nav')!)).toBe(true);

@@ -39,6 +39,8 @@ export interface FakeStream {
   url: string;
   /** Sends a `session-event` frame. */
   emit: (event: SessionEvent) => void;
+  /** The browser gives up on the stream (a non-200 answer): closed, then an `error` event. */
+  fail: () => void;
   /** Whether the app closed it. */
   closed: () => boolean;
 }
@@ -102,6 +104,10 @@ function installEventSource(
               lastEventId: String(event.seq),
             }),
           );
+        },
+        fail: () => {
+          this.readyState = FakeEventSource.CLOSED;
+          this.dispatchEvent(new Event('error'));
         },
         closed: () => this.readyState === FakeEventSource.CLOSED,
       });
