@@ -21,4 +21,9 @@ describe('NotificationsContent', () => {
     expect(list.classList.contains('min-h-0')).toBe(false);
     expect(list.classList.contains('min-h-24')).toBe(true);
   });
+
+  it('lets the wheel chain from the list to the panel (the popover contains it, not the list)', () => {
+    const { container } = render(<NotificationsContent />);
+    expect(container.querySelector('ul')!.classList.contains('overscroll-contain')).toBe(false);
+  });
 });

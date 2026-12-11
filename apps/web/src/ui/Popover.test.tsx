@@ -126,6 +126,8 @@ describe('Popover', () => {
       expect(dialog.dataset.side).toBe('bottom');
       expect(dialog.style.maxHeight).toBe('92px');
       expect(dialog.classList.contains('overflow-y-auto')).toBe(true);
+      // The page behind does not scroll once the popover reaches its end.
+      expect(dialog.classList.contains('overscroll-contain')).toBe(true);
     } finally {
       vi.restoreAllMocks();
     }

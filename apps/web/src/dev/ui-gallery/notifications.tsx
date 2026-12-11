@@ -42,12 +42,14 @@ export function NotificationsContent() {
         In a short popover the list shrinks and scrolls under the header, but
         not below one row (min-h-24): with less room the whole panel scrolls.
         A tab stop and a name let keyboard users scroll it (Safari does not
-        make scrollable elements focusable by itself).
+        make scrollable elements focusable by itself). No overscroll
+        containment here: at its end the wheel moves on to the panel, which
+        contains it (Popover), so the page stays put.
       */}
       <ul
         tabIndex={0}
         aria-label="Notification list"
-        className="m-0 min-h-24 flex-1 list-none overflow-y-auto overscroll-contain p-0 focus-visible:-outline-offset-2"
+        className="m-0 min-h-24 flex-1 list-none overflow-y-auto p-0 focus-visible:-outline-offset-2"
       >
         {NOTIFICATIONS.map((item) => (
           <li

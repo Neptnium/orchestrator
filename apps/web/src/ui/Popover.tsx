@@ -37,7 +37,9 @@ export interface PopoverProps {
  * are laid out in a column, so a list with `overflow-y-auto` can scroll under
  * a fixed header. Give such a list a minimum height of about one row (the
  * whole panel then scrolls when even that does not fit), a tab stop and an
- * accessible name (keyboard users must be able to reach it to scroll). Give the anchor `aria-expanded` and `aria-haspopup="dialog"`.
+ * accessible name (keyboard users must be able to reach it to scroll), and no
+ * overscroll containment of its own: the popover contains scrolling, so the
+ * wheel goes from the list to the panel but never to the page. Give the anchor `aria-expanded` and `aria-haspopup="dialog"`.
  *
  * @param props - Open state, close handler, anchor, accessible name, placement and content.
  * @returns The popover, or nothing when closed.
