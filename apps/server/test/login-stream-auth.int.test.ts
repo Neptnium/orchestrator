@@ -15,6 +15,7 @@ import {
   StubSandboxProvider,
   testConfig,
   waitFor,
+  waitForSandboxStart,
 } from './harness.js';
 
 const verificationGate = vi.hoisted(() => ({ pause: null as (() => Promise<void>) | null }));
@@ -146,7 +147,7 @@ describe('F17: stream authorization', () => {
     const peer = await startPeer();
     const { api, session, path, stream } = await streamSession();
     const sandboxId = session.sandboxId ?? '';
-    await waitFor(() => provider.started(sandboxId) || undefined, 'sandbox started');
+    await waitForSandboxStart(api, session.id);
     const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
     cleanups.push(() => runner.close());
     await runner.connect();
