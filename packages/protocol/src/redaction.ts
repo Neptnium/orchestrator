@@ -76,6 +76,27 @@ export class SecretRedactor {
   }
 
   /**
+   * Like {@link SecretRedactor.redact}, for text whose end may not have
+   * arrived yet (an unterminated stream line): a tail that is the start of a
+   * registered secret (4 characters or more) is replaced too, since the rest
+   * of the secret would follow in the next read.
+   *
+   * @param text - Text that may end in the middle of a secret.
+   * @returns The text with whole secrets and a partial trailing one replaced.
+   */
+  redactPartialTail(text: string): string {
+    const result = this.redact(text);
+    for (const value of this.values) {
+      for (let length = Math.min(value.length - 1, result.length); length >= 4; length -= 1) {
+        if (result.endsWith(value.slice(0, length))) {
+          return `${result.slice(0, result.length - length)}${REDACTED}`;
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
    * Returns a copy of a JSON-like value with every string redacted.
    *
    * @param value - Value (objects, arrays, strings, numbers, booleans, null).

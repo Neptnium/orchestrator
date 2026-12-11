@@ -13,12 +13,6 @@ const STDERR_LINE_CHARS = 500;
 /** Longest unterminated stderr line buffered before it is kept as is. */
 const STDERR_PENDING_CHARS = 64 * 1024;
 
-/**
- * Characters of an overflowing unterminated line carried into the next
- * piece, so that a secret cut by the overflow is whole in one of the pieces.
- */
-const STDERR_OVERLAP_CHARS = 4 * 1024;
-
 /** Byte streams of an agent process, as web streams (what JSON-RPC transports use). */
 export interface AgentStreams {
   /** Bytes to the agent (its stdin). */
@@ -41,6 +35,8 @@ export class AgentProcess {
   private readonly stderrTail: string[] = [];
   /** Start of a stderr line whose end has not arrived yet. */
   private stderrPending = '';
+  /** True while dropping the rest of a line that overflowed. */
+  private stderrSkipping = false;
   /** True when the executable could not be started (typically not installed). */
   spawnFailed = false;
   /** Resolves with a description of how the process ended. */
@@ -60,13 +56,23 @@ export class AgentProcess {
     // Whole lines are redacted before they are shortened: a secret split
     // across two reads, or across the length limit, is still caught (F07).
     this.child.stderr.on('data', (chunk: string) => {
-      const lines = (this.stderrPending + chunk).split('\n');
-      this.stderrPending = lines.pop() ?? '';
-      if (this.stderrPending.length > STDERR_PENDING_CHARS) {
-        lines.push(this.stderrPending);
-        this.stderrPending = this.stderrPending.slice(-STDERR_OVERLAP_CHARS);
+      let text = chunk;
+      if (this.stderrSkipping) {
+        const end = text.indexOf('\n');
+        if (end === -1) return;
+        this.stderrSkipping = false;
+        text = text.slice(end + 1);
       }
+      const lines = (this.stderrPending + text).split('\n');
+      this.stderrPending = lines.pop() ?? '';
       for (const line of lines) this.keepStderrLine(line);
+      if (this.stderrPending.length > STDERR_PENDING_CHARS) {
+        // Only the start of a line is ever kept: keep it now (redacted as a
+        // whole) and drop the rest of the line, so nothing is cut mid-line.
+        this.keepStderrLine(this.stderrPending);
+        this.stderrPending = '';
+        this.stderrSkipping = true;
+      }
     });
     this.child.stderr.once('end', () => {
       this.keepStderrLine(this.stderrPending);
@@ -123,10 +129,11 @@ export class AgentProcess {
   stderr(): string {
     // The unterminated last line is often the error itself (a process that
     // reports and keeps running, or whose 'end' comes after 'exit').
+    // Its end has not arrived: it may stop in the middle of a secret.
     const pending =
       this.stderrPending.trim() === ''
         ? []
-        : [sliceText(secrets.redact(this.stderrPending), STDERR_LINE_CHARS)];
+        : [sliceText(secrets.redactPartialTail(this.stderrPending), STDERR_LINE_CHARS)];
     return [...this.stderrTail, ...pending].join('\n');
   }
 

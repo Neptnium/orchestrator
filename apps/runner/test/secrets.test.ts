@@ -176,3 +176,60 @@ describe('F07: redaction before every cut (second review)', () => {
     expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 5));
   });
 });
+
+describe('F07: unterminated stderr lines never expose part of a secret (third review)', () => {
+  const emit = (child: AgentProcess, text: string) => {
+    (child as unknown as { child: { stderr: NodeJS.EventEmitter } }).child.stderr.emit(
+      'data',
+      text,
+    );
+  };
+  const live = () =>
+    new AgentProcess(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], tmpdir(), {});
+
+  it('the rest of an overflowing line is dropped, wherever a secret sits in it', async () => {
+    secrets.add(SECRET);
+    const child = live();
+    try {
+      emit(child, `${'a'.repeat(70 * 1024 - 4096 - 20)}${SECRET}${'b'.repeat(4096)}`);
+      emit(child, ' end\n');
+      expect(child.stderr()).not.toContain(SECRET.slice(20));
+      expect(child.stderr()).not.toContain('b');
+    } finally {
+      await child.stop(100);
+    }
+  });
+
+  it('a secret whose end has not arrived yet is hidden in the visible last line', async () => {
+    secrets.add(SECRET);
+    const child = live();
+    try {
+      emit(child, `Invalid API key ${SECRET.slice(0, 20)}`);
+      expect(child.stderr()).not.toContain(SECRET.slice(0, 20));
+      expect(child.stderr()).toContain('Invalid API key');
+      emit(child, `${SECRET.slice(20)}\n`);
+      expect(child.stderr()).toBe('Invalid API key [redacted]');
+    } finally {
+      await child.stop(100);
+    }
+  });
+
+  it('a line after an overflow never starts in the middle of a character', async () => {
+    const child = live();
+    try {
+      // An odd length: a cut 4,096 units from the end would land mid-pair.
+      emit(child, `${'\u{1F600}'.repeat(40 * 1024)}x`);
+      emit(child, 'tail\nnext line\n');
+      const lines = child.stderr().split('\n');
+      expect(lines.at(-1)).toBe('next line');
+      expect(lines).toHaveLength(2);
+      expect(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+          lines[0] ?? '',
+        ),
+      ).toBe(false);
+    } finally {
+      await child.stop(100);
+    }
+  });
+});

@@ -53,4 +53,14 @@ describe('F07: SecretRedactor', () => {
     expect(redacted).not.toContain(JSON.stringify(secret).slice(1, -1));
     expect(JSON.parse(redacted)).toEqual({ msg: 'login failed for [redacted]' });
   });
+
+  it('also replaces a trailing start of a secret in text that is still arriving', () => {
+    const redactor = new SecretRedactor();
+    redactor.add('synthetic-secret-value-1234');
+    expect(redactor.redactPartialTail('key synthetic-secr')).toBe('key [redacted]');
+    expect(redactor.redactPartialTail('key synthetic-secret-value-1234 ok')).toBe(
+      'key [redacted] ok',
+    );
+    expect(redactor.redactPartialTail('nothing here')).toBe('nothing here');
+  });
 });
