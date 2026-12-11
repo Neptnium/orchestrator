@@ -167,11 +167,22 @@ export class AgentProcess {
   }
 
   private async stopGroup(graceMs: number): Promise<void> {
-    if (!this.signal('SIGTERM')) return;
     const deadline = performance.now() + graceMs;
-    for (let remaining = graceMs; remaining > 0; remaining = deadline - performance.now()) {
+    let signal: NodeJS.Signals | 0 = 'SIGTERM';
+    for (;;) {
+      try {
+        if (!this.signal(signal)) return;
+        signal = 0;
+      } catch (error) {
+        // macOS can return EPERM for a group whose last member is exiting.
+        // Let it be reaped within the grace period, then surface any persistent error.
+        if (process.platform !== 'darwin' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+          throw error;
+        }
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
       await delay(Math.min(25, remaining));
-      if (!this.signal(0)) return;
     }
     this.signal('SIGKILL');
   }
