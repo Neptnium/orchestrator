@@ -151,13 +151,14 @@ Runner side, per session, on the sandbox volume (`/data/runner/sessions/<id>`):
   included), so no other event can take the failed seq.
 - `state.json`: `nextSeq`, `ackedSeq`, processed command ids, queued prompts.
 
-A failed append or state save stops the session's runtime before the agent
-runs again (the running turn is aborted, the driver closed). The runner then
-reloads the session from disk with backoff (1 s doubling to 60 s), exactly as
-a new runner process would: an interrupted turn is closed with
-`runner_restarted`, prompts not yet started run, and the runner reconnects so
-the server resends commands it has not seen acked. A prompt whose
-`turn.started` was already written is not re-run; its turn ends with an
+A failed append, state save, command record or rewind stops the session's
+runtime before the agent runs again (the running turn is aborted, the driver
+closed), and the store refuses further writes. The runner then reloads the
+session from disk with backoff (1 s doubling to 60 s while failures continue),
+exactly as a new runner process would: an interrupted turn is closed with
+`runner_restarted` and prompts not yet started run. If the session dropped a
+command meanwhile, the runner reconnects so the server resends it. A prompt
+whose `turn.started` was already written is not re-run; its turn ends with an
 error. What this does **not** cover: a corrupt or missing state file or
 volume (F15), and the bounded receipt cache of processed command ids (F12).
 

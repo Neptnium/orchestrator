@@ -327,12 +327,14 @@ more than the code does. Corrections first, then the decisions of this pass.
   is accepted next to Manual (read-only, entered only after the user
   approves it); an explicit "allow always" option that switches Claude Code
   to another mode stops the session, as documented.
-- **F01 — stop, repair, reload.** A failed append or state save stops the
-  runtime. The store truncates an uncertain append back to the last good
-  length and refuses every later append, so a seq is never reused in the
-  same process. The runner then reloads the session from disk with backoff
-  (the restart path, since sandboxes have no restart policy) and reconnects
-  so commands are resent.
+- **F01 — stop, repair, reload.** A failed append, state save, command
+  record or rewind stops the session's runtime. The store truncates an
+  uncertain append back to the last good length and then refuses every
+  write (events and state) until reloaded, so a seq is never reused and a
+  half-applied memory state is never saved. The runner reloads the session
+  from disk (the restart path, since sandboxes have no restart policy) with
+  a backoff that keeps growing while failures continue, and reconnects the
+  shared socket only when the session dropped a command or a resend.
 - **F09 — chunk instead of truncate.** Oversized events are sent as ordered
   `event.chunk` parts and reassembled by the server. To bound one event, the
   runner caps every string of a driver event at 16 Mi characters (marked
@@ -364,10 +366,14 @@ more than the code does. Corrections first, then the decisions of this pass.
 - **F04 — a listener on every database client.** pg-pool listens only while
   a client is idle; each client gets its own `error` listener when it
   connects, so a connection lost during a transaction cannot kill the server.
-- **An adversarial review of the fixes themselves.** After the first pass,
-  independent reviewers read each batch of fixes and a second agent tried to
-  refute each problem they reported. Every medium or high problem was
-  confirmed and fixed in a follow-up commit carrying the finding's id.
+- **Adversarial reviews of the fixes themselves, until dry.** After the
+  first pass, independent reviewers read each batch of fixes and another
+  agent tried to refute each problem they reported. Confirmed problems were
+  fixed in follow-up commits carrying the finding's id, and the follow-ups
+  were reviewed again the same way: four rounds, each narrower, until a
+  round found no medium or high problem in the newest code. Most of the
+  later findings were in the recovery code added for F01 (reloading a
+  session after a storage failure), which is new in this pass.
 - **Commits without the pre-commit hook in this pass.** The hook reads
   `.env.secrets`, which this pass may not read; each commit's staged diff was
   instead scanned for token patterns.
