@@ -266,7 +266,7 @@ export class SessionRuntime {
   }
 
   /**
-   * True once a persistence failure stopped this runtime (see {@link SessionRuntime.failStorage}).
+   * True once a persistence failure stopped this runtime (see `failStorage`).
    *
    * @returns Whether the runtime stopped on a storage failure.
    */
@@ -672,7 +672,7 @@ export class SessionRuntime {
 
   /**
    * Appends an event to the buffer and notifies the runner. Does nothing once
-   * halted. A failed write stops the runtime ({@link SessionRuntime.failStorage}):
+   * halted. A failed write stops the runtime (`failStorage`):
    * the history would otherwise silently miss the event while the agent goes on.
    *
    * @param body - Event type and payload.
