@@ -369,7 +369,9 @@ be cloned; the session continues in an empty workspace), `driver_unavailable`
 permission mode at start, fatal) and `permission_mode_changed` (Claude Code
 left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driver event could not fit the
 delivery limit even with every string shortened; it was dropped, and a
-permission request in that case is denied). A fatal error stops the
+permission request in that case is denied). `attachment_unavailable` (an
+attachment of the prompt could not be downloaded or failed its check; the
+turn ends with `error` without running the agent, see "Attachments"). A fatal error stops the
 driver and later prompts fail with `driver_unavailable`; it does not change
 the session status. Known secret values in the free-form content of any
 event (text, titles, outputs, tool inputs with their property names) are
@@ -616,7 +618,7 @@ resent on every connection):
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `session.configure`     | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach` |
 | `session.cancel_prompt` | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                    |
-| `prompt.attachments`    | handles `attachments` on `session.prompt`                                                                        |
+| `prompt.attachments`    | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")              |
 | `approval_modes`        | applies the session's approval mode to permission requests (`decideApproval`)                                    |
 | `agent.models`          | writes `agent.models`                                                                                            |
 | `plan.updated`          | writes `plan.updated`                                                                                            |
@@ -706,24 +708,25 @@ of this version accept the new fields and ignore them until the PR named in
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                               | Body                                 | Response                                                      |
-| --------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
-| `GET /api/projects`                           |                                      | `Project[]` (`ProjectListSchema`), by name                    |
-| `POST /api/projects`                          | `CreateProjectRequest`               | 201 `Project`                                                 |
-| `GET /api/projects/:id`                       |                                      | `Project`                                                     |
-| `PATCH /api/projects/:id`                     | `UpdateProjectRequest`               | `Project`                                                     |
-| `GET /api/projects/:id/board`                 |                                      | `Board` (`buildBoard`)                                        |
-| `GET /api/projects/:scope/stream`             |                                      | SSE, see "Project stream"; `:scope` is a project id or `none` |
-| `GET /api/sessions?projectId=&archived=`      | query: `SessionListQuery`            | `SessionSummary[]`                                            |
-| `PATCH /api/sessions/:id`                     | `UpdateSessionRequest`               | `SessionDetail`                                               |
-| `POST /api/sessions/:id/config`               | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                     |
-| `DELETE /api/sessions/:id/prompts/:commandId` |                                      | 202 `{ commandId }`; 409 when the prompt is not queued        |
-| `POST /api/attachments`                       | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                           |
-| `GET /api/sessions/:id/workspace/tree?path=`  | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                       |
-| `GET /api/sessions/:id/workspace/file?path=`  | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                               |
-| `GET /api/sessions/:id/workspace/git`         |                                      | `WorkspaceGitSummary`                                         |
-| `POST /api/sessions/:id/tasks/:taskId/stop`   |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below     |
-| `GET /api/usage`                              |                                      | `UsageReport[]`: the last `usage.updated` per driver          |
+| Method and path                                          | Body                                 | Response                                                      |
+| -------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
+| `GET /api/projects`                                      |                                      | `Project[]` (`ProjectListSchema`), by name                    |
+| `POST /api/projects`                                     | `CreateProjectRequest`               | 201 `Project`                                                 |
+| `GET /api/projects/:id`                                  |                                      | `Project`                                                     |
+| `PATCH /api/projects/:id`                                | `UpdateProjectRequest`               | `Project`                                                     |
+| `GET /api/projects/:id/board`                            |                                      | `Board` (`buildBoard`)                                        |
+| `GET /api/projects/:scope/stream`                        |                                      | SSE, see "Project stream"; `:scope` is a project id or `none` |
+| `GET /api/sessions?projectId=&archived=`                 | query: `SessionListQuery`            | `SessionSummary[]`                                            |
+| `PATCH /api/sessions/:id`                                | `UpdateSessionRequest`               | `SessionDetail`                                               |
+| `POST /api/sessions/:id/config`                          | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                     |
+| `DELETE /api/sessions/:id/prompts/:commandId`            |                                      | 202 `{ commandId }`; 409 when the prompt is not queued        |
+| `POST /api/attachments`                                  | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                           |
+| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                       |
+| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                               |
+| `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                         |
+| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below     |
+| `GET /api/usage`                                         |                                      | `UsageReport[]`: the last `usage.updated` per driver          |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments")     | the attachment's bytes, for runners only                      |
 
 Example `SessionDetail`:
 
@@ -1045,10 +1048,13 @@ composer's stop button uses it.
 
 ### Attachments
 
-`AttachmentRef` is `{ id, name, mediaType, size }`: `id` assigned by the
-server, `name` for display only (no path), `mediaType` a lowercase
+`AttachmentRef` is `{ id, name, mediaType, size, sha256 }`: `id` assigned by
+the server, `name` for display only (no path), `mediaType` a lowercase
 `type/subtype` without parameters, `size` in bytes (at most 25 MiB, 10
-files per prompt). Upload is `POST /api/attachments` with the file's bytes
+files per prompt), `sha256` the lowercase hexadecimal SHA-256 of the bytes,
+computed by the server at upload (optional in the schema only so that
+references written before it keep parsing; a server that stores
+attachments always sets it). Upload is `POST /api/attachments` with the file's bytes
 (the bytes go to the BlobStore; the server derives name and media type from
 the request and normalizes them). A prompt names uploaded files by id
 (`attachmentIds`); the server checks they belong to the user and copies the
@@ -1056,7 +1062,55 @@ references into `session.prompt.attachments`, which the runner copies into
 `user.message.attachments`. A media type that contains a known secret is
 replaced by `application/octet-stream`, and a redacted name is cut back to
 255 characters (see "Payload examples", `agent.error`), so the event stays
-valid.
+valid. Event redaction keeps `sha256` as it is.
+
+#### Downloading the bytes (runner)
+
+A runner fetches the bytes of an attachment over HTTP, authenticated with
+its runner token, not over the WebSocket:
+
+```
+GET /api/runner/sessions/:sessionId/attachments/:attachmentId     (runnerAttachmentPath)
+Authorization: Bearer <runner token>
+```
+
+- **Ownership.** The server answers only when the token's sandbox is the
+  session's sandbox and one of the session's `session.prompt` commands
+  (`runner_commands`) lists the attachment in its `attachments`. Anything
+  else answers `not_found`, whatever the reason, so a runner learns nothing
+  about other sandboxes; a session that ended answers `session_closed`. The
+  token travels only in the header, never in the URL.
+- **Response.** `200` with the bytes as `application/octet-stream`, and a
+  `Content-Length` equal to the reference's `size`. Errors are `AttachmentDownloadError` bodies (the API error plus
+  `code`, status from `ATTACHMENT_DOWNLOAD_HTTP_STATUS`): `unauthorized`
+  401, `not_found` 404, `session_closed` 410, `internal` 500.
+- **Integrity and limits.** The runner reads at most the reference's `size`
+  (at most 25 MiB, so at most 250 MiB per prompt,
+  `MAX_PROMPT_ATTACHMENT_BYTES`), hashes while reading, and keeps the bytes
+  only when `checkAttachmentDownload` answers `ok` (same size, same
+  digest); a reference without `sha256` is not used. It runs at most 3
+  downloads at once (`MAX_CONCURRENT_ATTACHMENT_DOWNLOADS`), gives each 5
+  minutes (`ATTACHMENT_DOWNLOAD_TIMEOUT_MS`), and tries one at most 3 times
+  (`MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS`, with backoff) after a network error,
+  a timeout, a 500 or a failed check; 401, 404 and 410 are final.
+- **When.** After acking the prompt and writing its `user.message`, before
+  its turn runs. When an attachment cannot be obtained, the turn still
+  starts (so the prompt leaves the queue), the runner writes a non-fatal
+  `agent.error` with code `attachment_unavailable` naming the file, and the
+  turn ends with `error` without running the agent.
+- **Where.** The runner keeps the bytes outside the workspace (under its
+  session directory on the volume, so they are never committed by
+  accident) and hands them to the driver: ACP `image` or `resource` content
+  blocks for Claude Code, file paths (`localImage` for images) for Codex.
+- **Capability.** `prompt.attachments`: a runner announcing it handles
+  `attachments` on `session.prompt` and downloads them this way. The server
+  sends attachments only to such runners, so no new capability is needed.
+
+Why HTTP rather than WebSocket requests: up to 250 MiB per prompt would be
+about 330 MiB of base64 in frames on the socket that carries events and
+acks (head-of-line blocking, and frames ignore the socket's backpressure,
+F09); an HTTP response streams the bytes with flow control, and the runner
+already dials out to the server with its token.
 
 ## Rich timeline
 

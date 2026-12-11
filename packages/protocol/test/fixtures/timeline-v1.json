@@ -1,5 +1,5 @@
 {
-  "description": "Events and messages in the shape the rich timeline, workspace RPC and usage additions defined them (protocol version 1, December 2026). Payloads are as the server stores them: parsed, defaults included. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
+  "description": "Events and messages in the shape the rich timeline, workspace RPC, usage and attachment download additions defined them (protocol version 1, December 2026). Payloads are as the server stores them: parsed, defaults included. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
   "logs": {
     "rich-turn-with-task-and-usage": [
       {
@@ -76,7 +76,16 @@
         "type": "user.message",
         "payload": {
           "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
-          "text": "Limit flag 2 to 3 attempts"
+          "text": "Limit flag 2 to 3 attempts",
+          "attachments": [
+            {
+              "id": "5d1e0000-0000-4000-8000-0000000000bb",
+              "name": "trace.csv",
+              "mediaType": "text/csv",
+              "size": 2048,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0123456789abcdef0123456789abcdef"
+            }
+          ]
         },
         "ts": "2026-12-10T22:03:00.000Z"
       },
@@ -288,6 +297,21 @@
     ]
   },
   "commands": [
+    {
+      "kind": "session.prompt",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "sessionId": "0190c6b2-0000-4000-8000-0000000000aa",
+      "text": "Limit flag 2 to 3 attempts",
+      "attachments": [
+        {
+          "id": "5d1e0000-0000-4000-8000-0000000000bb",
+          "name": "trace.csv",
+          "mediaType": "text/csv",
+          "size": 2048,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0123456789abcdef0123456789abcdef"
+        }
+      ]
+    },
     {
       "kind": "session.stop_task",
       "commandId": "9e6b0000-0000-4000-8000-000000000002",

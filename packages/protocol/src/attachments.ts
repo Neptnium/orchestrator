@@ -3,7 +3,9 @@ import { IdSchema } from './common.js';
 
 /*
  * Files attached to a prompt. The bytes live in the BlobStore; the protocol
- * only carries references.
+ * only carries references. A runner fetches the bytes of an attachment
+ * referenced by a prompt command over HTTP, authenticated with its runner
+ * token (see {@link runnerAttachmentPath}).
  */
 
 /** Most attachments one prompt may carry. */
@@ -11,6 +13,9 @@ export const MAX_ATTACHMENTS_PER_PROMPT = 10;
 
 /** Largest attachment, in bytes (25 MiB). */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+/** Most attachment bytes one prompt may carry (10 files of 25 MiB). */
+export const MAX_PROMPT_ATTACHMENT_BYTES = MAX_ATTACHMENTS_PER_PROMPT * MAX_ATTACHMENT_BYTES;
 
 /** Maximum length of an attachment file name, in characters. */
 export const MAX_ATTACHMENT_NAME_LENGTH = 255;
@@ -26,6 +31,9 @@ export const MediaTypeSchema = z
   .string()
   .max(255)
   .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/, 'Invalid media type');
+
+/** Schema of a SHA-256 digest in lowercase hexadecimal (64 characters). */
+export const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'Invalid SHA-256 digest');
 
 /**
  * Schema of a reference to an uploaded file.
@@ -49,6 +57,13 @@ export const AttachmentRefSchema = z.object({
   mediaType: MediaTypeSchema,
   /** Size in bytes. */
   size: z.int().min(0).max(MAX_ATTACHMENT_BYTES),
+  /**
+   * SHA-256 of the bytes, computed by the server at upload. Optional only so
+   * that references written before it existed keep parsing: a server that
+   * stores attachments always sets it, and a runner refuses to use bytes it
+   * cannot check against it.
+   */
+  sha256: Sha256HexSchema.optional(),
 });
 
 /** A reference to an uploaded file. */
@@ -56,3 +71,90 @@ export type AttachmentRef = z.infer<typeof AttachmentRefSchema>;
 
 /** Schema of a list of attachments on one prompt. */
 export const AttachmentListSchema = z.array(AttachmentRefSchema).max(MAX_ATTACHMENTS_PER_PROMPT);
+
+/**
+ * Path of the attachment download route of runners, relative to the
+ * server's URL (`ORCH_SERVER_URL`).
+ *
+ * @remarks
+ * `GET` with `Authorization: Bearer <runner token>`. The server answers the
+ * bytes (`200`, `Content-Type: application/octet-stream`, `Content-Length`)
+ * only when the session is attached to the token's sandbox and one of the
+ * session's `session.prompt` commands references the attachment; errors are
+ * {@link AttachmentDownloadErrorSchema} bodies. The token never goes in the
+ * URL.
+ *
+ * @param sessionId - Session whose prompt command references the attachment.
+ * @param attachmentId - Attachment id, as in the reference.
+ * @returns The path, for example `/api/runner/sessions/<id>/attachments/<id>`.
+ * @throws ZodError when an id is not a UUID.
+ */
+export function runnerAttachmentPath(sessionId: string, attachmentId: string): string {
+  return `/api/runner/sessions/${IdSchema.parse(sessionId)}/attachments/${IdSchema.parse(attachmentId)}`;
+}
+
+/**
+ * How long a runner waits for one attachment download, in milliseconds
+ * (5 minutes: 25 MiB at about 85 KiB/s). It then retries, see the docs.
+ */
+export const ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+
+/** Most attachment downloads one runner runs at the same time. */
+export const MAX_CONCURRENT_ATTACHMENT_DOWNLOADS = 3;
+
+/** Downloads a runner tries for one attachment before giving up on it. */
+export const MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS = 3;
+
+/**
+ * Error codes of the attachment download route.
+ *
+ * @remarks
+ * `unauthorized`: missing or invalid runner token. `not_found`: no such
+ * session or attachment, the session is not attached to the token's
+ * sandbox, or none of its `session.prompt` commands references the
+ * attachment (one code for all, so a runner learns nothing about other
+ * sandboxes). `session_closed`: the session ended (stopped, crashed or
+ * failed). `internal`: the bytes cannot be read.
+ */
+export const ATTACHMENT_DOWNLOAD_ERROR_CODES = [
+  'unauthorized',
+  'not_found',
+  'session_closed',
+  'internal',
+] as const;
+
+/** Schema of an attachment download error code. */
+export const AttachmentDownloadErrorCodeSchema = z.enum(ATTACHMENT_DOWNLOAD_ERROR_CODES);
+
+/** An attachment download error code, see {@link ATTACHMENT_DOWNLOAD_ERROR_CODES}. */
+export type AttachmentDownloadErrorCode = z.infer<typeof AttachmentDownloadErrorCodeSchema>;
+
+/** HTTP status of each attachment download error code. */
+export const ATTACHMENT_DOWNLOAD_HTTP_STATUS: Readonly<
+  Record<AttachmentDownloadErrorCode, number>
+> = {
+  unauthorized: 401,
+  not_found: 404,
+  session_closed: 410,
+  internal: 500,
+};
+
+/**
+ * Tells whether a runner may use downloaded bytes for a reference.
+ *
+ * @remarks
+ * The size must be the reference's, and the digest must be present and
+ * equal: bytes that cannot be checked are not used.
+ *
+ * @param ref - The reference from the prompt command.
+ * @param download - Size and SHA-256 (lowercase hex) of the bytes received.
+ * @returns `ok`, or why the bytes are refused.
+ */
+export function checkAttachmentDownload(
+  ref: Pick<AttachmentRef, 'size' | 'sha256'>,
+  download: { size: number; sha256: string },
+): 'ok' | 'size_mismatch' | 'no_digest' | 'digest_mismatch' {
+  if (download.size !== ref.size) return 'size_mismatch';
+  if (ref.sha256 === undefined) return 'no_digest';
+  return download.sha256 === ref.sha256 ? 'ok' : 'digest_mismatch';
+}

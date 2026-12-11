@@ -8,7 +8,7 @@ import {
   ModelIdSchema,
   ModelListSourceSchema,
 } from './agent.js';
-import { MAX_ATTACHMENTS_PER_PROMPT } from './attachments.js';
+import { AttachmentDownloadErrorCodeSchema, MAX_ATTACHMENTS_PER_PROMPT } from './attachments.js';
 import { SessionPullRequestSchema } from './board.js';
 import {
   AgentDriverIdSchema,
@@ -283,6 +283,18 @@ export const WorkspaceApiErrorSchema = ApiErrorSchema.extend({ code: WorkspaceEr
 
 /** Error body of a workspace route. */
 export type WorkspaceApiError = z.infer<typeof WorkspaceApiErrorSchema>;
+
+/**
+ * Schema of the error body of the runner's attachment download route
+ * (`runnerAttachmentPath`): the usual API error, plus the download error
+ * code (its HTTP status is `ATTACHMENT_DOWNLOAD_HTTP_STATUS`).
+ */
+export const AttachmentDownloadErrorSchema = ApiErrorSchema.extend({
+  code: AttachmentDownloadErrorCodeSchema,
+});
+
+/** Error body of the attachment download route. */
+export type AttachmentDownloadError = z.infer<typeof AttachmentDownloadErrorSchema>;
 
 /**
  * SSE event names used by `GET /api/sessions/:id/stream`.

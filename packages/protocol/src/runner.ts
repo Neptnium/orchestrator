@@ -34,7 +34,9 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   `session.configured` event; also the agent settings of `session.attach`.
  * - `session.cancel_prompt`: the `session.cancel_prompt` command and the
  *   `prompt.cancelled` event.
- * - `prompt.attachments`: `attachments` on `session.prompt`.
+ * - `prompt.attachments`: `attachments` on `session.prompt`; the runner
+ *   downloads their bytes ({@link runnerAttachmentPath}) and checks them
+ *   ({@link checkAttachmentDownload}) before the prompt's turn.
  * - `approval_modes`: the runner applies {@link decideApproval} with the
  *   session's approval mode.
  * - `agent.models`: the runner emits `agent.models`.

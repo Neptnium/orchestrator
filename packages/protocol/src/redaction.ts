@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MediaTypeSchema } from './attachments.js';
+import { MediaTypeSchema, Sha256HexSchema } from './attachments.js';
 import { IdSchema, LocalIdSchema, TimestampSchema } from './common.js';
 import { EventPayloadSchemas, type SessionEventType } from './events.js';
 import { WorkspaceEntryPathSchema, WorkspacePathSchema } from './workspace.js';
@@ -9,7 +9,7 @@ export const REDACTED = '[redacted]';
 
 /**
  * Schemas of identifiers and other checked keys in event payloads: ids,
- * timestamps and workspace paths. Their values are kept as they are by
+ * timestamps, workspace paths and digests. Their values are kept as they are by
  * {@link SecretRedactor.redactEventPayload}.
  */
 const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
@@ -18,6 +18,7 @@ const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
   TimestampSchema,
   WorkspacePathSchema,
   WorkspaceEntryPathSchema,
+  Sha256HexSchema,
 ]);
 
 /**
@@ -172,9 +173,10 @@ export class SecretRedactor {
    *   by definition;
    * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
    *   are opaque correlation keys (a permission answer names its request and
-   *   option by them); so are timestamps ({@link TimestampSchema}) and
-   *   workspace paths ({@link WorkspacePathSchema}): a rewritten one would
-   *   no longer be valid or name its file;
+   *   option by them); so are timestamps ({@link TimestampSchema}),
+   *   workspace paths ({@link WorkspacePathSchema}) and digests
+   *   ({@link Sha256HexSchema}): a rewritten one would no longer be valid or
+   *   name its file;
    * - free-form strings (text, titles, outputs, messages) are redacted, then
    *   cut back to their schema's maximum length when they have one (the
    *   replacement can be longer than the secret);
