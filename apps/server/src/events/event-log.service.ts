@@ -98,7 +98,8 @@ export class EventLogService {
    * @param sandboxId - Sandbox of the sending runner (authenticated).
    * @param sessionId - Session the events belong to.
    * @param events - Validated events, in seq order.
-   * @param isCurrentWriter - Re-checked under the session lock; a superseded connection writes nothing.
+   * @param isCurrentWriter - Checked under the session lock before writing and again just
+   *   before commit; a connection superseded by then writes nothing (its transaction rolls back).
    * @returns What to ack and whether the session is closed for this runner.
    */
   async ingestRunnerEvents(
@@ -120,13 +121,12 @@ export class EventLogService {
       };
     }
     const nothing = { gap: false, changed: false, conflictSeq: null, superseded: false };
-    const result = await this.db.transaction().execute(async (tx) => {
+    const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
+    const writing = this.db.transaction().execute(async (tx) => {
       const session = await this.lockSession(tx, sessionId);
       // Checked under the lock: a connection replaced while this batch waited
       // must not write (F10).
-      if (!isCurrentWriter()) {
-        return { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
-      }
+      if (!isCurrentWriter()) return superseded;
       if (session?.sandbox_id !== sandboxId) {
         return { ...nothing, upToSeq: 0, closedReason: 'unknown session' };
       }
@@ -169,8 +169,19 @@ export class EventLogService {
         status = nextSessionStatus(status, event.type);
       }
       const changed = lastSeq !== session.last_seq;
-      if (changed) await this.advance(tx, session, lastSeq, status);
+      if (changed) {
+        await this.advance(tx, session, lastSeq, status);
+        // Checked again just before commit: a connection replaced while this
+        // batch was being written (a blob, the rows) rolls it back. A
+        // replacement registered during the commit itself waits for it
+        // before reading its watermarks (`RunnerGateway`, hello).
+        if (!isCurrentWriter()) throw new SupersededWrite();
+      }
       return { ...nothing, upToSeq: lastSeq, closedReason: null, gap, changed };
+    });
+    const result = await writing.catch((error: unknown) => {
+      if (error instanceof SupersededWrite) return superseded;
+      throw error;
     });
     if (result.changed) this.notifyAppended(sessionId);
     return {
@@ -377,6 +388,9 @@ export class EventLogService {
     return { ...event, payload: { ...event.payload, output: inline, truncated: true, blobKey } };
   }
 }
+
+/** Thrown inside an ingest transaction to roll it back when its connection was superseded. */
+class SupersededWrite extends Error {}
 
 /**
  * Structural equality of JSON values, ignoring key order (Postgres `jsonb`

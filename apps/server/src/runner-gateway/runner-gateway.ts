@@ -42,6 +42,12 @@ interface Connection {
   superseded: boolean;
   /** Messages are handled one at a time, in order. */
   queue: Promise<void>;
+  /**
+   * Settles once the connection this one replaced has finished the work it
+   * had started (an ingest that passed the writer check before the
+   * replacement): `hello` waits for it before reading the watermarks.
+   */
+  handoff: Promise<void>;
   /** Reassembles events sent as `event.chunk` parts. */
   chunks: EventChunkAssembler;
 }
@@ -162,6 +168,9 @@ export class RunnerGateway {
       sent: new Set(),
       superseded: false,
       queue: Promise.resolve(),
+      // The previous queue never rejects (see `enqueue`); later messages on
+      // the superseded socket are dropped without writing.
+      handoff: previous?.queue ?? Promise.resolve(),
       chunks: new EventChunkAssembler(),
     };
     this.connections.set(sandboxId, connection);
@@ -337,6 +346,10 @@ export class RunnerGateway {
       this.closeWithError(connection, 'unauthorized', 'Token does not belong to this sandbox');
       return;
     }
+    // An ingest of the replaced connection may still be committing (or
+    // rolling back): the watermarks are read once it is done (F10).
+    await connection.handoff;
+    if (!this.isCurrent(connection)) return;
     const sessions = await this.db
       .selectFrom('sessions')
       .select(['id', 'status', 'last_seq'])
