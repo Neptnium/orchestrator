@@ -105,9 +105,9 @@ async function signIn(): Promise<void> {
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  // Sessions are not stopped between tests: leave room for all of them.
+  // Sessions accumulate across cases. Leave room without starting 1,000 stop workers.
   config = testConfig(database.url, {
-    ORCH_MAX_SANDBOXES: '1000',
+    ORCH_MAX_SANDBOXES: '200',
     ORCH_SANDBOX_IMAGE: 'test-orchestrator-runner',
     ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'test-orchestrator-runner',
     ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
@@ -498,6 +498,24 @@ describe('orchestrator home', () => {
     });
   });
 
+  it("inherits the project's orchestrator agent for fields the home request omits", async () => {
+    const project = await createProject();
+    await api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: {
+        agents: {
+          orchestrator: { driver: 'fake', model: 'lead', effort: 'high', approvalMode: 'auto' },
+        },
+      },
+    });
+    const { session } = await ensure(project.id, { effort: null });
+    expect(session).toMatchObject({
+      driver: 'fake',
+      model: 'lead',
+      effort: null,
+      approvalMode: 'auto',
+    });
+  });
+
   it('creates one session for requests that arrive at once', async () => {
     const project = await createProject();
     const responses = await Promise.all(
@@ -716,8 +734,18 @@ describe('orchestrator tools', () => {
   });
 
   it('never gives a worker more freedom than the orchestrator session has', async () => {
-    const { lead } = await startOrchestrator({ approvalMode: 'auto' });
-    expect((await spawn(lead, { approvalMode: 'auto_approve' })).approvalMode).toBe('auto');
+    const { project, lead } = await startOrchestrator({ approvalMode: 'auto' });
+    await api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: {
+        agents: {
+          worker: { driver: 'fake', model: 'worker', effort: 'high', approvalMode: 'auto_approve' },
+        },
+        workerAutomation: { autoReview: true },
+      },
+    });
+    const inherited = await spawn(lead, { approvalMode: 'auto_approve' });
+    expect(inherited).toMatchObject({ model: 'worker', effort: 'high', approvalMode: 'auto' });
+    expect((await detailOf(inherited.sessionId)).automation.autoReview).toBe(true);
     expect((await spawn(lead, { approvalMode: 'approve_for_me' })).approvalMode).toBe(
       'approve_for_me',
     );

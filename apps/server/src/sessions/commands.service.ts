@@ -4,7 +4,12 @@ import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
-import { JobsService, type JobPayloads } from '../jobs/jobs.service.js';
+import {
+  JobsService,
+  type JobPayloads,
+  SANDBOX_STOP_EXPIRE_IN_SECONDS,
+} from '../jobs/jobs.service.js';
+import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 
 /** A runner command without its id, as built by callers. */
 export type NewRunnerCommand = RunnerCommand extends infer C
@@ -69,10 +74,17 @@ export class CommandsService {
       sessionId,
       reason: reason === 'user' ? 'stop_requested' : reason,
     });
+    const cleanupMs = await cleanupAllowanceMs(tx, sessionId);
     await this.jobs.send(
       'sandbox.stop',
       { sandboxId, sessionId, reason },
-      { db: tx, singletonKey: `stop:${sessionId}` },
+      {
+        db: tx,
+        singletonKey: `stop:${sessionId}`,
+        ...(cleanupMs > 0
+          ? { expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS + Math.ceil(cleanupMs / 1000) }
+          : {}),
+      },
     );
     return true;
   }

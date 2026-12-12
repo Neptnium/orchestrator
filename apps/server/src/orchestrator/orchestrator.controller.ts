@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Inject, Param, Post, Res } from '@nestjs/common';
 import {
+  chosenAgentFields,
   EnsureOrchestratorRequestSchema,
   IdSchema,
   type Me,
@@ -53,13 +54,10 @@ export class OrchestratorController {
     @Res() response: Response,
   ): Promise<void> {
     const request = parseInput(EnsureOrchestratorRequestSchema, body);
-    const choseApprovalMode =
-      body !== null && typeof body === 'object' && Object.hasOwn(body, 'approvalMode');
     const { home, created } = await this.orchestrator.ensure(
       user,
       parseInput(IdSchema, id),
-      request,
-      choseApprovalMode,
+      chosenAgentFields(body, request),
     );
     response.status(created ? 201 : 200).json(home);
   }

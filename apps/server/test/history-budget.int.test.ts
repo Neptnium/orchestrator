@@ -19,8 +19,17 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import {
+  attach,
+  createProject,
+  createSession,
+  READY,
+  startSettingsServer,
+  stopSettingsServer,
+  waitForStatus,
+} from './settings-harness.js';
 
-it.each(['sole', 'shared', 'fatal'])('enforces the history limit (%s)', async (mode) => {
+it.each(['sole', 'shared', 'fatal', 'script'])('enforces the history limit (%s)', async (mode) => {
   const shared = mode === 'shared';
   const database = await createTestDatabase();
   const config = testConfig(database.url, { ORCH_SESSION_HISTORY_MAX_BYTES: '2048' });
@@ -88,19 +97,26 @@ it.each(['sole', 'shared', 'fatal'])('enforces the history limit (%s)', async (m
             payload: { turnId: 't', message: 'Driver exited', code: 'driver_error', fatal: true },
           }
         : { ...body, seq: 3, ts };
-    const rejected: SessionEvent = {
-      type: 'tool.result',
-      seq: 4,
-      ts: accepted.ts,
-      payload: {
-        turnId: 't',
-        toolCallId: 'tool',
-        status: 'completed',
-        output: 'é'.repeat(700),
-        truncated: false,
-        blobKey: null,
-      },
-    };
+    const position = { seq: 4, ts: accepted.ts };
+    const output = { output: 'é'.repeat(700), truncated: false, blobKey: null };
+    const rejected: SessionEvent =
+      mode === 'script'
+        ? {
+            ...position,
+            type: 'script.finished',
+            payload: {
+              ...output,
+              runId: 'script',
+              outcome: 'succeeded',
+              exitCode: 0,
+              durationMs: 1,
+            },
+          }
+        : {
+            ...position,
+            type: 'tool.result',
+            payload: { ...output, turnId: 't', toolCallId: 'tool', status: 'completed' },
+          };
     sender.send({
       type: 'events',
       sessionId: session.id,
@@ -196,5 +212,64 @@ it.each(['sole', 'shared', 'fatal'])('enforces the history limit (%s)', async (m
     await server.close();
     await database.drop();
     await rm(config.blob.dir, { recursive: true, force: true });
+  }
+});
+
+it('releases the only sandbox slot when cleanup exceeds the history budget', async () => {
+  const test = await startSettingsServer({
+    ORCH_MAX_SANDBOXES: '1',
+    ORCH_SESSION_HISTORY_MAX_BYTES: '2048',
+    ORCH_TOOL_OUTPUT_INLINE_BYTES: '4096',
+  });
+  try {
+    const project = await createProject(test.api);
+    await test.api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { scripts: { cleanup: [{ command: 'true', timeLimitMinutes: 1 }] } },
+    });
+    const session = await createSession(test.api, { projectId: project.id });
+    const { runner } = await attach(test, session, ['scripts']);
+    await runner.emit(session.id, 2, READY);
+    expect(await test.api.json('POST', `/api/sessions/${session.id}/stop`)).toMatchObject({
+      status: 'ready',
+    });
+    await runner.nextCommand('session.detach');
+    await waitFor(async () => {
+      const { rows } = await sql`
+        select id from pgboss.job
+        where name = 'sandbox.stop' and singleton_key = ${`stop:${session.id}`}
+          and state = 'active'
+      `.execute(test.db);
+      return rows[0];
+    }, 'active cleanup stop job');
+
+    runner.send({
+      type: 'events',
+      sessionId: session.id,
+      events: [
+        {
+          type: 'script.finished',
+          seq: 4,
+          ts: new Date().toISOString(),
+          payload: {
+            runId: 'cleanup',
+            outcome: 'succeeded',
+            exitCode: 0,
+            durationMs: 1,
+            output: 'x'.repeat(3000),
+            truncated: false,
+            blobKey: null,
+          },
+        },
+      ],
+    });
+    await waitForStatus(test.api, session.id, 'failed');
+    const sandboxes = test.server.app.get(SandboxesService);
+    await waitFor(
+      async () => ((await sandboxes.countActive()) === 0 ? true : undefined),
+      'failed cleanup sandbox slot release',
+      5000,
+    );
+  } finally {
+    await stopSettingsServer(test);
   }
 });

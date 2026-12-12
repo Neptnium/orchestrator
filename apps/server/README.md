@@ -21,6 +21,9 @@ through the socket proxy.
 | `src/projects/`         | Projects API, board, project stream, default branch lookup              |
 | `src/reviews/`          | Built-in review runs, review history, runner prompts and recovery       |
 | `src/orchestrator/`     | Orchestrator session of a project, its agent's tools, waiting workers   |
+| `src/project-settings/` | Agents per role, what new sessions inherit, attach requirements         |
+| `src/environment/`      | Project environment variables: sealed values, browser and runner routes |
+| `src/cues/`             | Cues API, running a cue in a session, stopping a command cue            |
 | `src/events/`           | Append-only event log, ingest, status and activity projection           |
 | `src/usage/`            | Usage projection and authenticated account usage API                    |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
@@ -257,6 +260,49 @@ the request and cursor tables, and per-session worker start and redaction state.
   `session.failed` for a rejected initial worker prompt. A prompt whose
   source is `orchestrator` or `worker_waiting` is delivered only to a runner
   that announced `orchestrator.prompts`, and rejected otherwise.
+
+## Project settings, environment and cues
+
+Migration `0017-settings` adds `projects.default_branch_auto`, the
+`project_environment` table and the `cues` table; the settings themselves
+stay in the `projects.settings` JSON (docs/protocol.md, "Project settings").
+
+- **Settings** (`PATCH /api/projects/:id` with `settings`) are applied with
+  `applyProjectSettingsPatch` under the project's row lock, after
+  `ProjectSettingsService.checkAgents` checked each role the patch names
+  against the owner's driver catalog (422 `AgentSettingsApiError`). A project created
+  without a default branch follows the remote's `HEAD`
+  (`defaultBranchAuto`), read again before each worker is created.
+- **New sessions** get their agent from `ProjectSettingsService.prepareSession`
+  (`resolveSessionAgent` with the choices the raw body holds). The project's
+  enabled Setup and Cleanup steps are frozen in the stored `session.attach`;
+  the gateway drops them for a runner without `scripts`, and fails a session
+  that has Setup steps (or a set environment variable) rather than attach it
+  to a runner without `scripts` (or `environment`). A stop waits for
+  `session.detached` the cleanup's time limits longer, and so does its job.
+- **Environment values** are sealed with AES-256-GCM (`environment-cipher.ts`):
+  a key derived with HKDF-SHA-256 from `ORCH_ENVIRONMENT_KEY` (base64 of 32
+  random bytes), a random 96-bit nonce per value, the project id and the
+  variable name as authenticated data (a value moved to another row does not
+  open), and the key's id next to each value. Without a key the server stores
+  no value (409) but lists, deletes and stores empty variables. Values are
+  answered only by the runner route (`POST /api/runner/sessions/:id/environment`,
+  runner token, `no-store`); every value the server stores or serves is
+  registered with the redactor first, and at start the values of projects
+  with a live session are registered again. A malformed JSON body is answered
+  with a fixed message (`src/common/json-body.ts`), never quoted or logged.
+- **Rotating the key**: set the new key in `ORCH_ENVIRONMENT_KEY` and the old
+  one in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` (comma-separated), restart: the
+  server seals every value again with the new key at start (it logs how
+  many). Then remove the old key and restart again.
+- **A lost key** cannot be recovered: values sealed with it stay listed as
+  set, the runner route answers `internal` for their projects (the runner
+  then fails the session with `environment_unavailable`), and the server logs
+  how many it cannot open at start. Entering each value again (or deleting
+  it) repairs the project.
+- **Cues**: CRUD under `/api/projects/:id/cues` and `/api/cues/:id`. Running a
+  prompt cue goes through `SessionsService.prompt`; a command cue becomes a
+  `session.run_script` built from the cue's row, one at a time per session.
 
 ## History, runner and blob budgets
 

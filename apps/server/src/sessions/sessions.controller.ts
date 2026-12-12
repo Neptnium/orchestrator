@@ -15,6 +15,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import {
+  chosenAgentFields,
   type CommandAccepted,
   CreateSessionRequestSchema,
   type EventsPage,
@@ -72,9 +73,8 @@ export class SessionsController {
   @Post()
   create(@CurrentUser() user: Me, @Body() body: unknown): Promise<SessionDetail> {
     const request = parseInput(CreateSessionRequestSchema, body);
-    const choseApprovalMode =
-      body !== null && typeof body === 'object' && Object.hasOwn(body, 'approvalMode');
-    return this.sessions.create(user, request, choseApprovalMode);
+    // The schema fills absent fields: only the raw body tells what was chosen.
+    return this.sessions.create(user, request, chosenAgentFields(body, request));
   }
 
   /**
@@ -135,11 +135,11 @@ export class SessionsController {
   }
 
   /**
-   * Returns the full output of a (possibly truncated) tool result.
+   * Returns the full output of a (possibly truncated) tool result or script run.
    *
    * @param user - Authenticated user.
    * @param id - Session id.
-   * @param seq - Seq of the `tool.result` event.
+   * @param seq - Seq of the `tool.result` or `script.finished` event.
    * @returns The output as plain text.
    */
   @Get(':id/events/:seq/output')

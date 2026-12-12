@@ -10,10 +10,12 @@ import type { Server } from 'node:http';
 import { AppModule } from './app.module.js';
 import { AuthService } from './auth/auth.service.js';
 import { SetupService } from './auth/setup.service.js';
+import { jsonBodyParser } from './common/json-body.js';
 import { JsonLogger } from './common/logger.js';
 import { registerConfigSecrets } from './common/secrets.js';
 import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
+import { EnvironmentService } from './environment/environment.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
@@ -50,7 +52,8 @@ export interface RunningServer {
  *
  * @remarks
  * Start order: database migrations, admin seed (or first-run setup token),
- * background jobs, sandbox monitor, HTTP listener, runner WebSocket. Shared by `main.ts` and the
+ * environment values (re-sealed, registered for redaction), background
+ * jobs, sandbox monitor, HTTP listener, runner WebSocket. Shared by `main.ts` and the
  * integration tests (which pass a test sandbox provider).
  *
  * @param config - Validated configuration.
@@ -89,7 +92,7 @@ export async function startServer(
   });
   app.use(cookieParser());
   serveWebApp(app, config.webDist, logger);
-  const parseJson = express.json();
+  const parseJson = jsonBodyParser();
   app.use((req: Request, res: Response, next: NextFunction) => {
     // The authenticated upload handler reads file bytes, including JSON files;
     // the webhook route checks a signature of the bytes exactly as received.
@@ -101,6 +104,7 @@ export async function startServer(
   await migrateToLatest(app.get<Db>(DATABASE));
   await app.get(AuthService).seedAdmin();
   await app.get(SetupService).prepare();
+  await app.get(EnvironmentService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await app.get(NotificationsService).start();

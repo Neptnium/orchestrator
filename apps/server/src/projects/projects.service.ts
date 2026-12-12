@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  applyProjectSettingsPatch,
   type Board,
   buildBoard,
   type CreateProjectRequestSchema,
@@ -14,6 +15,10 @@ import type { z } from 'zod';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
+import {
+  ProjectSettingsService,
+  projectSettingsOf,
+} from '../project-settings/project-settings.service.js';
 import type { Actor } from '../sessions/sessions.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { DefaultBranchResolver } from './default-branch.js';
@@ -37,6 +42,7 @@ export class ProjectsService {
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(DefaultBranchResolver) private readonly branches: DefaultBranchResolver,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(ProjectSettingsService) private readonly settings: ProjectSettingsService,
   ) {}
 
   /**
@@ -44,7 +50,8 @@ export class ProjectsService {
    *
    * @remarks
    * Without `defaultBranch`, reads the repository's `HEAD` (falling back to
-   * `main`); without `color` and `initial`, derives them from the name.
+   * `main`) and follows it afterwards (`defaultBranchAuto`); without
+   * `color` and `initial`, derives them from the name.
    *
    * @param actor - Owner.
    * @param request - Validated creation request.
@@ -63,6 +70,7 @@ export class ProjectsService {
         name: request.name,
         repo_url: request.repoUrl,
         default_branch: defaultBranch,
+        default_branch_auto: request.defaultBranch === undefined,
         branch_prefix: request.branchPrefix,
         color: request.color ?? defaultProjectColor(request.name),
         initial: request.initial ?? projectInitial(request.name),
@@ -109,42 +117,74 @@ export class ProjectsService {
   }
 
   /**
-   * Updates a project's name, default branch, branch prefix, colour, initial
-   * or archive state. The repository never changes.
+   * Updates a project's name, default branch (or "auto"), branch prefix,
+   * colour, initial, archive state or settings. The repository never changes.
    *
    * @remarks
    * `archived: true` keeps the first archive time when already archived.
    * A new branch prefix applies to sessions created afterwards; existing
-   * branches keep their names.
+   * branches keep their names. A `defaultBranch` stops following the
+   * remote; `defaultBranchAuto: true` reads the remote's `HEAD` at once
+   * (the branch stays when it cannot be read). `settings` is applied with
+   * `applyProjectSettingsPatch` under the row lock, after the agents it
+   * names passed the driver catalog; running sessions keep what they
+   * started with.
    *
    * @param actor - Owner.
    * @param projectId - Project id.
    * @param request - Validated update (at least one field).
    * @returns The updated project.
    * @throws NotFoundException when absent or owned by someone else.
+   * @throws HttpException 422 `AgentSettingsApiError` when the catalog refuses an agent.
    */
   async update(
     actor: Actor,
     projectId: string,
     request: z.output<typeof UpdateProjectRequestSchema>,
   ): Promise<Project> {
-    const changes: UpdateObject<Database, 'projects'> = { updated_at: sql<Date>`now()` };
-    if (request.name !== undefined) changes.name = request.name;
-    if (request.defaultBranch !== undefined) changes.default_branch = request.defaultBranch;
-    if (request.branchPrefix !== undefined) changes.branch_prefix = request.branchPrefix;
-    if (request.color !== undefined) changes.color = request.color;
-    if (request.initial !== undefined) changes.initial = request.initial;
-    if (request.archived !== undefined) {
-      changes.archived_at = request.archived ? sql<Date>`coalesce(archived_at, now())` : null;
+    const current = await this.requireOwned(actor, projectId);
+    if (request.settings?.agents !== undefined) {
+      await this.settings.checkAgents(actor.id, request.settings.agents);
     }
-    const row = await this.db
-      .updateTable('projects')
-      .set(changes)
-      .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id)
-      .returningAll()
-      .executeTakeFirst();
-    if (row === undefined) throw new NotFoundException('Project not found');
+    const head =
+      request.defaultBranchAuto === true ? await this.branches.lookup(current.repo_url) : null;
+    const row = await this.db.transaction().execute(async (tx) => {
+      const locked = await tx
+        .selectFrom('projects')
+        .selectAll()
+        .where('id', '=', projectId)
+        .where('owner_id', '=', actor.id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) throw new NotFoundException('Project not found');
+      const changes: UpdateObject<Database, 'projects'> = { updated_at: sql<Date>`now()` };
+      if (request.name !== undefined) changes.name = request.name;
+      if (request.defaultBranch !== undefined) {
+        changes.default_branch = request.defaultBranch;
+        changes.default_branch_auto = false;
+      }
+      if (request.defaultBranchAuto !== undefined) {
+        changes.default_branch_auto = request.defaultBranchAuto;
+        if (head !== null) changes.default_branch = head;
+      }
+      if (request.branchPrefix !== undefined) changes.branch_prefix = request.branchPrefix;
+      if (request.color !== undefined) changes.color = request.color;
+      if (request.initial !== undefined) changes.initial = request.initial;
+      if (request.archived !== undefined) {
+        changes.archived_at = request.archived ? sql<Date>`coalesce(archived_at, now())` : null;
+      }
+      if (request.settings !== undefined) {
+        changes.settings = JSON.stringify(
+          applyProjectSettingsPatch(projectSettingsOf(locked), request.settings),
+        );
+      }
+      return tx
+        .updateTable('projects')
+        .set(changes)
+        .where('id', '=', projectId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
     this.bus.publish('project.changed', { projectId });
     return toProject(row);
   }

@@ -18,6 +18,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
   SANDBOX_PROVIDER,
@@ -73,7 +74,12 @@ export class SandboxesService {
   async start(): Promise<void> {
     await this.db.updateTable('sandboxes').set({ runner_connected: false }).execute();
     await this.jobs.work('sandbox.provision', (data, job) => this.provision(data, job));
-    await this.jobs.work('sandbox.stop', (data, job) => this.stopForSession(data, job));
+    // Every active sandbox can be waiting for its own cleanup at once.
+    await this.jobs.work(
+      'sandbox.stop',
+      (data, job) => this.stopForSession(data, job),
+      this.config.sandbox.maxActive,
+    );
     this.monitorTimer = setInterval(
       () => void this.monitorTick(),
       this.config.sandbox.monitorIntervalMs,
@@ -272,6 +278,35 @@ export class SandboxesService {
         return null;
       }
       return this.markFailed(tx, sandboxId, 'protocol_error', message);
+    });
+    if (ended === null) return false;
+    await this.afterFailure(sandboxId, ended);
+    return true;
+  }
+
+  /**
+   * Fails a sandbox whose runner cannot run its session: the session needs
+   * a capability the runner did not announce (Setup steps without
+   * `scripts`, environment variables without `environment`). Its sessions
+   * end with `session.failed` (`provision_failed`, with the reason) and its
+   * container is removed, as after a provisioning failure.
+   *
+   * @param sandboxId - Sandbox.
+   * @param message - Why, for the user (names the capability).
+   * @param isCurrent - Whether the runner connection still owns the sandbox.
+   * @returns True when the sandbox was failed by this call.
+   */
+  async failUnsupported(
+    sandboxId: string,
+    message: string,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    const ended = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lock(tx, sandboxId);
+      if (sandbox?.status !== 'running' || !isCurrent()) {
+        return null;
+      }
+      return this.markFailed(tx, sandboxId, 'provision_failed', message);
     });
     if (ended === null) return false;
     await this.afterFailure(sandboxId, ended);
@@ -784,16 +819,32 @@ export class SandboxesService {
   ): Promise<boolean> {
     const detach = await this.commands.findDetach(this.db, sessionId);
     const deadline =
-      (detach?.created_at.getTime() ?? Date.now()) + this.config.sandbox.stopTimeoutSeconds * 1000;
+      (detach?.created_at.getTime() ?? Date.now()) +
+      this.config.sandbox.stopTimeoutSeconds * 1000 +
+      (await cleanupAllowanceMs(this.db, sessionId));
     for (;;) {
       signal?.throwIfAborted();
-      const detached = await this.db
-        .selectFrom('session_events')
-        .select('seq')
-        .where('session_id', '=', sessionId)
-        .where('type', '=', 'session.detached')
+      const session = await this.db
+        .selectFrom('sessions')
+        .select((eb) => [
+          'status',
+          eb
+            .exists(
+              eb
+                .selectFrom('session_events')
+                .select('seq')
+                .whereRef('session_events.session_id', '=', 'sessions.id')
+                .where('type', '=', 'session.detached'),
+            )
+            .as('detached'),
+        ])
+        .where('id', '=', sessionId)
+        .where('sandbox_id', '=', sandboxId)
         .executeTakeFirst();
-      if (detached !== undefined) return true;
+      // A pending detach can still project a live status. A terminal event
+      // during cleanup can queue a separate teardown that needs this worker.
+      if (session === undefined || isTerminalSessionStatus(session.status)) return false;
+      if (session.detached) return true;
       if (Date.now() >= deadline) break;
       const sandbox = await this.find(sandboxId);
       if (sandbox === undefined || !sandbox.runner_connected) {

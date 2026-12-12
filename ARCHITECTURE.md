@@ -542,10 +542,20 @@ session and eight requests waiting per runner connection.
     like any event text, in events and in frame metadata. A secret a page
     displays is in the picture: frames are shown to the session's owner and
     never stored.
+- **Project environment variables**: values are write-only. The browser
+  sends them and only ever gets names back; they are sealed in Postgres with
+  AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` (no key: no
+  value is stored), bound to their project and name. Only a runner token
+  reads them, for a session of its sandbox, over HTTP with `no-store`, never
+  in a runner command, an event or a WebSocket frame. Every value is
+  registered with the redactor before the server stores or serves it. A
+  value shorter than 8 characters cannot be redacted. See
+  apps/server/README.md for rotating or losing the key.
 - **Redaction**: the runner replaces known secret environment values,
   including its own token, in logs and outgoing frames. The server redacts
   configured secrets (including credential environment variables, admin and
-  database passwords, and the GitHub App key and webhook secret), the
+  database passwords, the GitHub App key and webhook secret, and the
+  environment keys), project environment values it stores or serves, the
   first-run setup token (except in the line that prints it), and the values
   of git host tokens it issued until a day after their expiry or until the
   server restarts, whichever comes first. The server redacts these in logs

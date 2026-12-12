@@ -1202,9 +1202,10 @@ Bodies extended with the projects, board and composer contracts:
   `projectId` the session clones the project's repository (`repoUrl` absent
   or equal, else 400) and a worker gets its branch; an unknown or foreign
   project or parent is 404, an archived project 409, a parent in another
-  project 400. `model`, `effort` and `approvalMode` are stored and
-  returned; those the request chose are also written in `session.created`
-  and sent in `session.attach`.
+  project 400. The resolved agent settings (see "Agents") are stored and
+  returned. The event and attach command carry the driver and any resolved
+  model and effort, plus the approval mode when chosen or inherited from a
+  project.
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
   `attachmentIds` (default `[]`, at most 10, no duplicates).
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
@@ -1216,15 +1217,14 @@ Bodies extended with the projects, board and composer contracts:
   follows for the session, null while it has none (always null on a server
   without a git host).
 - `SessionSummary` and `SessionDetail` also return `automation` (see
-  "Session automation"); today every toggle off.
+  "Session automation"). A new worker starts with its project's
+  `settings.workerAutomation`.
 - `PATCH /api/sessions/:id` (`UpdateSessionRequest`) also takes `automation`,
-  the toggles to change; ignored until session automation lands.
+  the toggles to change.
 - `Project` also returns `defaultBranchAuto` and the whole `settings` (see
-  "Project settings"); today always `false` and the stored settings with
-  their defaults. The `UpdateProjectRequest` contract also defines
-  `defaultBranchAuto` and `settings`. The live `PATCH /api/projects/:id`
-  route rejects any request containing either field with 400 until project
-  settings land (M1).
+  "Project settings"), the stored settings with their defaults.
+  `PATCH /api/projects/:id` (`UpdateProjectRequest`) also takes
+  `defaultBranchAuto` and `settings`.
 - `GET /api/sessions/:id/pull-request` answers the stored copy, never a call
   to the git host. Without a git host it answers 501 with a
   `PullRequestApiError` body whose `code` is `not_configured`; another
@@ -1253,56 +1253,61 @@ Use the returned `nextAfter` for the next request while `hasMore` is true.
 input `after` when the page is empty. A page may have more history even when it
 contains fewer events than requested.
 
+### Project settings routes
+
+| Method and path                                  | Body                                     | Response                                                          |
+| ------------------------------------------------ | ---------------------------------------- | ----------------------------------------------------------------- |
+| `GET /api/projects/:id/environment`              |                                          | `EnvironmentVariable[]` (no value), see "Environment"             |
+| `PUT /api/projects/:id/environment/:name`        | `PutEnvironmentVariableRequest`          | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`       |
+| `POST /api/projects/:id/environment/import`      | `ImportEnvironmentRequest`               | `EnvironmentVariable[]`; 409 `EnvironmentApiError`                |
+| `DELETE /api/projects/:id/environment/:name`     |                                          | 204                                                               |
+| `POST /api/runner/sessions/:id/environment`      | runner token, `RunnerEnvironmentRequest` | `RunnerEnvironmentResponse`, for runners only (see "Environment") |
+| `GET /api/projects/:id/cues`                     |                                          | `Cue[]`, oldest first, see "Cues"                                 |
+| `POST /api/projects/:id/cues`                    | `CreateCueRequest`                       | 201 `Cue`; 409 `CueApiError`                                      |
+| `PATCH /api/cues/:id`                            | `UpdateCueRequest`                       | `Cue`                                                             |
+| `DELETE /api/cues/:id`                           |                                          | 204                                                               |
+| `POST /api/sessions/:id/cues/:cueId/run`         |                                          | 202 `CueRunAccepted`; 409 `CueApiError`                           |
+| `POST /api/sessions/:id/scripts/:commandId/stop` |                                          | 202 `{ commandId }` (`session.stop_script`); 409 when not running |
+
 ### Planned routes
 
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                                           | Body                                     | Response                                                                    |
-| --------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
-| `GET /api/sessions/:id/workspace/tree?path=`              | query: `WorkspaceTreeQuery`              | `WorkspaceListing`, see "Workspace RPC"                                     |
-| `GET /api/sessions/:id/workspace/file?path=`              | query: `WorkspaceFileQuery`              | `WorkspaceFile`                                                             |
-| `GET /api/sessions/:id/workspace/git`                     |                                          | `WorkspaceGitSummary`                                                       |
-| `POST /api/sessions/:id/tasks/:taskId/stop`               |                                          | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
-| `GET /api/runner/sessions/:id/attachments/:attachmentId`  | runner token (see "Attachments")         | the attachment's bytes, for runners only                                    |
-| `GET /api/sessions/:id/reviews`                           |                                          | `SessionReviews`, see "Review"                                              |
-| `POST /api/sessions/:id/reviews`                          | `RequestReviewRequest`                   | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
-| `POST /api/reviews/:id/cancel`                            |                                          | `ReviewRun` (cancelled); 409 `already_finished`                             |
-| `POST /api/reviews/:id/deliver`                           |                                          | 202 `{ commandId }`: its comments sent to the worker; 409                   |
-| `PATCH /api/reviews/:id`                                  | `UpdateReviewRequest`                    | `ReviewRun`; 409 `not_finished`                                             |
-| `GET /api/notifications?limit=&before=`                   | query: `NotificationListQuery`           | `NotificationList`, see "Notifications"                                     |
-| `POST /api/notifications/read`                            | `MarkNotificationsReadRequest`           | `NotificationCounts`                                                        |
-| `DELETE /api/notifications`                               |                                          | 204: "Clear all"                                                            |
-| `GET /api/notifications/stream`                           |                                          | SSE, see "Notification stream"                                              |
-| `GET /api/push/public-key`                                |                                          | `WebPushPublicKey`                                                          |
-| `POST /api/push/subscriptions`                            | `PushSubscriptionRequest`                | 201 `PushSubscriptionInfo`                                                  |
-| `POST /api/push/unsubscribe`                              | `PushUnsubscribeRequest`                 | 204                                                                         |
-| `POST /api/sessions/:id/browser/commands`                 | `BrowserCommand`                         | 204; `BrowserApiError`, see "Live browser"                                  |
-| `GET /api/sessions/:id/browser/stream`                    | WebSocket upgrade                        | the viewer stream (`browserStreamPath`), see "Live browser"                 |
-| `GET /api/projects/:id/environment`                       |                                          | `EnvironmentVariable[]` (no value), see "Environment"                       |
-| `PUT /api/projects/:id/environment/:name`                 | `PutEnvironmentVariableRequest`          | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`                 |
-| `POST /api/projects/:id/environment/import`               | `ImportEnvironmentRequest`               | `EnvironmentVariable[]`; 409 `EnvironmentApiError`                          |
-| `DELETE /api/projects/:id/environment/:name`              |                                          | 204                                                                         |
-| `POST /api/runner/sessions/:id/environment`               | runner token, `RunnerEnvironmentRequest` | `RunnerEnvironmentResponse`, for runners only (see "Environment")           |
-| `GET /api/projects/:id/cues`                              |                                          | `Cue[]`, oldest first, see "Cues"                                           |
-| `POST /api/projects/:id/cues`                             | `CreateCueRequest`                       | 201 `Cue`; 409 `CueApiError`                                                |
-| `PATCH /api/cues/:id`                                     | `UpdateCueRequest`                       | `Cue`                                                                       |
-| `DELETE /api/cues/:id`                                    |                                          | 204                                                                         |
-| `POST /api/sessions/:id/cues/:cueId/run`                  |                                          | 202 `CueRunAccepted`; 409 `CueApiError`                                     |
-| `POST /api/sessions/:id/scripts/:commandId/stop`          |                                          | 202 `{ commandId }` (`session.stop_script`); 409 when not running           |
-| `GET /api/automations?projectId=`                         | query: `AutomationListQuery`             | `Automation[]`, by name, see "Automations"                                  |
-| `POST /api/projects/:id/automations`                      | `CreateAutomationRequest`                | 201 `Automation`; 409/422 `AutomationApiError`, 422 `AgentSettingsApiError` |
-| `GET /api/automations/:id`                                |                                          | `Automation`                                                                |
-| `PATCH /api/automations/:id`                              | `UpdateAutomationRequest`                | `Automation`                                                                |
-| `DELETE /api/automations/:id`                             |                                          | 204 (its runs too; their sessions stay)                                     |
-| `GET /api/automations/:id/runs?limit=&before=`            | query: `AutomationRunListQuery`          | `AutomationRunPage`                                                         |
-| `POST /api/automations/:id/run`                           |                                          | 201 `AutomationRun` (trigger `manual`); 409 `AutomationApiError`            |
-| `POST /api/automations/preview`                           | `SchedulePreviewRequest`                 | `SchedulePreview`; 422 `AutomationApiError` (`invalid_schedule`)            |
-| `GET /api/artifacts?projectId=&sessionId=&limit=&before=` | query: `ArtifactListQuery`               | `ArtifactPage`, see "Artifacts"                                             |
-| `GET /api/artifacts/:id`                                  |                                          | `Artifact`                                                                  |
-| `GET /api/artifacts/:id/content`                          |                                          | the bytes, as a download                                                    |
-| `DELETE /api/artifacts/:id`                               |                                          | 204                                                                         |
-| `POST /api/runner/sessions/:id/artifacts?…`               | runner token, the file's bytes           | 201 `Artifact` (200 for a repeated `requestId`), for runners only           |
+| Method and path                                           | Body                             | Response                                                                    |
+| --------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------- |
+| `GET /api/sessions/:id/workspace/tree?path=`              | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                                     |
+| `GET /api/sessions/:id/workspace/file?path=`              | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                                             |
+| `GET /api/sessions/:id/workspace/git`                     |                                  | `WorkspaceGitSummary`                                                       |
+| `POST /api/sessions/:id/tasks/:taskId/stop`               |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId`  | runner token (see "Attachments") | the attachment's bytes, for runners only                                    |
+| `GET /api/sessions/:id/reviews`                           |                                  | `SessionReviews`, see "Review"                                              |
+| `POST /api/sessions/:id/reviews`                          | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
+| `POST /api/reviews/:id/cancel`                            |                                  | `ReviewRun` (cancelled); 409 `already_finished`                             |
+| `POST /api/reviews/:id/deliver`                           |                                  | 202 `{ commandId }`: its comments sent to the worker; 409                   |
+| `PATCH /api/reviews/:id`                                  | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                                             |
+| `GET /api/notifications?limit=&before=`                   | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                                     |
+| `POST /api/notifications/read`                            | `MarkNotificationsReadRequest`   | `NotificationCounts`                                                        |
+| `DELETE /api/notifications`                               |                                  | 204: "Clear all"                                                            |
+| `GET /api/notifications/stream`                           |                                  | SSE, see "Notification stream"                                              |
+| `GET /api/push/public-key`                                |                                  | `WebPushPublicKey`                                                          |
+| `POST /api/push/subscriptions`                            | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                                  |
+| `POST /api/push/unsubscribe`                              | `PushUnsubscribeRequest`         | 204                                                                         |
+| `POST /api/sessions/:id/browser/commands`                 | `BrowserCommand`                 | 204; `BrowserApiError`, see "Live browser"                                  |
+| `GET /api/sessions/:id/browser/stream`                    | WebSocket upgrade                | the viewer stream (`browserStreamPath`), see "Live browser"                 |
+| `GET /api/automations?projectId=`                         | query: `AutomationListQuery`     | `Automation[]`, by name, see "Automations"                                  |
+| `POST /api/projects/:id/automations`                      | `CreateAutomationRequest`        | 201 `Automation`; 409/422 `AutomationApiError`, 422 `AgentSettingsApiError` |
+| `GET /api/automations/:id`                                |                                  | `Automation`                                                                |
+| `PATCH /api/automations/:id`                              | `UpdateAutomationRequest`        | `Automation`                                                                |
+| `DELETE /api/automations/:id`                             |                                  | 204 (its runs too; their sessions stay)                                     |
+| `GET /api/automations/:id/runs?limit=&before=`            | query: `AutomationRunListQuery`  | `AutomationRunPage`                                                         |
+| `POST /api/automations/:id/run`                           |                                  | 201 `AutomationRun` (trigger `manual`); 409 `AutomationApiError`            |
+| `POST /api/automations/preview`                           | `SchedulePreviewRequest`         | `SchedulePreview`; 422 `AutomationApiError` (`invalid_schedule`)            |
+| `GET /api/artifacts?projectId=&sessionId=&limit=&before=` | query: `ArtifactListQuery`       | `ArtifactPage`, see "Artifacts"                                             |
+| `GET /api/artifacts/:id`                                  |                                  | `Artifact`                                                                  |
+| `GET /api/artifacts/:id/content`                          |                                  | the bytes, as a download                                                    |
+| `DELETE /api/artifacts/:id`                               |                                  | 204                                                                         |
+| `POST /api/runner/sessions/:id/artifacts?…`               | runner token, the file's bytes   | 201 `Artifact` (200 for a repeated `requestId`), for runners only           |
 
 Example `SessionDetail`:
 
@@ -3517,7 +3522,7 @@ with `POST /api/sessions/:id/config` (model, effort, approval mode; never
 the driver).
 
 **Checked against the catalog.** `checkAgentSettings(agent, drivers, role)`
-checks an agent against `GET /api/drivers`, with no model name written in
+checks an agent against the owner's `GET /api/drivers` catalog, with no model name written in
 the protocol: `driver_unavailable` when the driver is not available,
 `unknown_model` when the driver reported its models (`modelsSource:
 "reported"`) and the model is not among them (a static list is not trusted
@@ -3705,8 +3710,9 @@ the user's message, a `command` cue runs in the session's sandbox.
   path, unchanged, so it queues and shows as the user's message. A command
   cue becomes a `session.run_script` with the cue's name, command and a 30
   minute limit, recorded as a script run whose origin names the command and
-  the cue. It is refused (409 `CueApiError`) when the session is stopping
-  or ended (`session_closed`), before its agent started (`session_not_ready`),
+  the cue. Either kind is refused (409 `CueApiError`) once a stop is
+  requested or the session ends (`session_closed`). A command cue is also
+  refused before its agent started (`session_not_ready`),
   while another command cue runs (`script_running`, from `runningScripts`),
   or when its runner did not announce `scripts` (`unsupported`).
 - `POST /api/sessions/:id/scripts/:commandId/stop` stops a command cue

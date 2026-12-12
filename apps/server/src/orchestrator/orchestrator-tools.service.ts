@@ -8,8 +8,6 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import {
-  type AgentDriverId,
-  capWorkerApprovalMode,
   CreateSessionRequestSchema,
   decideOrchestratorTool,
   decideWorkerPromptSupport,
@@ -40,6 +38,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import { createWorkerChoice } from '../project-settings/session-agent.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { driverAvailability, sandboxImageForDriver } from '../sessions/drivers.js';
 import { toSessionSummary } from '../sessions/mappers.js';
@@ -429,30 +428,19 @@ export class OrchestratorToolsService implements OnModuleDestroy {
   ): Promise<OrchestratorToolResult> {
     // Decided once before any work, and again under the lock with the count.
     const caller = this.authorize(session, 'create_worker', null);
-    // Null: the project's worker agent once project settings define one;
-    // until then the orchestrator session's own driver.
-    const driver = request.driver ?? (caller.driver as AgentDriverId);
-    const availability = driverAvailability(this.config).find((entry) => entry.id === driver);
-    if (availability?.available !== true) {
-      throw new ToolRefusal('driver_unavailable', availability?.reason ?? undefined);
-    }
     const body = CreateSessionRequestSchema.safeParse({
       name: request.name ?? workerNameFromTitle(request.title),
-      driver,
       projectId: caller.project_id,
       role: 'worker',
       title: request.title,
       parentSessionId: caller.id,
-      model: request.model,
-      effort: request.effort,
-      // Never more permissive than the orchestrator session's own mode.
-      approvalMode: capWorkerApprovalMode(request.approvalMode, caller.approval_mode),
     });
     if (!body.success) throw new ToolRefusal('invalid_request');
     // Set by the `after` hook, in the transaction that stores it.
     const answer: { result: OrchestratorToolResult | null } = { result: null };
     try {
-      await this.sessions.create({ id: caller.owner_id }, body.data, true, {
+      const choice = createWorkerChoice(request, caller.approval_mode);
+      await this.sessions.create({ id: caller.owner_id }, body.data, choice, {
         before: async (tx) => {
           await this.lockRequest(tx, caller.id, requestId);
           const stored = await this.replay(tx, caller.id, requestId, request);
@@ -467,6 +455,12 @@ export class OrchestratorToolsService implements OnModuleDestroy {
             null,
             await this.countLiveWorkers(tx, current.id),
           );
+        },
+        beforeProvision: ({ driver }) => {
+          const availability = driverAvailability(this.config).find((entry) => entry.id === driver);
+          if (availability?.available !== true) {
+            throw new ToolRefusal('driver_unavailable', availability?.reason ?? undefined);
+          }
           const image = sandboxImageForDriver(this.config, driver);
           const capabilities = this.config.sandbox.orchestratorPromptRunnerImages.has(image)
             ? [ORCHESTRATOR_PROMPTS_CAPABILITY]

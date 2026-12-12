@@ -28,6 +28,7 @@ import { EventLogService } from '../events/event-log.service.js';
 import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
 import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
 import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
+import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -126,6 +127,7 @@ export class RunnerGateway {
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
+    @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
   ) {
     this.logger = logger.child('runner-gateway');
     this.inbound = new InboundBudget(config.runnerInbound);
@@ -846,7 +848,7 @@ export class RunnerGateway {
             }
           }
           break;
-        case 'session.attach':
+        case 'session.attach': {
           if (!supports('session.configure')) {
             delete command.model;
             delete command.effort;
@@ -857,6 +859,38 @@ export class RunnerGateway {
           if (!supports('git.branches')) {
             delete command.branch;
             delete command.baseBranch;
+          }
+          // A session that needs scripts or an environment is never started
+          // without them: it fails instead (docs/protocol.md, "Capabilities").
+          const refusal = await this.projectSettings.attachRefusal(command, supports);
+          if (!this.isCurrent(connection)) return;
+          if (refusal !== null) {
+            this.logger.warn('runner cannot attach the session', {
+              sandboxId: connection.sandboxId,
+              sessionId: command.sessionId,
+              reason: refusal,
+            });
+            await this.trackWrite(
+              connection.sandboxId,
+              this.sandboxes.failUnsupported(connection.sandboxId, refusal, () =>
+                this.isCurrent(connection),
+              ),
+            );
+            return;
+          }
+          break;
+        }
+        case 'session.run_script':
+        case 'session.stop_script':
+          // Stored for a runner that announced `scripts`; another one (an
+          // older image after a restart) would never ack them.
+          if (!supports('scripts')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support scripts',
+            );
+            continue;
           }
           break;
         case 'session.link_pull_request':
