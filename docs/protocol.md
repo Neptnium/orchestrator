@@ -2767,7 +2767,7 @@ and is a row the server owns (`packages/protocol/src/notifications.ts`):
 
 - A session has at most one unread `needs_input` notification: a
   permission request made while it is unread adds none (and no push). It
-  stays unread while any permission request of the session waits.
+  stays unread while a request made since the one that raised it waits.
 - The texts are written by the server when the notification is created
   (`notificationText`, `notificationContext`) and never change: a title of
   at most 200 characters, a description of 500, a context line of 300

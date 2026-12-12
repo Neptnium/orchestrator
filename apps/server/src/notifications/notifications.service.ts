@@ -107,10 +107,12 @@ export class NotificationsService {
    * Projects permission requests and their resolution in the event log transaction.
    *
    * @remarks
-   * A session has at most one unread `needs_input` notification (SEC-09). A
-   * resolution leaves it unread while the session still needs input (another
-   * request waits); once none does, an automatic resolution of the request
-   * that raised it deletes it, and any other resolution marks it read.
+   * A session has at most one unread `needs_input` notification (SEC-09). It
+   * stands for the requests made since the one that raised it: requests
+   * already waiting then were covered by an alert the owner had read. A
+   * resolution leaves it unread while one of those it stands for still
+   * waits; otherwise an automatic resolution of the request that raised it
+   * deletes it (no push), and any other resolution marks it read.
    *
    * @param tx - Transaction holding the owning session row.
    * @param session - Session the event belongs to.
@@ -138,9 +140,14 @@ export class NotificationsService {
       return row !== null;
     }
     if (event.type === 'permission.resolved') {
-      // SEC-09: the session's one unread `needs_input` stands for every open
-      // request, whichever raised it. It stays while another one waits.
-      if (projection.activity === 'needs_input') return false;
+      // SEC-09: the session's one unread `needs_input` stays while a request
+      // it stands for still waits.
+      if (
+        projection.activity === 'needs_input' &&
+        (await this.alertCoversOpenRequest(tx, session.id, event.seq))
+      ) {
+        return false;
+      }
       if (event.payload.source === 'approval_mode') {
         // The resolution also covers requests whose approval context was incomplete.
         const result = await tx
@@ -357,6 +364,51 @@ export class NotificationsService {
       `.execute(this.db);
       for (const userId of new Set(result.rows.map((row) => row.user_id))) this.signal(userId);
     });
+  }
+
+  /**
+   * Tells whether the session's unread `needs_input` notification still
+   * stands for an open request: one made at or after the request that raised
+   * it and not resolved through `through`.
+   *
+   * @param tx - Transaction holding the session row.
+   * @param sessionId - Session.
+   * @param through - Seq of the event being projected (inclusive).
+   * @returns False when there is no unread alert, or only older requests wait.
+   */
+  private async alertCoversOpenRequest(
+    tx: Tx,
+    sessionId: string,
+    through: number,
+  ): Promise<boolean> {
+    // Permission keys are JSON.stringify([sessionId, turnId, requestId]).
+    const { rows } = await sql<{ covers: boolean }>`
+      with alert as (
+        select dedupe_key::jsonb ->> 1 as turn_id, dedupe_key::jsonb ->> 2 as request_id
+        from notifications
+        where session_id = ${sessionId} and type = 'needs_input' and read_at is null
+        limit 1
+      ), raised as (
+        select min(event.seq) as seq from session_events event join alert
+          on event.payload->>'turnId' = alert.turn_id
+         and event.payload->>'requestId' = alert.request_id
+        where event.session_id = ${sessionId} and event.type = 'permission.requested'
+          and event.seq <= ${through}
+      )
+      select exists (
+        select 1 from session_events requested join raised on requested.seq >= raised.seq
+        where requested.session_id = ${sessionId} and requested.type = 'permission.requested'
+          and requested.seq <= ${through}
+          and not exists (
+            select 1 from session_events answer
+            where answer.session_id = ${sessionId} and answer.type = 'permission.resolved'
+              and answer.seq > requested.seq and answer.seq <= ${through}
+              and answer.payload->>'turnId' = requested.payload->>'turnId'
+              and answer.payload->>'requestId' = requested.payload->>'requestId'
+          )
+      ) as covers
+    `.execute(tx);
+    return rows[0]?.covers === true;
   }
 
   private async isAutomaticallyAllowed(
