@@ -31,13 +31,15 @@ function git(workdir: string, signal: AbortSignal, index?: string) {
  * Captures tracked and unignored workspace files as a Git tree through a private index.
  * @param workdir - Workspace repository root.
  * @param shutdown - Cancels the operation when the session is shutting down.
+ * @param deadlineMs - Maximum time for the Git commands, in milliseconds.
  * @returns The tree id, or null when unavailable within the deadline.
  */
 export async function snapshotTurnFiles(
   workdir: string,
   shutdown: AbortSignal,
+  deadlineMs = DEADLINE_MS,
 ): Promise<string | null> {
-  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(DEADLINE_MS)]);
+  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(deadlineMs)]);
   let directory: string | undefined;
   try {
     const read = git(workdir, signal);
@@ -70,6 +72,7 @@ export async function snapshotTurnFiles(
  * @param before - Starting tree id.
  * @param after - Final tree id.
  * @param shutdown - Cancels the operation when the session is shutting down.
+ * @param deadlineMs - Maximum time for the Git commands, in milliseconds.
  * @returns The change payload, or null for an empty or unavailable diff.
  */
 export async function diffTurnFiles(
@@ -78,9 +81,10 @@ export async function diffTurnFiles(
   before: string,
   after: string,
   shutdown: AbortSignal,
+  deadlineMs = DEADLINE_MS,
 ): Promise<EventPayload<'files.changed'> | null> {
   if (before === after) return null;
-  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(DEADLINE_MS)]);
+  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(deadlineMs)]);
   const run = git(workdir, signal);
   const options = ['-z', '-M', '--no-ext-diff', '--no-textconv', before, after, '--'];
   try {

@@ -1,6 +1,7 @@
-import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DockerSandboxError,
   DockerSandboxProvider,
@@ -369,49 +370,54 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     });
   });
 
-  it('F13: aborts a Docker response that stalls after its headers', async () => {
-    let onClose!: () => void;
-    const closed = new Promise<void>((resolve) => {
-      onClose = resolve;
-    });
-    const stalling = createServer((_req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.write('{');
-      res.on('close', onClose);
-    });
+  it('F13: aborts a Docker response that stalls after its headers', async ({ onTestFinished }) => {
+    const stalling = createServer();
     await new Promise<void>((resolve) => stalling.listen(0, '127.0.0.1', resolve));
     const { port } = stalling.address() as AddressInfo;
-    const deadline = { requestTimeoutMs: 50 };
+    const requestTimeoutMs = 50;
     const bounded = new DockerSandboxProvider({
       dockerHost: `tcp://127.0.0.1:${port}`,
       network: 'test',
       instanceId: INSTANCE,
-      ...deadline,
+      requestTimeoutMs,
     });
-    let guard: NodeJS.Timeout | undefined;
-    const watchdog = new Promise<never>((_resolve, reject) => {
-      guard = setTimeout(() => {
-        reject(new Error('Docker request or connection remained open'));
-      }, 1000);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Node's native deadline uses an internal timer outside Vitest's fake clock.
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const deadline = new AbortController();
+      setTimeout(() => deadline.abort(), ms);
+      return deadline.signal;
     });
-    try {
-      await Promise.race([
-        watchdog,
-        (async () => {
-          await expect(bounded.inspect(SANDBOX_ID)).rejects.toThrow(/deadline/i);
-          await closed;
-        })(),
-      ]);
-    } finally {
-      clearTimeout(guard);
+    onTestFinished(async () => {
+      timeout.mockRestore();
+      vi.useRealTimers();
       stalling.closeAllConnections();
       await new Promise<void>((resolve) =>
         stalling.close(() => {
           resolve();
         }),
       );
-    }
-  });
+    });
+
+    const request = once(stalling, 'request');
+    const pending = bounded.inspect(SANDBOX_ID).catch((error: unknown) => error);
+    const [, response] = (await request) as [unknown, ServerResponse];
+    const closed = once(response, 'close');
+    response.writeHead(200, { 'content-type': 'application/json' });
+    await new Promise<void>((resolve, reject) => {
+      response.write('{', (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(requestTimeoutMs);
+    await vi.advanceTimersByTimeAsync(requestTimeoutMs);
+    const error = await pending;
+    expect(error).toBeInstanceOf(DockerSandboxError);
+    expect(error).toMatchObject({ message: expect.stringMatching(/deadline/i) });
+    await closed;
+  }, 30_000);
 
   it('wraps connection errors', async () => {
     const offline = new DockerSandboxProvider({

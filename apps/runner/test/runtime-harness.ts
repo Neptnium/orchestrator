@@ -35,6 +35,7 @@ export async function runtimeHarness(
   options: {
     startSession?: (ctx: DriverSessionContext) => Promise<AgentSession>;
     eventPayloadBytes?: number;
+    turnFilesDeadlineMs?: number;
   } = {},
 ): Promise<RuntimeHarness> {
   const root = await mkdtemp(join(tmpdir(), 'orch-runtime-'));
@@ -48,6 +49,7 @@ export async function runtimeHarness(
   const runtime = new SessionRuntime({
     store,
     eventPayloadBytes: options.eventPayloadBytes,
+    turnFilesDeadlineMs: options.turnFilesDeadlineMs,
     dataDir: root,
     driverOptions: { fakeSpeed: 0.001, dataDir: root },
     log: testLog,

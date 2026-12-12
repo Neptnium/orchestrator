@@ -520,22 +520,20 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       expect(events('task.ended')).toMatchObject([
         { payload: { taskId: 'watch-1', status: 'stopped' } },
       ]);
-      await vi.waitFor(() => {
-        expect(events('usage.updated').at(-1)?.payload).toMatchObject({
-          driver: 'claude-code',
-          accountLabel: 'claude@example.test',
-          planLabel: 'max',
-          meters: [
-            {
-              meterId: 'seven_day_opus/seven_day',
-              model: 'Opus',
-              windowSeconds: 604800,
-              usedPercent: 23,
-              resetsAt: '2026-12-19T13:00:00.000Z',
-              status: 'warning',
-            },
-          ],
-        });
+      expect(events('usage.updated').at(-1)?.payload).toMatchObject({
+        driver: 'claude-code',
+        accountLabel: 'claude@example.test',
+        planLabel: 'max',
+        meters: [
+          {
+            meterId: 'seven_day_opus/seven_day',
+            model: 'Opus',
+            windowSeconds: 604800,
+            usedPercent: 23,
+            resetsAt: '2026-12-19T13:00:00.000Z',
+            status: 'warning',
+          },
+        ],
       });
     } finally {
       await run.session.close();
