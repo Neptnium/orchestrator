@@ -1,4 +1,4 @@
-import { BOARD_STAGES, type BoardStage } from '@app/protocol';
+import { BOARD_STAGES, type BoardStage, type Project } from '@app/protocol';
 import { useEffect, useId, useRef, type KeyboardEvent } from 'react';
 import { cx } from '../../ui/cx';
 import { StatusDot } from '../../ui/StatusDot';
@@ -16,8 +16,8 @@ export interface MobileBoardProps {
   selected: BoardStage;
   /** Shows another stage. */
   onSelect: (stage: BoardStage) => void;
-  /** The project's branch prefix, or null when unknown. */
-  branchPrefix: string | null;
+  /** The project (branch prefix, "+ Task"), or null until it loads. */
+  project: Project | null;
 }
 
 /** Keys that move between the stage tabs. */
@@ -37,10 +37,10 @@ const TAB_KEYS: Readonly<Record<string, (index: number, count: number) => number
  * Tabs follow the ARIA tabs pattern: one tab stop, Left and Right (and Home,
  * End) select the neighbouring stage. Up and Down move between the cards.
  *
- * @param props - Columns, selected stage and its setter, branch prefix.
+ * @param props - Columns, selected stage and its setter, project.
  * @returns The tab strip and the panel.
  */
-export function MobileBoard({ columns, selected, onSelect, branchPrefix }: MobileBoardProps) {
+export function MobileBoard({ columns, selected, onSelect, project }: MobileBoardProps) {
   const id = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const column = columns?.find((candidate) => candidate.stage === selected);
@@ -131,7 +131,7 @@ export function MobileBoard({ columns, selected, onSelect, branchPrefix }: Mobil
           stage={selected}
           cards={column?.cards ?? null}
           searching={false}
-          branchPrefix={branchPrefix}
+          project={project}
         />
       </div>
     </div>

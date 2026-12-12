@@ -1,6 +1,7 @@
 import {
   BOARD_STATES,
   MAX_SESSION_SLUG_LENGTH,
+  ProjectListSchema,
   ProjectSchema,
   ProjectSnapshotSchema,
   SessionSummarySchema,
@@ -12,6 +13,7 @@ import {
   boardProjectStreams,
   derivedState,
   emptyProject,
+  mockApiResponse,
   projectStreams,
   stateWorkers,
   statesProject,
@@ -56,6 +58,26 @@ describe('board fixtures', () => {
     expect(LONG_TITLE.length).toBeGreaterThan(120);
     const slug = long?.summary.branch?.split('/')[1] ?? '';
     expect(slug).toHaveLength(MAX_SESSION_SLUG_LENGTH);
+  });
+
+  it('answer GET /api/projects/:id without joining the project list', () => {
+    for (const fixture of [emptyProject, statesProject]) {
+      const answer = mockApiResponse(
+        {
+          method: 'GET',
+          pathname: `/api/projects/${fixture.id}`,
+          searchParams: new URLSearchParams(),
+        },
+        { authenticated: true },
+      );
+      expect(answer.status).toBe(200);
+      expect(ProjectSchema.parse(JSON.parse(answer.body))).toEqual(fixture);
+    }
+    const list = mockApiResponse(
+      { method: 'GET', pathname: '/api/projects', searchParams: new URLSearchParams() },
+      { authenticated: true },
+    );
+    expect(ProjectListSchema.parse(JSON.parse(list.body)).map((p) => p.name)).toEqual(['cctf-2']);
   });
 
   it('are served by the project streams', () => {

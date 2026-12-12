@@ -1,4 +1,4 @@
-import type { BoardCard as BoardCardData, BoardStage } from '@app/protocol';
+import type { BoardCard as BoardCardData, BoardStage, Project } from '@app/protocol';
 import { cx } from '../../ui/cx';
 import { StatusDot } from '../../ui/StatusDot';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
@@ -44,18 +44,18 @@ export interface ColumnCardsProps {
   cards: readonly BoardCardData[] | null;
   /** Whether a query filters the cards (an empty column then says "No matches"). */
   searching: boolean;
-  /** The project's branch prefix, or null when unknown. */
-  branchPrefix: string | null;
+  /** The project (branch prefix, "+ Task"), or null until it loads. */
+  project: Project | null;
 }
 
 /**
  * The cards of a column, stacked 10px apart: placeholders while loading,
  * the empty state when there are none.
  *
- * @param props - Stage, cards, search state, branch prefix.
+ * @param props - Stage, cards, search state, project.
  * @returns The list, the placeholders or the empty state.
  */
-export function ColumnCards({ stage, cards, searching, branchPrefix }: ColumnCardsProps) {
+export function ColumnCards({ stage, cards, searching, project }: ColumnCardsProps) {
   if (cards === null) {
     return (
       <div aria-hidden className="flex flex-col gap-2.5">
@@ -70,6 +70,7 @@ export function ColumnCards({ stage, cards, searching, branchPrefix }: ColumnCar
       <EmptyColumn
         text={searching ? 'No matches' : STAGE_EMPTY_TEXT[stage]}
         newTask={!searching && stage === 'building'}
+        project={project}
       />
     );
   }
@@ -77,7 +78,7 @@ export function ColumnCards({ stage, cards, searching, branchPrefix }: ColumnCar
     <ul role="list" className="m-0 flex list-none flex-col gap-2.5 p-0">
       {cards.map((card) => (
         <li key={card.sessionId}>
-          <BoardCard card={card} branchPrefix={branchPrefix} />
+          <BoardCard card={card} branchPrefix={project?.branchPrefix ?? null} />
         </li>
       ))}
     </ul>
@@ -97,7 +98,7 @@ export interface BoardColumnProps extends ColumnCardsProps {
  * name in the stage's hue and the count over a hairline, then the cards,
  * which scroll on their own.
  *
- * @param props - Stage, cards, totals, search state, branch prefix, divider.
+ * @param props - Stage, cards, totals, search state, project, divider.
  * @returns The `section`.
  */
 export function BoardColumn({
@@ -105,7 +106,7 @@ export function BoardColumn({
   cards,
   total,
   searching,
-  branchPrefix,
+  project,
   divided,
 }: BoardColumnProps) {
   const hue = STAGE_HUES[stage];
@@ -126,12 +127,7 @@ export function BoardColumn({
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        <ColumnCards
-          stage={stage}
-          cards={cards}
-          searching={searching}
-          branchPrefix={branchPrefix}
-        />
+        <ColumnCards stage={stage} cards={cards} searching={searching} project={project} />
       </div>
     </section>
   );

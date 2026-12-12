@@ -161,8 +161,11 @@ describe('board page', () => {
     expect(toy.querySelector('[title="ao/uart-capture/root"]')).not.toBeNull();
     expect(textOf(workerCard('star-trails'), 'aria-describedby')).toContain('Pull request #96');
     expect(textOf(workerCard('elf-run'), 'aria-describedby')).toContain('Claude Code');
-    // "+ Task", the registered top-bar action.
-    expect(document.querySelector('header button[aria-label="New task"]')).not.toBeNull();
+    // One "+ Task": the projects feature's top-bar action for project pages.
+    await waitFor(() =>
+      document.querySelector<HTMLButtonElement>('header button[aria-label="New task"]:enabled'),
+    );
+    expect(document.querySelectorAll('header button[aria-label="New task"]')).toHaveLength(1);
   });
 
   it('labels and colours every card state of the protocol', async () => {
@@ -236,10 +239,10 @@ describe('board page', () => {
   });
 
   it('moves a card to its new column live, and announces it', async () => {
-    const { streams } = await renderBoard();
+    const { projectStreams } = await renderBoard();
     const building = column('Building');
     const elfRun = workerCard('elf-run');
-    await pushSession(projectStream(streams, project.id), approvedStarTrails());
+    await pushSession(projectStream(projectStreams, project.id), approvedStarTrails());
 
     expect(columnNames()).toEqual([
       'Building, 4 sessions',
@@ -258,10 +261,10 @@ describe('board page', () => {
   });
 
   it('updates a card in place when only its state changes', async () => {
-    const { streams } = await renderBoard();
+    const { projectStreams } = await renderBoard();
     const elfRun = workerCard('elf-run');
     const idle: SessionSummary = { ...workerBySlug('elf-run').summary, activity: 'idle' };
-    await pushSession(projectStream(streams, project.id), idle);
+    await pushSession(projectStream(projectStreams, project.id), idle);
     expect(workerCard('elf-run')).toBe(elfRun);
     expect(textOf(elfRun, 'aria-describedby')).toContain('Idle');
     expect(elfRun.querySelector('svg.spin')).toBeNull();
@@ -269,9 +272,9 @@ describe('board page', () => {
   });
 
   it('keeps focus on a card that changes column', async () => {
-    const { streams } = await renderBoard();
+    const { projectStreams } = await renderBoard();
     workerCard('star-trails').focus();
-    await pushSession(projectStream(streams, project.id), approvedStarTrails());
+    await pushSession(projectStream(projectStreams, project.id), approvedStarTrails());
     const moved = workerCard('star-trails');
     expect(column('Ready').contains(moved)).toBe(true);
     expect(focused()).toBe(moved);
@@ -373,7 +376,7 @@ describe('board page', () => {
           cards={null}
           total={0}
           searching={false}
-          branchPrefix={null}
+          project={null}
           divided={false}
         />
       </QueryClientProvider>,

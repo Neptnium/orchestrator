@@ -1,6 +1,7 @@
+import type { Project } from '@app/protocol';
 import { useState } from 'react';
 import { Button } from '../../ui/Button';
-import { CreateSessionModal } from '../session/CreateSessionModal';
+import { NewTaskModal } from '../projects/NewTaskModal';
 
 /** Props of {@link EmptyColumn}. */
 export interface EmptyColumnProps {
@@ -8,21 +9,25 @@ export interface EmptyColumnProps {
   text: string;
   /** Offer "+ Task" (the Building column, when no search hides its cards). */
   newTask: boolean;
+  /** The project new tasks start in; null until it loads (no "+ Task" then). */
+  project: Project | null;
 }
 
 /**
  * The empty column of V2BoardCards.html: a dashed box with a short text,
- * and the ghost "+ Task" button opening the "New task" dialog.
+ * and the ghost "+ Task" button opening the project's "New task" dialog
+ * (not for an archived project: the server refuses new sessions there).
  *
- * @param props - Text, and whether to offer a new task.
+ * @param props - Text, whether to offer a new task, and the project.
  * @returns The box.
  */
-export function EmptyColumn({ text, newTask }: EmptyColumnProps) {
+export function EmptyColumn({ text, newTask, project }: EmptyColumnProps) {
   const [open, setOpen] = useState(false);
+  const canStart = newTask && project !== null && project.archivedAt === null;
   return (
     <div className="flex h-[114px] flex-col items-center justify-center gap-2.5 rounded-card border border-dashed border-line-strong px-4 text-center">
       <p className="m-0 text-secondary text-ink-3">{text}</p>
-      {newTask && (
+      {canStart && (
         <>
           <Button
             icon="plus"
@@ -35,8 +40,9 @@ export function EmptyColumn({ text, newTask }: EmptyColumnProps) {
           >
             Task
           </Button>
-          <CreateSessionModal
+          <NewTaskModal
             open={open}
+            project={project}
             onClose={() => {
               setOpen(false);
             }}

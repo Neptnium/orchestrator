@@ -15,6 +15,7 @@ import type { TopBarPage } from '../../shell/extensions';
 import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
 import { Spinner } from '../../ui/Spinner';
+import { ProjectAvatar } from '../projects/ProjectAvatar';
 import { useProjectBoard } from '../projects/use-project-stream';
 import { handleCardNavigation, useKeepCardFocus } from './board-focus';
 import { filterBoard } from './board-filter';
@@ -24,13 +25,6 @@ import { BoardColumn } from './BoardColumn';
 import { BoardSearch } from './BoardSearch';
 import { MobileBoard } from './MobileBoard';
 import { boardQuery } from './queries';
-
-/**
- * What the board's top bar is drawn for. A page of its own, so the
- * registered "+ Task" action shows; it becomes the project page kind once
- * the shell has one.
- */
-const BOARD_TOP_BAR_PAGE: TopBarPage = { kind: 'page' };
 
 /**
  * The sentence announcing the cards that changed column since the last
@@ -66,15 +60,7 @@ interface PhoneTitleProps {
 function PhoneTitle({ project }: PhoneTitleProps) {
   return (
     <h1 className="m-0 flex min-w-0 items-center gap-2 px-2 text-section">
-      {project !== null && (
-        <span
-          aria-hidden
-          style={{ backgroundColor: project.color }}
-          className="inline-flex size-5 flex-none items-center justify-center rounded-[5px] text-meta font-bold text-white"
-        >
-          {project.initial}
-        </span>
-      )}
+      {project !== null && <ProjectAvatar project={project} size={20} />}
       <span className="truncate">{project?.name ?? 'Board'}</span>
       {project !== null && <span className="sr-only"> board</span>}
     </h1>
@@ -161,7 +147,8 @@ export function BoardPage({ projectId }: BoardPageProps) {
     view?.searching === true ? `${view.matches} of ${sessionCount(view.total)} match` : '';
   const loading = view === null && !missing && !failed;
   const reconnecting = board !== null && stream.connection !== 'live';
-  const branchPrefix = project?.branchPrefix ?? null;
+  // A project page: the registered "+ Task" starts a worker in this project.
+  const topBarPage: TopBarPage = projectless ? { kind: 'page' } : { kind: 'project', projectId };
 
   let content: ReactNode;
   if (missing) {
@@ -199,7 +186,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
         columns={view?.columns ?? null}
         selected={stage}
         onSelect={setStage}
-        branchPrefix={branchPrefix}
+        project={project}
       />
     );
   } else {
@@ -218,7 +205,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
               cards={column?.cards ?? null}
               total={column?.total ?? 0}
               searching={view?.searching ?? false}
-              branchPrefix={branchPrefix}
+              project={project}
               divided={index > 0}
             />
           );
@@ -229,7 +216,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
 
   return (
     <>
-      <TopBar page={BOARD_TOP_BAR_PAGE}>
+      <TopBar page={topBarPage}>
         {isMobile ? (
           <PhoneTitle project={project} />
         ) : (
