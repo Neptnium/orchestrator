@@ -765,7 +765,7 @@ here in batches.
   the connection-time check only.
 - An expiry index was added in migration `0003` for cleanup.
 - The worker's first commits used `--no-verify` (it believed the secret hook
-  reads a credential file). See the next entry.
+  reads a credential file). See the 2026-12-12 00:12 CET entry.
 - Not verified: sustained load; a separate open-stream password-reset test.
 
 ### 2026-12-11 23:42 CET — X1: how the e2e is isolated (PR #12, worker decisions)
