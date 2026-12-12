@@ -88,7 +88,7 @@ export class NotificationsService {
           'project.name as project_name',
         ])
         .where('session.id', '=', input.sessionId)
-        .forKeyShare('session')
+        .forShare('session')
         .executeTakeFirst();
       if (session === undefined) return null;
       const row = await this.insert(writing, session, input);

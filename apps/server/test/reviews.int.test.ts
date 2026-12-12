@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   DEFAULT_WORKER_AUTOMATION,
@@ -22,6 +22,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { EventLogService } from '../src/events/event-log.service.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import type {
   ReviewInputs,
@@ -41,6 +42,11 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import {
+  notificationObserver,
+  notificationsFor,
+  subscribeToTestPush,
+} from './notification-fixtures.js';
 
 const HEAD = 'a'.repeat(40);
 const NEW_HEAD = 'b'.repeat(40);
@@ -62,15 +68,6 @@ const provider = new StubSandboxProvider();
 const snapshots = new Map<string, ReviewPullRequest>();
 const inputs: ReviewInputs = {
   pullRequests: { find: (_db, sessionId) => Promise.resolve(snapshots.get(sessionId) ?? null) },
-  notifications: {
-    async completed(tx, ownerId, run) {
-      // The primary key also detects accidentally invoking the notification adapter twice.
-      await sql`insert into review_notification_fixture values (${run.id}, ${ownerId}, ${run.verdict})`.execute(
-        tx,
-      );
-      return undefined;
-    },
-  },
 };
 const runners = new Set<FakeRunner>();
 const streams = new Set<SseReader>();
@@ -82,14 +79,13 @@ let project: Project;
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  config = testConfig(database.url);
+  config = testConfig(database.url, {
+    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
+  });
   server = await startServer(config, provider, new JsonLogger(config.logLevel), inputs);
   api = new ApiClient(server.url);
   expect((await api.login()).status).toBe(200);
   project = await api.json<Project>('POST', '/api/projects', { name: 'Reviews', repoUrl: REPO });
-  await sql`
-    create table review_notification_fixture (id uuid primary key, owner_id uuid, verdict text)
-  `.execute(db());
 });
 
 afterEach(async () => {
@@ -247,10 +243,13 @@ async function signalPullRequest(
 }
 
 async function notifyCount(run: ReviewRun): Promise<number> {
-  const { rows } = await sql<{ count: number }>`
-    select count(*)::int as count from review_notification_fixture where id = ${run.id}
-  `.execute(db());
-  return rows[0]!.count;
+  const rows = await db()
+    .selectFrom('notifications')
+    .select('id')
+    .where('type', '=', 'review_completed')
+    .where('dedupe_key', '=', run.id)
+    .execute();
+  return rows.length;
 }
 
 it('stores and patches all four automation toggles without overwriting omitted ones', async () => {
@@ -666,6 +665,56 @@ it('delivers automatically once, with bounded text and a durable command and not
     .execute();
   expect(prompts).toEqual([{ id: delivered.commandId }]);
   expect(await notifyCount(run)).toBe(1);
+});
+
+it('notifies the worker owner and queues one push in the review submission transaction', async () => {
+  const observer = await notificationObserver(api, db());
+  const push = await subscribeToTestPush(api);
+  try {
+    const worker = await newWorker();
+    const url = 'https://example.test/team/repo/pull/12';
+    await sql`
+      insert into pull_requests (session_id, host, number, url) values (${worker.id}, 'github', ${PR.number}, ${url})
+    `.execute(db());
+    const run = await request(worker);
+    const runner = await begin(run);
+    const reviewerId = run.reviewerSessionId!;
+    const submission = await runner.emit(reviewerId, 4, [submit(run.id)]);
+    const [notice, ...more] = await notificationsFor(api, worker.id);
+    expect(more).toEqual([]);
+    expect(notice).toMatchObject({
+      type: 'review_completed',
+      title: 'Review complete for PR #12',
+      description: 'The reviewer requested 1 change.',
+      projectId: project.id,
+      pullRequest: { number: PR.number, url },
+      readAt: null,
+    });
+    expect(await notificationsFor(observer, worker.id)).toEqual([]);
+    expect(await notificationsFor(api, reviewerId)).toEqual([]);
+    await push.expectOne(db(), notice!);
+
+    await restart();
+    const replay = await server.app
+      .get(EventLogService)
+      .ingestRunnerEvents(runner.sandboxId, reviewerId, submission);
+    expect(replay).toMatchObject({ upToSeq: 4, conflictSeq: null });
+    expect(await notificationsFor(api, worker.id)).toEqual([notice]);
+    await push.expectOne(db(), notice!);
+
+    const archived = await newWorker();
+    const archivedRun = await request(archived);
+    await api.json('PATCH', `/api/sessions/${archived.id}`, { archived: true });
+    await finish(archivedRun, submit(archivedRun.id, 'approved'));
+    const archivedNotices = await notificationsFor(api, archived.id);
+    expect(archivedNotices).toMatchObject([
+      { type: 'review_completed', description: 'The reviewer approved this pull request.' },
+    ]);
+    expect(await notifyCount(archivedRun)).toBe(1);
+    await push.expectOne(db(), archivedNotices[0]!);
+  } finally {
+    await push.close(api);
+  }
 });
 
 it('delivers approved comments on request, deduplicates concurrent deliveries and refuses closed workers', async () => {

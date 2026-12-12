@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   canTransitionReviewRun,
   isTerminalReviewRunStatus,
+  PullRequestUrlSchema,
   type SessionEvent,
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
@@ -9,6 +10,7 @@ import { secrets } from '../common/secrets.js';
 import type { Tx } from '../db/database.js';
 import type { Database, SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { ACTIVE_REVIEW_STATUSES, type ReviewRow } from './review-row.js';
 
 const EVENT_TYPES = new Set<SessionEvent['type']>([
@@ -23,19 +25,50 @@ const EVENT_TYPES = new Set<SessionEvent['type']>([
   'session.stopped',
 ]);
 
+/** Committed review changes the event log will signal after ingest. */
+export interface ReviewChange {
+  /** Worker whose review changed. */
+  workerId: string;
+  /** Owner of a newly raised notification, if any. */
+  notificationOwner: string | null;
+}
+
 /** Projects review lifecycle changes in the transaction that observed them. */
 @Injectable()
 export class ReviewProjection {
-  constructor(@Inject(JobsService) private readonly jobs: JobsService) {}
+  constructor(
+    @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
+  ) {}
+
+  /**
+   * Locks the worker before a submission batch locks its reviewer and run.
+   * Deleting a worker can lock both sessions in this order.
+   * @param tx - Event log transaction.
+   * @param reviewerId - Session sending the batch.
+   * @param sandboxId - Authenticated sandbox.
+   */
+  async lockSubmissionWorker(tx: Tx, reviewerId: string, sandboxId: string): Promise<void> {
+    await tx
+      .selectFrom('review_runs as run')
+      .innerJoin('sessions as reviewer', 'reviewer.id', 'run.reviewer_session_id')
+      .innerJoin('sessions as worker', 'worker.id', 'run.session_id')
+      .select('worker.id')
+      .where('reviewer.id', '=', reviewerId)
+      .where('reviewer.sandbox_id', '=', sandboxId)
+      .where('run.status', 'in', ACTIVE_REVIEW_STATUSES)
+      .forShare('worker')
+      .executeTakeFirst();
+  }
 
   /**
    * Applies a newly appended event of the reviewer's own session.
    * @param tx - Event log transaction.
    * @param session - Session the event belongs to.
    * @param event - Validated, redacted event being appended.
-   * @returns The worker session id if its review changed.
+   * @returns The worker and any notification owner to signal after commit.
    */
-  async apply(tx: Tx, session: SessionRow, event: SessionEvent): Promise<string | null> {
+  async apply(tx: Tx, session: SessionRow, event: SessionEvent): Promise<ReviewChange | null> {
     if (session.role !== 'reviewer' || !EVENT_TYPES.has(event.type)) return null;
     const run = await tx
       .selectFrom('review_runs')
@@ -56,13 +89,7 @@ export class ReviewProjection {
         );
       case 'review.submitted':
         if (event.payload.reviewId !== run.id) return null;
-        return this.changed(
-          await this.transition(tx, run, 'completed', {
-            verdict: event.payload.verdict,
-            summary: event.payload.summary,
-            comments: JSON.stringify(event.payload.comments),
-          }),
-        );
+        return this.complete(tx, run, session.owner_id, event.payload);
       case 'turn.completed':
         if (event.payload.turnId !== run.turn_id) return null;
         return this.changed(
@@ -138,7 +165,43 @@ export class ReviewProjection {
     return updated;
   }
 
-  private changed(run: ReviewRow | null): string | null {
-    return run?.session_id ?? null;
+  private async complete(
+    tx: Tx,
+    run: ReviewRow,
+    ownerId: string,
+    { verdict, summary, comments }: Extract<SessionEvent, { type: 'review.submitted' }>['payload'],
+  ): Promise<ReviewChange | null> {
+    const updated = await this.transition(tx, run, 'completed', {
+      verdict,
+      summary,
+      comments: JSON.stringify(comments),
+    });
+    if (updated === null) return null;
+    const pr = await tx
+      .selectFrom('pull_requests')
+      .select('url')
+      .where('session_id', '=', run.session_id)
+      .where('number', '=', run.pull_request_number)
+      .executeTakeFirst();
+    const url = PullRequestUrlSchema.safeParse(pr?.url);
+    const notification = await this.notifications.raise(
+      {
+        sessionId: run.session_id,
+        dedupeKey: run.id,
+        subject: {
+          type: 'review_completed',
+          pullRequestNumber: run.pull_request_number,
+          verdict,
+          commentCount: comments.length,
+        },
+        ...(url.success && { pullRequest: { number: run.pull_request_number, url: url.data } }),
+      },
+      tx,
+    );
+    return { workerId: run.session_id, notificationOwner: notification === null ? null : ownerId };
+  }
+
+  private changed(run: ReviewRow | null): ReviewChange | null {
+    return run === null ? null : { workerId: run.session_id, notificationOwner: null };
   }
 }

@@ -2,7 +2,7 @@
 // the fake GitHub and a scripted runner: the branch a runner is told, what
 // it reports back, and the pull request the server opens for the agent
 // (`pull_request.requested`) or the user (`POST /api/sessions/:id/pull-request`).
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -38,6 +38,11 @@ import {
   testConfig,
   waitFor,
 } from './harness.js';
+import {
+  notificationObserver,
+  notificationsFor,
+  subscribeToTestPush,
+} from './notification-fixtures.js';
 
 const WIDGETS_URL = 'https://github.example/acme/widgets.git';
 /** What a runner of this change announces. */
@@ -321,6 +326,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
       ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
       ORCH_GITHUB_API_URL: fake.url,
       ORCH_GITHUB_HOST: 'github.example',
+      ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
     });
     sandboxes = new StubSandboxProvider();
     server = await startTestServer(config, sandboxes);
@@ -498,6 +504,9 @@ describe('branches and pull requests on a server with a GitHub App', () => {
         base_ref: 'main',
         origin: 'agent',
       },
+    ]);
+    expect(await notificationsFor(api, from.id)).toMatchObject([
+      { type: 'pr_opened', title: 'PR #1 opened' },
     ]);
 
     // The runner writes the event of the timeline, with its own seq.
@@ -831,6 +840,59 @@ describe('branches and pull requests on a server with a GitHub App', () => {
       number: second.number,
       origin: 'user',
     });
+  });
+
+  it('notifies once when the product opens a PR, with a durable push for the owner', async () => {
+    const subscription = await subscribeToTestPush(api);
+    try {
+      const ownerDb = server.app.get<Db>(DATABASE);
+      const observer = await notificationObserver(api, ownerDb);
+      const fresh = await worker('notify about opening');
+      push(fresh);
+      const path = `/api/sessions/${fresh.id}/pull-request`;
+      expect((await observer.request('POST', path, { title: 'Unauthorized' })).status).toBe(404);
+      expect(await notificationsFor(api, fresh.id)).toEqual([]);
+
+      const pr = PullRequestDetailSchema.parse(
+        await api.json('POST', path, { title: 'Opened through the product' }, [201]),
+      );
+      const [notice, ...more] = await notificationsFor(api, fresh.id);
+      expect(more).toEqual([]);
+      expect(notice).toMatchObject({
+        type: 'pr_opened',
+        title: `PR #${pr.number.toString()} opened`,
+        description: 'A worker opened a pull request against main.',
+        pullRequest: { number: pr.number, url: pr.url },
+        readAt: null,
+      });
+      expect(await notificationsFor(observer, fresh.id)).toEqual([]);
+      await subscription.expectOne(ownerDb, notice!);
+
+      await server.close();
+      server = await startTestServer(config, sandboxes);
+      server.app.get(PullRequestSyncService).stop();
+      api = new ApiClient(server.url);
+      expect((await api.login()).status).toBe(200);
+      expect((await open(fresh.id, { title: 'Retry after restart' })).status).toBe(200);
+      expect(await notificationsFor(api, fresh.id)).toEqual([notice]);
+      await subscription.expectOne(server.app.get<Db>(DATABASE), notice!);
+
+      const existing = await worker('link an external pull request');
+      push(existing);
+      fake.addPullRequest(widgets, { head: existing.branch });
+      expect((await open(existing.id, { title: 'Link only' })).status).toBe(200);
+      expect(await notificationsFor(api, existing.id)).toEqual([]);
+
+      const archived = await worker('open for an archived session');
+      push(archived);
+      await api.json('PATCH', `/api/sessions/${archived.id}`, { archived: true });
+      expect((await open(archived.id, { title: 'Archived worker' })).status).toBe(201);
+      const archivedNotices = await notificationsFor(api, archived.id);
+      expect(archivedNotices).toMatchObject([{ type: 'pr_opened', readAt: null }]);
+      await subscription.expectOne(server.app.get<Db>(DATABASE), archivedNotices[0]!);
+    } finally {
+      await subscription.close(api);
+    }
   });
 
   it('stores the synced snapshot before returning a newly opened pull request', async () => {

@@ -232,6 +232,9 @@ export class EventLogService {
     const write = (prefix: string | null) =>
       this.db.transaction().execute(async (tx) => {
         if (prefix !== null) await this.blobCleanup.keepOnCommit(tx, prefix);
+        if (clean.some((event) => event.type === 'review.submitted')) {
+          await this.reviews.lockSubmissionWorker(tx, sessionId, sandboxId);
+        }
         const session = await this.lockSession(tx, sessionId);
         // Checked under the lock: a connection replaced while this batch waited
         // must not write (F10).
@@ -298,7 +301,9 @@ export class EventLogService {
           }
           historyBytes += BigInt(bytes);
           if (event.type === 'usage.updated') usageEvents.push(event);
-          reviewWorkerId = (await this.reviews.apply(tx, session, stored.event)) ?? reviewWorkerId;
+          const review = await this.reviews.apply(tx, session, stored.event);
+          reviewWorkerId = review?.workerId ?? reviewWorkerId;
+          notificationOwner = review?.notificationOwner ?? notificationOwner;
           if (event.type === 'session.configured') {
             const { model, effort, approvalMode } = event.payload;
             await tx

@@ -1,6 +1,5 @@
 import type { PullRequestDetail, PullRequestReview } from '@app/protocol';
-import type { DbOrTx, Tx } from '../db/database.js';
-import type { ReviewRow } from './review-row.js';
+import type { DbOrTx } from '../db/database.js';
 
 /** Injection token of the pull request snapshot adapter. */
 export const REVIEW_PULL_REQUESTS = Symbol('REVIEW_PULL_REQUESTS');
@@ -22,24 +21,9 @@ export interface ReviewPullRequests {
 /** Default while pull request sync is unavailable. */
 export const noReviewPullRequests: ReviewPullRequests = { find: () => Promise.resolve(null) };
 
-/** Injection token of the completion notification adapter. */
-export const REVIEW_NOTIFICATIONS = Symbol('REVIEW_NOTIFICATIONS');
-
-/** Writes review_completed in the supplied transaction, deduplicated by run id. */
-export interface ReviewNotifications {
-  /** Persists a notification and returns an optional after-commit signal. */
-  completed(tx: Tx, ownerId: string, run: ReviewRow): Promise<(() => void) | undefined>;
-}
-
-/** Default while the notifications backend is unavailable. */
-export const noReviewNotifications: ReviewNotifications = {
-  completed: () => Promise.resolve(undefined),
-};
-
-/** Optional server wiring for pull request snapshots and review completion notifications. */
+/** Optional server wiring for pull request snapshots. */
 export interface ReviewInputs {
   pullRequests?: ReviewPullRequests;
-  notifications?: ReviewNotifications;
 }
 
 /** Public review item that pull request sync can combine with host reviews. */

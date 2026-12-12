@@ -3,7 +3,7 @@
 // mapping onto the protocol's enums, conditional reads, backoff, the three
 // session toggles, the webhook, ownership, and a server without a git host.
 // Real Postgres, the fake GitHub, a scripted runner; no network.
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -60,6 +60,11 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import {
+  notificationObserver,
+  notificationsFor,
+  subscribeToTestPush,
+} from './notification-fixtures.js';
 
 const WEB = 'https://github.example';
 const REPO_URL = `${WEB}/acme/widgets`;
@@ -377,6 +382,7 @@ beforeAll(async () => {
     ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
     ORCH_GITHUB_API_URL: fake.url,
     ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
   });
   sandboxes = new StubSandboxProvider();
   stack = await boot();
@@ -1714,6 +1720,8 @@ describe('Automatically fix CI failures', () => {
 
   it('fires once across a restart, with the prompt still on its way', async () => {
     const worker = await startWorker('ci restart');
+    const observer = await notificationObserver(stack.api, stack.db);
+    const subscription = await subscribeToTestPush(stack.api);
     try {
       const pull = openPull(worker.branch);
       fake.addCheckRun(widgets, pull.head.sha, {
@@ -1722,11 +1730,31 @@ describe('Automatically fix CI failures', () => {
         // A check that prints a secret the server knows: it never reaches the prompt.
         summary: `deploy failed with key ${WEBHOOK_SECRET}`,
       });
+      const tests = fake.addCheckRun(widgets, pull.head.sha, {
+        name: 'tests',
+        status: 'in_progress',
+      });
+      expect((await syncNow(worker.id)).checks_state).toBe('failing');
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+      expect(await notificationsFor(stack.api, worker.id)).toEqual([]);
+
+      tests.status = 'completed';
+      tests.conclusion = 'success';
       const stored = await syncNow(worker.id);
       const [sent, ...more] = await commandsOf(worker.id, 'session.prompt');
       expect(more).toEqual([]);
       expect(sent?.text).toContain('deploy failed with key [redacted]');
       expect(stored.auto_fix_command_id).not.toBeNull();
+      const [notice, ...notices] = await notificationsFor(stack.api, worker.id);
+      expect(notices).toEqual([]);
+      expect(notice).toMatchObject({
+        type: 'ci_failed',
+        title: `CI failed on PR #${pull.number.toString()}`,
+        description: 'A check failed. The agent is fixing it.',
+        pullRequest: { number: pull.number, url: stored.url },
+      });
+      expect(await notificationsFor(observer, worker.id)).toEqual([]);
+      await subscription.expectOne(stack.db, notice!);
 
       // The server stops before the runner took the prompt.
       await restart();
@@ -1734,6 +1762,8 @@ describe('Automatically fix CI failures', () => {
       expect(after.auto_fix_command_id).toBe(stored.auto_fix_command_id);
       await syncNow(worker.id);
       expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+      expect(await notificationsFor(stack.api, worker.id)).toEqual([notice]);
+      await subscription.expectOne(stack.db, notice!);
 
       // The runner reconnects and gets the one prompt that was recorded.
       await reconnect(worker);
@@ -1746,9 +1776,34 @@ describe('Automatically fix CI failures', () => {
       );
     } finally {
       await worker.runner.close();
+      await subscription.close(stack.api);
     }
   });
 
+  it('notifies for a new failing head without an automatic fix, but never while archived', async () => {
+    const session = await createSession('CI notification without automation');
+    await setAutomation(session.id, { fixCiFailures: false });
+    const pull = openPull(session.branch ?? '');
+    await syncNow(session.id);
+    expect(await notificationsFor(stack.api, session.id)).toEqual([]);
+
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    await syncNow(session.id);
+    const [notice] = await notificationsFor(stack.api, session.id);
+    expect(notice).toMatchObject({ type: 'ci_failed', description: 'A check failed.' });
+
+    await stack.api.json('PATCH', `/api/sessions/${session.id}`, { archived: true });
+    fake.addCheckRun(widgets, push(pull), { name: 'build', conclusion: 'failure' });
+    await pass(session.id);
+    expect(await notificationsFor(stack.api, session.id)).toEqual([notice]);
+
+    await stack.api.json('PATCH', `/api/sessions/${session.id}`, { archived: false });
+    await syncNow(session.id);
+    const updated = await notificationsFor(stack.api, session.id);
+    expect(updated).toHaveLength(2);
+    expect(updated[1]).toEqual(notice);
+    expect(updated[0]).toMatchObject({ type: 'ci_failed', description: 'A check failed.' });
+  });
   it('never fires with the toggle off, for an archived session, or for one that stopped', async () => {
     const worker = await startWorker('ci quiet');
     try {
