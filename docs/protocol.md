@@ -647,6 +647,12 @@ browser frames, from the runner to the server, and only while the server
 has a frame stream started (see "Live browser"): a server that never
 started one treats a binary frame as a protocol error.
 
+A token is accepted only while its sandbox is `starting`, `running` or
+`stopping`. When the sandbox ends (stopped, crashed, failed or deleted), the
+server closes its connection with the error `unauthorized`, at once on that
+server instance and otherwise within one 15 s liveness pass, and refuses the
+token from then on: at the upgrade (401) and at `hello`, before `welcome`.
+
 ### Runner → server
 
 `hello`: first frame after connecting. `lastSeq` is the highest seq the
@@ -1667,7 +1673,7 @@ status of `WORKSPACE_ERROR_HTTP_STATUS`:
 | `not_a_directory`       | runner | 409  | `list` on something else                                            |
 | `not_a_file`            | runner | 409  | `read` on something else                                            |
 | `outside_workspace`     | runner | 403  | a symbolic link leads out of the workspace                          |
-| `workspace_unavailable` | runner | 409  | session not attached, workspace not ready, or detached              |
+| `workspace_unavailable` | both   | 409  | session not attached, workspace not ready, detached, or ended       |
 | `internal`              | both   | 500  | anything else (also a response whose `op` differs from the request) |
 | `unsupported`           | server | 501  | the runner did not announce `workspace.rpc`                         |
 | `runner_unavailable`    | server | 503  | no runner connection on this server instance                        |

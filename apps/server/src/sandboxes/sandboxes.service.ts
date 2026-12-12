@@ -302,6 +302,7 @@ export class SandboxesService {
   }
 
   private async afterFailure(sandboxId: string, ended: string[]): Promise<void> {
+    this.bus.publish('sandbox.ended', { sandboxId });
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
@@ -400,6 +401,7 @@ export class SandboxesService {
     });
     if (result === undefined) return;
     if (result !== 'stopped') throw result.error;
+    this.bus.publish('sandbox.ended', { sandboxId });
     this.eventLog.notifyAppended(sessionId);
     this.logger.info('session stopped', { sessionId, sandboxId });
   }
@@ -521,6 +523,24 @@ export class SandboxesService {
       .where('runner_token_hash', '=', hashToken(token))
       .where('status', 'in', RUNNER_STATUSES)
       .executeTakeFirst();
+  }
+
+  /**
+   * Tells which sandboxes a runner may still be connected for.
+   *
+   * @param sandboxIds - Sandboxes with an open runner connection.
+   * @returns Those whose row exists and is in a status where a runner may
+   *   authenticate; the others ended (SEC-15).
+   */
+  async runnersAllowed(sandboxIds: readonly string[]): Promise<Set<string>> {
+    if (sandboxIds.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('id', 'in', sandboxIds)
+      .where('status', 'in', RUNNER_STATUSES)
+      .execute();
+    return new Set(rows.map((row) => row.id));
   }
 
   /**
@@ -650,6 +670,7 @@ export class SandboxesService {
         });
       });
     });
+    this.bus.publish('sandbox.ended', { sandboxId });
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });

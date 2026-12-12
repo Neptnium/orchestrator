@@ -102,7 +102,7 @@ export class RunnerGateway {
   private readonly paused = new Set<Connection>();
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
-  private unsubscribe: (() => void) | null = null;
+  private readonly unsubscribe: (() => void)[] = [];
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -135,10 +135,16 @@ export class RunnerGateway {
         socket.destroy();
       });
     });
-    this.unsubscribe = this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
-      const connection = this.connections.get(sandboxId);
-      if (connection?.ready) this.enqueue(connection, () => this.deliverCommands(connection));
-    });
+    this.unsubscribe.push(
+      this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
+        const connection = this.connections.get(sandboxId);
+        if (connection?.ready) this.enqueue(connection, () => this.deliverCommands(connection));
+      }),
+      this.bus.subscribe('sandbox.ended', ({ sandboxId }) => {
+        const connection = this.connections.get(sandboxId);
+        if (connection !== undefined) void this.revalidate([connection]);
+      }),
+    );
     this.pingTimer = setInterval(() => {
       this.pingAll();
     }, PING_INTERVAL_MS);
@@ -183,7 +189,7 @@ export class RunnerGateway {
    */
   close(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
-    this.unsubscribe?.();
+    for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
     for (const connection of this.connections.values()) {
       connection.workspace.close();
       this.retire(connection);
@@ -811,7 +817,33 @@ export class RunnerGateway {
     }
   }
 
+  /**
+   * Closes the connections whose sandbox ended (SEC-15): its token is
+   * refused from then on, so what holds it keeps nothing open either.
+   *
+   * @param connections - Connections to check against their sandbox rows.
+   */
+  private async revalidate(connections: Connection[]): Promise<void> {
+    let allowed: Set<string>;
+    try {
+      allowed = await this.sandboxes.runnersAllowed(connections.map(({ sandboxId }) => sandboxId));
+    } catch (error) {
+      // The next liveness pass checks again.
+      this.logger.warn('could not check runner sandboxes', { error: String(error) });
+      return;
+    }
+    for (const connection of connections) {
+      // An ended sandbox never runs again, so a newer connection is refused too.
+      if (!allowed.has(connection.sandboxId) && this.isCurrent(connection)) {
+        this.closeWithError(connection, 'unauthorized', 'The sandbox no longer accepts runners');
+      }
+    }
+  }
+
   private pingAll(): void {
+    // Also catches an end this instance was not told about (another
+    // instance, a lost signal).
+    void this.revalidate([...this.connections.values()]);
     const now = Date.now();
     for (const connection of this.connections.values()) {
       // A paused runner is not read: its pongs wait in the socket.

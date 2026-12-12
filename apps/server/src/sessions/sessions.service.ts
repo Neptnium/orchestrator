@@ -903,6 +903,7 @@ export class SessionsService {
     for (const reviewer of stoppingReviewers) {
       this.notifyStopping(reviewer.reviewerId, reviewer.sandboxId);
     }
+    if (sandboxId !== null && lastUser) this.bus.publish('sandbox.ended', { sandboxId });
     this.bus.publish('session.changed', { sessionId });
     this.bus.publish('project.changed', { projectId: session.project_id });
   }

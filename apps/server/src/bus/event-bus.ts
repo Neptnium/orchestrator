@@ -23,6 +23,11 @@ export interface BusSignals {
   'project.changed': { projectId: string | null };
   /** `runner_commands` has pending rows for the sandbox. */
   'sandbox.commands': { sandboxId: string };
+  /**
+   * The sandbox may have ended: it stopped, crashed or failed, or its row was
+   * deleted. Re-read it; a runner connection outlives no sandbox (SEC-15).
+   */
+  'sandbox.ended': { sandboxId: string };
 }
 
 /** Name of a bus signal. */

@@ -24,7 +24,7 @@ through the socket proxy.
 | `src/events/`           | Append-only event log, ingest, status and activity projection           |
 | `src/usage/`            | Usage projection and authenticated account usage API                    |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
-| `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, command delivery           |
+| `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget   |
 | `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
 | `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
 | `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration     |
