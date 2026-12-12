@@ -18,8 +18,11 @@ V2MobileSession.html).
   attachments. The agent starts as the first one the server can run, the
   scripted `fake` one only when it is the only one. Sending calls
   `POST /api/projects/:id/orchestrator` (which returns the existing session
-  when there is one), then posts the prompt to that session; if the prompt
-  fails, the home keeps the text and sending again reaches the same session.
+  when there is one), then posts the prompt to that session. A prompt with
+  files first waits for the session's runner (`waitForRunner`): the server
+  takes attachments only once the runner announced `prompt.attachments`. If
+  the prompt fails, the home keeps the text and the files, and sending again
+  reaches the same session.
 - **Entry points**: the sidebar's project row draws its button once this
   route exists (features/projects). The top-bar action (`OrchestratorAction`)
   is the "Orchestrator" text button on the project's pages and its

@@ -4,6 +4,7 @@ import {
   type ProjectSnapshot,
   type SessionSummary,
 } from '@app/protocol';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -21,6 +22,7 @@ import {
   projectSnapshot,
   projectStreams,
   sessionStreams,
+  uploadedAttachment,
   workerBySlug,
 } from '../../../test/fixtures/v2';
 import {
@@ -31,7 +33,7 @@ import {
   STARTED_ORCHESTRATOR_ID,
   orchestratorSession,
 } from '../../../test/fixtures/v2/orchestrator/data';
-import { error } from '../../../test/fixtures/v2/responses';
+import { error, json } from '../../../test/fixtures/v2/responses';
 
 /** The cctf-2 orchestrator's page. */
 const ROUTE = `/projects/${project.id}/orchestrator`;
@@ -66,6 +68,52 @@ async function sendFromHome(text: string): Promise<void> {
   await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
   typeInto(await waitFor(messageBox), text);
   click(named<HTMLButtonElement>('main button', 'Send')!);
+}
+
+/** An `XMLHttpRequest` stand-in: every upload succeeds with the fixtures' attachment. */
+class UploadingXhr extends EventTarget {
+  status = 0;
+  responseText = '';
+  withCredentials = false;
+  readonly upload = new EventTarget();
+
+  /** Starts nothing: the request is sent by {@link UploadingXhr.send}. */
+  open(): void {
+    // Nothing to open.
+  }
+
+  /** Ignores headers. */
+  setRequestHeader(): void {
+    // No headers to keep.
+  }
+
+  /** Never called by these tests. */
+  abort(): void {
+    // Nothing to abort.
+  }
+
+  /** Answers 201 with the uploaded attachment on the next tick. */
+  send(): void {
+    setTimeout(() => {
+      this.status = 201;
+      this.responseText = JSON.stringify(uploadedAttachment);
+      this.dispatchEvent(new Event('load'));
+    }, 0);
+  }
+}
+
+/**
+ * Picks a file with the composer's hidden file input.
+ *
+ * @param file - The file.
+ */
+function pickFile(file: File): void {
+  const input = document.querySelector<HTMLInputElement>('main input[type="file"]');
+  if (input === null) throw new Error('No file input');
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  act(() => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 }
 
 /**
@@ -187,6 +235,59 @@ describe('orchestrator home', () => {
     await waitFor(() => hasText('The orchestrator did not start: No sandbox can start right now'));
     expect(messageBox()?.value).toBe(PROMPT);
     expect(requests.some((request) => request.path.endsWith('/prompts'))).toBe(false);
+  });
+
+  it("waits for a new session's runner before sending a first prompt with files", async () => {
+    vi.stubGlobal('XMLHttpRequest', UploadingXhr);
+    const starting = sessionStreams()[STARTED_ORCHESTRATOR_ID]!.status;
+    // Two checks while the sandbox starts; then its runner has connected and announced itself.
+    let checks = 0;
+    const runnerUp = (): boolean => checks > 2;
+    const { requests, streams } = await renderApp({
+      route: ROUTE,
+      respond: (request) => {
+        if (
+          request.method === 'GET' &&
+          request.pathname === `/api/sessions/${STARTED_ORCHESTRATOR_ID}`
+        ) {
+          checks += 1;
+          return json(
+            200,
+            runnerUp()
+              ? {
+                  ...starting,
+                  status: 'ready',
+                  activity: 'idle',
+                  sandbox: { ...starting.sandbox!, status: 'running', runnerConnected: true },
+                }
+              : starting,
+          );
+        }
+        // As the server: attachments need the runner's `prompt.attachments`, unknown until it connects.
+        const body = request.body as { attachmentIds?: string[] } | undefined;
+        if (request.pathname.endsWith('/prompts') && (body?.attachmentIds?.length ?? 0) > 0) {
+          if (!runnerUp())
+            return error(409, 'Conflict', 'The runner does not support this feature');
+        }
+        return undefined;
+      },
+    });
+    await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
+    pickFile(new File(['115200 8N1'], 'capture-uart.txt', { type: 'text/plain' }));
+    typeInto(await waitFor(messageBox), PROMPT);
+    const send = named<HTMLButtonElement>('main button', 'Send')!;
+    await waitFor(() => !send.disabled);
+    click(send);
+    await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    expect(hasText('does not support this feature')).toBe(false);
+    const prompt = requests.find((request) => request.path.endsWith('/prompts'));
+    expect(prompt?.body).toEqual({ text: PROMPT, attachmentIds: [uploadedAttachment.id] });
+    // Posted once the runner was up, after the third check.
+    const third = requests.filter(
+      (request) => request.path === `/api/sessions/${STARTED_ORCHESTRATOR_ID}`,
+    )[2];
+    expect(third).toBeDefined();
+    expect(requests.indexOf(prompt!)).toBeGreaterThan(requests.indexOf(third!));
   });
 
   it('sends the prompt again to the session it created when the prompt failed', async () => {
