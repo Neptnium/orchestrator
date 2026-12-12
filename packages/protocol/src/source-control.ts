@@ -1,11 +1,18 @@
 import { z } from 'zod';
 import { HttpsUrlSchema, IdSchema, MIN_SECRET_LENGTH, TimestampSchema } from './common.js';
 import { APP_DISPLAY_NAME } from './naming.js';
-import { type GitHost, GitHostSchema } from './pull-requests.js';
 
 /*
- * Git host connections: the GitHub Apps and GitLab accounts the server works
- * with, connected from the app by an admin instead of environment variables.
+ * Source control: the services that hold a project's repository (GitHub,
+ * GitLab), connected at the instance level by an admin.
+ *
+ * A **provider** is a kind of service. A **connection** is one account of a
+ * provider the server works with: a GitHub App, a GitLab user. Every
+ * connection says which version control system it serves (`vcs`, `git`
+ * today) and which **capabilities** it offers (sandbox credentials, change
+ * requests, checks, reviews, webhooks, branches), so a client works from
+ * what a connection declares rather than from its provider's name, and a
+ * later provider (another host, another VCS) parses on today's clients.
  *
  * - GitHub: the App Manifest flow. The server describes an App (its URLs,
  *   permissions and events), the browser posts that manifest to GitHub, the
@@ -18,10 +25,10 @@ import { type GitHost, GitHostSchema } from './pull-requests.js';
  *
  * Secrets (a GitHub App's private key, client secret and webhook secret; a
  * GitLab application secret, access and refresh tokens) are sealed at rest
- * like project environment values and never leave the server: no schema of
- * this module has a field for one in a response. The GitHub App configured
- * with `ORCH_GITHUB_*` variables stays supported and is listed as a
- * read-only connection. See docs/protocol.md, "Git hosts".
+ * like project environment values and never leave the server: no response
+ * schema of this module has a field for one. The GitHub App configured with
+ * `ORCH_GITHUB_*` variables stays supported and is listed as a read-only
+ * connection. See docs/protocol.md, "Source control".
  */
 
 /**
@@ -46,6 +53,128 @@ function isPrintableToken(value: string): boolean {
   return true;
 }
 
+/*
+ * Providers, version control systems and capabilities.
+ */
+
+/**
+ * Pattern of a provider, VCS, capability or status reason name in a
+ * response: lowercase, known to this client or not.
+ */
+export const SOURCE_CONTROL_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,49}$/;
+
+/**
+ * Schema of such a name in a response. Lenient on purpose: a newer server's
+ * provider, VCS or capability parses, and a client treats what it does not
+ * know as absent (no button, no feature), never as an error.
+ */
+export const SourceControlNameSchema = z
+  .string()
+  .regex(SOURCE_CONTROL_NAME_PATTERN, 'Invalid source control name');
+
+/** Providers this protocol version knows. */
+export const SOURCE_CONTROL_PROVIDERS = ['github', 'gitlab'] as const;
+
+/** Schema of a known provider, for requests and for code that acts on one. */
+export const SourceControlProviderSchema = z.enum(SOURCE_CONTROL_PROVIDERS);
+
+/** A provider this protocol version knows, see {@link SOURCE_CONTROL_PROVIDERS}. */
+export type SourceControlProviderKind = z.infer<typeof SourceControlProviderSchema>;
+
+/**
+ * Tells whether a provider name is one this protocol version knows.
+ *
+ * @param name - A provider name, from a response.
+ * @returns True for {@link SOURCE_CONTROL_PROVIDERS}.
+ */
+export function isKnownSourceControlProvider(name: string): name is SourceControlProviderKind {
+  return (SOURCE_CONTROL_PROVIDERS as readonly string[]).includes(name);
+}
+
+/**
+ * Version control systems this protocol version knows. `git` alone today:
+ * explicit on every connection instead of assumed, so a provider of another
+ * VCS is a new value, not a new protocol.
+ */
+export const VERSION_CONTROL_SYSTEMS = ['git'] as const;
+
+/** Schema of a known version control system. */
+export const VersionControlSystemSchema = z.enum(VERSION_CONTROL_SYSTEMS);
+
+/** A version control system, see {@link VERSION_CONTROL_SYSTEMS}. */
+export type VersionControlSystem = z.infer<typeof VersionControlSystemSchema>;
+
+/**
+ * What a connection can do for the product.
+ *
+ * @remarks
+ * - `repository_credentials`: short-lived credentials limited to one
+ *   repository, for sandboxes (fetch, push).
+ * - `branches`: read the branches of a repository.
+ * - `change_requests`: open and follow change requests (GitHub's pull
+ *   requests, GitLab's merge requests): state, commits, mergeability.
+ * - `checks`: CI results of a change request's head commit.
+ * - `reviews`: reviews, approvals and review comments of a change request.
+ * - `webhooks`: the provider notifies the server of changes; without it the
+ *   server polls.
+ *
+ * A connection declares the ones it offers now: those of its provider
+ * ({@link SOURCE_CONTROL_PROVIDER_PROFILES}) that its configuration allows
+ * (no `webhooks` for a GitHub App without a webhook secret).
+ */
+export const SOURCE_CONTROL_CAPABILITIES = [
+  'repository_credentials',
+  'branches',
+  'change_requests',
+  'checks',
+  'reviews',
+  'webhooks',
+] as const;
+
+/** Schema of a known capability. */
+export const SourceControlCapabilitySchema = z.enum(SOURCE_CONTROL_CAPABILITIES);
+
+/** A capability, see {@link SOURCE_CONTROL_CAPABILITIES}. */
+export type SourceControlCapability = z.infer<typeof SourceControlCapabilitySchema>;
+
+/**
+ * Tells whether a connection declares a capability.
+ *
+ * @param connection - Anything with the `capabilities` a connection declares.
+ * @param capability - The capability.
+ * @returns True when it is declared.
+ */
+export function hasSourceControlCapability(
+  connection: { capabilities: readonly string[] },
+  capability: SourceControlCapability,
+): boolean {
+  return connection.capabilities.includes(capability);
+}
+
+/**
+ * How an admin connects a provider: `app_manifest` (the server describes an
+ * app, the provider creates it: GitHub), `oauth_application` (the admin
+ * registers an OAuth application, then authorizes: GitLab).
+ */
+export const SOURCE_CONTROL_CONNECT_METHODS = ['app_manifest', 'oauth_application'] as const;
+
+/** How an admin connects a provider, see {@link SOURCE_CONTROL_CONNECT_METHODS}. */
+export type SourceControlConnectMethod = (typeof SOURCE_CONTROL_CONNECT_METHODS)[number];
+
+/** What a provider is, before any connection. */
+export interface SourceControlProviderProfile {
+  /** Name shown to users ("View on GitHub"). */
+  label: string;
+  /** The version control system its repositories use. */
+  vcs: VersionControlSystem;
+  /** Every capability a connection of it can offer. */
+  capabilities: readonly SourceControlCapability[];
+  /** Base URL of its public service. */
+  defaultBaseUrl: string;
+  /** How an admin connects it. */
+  connectMethod: SourceControlConnectMethod;
+}
+
 /** Base URL of github.com, the default of a GitHub connection. */
 export const GITHUB_COM_BASE_URL = 'https://github.com';
 
@@ -55,17 +184,86 @@ export const GITHUB_COM_API_URL = 'https://api.github.com';
 /** Base URL of gitlab.com, the default of a GitLab connection. */
 export const GITLAB_COM_BASE_URL = 'https://gitlab.com';
 
+/**
+ * The providers this protocol version knows.
+ *
+ * @remarks
+ * GitLab has no `webhooks` yet: the server polls it (docs/gitlab.md).
+ */
+export const SOURCE_CONTROL_PROVIDER_PROFILES: Readonly<
+  Record<SourceControlProviderKind, SourceControlProviderProfile>
+> = {
+  github: {
+    label: 'GitHub',
+    vcs: 'git',
+    capabilities: SOURCE_CONTROL_CAPABILITIES,
+    defaultBaseUrl: GITHUB_COM_BASE_URL,
+    connectMethod: 'app_manifest',
+  },
+  gitlab: {
+    label: 'GitLab',
+    vcs: 'git',
+    capabilities: ['repository_credentials', 'branches', 'change_requests', 'checks', 'reviews'],
+    defaultBaseUrl: GITLAB_COM_BASE_URL,
+    connectMethod: 'oauth_application',
+  },
+};
+
+/** How a provider names a change request. */
+export interface ChangeRequestTerms {
+  /** Full name, lowercase: "pull request", "merge request". */
+  noun: string;
+  /** Short name: "PR", "MR". */
+  abbreviation: string;
+  /** What comes before the number in a reference: `#95`, `!95`. */
+  numberPrefix: string;
+}
+
+/**
+ * The words of each provider for a change request: GitLab calls it a merge
+ * request (`MR !95`). The protocol and the API keep "pull request" for the
+ * DTO (`PullRequestDetail`) whatever the provider.
+ */
+export const CHANGE_REQUEST_TERMS: Readonly<Record<SourceControlProviderKind, ChangeRequestTerms>> =
+  {
+    github: { noun: 'pull request', abbreviation: 'PR', numberPrefix: '#' },
+    gitlab: { noun: 'merge request', abbreviation: 'MR', numberPrefix: '!' },
+  };
+
+/** The words for a change request of a provider this client does not know. */
+export const GENERIC_CHANGE_REQUEST_TERMS: ChangeRequestTerms = {
+  noun: 'change request',
+  abbreviation: 'CR',
+  numberPrefix: '#',
+};
+
+/**
+ * Returns the words of a provider for a change request.
+ *
+ * @param provider - A provider name, known or not.
+ * @returns Its terms, or {@link GENERIC_CHANGE_REQUEST_TERMS}.
+ */
+export function changeRequestTerms(provider: string): ChangeRequestTerms {
+  return isKnownSourceControlProvider(provider)
+    ? CHANGE_REQUEST_TERMS[provider]
+    : GENERIC_CHANGE_REQUEST_TERMS;
+}
+
+/*
+ * Base URLs.
+ */
+
 /** Longest base URL, in characters. */
-export const MAX_GIT_HOST_BASE_URL_LENGTH = 500;
+export const MAX_SOURCE_CONTROL_BASE_URL_LENGTH = 500;
 
 /** Host names a plain `http` base URL may have: the machine itself, for tests and local development. */
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
 /**
- * Normalises the base URL of a git host: its origin.
+ * Normalises the base URL of a source control service: its origin.
  *
  * @remarks
- * A base URL is where the host serves its web pages and repositories:
+ * A base URL is where the service serves its web pages and repositories:
  * `https://github.com`, a GitHub Enterprise Server (`https://ghe.example.com`)
  * or a GitLab (`https://gitlab.com`, `https://gitlab.example.com`). Only an
  * origin: no path (GitLab under a relative URL root is not supported, so the
@@ -79,9 +277,9 @@ const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
  * @returns The origin, for example `https://gitlab.example.com`, or null when
  *   the text is not a base URL.
  */
-export function normalizeGitHostBaseUrl(text: string): string | null {
+export function normalizeSourceControlBaseUrl(text: string): string | null {
   const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_GIT_HOST_BASE_URL_LENGTH) return null;
+  if (trimmed.length === 0 || trimmed.length > MAX_SOURCE_CONTROL_BASE_URL_LENGTH) return null;
   const url = URL.parse(trimmed);
   if (url === null) return null;
   if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
@@ -96,26 +294,26 @@ export function normalizeGitHostBaseUrl(text: string): string | null {
 }
 
 /**
- * Schema of a git host base URL in a request ({@link normalizeGitHostBaseUrl}).
+ * Schema of a base URL in a request ({@link normalizeSourceControlBaseUrl}).
  * Parses to the normalised origin.
  */
-export const GitHostBaseUrlSchema = z
+export const SourceControlBaseUrlSchema = z
   .string()
-  .max(MAX_GIT_HOST_BASE_URL_LENGTH)
+  .max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH)
   .refine(
-    (value) => normalizeGitHostBaseUrl(value) !== null,
-    'Expected the https origin of the git host, for example https://gitlab.example.com',
+    (value) => normalizeSourceControlBaseUrl(value) !== null,
+    'Expected the https origin of the service, for example https://gitlab.example.com',
   )
-  .transform((value) => normalizeGitHostBaseUrl(value) ?? value);
+  .transform((value) => normalizeSourceControlBaseUrl(value) ?? value);
 
 /**
  * Returns the host of the repository URLs of a base URL: the one part of a
  * repository URL that decides which connection serves it.
  *
- * @param baseUrl - A normalised base URL ({@link normalizeGitHostBaseUrl}).
+ * @param baseUrl - A normalised base URL ({@link normalizeSourceControlBaseUrl}).
  * @returns The host in lowercase, with its port when it is not the default.
  */
-export function gitHostWebHost(baseUrl: string): string {
+export function repositoryHostOf(baseUrl: string): string {
   return new URL(baseUrl).host.toLowerCase();
 }
 
@@ -140,6 +338,10 @@ export function gitLabApiUrl(baseUrl: string): string {
   return `${baseUrl}/api/v4`;
 }
 
+/*
+ * Connections.
+ */
+
 /**
  * Where a connection comes from.
  *
@@ -148,94 +350,99 @@ export function gitLabApiUrl(baseUrl: string): string {
  * `environment`: the GitHub App of the `ORCH_GITHUB_*` variables; listed
  * read-only, changed by changing the variables.
  */
-export const GIT_HOST_CONNECTION_SOURCES = ['settings', 'environment'] as const;
+export const SOURCE_CONTROL_CONNECTION_SOURCES = ['settings', 'environment'] as const;
 
 /** Schema of a connection source. */
-export const GitHostConnectionSourceSchema = z.enum(GIT_HOST_CONNECTION_SOURCES);
+export const SourceControlConnectionSourceSchema = z.enum(SOURCE_CONTROL_CONNECTION_SOURCES);
 
-/** Where a connection comes from, see {@link GIT_HOST_CONNECTION_SOURCES}. */
-export type GitHostConnectionSource = z.infer<typeof GitHostConnectionSourceSchema>;
+/** Where a connection comes from, see {@link SOURCE_CONTROL_CONNECTION_SOURCES}. */
+export type SourceControlConnectionSource = z.infer<typeof SourceControlConnectionSourceSchema>;
 
 /**
  * Id of the connection of the `ORCH_GITHUB_*` variables, which has no row:
  * the same on every server, so a link to it stays valid across restarts.
  */
-export const ENVIRONMENT_GIT_HOST_CONNECTION_ID = '00000000-0000-4000-8000-000000000000';
+export const ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID = '00000000-0000-4000-8000-000000000000';
 
 /**
- * States of a connection.
+ * States of a connection: a closed set, the same for every provider.
  *
  * @remarks
- * - `connected`: usable: a GitHub App with at least one installation, a
- *   GitLab connection with a working authorization.
- * - `pending_install`: a GitHub App that is installed nowhere yet (or whose
- *   installations were all removed); install it to use it.
- * - `pending_authorization`: a registered GitLab application nobody
- *   authorized yet.
+ * - `connected`: usable; it offers its declared capabilities.
+ * - `action_required`: an admin must do something first; `statusReason`
+ *   says what (install a GitHub App, authorize a GitLab application).
  * - `error`: the last check failed; `statusReason` says why.
  */
-export const GIT_HOST_CONNECTION_STATUSES = [
+export const SOURCE_CONTROL_CONNECTION_STATUSES = [
   'connected',
-  'pending_install',
-  'pending_authorization',
+  'action_required',
   'error',
 ] as const;
 
 /** Schema of a connection status. */
-export const GitHostConnectionStatusSchema = z.enum(GIT_HOST_CONNECTION_STATUSES);
+export const SourceControlConnectionStatusSchema = z.enum(SOURCE_CONTROL_CONNECTION_STATUSES);
 
-/** State of a connection, see {@link GIT_HOST_CONNECTION_STATUSES}. */
-export type GitHostConnectionStatus = z.infer<typeof GitHostConnectionStatusSchema>;
+/** State of a connection, see {@link SOURCE_CONTROL_CONNECTION_STATUSES}. */
+export type SourceControlConnectionStatus = z.infer<typeof SourceControlConnectionStatusSchema>;
 
 /**
- * Why a connection is in `error`.
+ * Why a connection is not `connected`, for the reasons this protocol
+ * version knows (a newer server may send others: show its message).
  *
  * @remarks
- * - `credentials_rejected`: the host refuses the stored credentials (the
- *   GitHub App was deleted or its key revoked; the GitLab application was
- *   deleted or its secret renewed). Connect again.
+ * With `action_required`:
+ * - `install_required`: a GitHub App installed nowhere (or no longer).
+ * - `install_requested`: an organisation member asked its owners to install
+ *   the App; it waits for them.
+ * - `authorization_required`: a registered GitLab application nobody
+ *   authorized yet.
+ *
+ * With `error`:
+ * - `credentials_rejected`: the provider refuses the stored credentials
+ *   (the GitHub App was deleted or its key revoked; the GitLab application
+ *   was deleted or its secret renewed). Connect again.
  * - `authorization_revoked`: GitLab refused the refresh token (the user
  *   revoked the authorization, or a refresh was lost). Authorize again.
  * - `key_unavailable`: the server cannot open the stored secrets: the
  *   encryption key (`ORCH_ENVIRONMENT_KEY`) is missing or is not the one
  *   that sealed them.
- * - `host_unavailable`: the host failed or did not answer at the last
+ * - `host_unavailable`: the provider failed or did not answer at the last
  *   check; the next successful check clears it.
  */
-export const GIT_HOST_CONNECTION_ERROR_REASONS = [
+export const SOURCE_CONTROL_STATUS_REASONS = [
+  'install_required',
+  'install_requested',
+  'authorization_required',
   'credentials_rejected',
   'authorization_revoked',
   'key_unavailable',
   'host_unavailable',
 ] as const;
 
-/** Schema of a connection error reason. */
-export const GitHostConnectionErrorReasonSchema = z.enum(GIT_HOST_CONNECTION_ERROR_REASONS);
-
-/** Why a connection is in `error`, see {@link GIT_HOST_CONNECTION_ERROR_REASONS}. */
-export type GitHostConnectionErrorReason = z.infer<typeof GitHostConnectionErrorReasonSchema>;
+/** A status reason this protocol version knows, see {@link SOURCE_CONTROL_STATUS_REASONS}. */
+export type SourceControlStatusReason = (typeof SOURCE_CONTROL_STATUS_REASONS)[number];
 
 /** Longest display name of a connection, in characters. */
-export const MAX_GIT_HOST_DISPLAY_NAME_LENGTH = 100;
+export const MAX_SOURCE_CONTROL_DISPLAY_NAME_LENGTH = 100;
 
 /** Longest status message of a connection, in characters. */
-export const MAX_GIT_HOST_STATUS_MESSAGE_LENGTH = 500;
+export const MAX_SOURCE_CONTROL_STATUS_MESSAGE_LENGTH = 500;
 
 /** Most connections stored on a server (the environment's one is not counted). */
-export const MAX_GIT_HOST_CONNECTIONS = 20;
+export const MAX_SOURCE_CONTROL_CONNECTIONS = 20;
 
 /** Most installations of one GitHub App a connection lists. */
 export const MAX_GITHUB_INSTALLATIONS = 100;
 
 /** Schema of a connection's display name in a request. */
-export const GitHostDisplayNameSchema = z
+export const SourceControlDisplayNameSchema = z
   .string()
   .trim()
   .min(1)
-  .max(MAX_GIT_HOST_DISPLAY_NAME_LENGTH);
+  .max(MAX_SOURCE_CONTROL_DISPLAY_NAME_LENGTH);
 
-/** Schema of a numeric identifier of the host (an installation, a user), as text. */
-const HostNumericIdSchema = z.string().regex(/^\d{1,20}$/, 'Expected a numeric id');
+/** Schema of a numeric identifier of the provider (an installation, a user), as text. */
+const ProviderNumericIdSchema = z.string().regex(/^\d{1,20}$/, 'Expected a numeric id');
 
 /**
  * Schema of one installation of a GitHub App: an account (user or
@@ -243,7 +450,7 @@ const HostNumericIdSchema = z.string().regex(/^\d{1,20}$/, 'Expected a numeric i
  */
 export const GitHubInstallationSchema = z.strictObject({
   /** Installation id on GitHub. */
-  id: HostNumericIdSchema,
+  id: ProviderNumericIdSchema,
   /** The account that installed the App. */
   account: z.strictObject({
     /** Login of the user or organisation. */
@@ -261,8 +468,9 @@ export const GitHubInstallationSchema = z.strictObject({
 /** One installation of a GitHub App. */
 export type GitHubInstallation = z.infer<typeof GitHubInstallationSchema>;
 
-/** Schema of what a GitHub connection is and reaches; no secret. */
-export const GitHubConnectionInfoSchema = z.strictObject({
+/** Schema of what a GitHub connection is and reaches (`details` of a `github` connection); no secret. */
+export const GitHubConnectionDetailsSchema = z.strictObject({
+  provider: z.literal('github'),
   /** The App's id (or client id, for an App of the environment). */
   appId: z.string().min(1).max(100),
   /** The App's slug, in its URLs (`/apps/<slug>`); null when unknown. */
@@ -275,19 +483,17 @@ export const GitHubConnectionInfoSchema = z.strictObject({
   htmlUrl: HttpsUrlSchema.nullable(),
   /** Where an account installs the App ({@link gitHubAppInstallUrl}), or null. */
   installUrl: HttpsUrlSchema.nullable(),
-  /** True when the server verifies the App's webhook deliveries (it holds a webhook secret). */
-  webhooks: z.boolean(),
   /** Where the App is installed. */
   installations: z.array(GitHubInstallationSchema).max(MAX_GITHUB_INSTALLATIONS),
 });
 
 /** What a GitHub connection is and reaches. */
-export type GitHubConnectionInfo = z.infer<typeof GitHubConnectionInfoSchema>;
+export type GitHubConnectionDetails = z.infer<typeof GitHubConnectionDetailsSchema>;
 
 /** Schema of the GitLab user a connection acts as. */
 export const GitLabUserSchema = z.strictObject({
   /** User id on GitLab. */
-  id: HostNumericIdSchema,
+  id: ProviderNumericIdSchema,
   username: z.string().min(1).max(255),
   /** Full name; empty when the user has none. */
   name: z.string().max(255),
@@ -298,8 +504,9 @@ export const GitLabUserSchema = z.strictObject({
 /** The GitLab user a connection acts as. */
 export type GitLabUser = z.infer<typeof GitLabUserSchema>;
 
-/** Schema of what a GitLab connection is and reaches; no secret. */
-export const GitLabConnectionInfoSchema = z.strictObject({
+/** Schema of what a GitLab connection is and reaches (`details` of a `gitlab` connection); no secret. */
+export const GitLabConnectionDetailsSchema = z.strictObject({
+  provider: z.literal('gitlab'),
   /** The OAuth application's id (public: GitLab shows it in authorization URLs). */
   applicationId: z.string().min(1).max(255),
   /** Scopes the authorization granted; empty before authorization. */
@@ -311,178 +518,240 @@ export const GitLabConnectionInfoSchema = z.strictObject({
 });
 
 /** What a GitLab connection is and reaches. */
-export type GitLabConnectionInfo = z.infer<typeof GitLabConnectionInfoSchema>;
+export type GitLabConnectionDetails = z.infer<typeof GitLabConnectionDetailsSchema>;
 
 /**
- * Schema of a git host connection as the API returns it:
- * `GET /api/git-hosts` and `GET /api/git-hosts/:id`.
+ * Schema of the details of a provider this protocol version does not know:
+ * only its name is read; whatever else a newer server sends is dropped,
+ * never shown.
+ */
+export const OtherConnectionDetailsSchema = z.object({
+  provider: SourceControlNameSchema.refine(
+    (name) => !isKnownSourceControlProvider(name),
+    'A known provider has its own details',
+  ),
+});
+
+/**
+ * Schema of the provider-specific part of a connection: strict for the
+ * providers this version knows, the name alone for the others.
+ */
+export const SourceControlConnectionDetailsSchema = z.union([
+  GitHubConnectionDetailsSchema,
+  GitLabConnectionDetailsSchema,
+  OtherConnectionDetailsSchema,
+]);
+
+/** The provider-specific part of a connection. */
+export type SourceControlConnectionDetails = z.infer<typeof SourceControlConnectionDetailsSchema>;
+
+/**
+ * Schema of a source control connection as the API returns it:
+ * `GET /api/source-control/connections` and
+ * `GET /api/source-control/connections/:id`.
  *
  * @remarks
- * Strict, nested objects included: a body with any other field (a key, a
- * token) is refused, so a server that put a secret there by mistake fails
- * the client's parse instead of showing it. `github` is set exactly for a
- * GitHub connection and `gitlab` for a GitLab one; `statusReason` exactly
- * when the status is `error`.
+ * Generic first: `provider`, `vcs`, `capabilities` and `statusReason` are
+ * names a client may not know (a newer server's), so they parse leniently
+ * and a client acts only on the values it knows. The provider-specific part
+ * is `details`, whose `provider` is the connection's.
+ *
+ * Strict where it can be: a known provider's details, and the connection
+ * itself, refuse any other field (a key, a token), so a server that put a
+ * secret there by mistake fails the client's parse instead of showing it.
+ * `statusReason` is set exactly when the status is not `connected`.
  */
-export const GitHostConnectionSchema = z
+export const SourceControlConnectionSchema = z
   .strictObject({
     id: IdSchema,
-    kind: GitHostSchema,
-    source: GitHostConnectionSourceSchema,
-    displayName: z.string().min(1).max(MAX_GIT_HOST_DISPLAY_NAME_LENGTH),
-    /** Origin of the host's pages ({@link normalizeGitHostBaseUrl}). */
-    baseUrl: z.string().min(1).max(MAX_GIT_HOST_BASE_URL_LENGTH),
-    /** Host of the repository URLs it serves ({@link gitHostWebHost}). */
-    webHost: z.string().min(1).max(MAX_GIT_HOST_BASE_URL_LENGTH),
-    /** REST API base URL the server calls. */
-    apiUrl: z.string().min(1).max(MAX_GIT_HOST_BASE_URL_LENGTH),
-    status: GitHostConnectionStatusSchema,
-    /** Why the status is `error`; null otherwise. */
-    statusReason: GitHostConnectionErrorReasonSchema.nullable(),
-    /** The host's words about the last failure, redacted; null when none. */
-    statusMessage: z.string().max(MAX_GIT_HOST_STATUS_MESSAGE_LENGTH).nullable(),
-    github: GitHubConnectionInfoSchema.nullable(),
-    gitlab: GitLabConnectionInfoSchema.nullable(),
+    /** The provider, for example `github` ({@link SOURCE_CONTROL_PROVIDERS}). */
+    provider: SourceControlNameSchema,
+    /** The version control system of its repositories, `git` today ({@link VERSION_CONTROL_SYSTEMS}). */
+    vcs: SourceControlNameSchema,
+    /** What it offers now ({@link SOURCE_CONTROL_CAPABILITIES}). */
+    capabilities: z.array(SourceControlNameSchema).max(50),
+    source: SourceControlConnectionSourceSchema,
+    displayName: z.string().min(1).max(MAX_SOURCE_CONTROL_DISPLAY_NAME_LENGTH),
+    /** Origin of the provider's pages ({@link normalizeSourceControlBaseUrl}). */
+    baseUrl: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
+    /** Host of the repository URLs it serves ({@link repositoryHostOf}). */
+    repositoryHost: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
+    /** API base URL the server calls. */
+    apiUrl: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
+    status: SourceControlConnectionStatusSchema,
+    /** Why it is not `connected` ({@link SOURCE_CONTROL_STATUS_REASONS}); null when connected. */
+    statusReason: SourceControlNameSchema.nullable(),
+    /** The provider's words about the last failure, redacted; null when none. */
+    statusMessage: z.string().max(MAX_SOURCE_CONTROL_STATUS_MESSAGE_LENGTH).nullable(),
+    details: SourceControlConnectionDetailsSchema,
     createdAt: TimestampSchema,
     updatedAt: TimestampSchema,
-    /** When the server last asked the host about the connection, or null. */
+    /** When the server last asked the provider about the connection, or null. */
     checkedAt: TimestampSchema.nullable(),
   })
   .refine(
-    (connection) =>
-      (connection.kind === 'github') === (connection.github !== null) &&
-      (connection.kind === 'gitlab') === (connection.gitlab !== null),
-    'A connection carries the details of its own kind only',
+    (connection) => connection.details.provider === connection.provider,
+    'The details are those of the connection provider',
   )
   .refine(
-    (connection) => (connection.status === 'error') === (connection.statusReason !== null),
-    'A connection has a status reason exactly when its status is error',
+    (connection) => (connection.status === 'connected') === (connection.statusReason === null),
+    'A connection has a status reason exactly when it is not connected',
   );
 
-/** A git host connection, see {@link GitHostConnectionSchema}. */
-export type GitHostConnection = z.infer<typeof GitHostConnectionSchema>;
+/** A source control connection, see {@link SourceControlConnectionSchema}. */
+export type SourceControlConnection = z.infer<typeof SourceControlConnectionSchema>;
 
 /**
- * Schema of `GET /api/git-hosts`: every connection, the environment's one
- * included, oldest first.
+ * Schema of `GET /api/source-control/connections`: every connection, the
+ * environment's one included, oldest first.
  */
-export const GitHostConnectionListSchema = z
-  .array(GitHostConnectionSchema)
-  .max(MAX_GIT_HOST_CONNECTIONS + 1);
+export const SourceControlConnectionListSchema = z
+  .array(SourceControlConnectionSchema)
+  .max(MAX_SOURCE_CONTROL_CONNECTIONS + 1);
 
-/** Response of `GET /api/git-hosts`. */
-export type GitHostConnectionList = z.infer<typeof GitHostConnectionListSchema>;
+/** Response of `GET /api/source-control/connections`. */
+export type SourceControlConnectionList = z.infer<typeof SourceControlConnectionListSchema>;
 
-/**
- * Schema of `GET /api/git-hosts/options`: what the settings page needs
- * before it starts a connection.
- */
-export const GitHostOptionsSchema = z.object({
-  /** Origin the server puts in the URLs it gives the git hosts (`ORCH_PUBLIC_ORIGIN`, or the request's). */
-  publicOrigin: z.string().min(1).max(MAX_GIT_HOST_BASE_URL_LENGTH),
-  /** False when the server has no encryption key: no connection can be stored. */
-  encryptionAvailable: z.boolean(),
-  /** True when a GitHub App created now gets an active webhook ({@link buildGitHubAppManifest}). */
-  githubWebhooks: z.boolean(),
-  /** The callback URL to enter in a GitLab OAuth application ({@link GITLAB_OAUTH_CALLBACK_PATH}). */
-  gitlabRedirectUri: z.string().min(1).max(MAX_GIT_HOST_BASE_URL_LENGTH),
-  /** The scopes to tick in that application ({@link GITLAB_OAUTH_SCOPES}). */
-  gitlabScopes: z.array(z.string().min(1)),
+/** Schema of a provider as `GET /api/source-control/options` describes it. */
+export const SourceControlProviderInfoSchema = z.object({
+  provider: SourceControlNameSchema,
+  label: z.string().min(1).max(100),
+  vcs: SourceControlNameSchema,
+  /** Every capability a connection of it can offer. */
+  capabilities: z.array(SourceControlNameSchema).max(50),
+  defaultBaseUrl: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
+  /** How an admin connects it ({@link SOURCE_CONTROL_CONNECT_METHODS}); unknown: the client offers no button. */
+  connectMethod: SourceControlNameSchema,
 });
 
-/** Response of `GET /api/git-hosts/options`. */
-export type GitHostOptions = z.infer<typeof GitHostOptionsSchema>;
+/** A provider as the options describe it. */
+export type SourceControlProviderInfo = z.infer<typeof SourceControlProviderInfoSchema>;
 
 /**
- * Error codes of the git host routes (JSON answers).
+ * Schema of `GET /api/source-control/options`: what the settings page needs
+ * before it starts a connection.
+ */
+export const SourceControlOptionsSchema = z.object({
+  /** Origin the server puts in the URLs it gives providers (`ORCH_PUBLIC_ORIGIN`, or the request's). */
+  publicOrigin: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
+  /** False when the server has no encryption key: no connection can be stored. */
+  encryptionAvailable: z.boolean(),
+  /** The providers the server can connect ({@link SOURCE_CONTROL_PROVIDER_PROFILES}). */
+  providers: z.array(SourceControlProviderInfoSchema).max(20),
+  github: z.object({
+    /** True when an App created now gets an active webhook ({@link buildGitHubAppManifest}). */
+    webhooks: z.boolean(),
+  }),
+  gitlab: z.object({
+    /** The callback URL to enter in a GitLab OAuth application ({@link GITLAB_OAUTH_CALLBACK_PATH}). */
+    redirectUri: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
+    /** The scopes to tick in that application ({@link GITLAB_OAUTH_SCOPES}). */
+    scopes: z.array(z.string().min(1)),
+  }),
+});
+
+/** Response of `GET /api/source-control/options`. */
+export type SourceControlOptions = z.infer<typeof SourceControlOptionsSchema>;
+
+/**
+ * Error codes of the source control routes (JSON answers).
  *
  * @remarks
  * - `admin_required`: the account is not an admin (`Me.admin`).
  * - `not_found`: no such connection.
  * - `encryption_key_missing`: the server has no `ORCH_ENVIRONMENT_KEY`, so
- *   it cannot store a connection's secrets; checked before the host is
+ *   it cannot store a connection's secrets; checked before the provider is
  *   asked to create anything.
  * - `already_connected`: a GitLab connection for this base URL exists, or
- *   the base URL is served by a connection of the other kind.
+ *   the base URL is served by a connection of another provider.
  * - `environment_managed`: the connection comes from the environment; change
  *   the `ORCH_GITHUB_*` variables instead.
- * - `wrong_kind`: the route is for the other kind of connection.
- * - `limit_reached`: {@link MAX_GIT_HOST_CONNECTIONS} connections, or
- *   {@link MAX_PENDING_GIT_HOST_STATES} flows started and not finished.
- * - `rate_limited`: the git host's rate limit.
- * - `host_unavailable`: the git host failed or did not answer.
+ * - `wrong_provider`: the route is for another provider's connections.
+ * - `limit_reached`: {@link MAX_SOURCE_CONTROL_CONNECTIONS} connections, or
+ *   {@link MAX_PENDING_SOURCE_CONTROL_STATES} flows started and not finished.
+ * - `rate_limited`: the provider's rate limit.
+ * - `host_unavailable`: the provider failed or did not answer.
  * - `internal`: anything else.
  */
-export const GIT_HOST_ERROR_CODES = [
+export const SOURCE_CONTROL_ERROR_CODES = [
   'admin_required',
   'not_found',
   'encryption_key_missing',
   'already_connected',
   'environment_managed',
-  'wrong_kind',
+  'wrong_provider',
   'limit_reached',
   'rate_limited',
   'host_unavailable',
   'internal',
 ] as const;
 
-/** Schema of a git host error code. */
-export const GitHostErrorCodeSchema = z.enum(GIT_HOST_ERROR_CODES);
+/** Schema of a source control error code. */
+export const SourceControlErrorCodeSchema = z.enum(SOURCE_CONTROL_ERROR_CODES);
 
-/** A git host error code, see {@link GIT_HOST_ERROR_CODES}. */
-export type GitHostErrorCode = z.infer<typeof GitHostErrorCodeSchema>;
+/** A source control error code, see {@link SOURCE_CONTROL_ERROR_CODES}. */
+export type SourceControlErrorCode = z.infer<typeof SourceControlErrorCodeSchema>;
 
-/** HTTP status of each git host error code. */
-export const GIT_HOST_ERROR_HTTP_STATUS: Readonly<Record<GitHostErrorCode, number>> = {
+/** HTTP status of each source control error code. */
+export const SOURCE_CONTROL_ERROR_HTTP_STATUS: Readonly<Record<SourceControlErrorCode, number>> = {
   admin_required: 403,
   not_found: 404,
   encryption_key_missing: 409,
   already_connected: 409,
   environment_managed: 409,
-  wrong_kind: 409,
+  wrong_provider: 409,
   limit_reached: 409,
   rate_limited: 429,
   host_unavailable: 502,
   internal: 500,
 };
 
-/** Path of the connection list (`GET`). Every route under it needs an admin's login. */
-export const GIT_HOSTS_API_PATH = '/api/git-hosts';
+/*
+ * Routes. Every route under `/api/source-control` needs an admin's login.
+ */
 
-/** Path of the options of the settings page (`GET`, {@link GitHostOptionsSchema}). */
-export const GIT_HOST_OPTIONS_PATH = `${GIT_HOSTS_API_PATH}/options`;
+/** Root of the source control routes. */
+export const SOURCE_CONTROL_API_PATH = '/api/source-control';
+
+/** Path of the connection list (`GET`). */
+export const SOURCE_CONTROL_CONNECTIONS_PATH = `${SOURCE_CONTROL_API_PATH}/connections`;
+
+/** Path of the options of the settings page (`GET`, {@link SourceControlOptionsSchema}). */
+export const SOURCE_CONTROL_OPTIONS_PATH = `${SOURCE_CONTROL_API_PATH}/options`;
 
 /**
  * Path of one connection: `GET` reads it, `DELETE` removes it (204).
  *
  * @param connectionId - Connection id.
- * @returns The path, for example `/api/git-hosts/<id>`.
+ * @returns The path, for example `/api/source-control/connections/<id>`.
  * @throws ZodError when the id is not a UUID.
  */
-export function gitHostConnectionPath(connectionId: string): string {
-  return `${GIT_HOSTS_API_PATH}/${IdSchema.parse(connectionId)}`;
+export function sourceControlConnectionPath(connectionId: string): string {
+  return `${SOURCE_CONTROL_CONNECTIONS_PATH}/${IdSchema.parse(connectionId)}`;
 }
 
 /**
- * Path that asks the host about a connection now (`POST`): its
- * installations or user, and its status. Answers the connection.
+ * Path that asks the provider about a connection now (`POST`): what it
+ * reaches, its capabilities and its status. Answers the connection.
  *
  * @param connectionId - Connection id.
- * @returns The path, for example `/api/git-hosts/<id>/check`.
+ * @returns The path, for example `/api/source-control/connections/<id>/check`.
  * @throws ZodError when the id is not a UUID.
  */
-export function gitHostCheckPath(connectionId: string): string {
-  return `${gitHostConnectionPath(connectionId)}/check`;
+export function sourceControlCheckPath(connectionId: string): string {
+  return `${sourceControlConnectionPath(connectionId)}/check`;
 }
 
 /**
  * Pattern of the `state` of a connection flow: 256 random bits in base64url
  * (43 characters), single-use, bound to the admin who started the flow.
  */
-export const GIT_HOST_STATE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const SOURCE_CONTROL_STATE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-/** Schema of a flow `state` ({@link GIT_HOST_STATE_PATTERN}). */
-export const GitHostStateSchema = z.string().regex(GIT_HOST_STATE_PATTERN, 'Invalid state');
+/** Schema of a flow `state` ({@link SOURCE_CONTROL_STATE_PATTERN}). */
+export const SourceControlStateSchema = z
+  .string()
+  .regex(SOURCE_CONTROL_STATE_PATTERN, 'Invalid state');
 
 /** How long the state of a GitHub App creation lives, in milliseconds: GitHub's limit for the whole flow. */
 export const GITHUB_MANIFEST_STATE_TTL_MS = 60 * 60 * 1000;
@@ -491,13 +760,13 @@ export const GITHUB_MANIFEST_STATE_TTL_MS = 60 * 60 * 1000;
 export const GITLAB_AUTHORIZATION_STATE_TTL_MS = 10 * 60 * 1000;
 
 /** Most flows one admin may have started and not finished (states alive). */
-export const MAX_PENDING_GIT_HOST_STATES = 10;
+export const MAX_PENDING_SOURCE_CONTROL_STATES = 10;
 
 /**
  * Path of the settings page of the web app, where every browser callback
- * ends (`303 See Other`), with a {@link GitHostRedirectQuerySchema} query.
+ * ends (`303 See Other`), with a {@link SourceControlRedirectQuerySchema} query.
  */
-export const GIT_HOSTS_SETTINGS_PAGE_PATH = '/settings/git-hosts';
+export const SOURCE_CONTROL_SETTINGS_PAGE_PATH = '/settings/source-control';
 
 /**
  * What a browser callback achieved.
@@ -508,10 +777,14 @@ export const GIT_HOSTS_SETTINGS_PAGE_PATH = '/settings/git-hosts';
  * install the App; it waits for them. `authorized`: a GitLab connection
  * works.
  */
-export const GIT_HOST_REDIRECT_OUTCOMES = ['installed', 'install_requested', 'authorized'] as const;
+export const SOURCE_CONTROL_REDIRECT_OUTCOMES = [
+  'installed',
+  'install_requested',
+  'authorized',
+] as const;
 
-/** What a browser callback achieved, see {@link GIT_HOST_REDIRECT_OUTCOMES}. */
-export type GitHostRedirectOutcome = (typeof GIT_HOST_REDIRECT_OUTCOMES)[number];
+/** What a browser callback achieved, see {@link SOURCE_CONTROL_REDIRECT_OUTCOMES}. */
+export type SourceControlRedirectOutcome = (typeof SOURCE_CONTROL_REDIRECT_OUTCOMES)[number];
 
 /**
  * Why a browser callback failed.
@@ -527,10 +800,10 @@ export type GitHostRedirectOutcome = (typeof GIT_HOST_REDIRECT_OUTCOMES)[number]
  * - `token_exchange_failed`: GitLab refused to exchange the code (a wrong
  *   application id or secret, or a callback URL the application lacks).
  * - `encryption_key_missing`: the server lost its encryption key meanwhile.
- * - `host_unavailable`: the git host failed or did not answer.
+ * - `host_unavailable`: the provider failed or did not answer.
  * - `internal`: anything else.
  */
-export const GIT_HOST_CALLBACK_ERROR_CODES = [
+export const SOURCE_CONTROL_CALLBACK_ERROR_CODES = [
   'admin_required',
   'state_invalid',
   'state_expired',
@@ -543,8 +816,8 @@ export const GIT_HOST_CALLBACK_ERROR_CODES = [
   'internal',
 ] as const;
 
-/** Why a browser callback failed, see {@link GIT_HOST_CALLBACK_ERROR_CODES}. */
-export type GitHostCallbackErrorCode = (typeof GIT_HOST_CALLBACK_ERROR_CODES)[number];
+/** Why a browser callback failed, see {@link SOURCE_CONTROL_CALLBACK_ERROR_CODES}. */
+export type SourceControlCallbackErrorCode = (typeof SOURCE_CONTROL_CALLBACK_ERROR_CODES)[number];
 
 /**
  * Schema of the query of the settings page after a browser callback.
@@ -553,30 +826,32 @@ export type GitHostCallbackErrorCode = (typeof GIT_HOST_CALLBACK_ERROR_CODES)[nu
  * Lenient: a value this client does not know (a newer server's code) reads
  * as absent, and the page shows the connection without a message.
  */
-export const GitHostRedirectQuerySchema = z.object({
+export const SourceControlRedirectQuerySchema = z.object({
   /** The connection the flow was about, when known. */
   connection: IdSchema.optional().catch(undefined),
-  outcome: z.enum(GIT_HOST_REDIRECT_OUTCOMES).optional().catch(undefined),
-  error: z.enum(GIT_HOST_CALLBACK_ERROR_CODES).optional().catch(undefined),
+  outcome: z.enum(SOURCE_CONTROL_REDIRECT_OUTCOMES).optional().catch(undefined),
+  error: z.enum(SOURCE_CONTROL_CALLBACK_ERROR_CODES).optional().catch(undefined),
 });
 
 /** Query of the settings page after a browser callback. */
-export type GitHostRedirectQuery = z.infer<typeof GitHostRedirectQuerySchema>;
+export type SourceControlRedirectQuery = z.infer<typeof SourceControlRedirectQuerySchema>;
 
 /**
  * Builds the address a browser callback sends the browser to.
  *
  * @param query - The connection, and the outcome or the error.
  * @returns A path of the web app, for example
- *   `/settings/git-hosts?connection=<id>&outcome=installed`.
+ *   `/settings/source-control?connection=<id>&outcome=installed`.
  */
-export function gitHostsSettingsUrl(query: GitHostRedirectQuery): string {
+export function sourceControlSettingsUrl(query: SourceControlRedirectQuery): string {
   const params = new URLSearchParams();
   if (query.connection !== undefined) params.set('connection', query.connection);
   if (query.outcome !== undefined) params.set('outcome', query.outcome);
   if (query.error !== undefined) params.set('error', query.error);
   const search = params.toString();
-  return search === '' ? GIT_HOSTS_SETTINGS_PAGE_PATH : `${GIT_HOSTS_SETTINGS_PAGE_PATH}?${search}`;
+  return search === ''
+    ? SOURCE_CONTROL_SETTINGS_PAGE_PATH
+    : `${SOURCE_CONTROL_SETTINGS_PAGE_PATH}?${search}`;
 }
 
 /*
@@ -591,9 +866,9 @@ export function gitHostsSettingsUrl(query: GitHostRedirectQuery): string {
  * `contents: write` for sandbox credentials (fetch and push),
  * `pull_requests: write` to open pull requests and read reviews and
  * comments, `checks` and `statuses` to read CI results, `metadata` (GitHub
- * always grants it).
- * Neither `actions` nor `workflows`: nothing asks for them, so a worker
- * cannot push a change to `.github/workflows` through such an App.
+ * always grants it). Neither `actions` nor `workflows`: nothing asks for
+ * them, and a sandbox's token carries `contents` alone, so a worker cannot
+ * push a change to `.github/workflows` either way.
  */
 export const GITHUB_APP_PERMISSIONS = {
   contents: 'write',
@@ -645,8 +920,8 @@ export const GitHubOrganizationSchema = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/, 'Invalid organization login');
 
 /**
- * Schema of `POST /api/git-hosts/github/manifest`: start creating a GitHub
- * App.
+ * Schema of `POST /api/source-control/github/manifest`: start creating a
+ * GitHub App.
  *
  * @remarks
  * `organization`: create the App under that organisation (the admin must
@@ -655,12 +930,12 @@ export const GitHubOrganizationSchema = z
  * null); the admin can still change it on GitHub's page.
  */
 export const StartGitHubAppRequestSchema = z.object({
-  baseUrl: GitHostBaseUrlSchema.default(GITHUB_COM_BASE_URL),
+  baseUrl: SourceControlBaseUrlSchema.default(GITHUB_COM_BASE_URL),
   organization: GitHubOrganizationSchema.nullish().transform(orNull),
   appName: GitHubAppNameSchema.nullish().transform(orNull),
 });
 
-/** Body of `POST /api/git-hosts/github/manifest`. */
+/** Body of `POST /api/source-control/github/manifest`. */
 export type StartGitHubAppRequest = z.input<typeof StartGitHubAppRequestSchema>;
 
 /**
@@ -702,11 +977,11 @@ export const GitHubAppManifestSchema = z.strictObject({
 /** A GitHub App manifest, see {@link GitHubAppManifestSchema}. */
 export type GitHubAppManifest = z.infer<typeof GitHubAppManifestSchema>;
 
-/** Path GitHub sends the browser to with the code of a new App (`GET`, `?code=&state=`). */
-export const GITHUB_APP_CALLBACK_PATH = `${GIT_HOSTS_API_PATH}/github/callback`;
-
 /** Path of the start of a GitHub App creation (`POST`, {@link StartGitHubAppRequestSchema}). */
-export const GITHUB_APP_MANIFEST_PATH = `${GIT_HOSTS_API_PATH}/github/manifest`;
+export const GITHUB_APP_MANIFEST_PATH = `${SOURCE_CONTROL_API_PATH}/github/manifest`;
+
+/** Path GitHub sends the browser to with the code of a new App (`GET`, `?code=&state=`). */
+export const GITHUB_APP_CALLBACK_PATH = `${SOURCE_CONTROL_API_PATH}/github/callback`;
 
 /**
  * Path GitHub sends the browser to after an installation of a connection's
@@ -714,11 +989,11 @@ export const GITHUB_APP_MANIFEST_PATH = `${GIT_HOSTS_API_PATH}/github/manifest`;
  * `?installation_id=&setup_action=`).
  *
  * @param connectionId - Connection id, reserved when the flow started.
- * @returns The path, for example `/api/git-hosts/github/<id>/setup`.
+ * @returns The path, for example `/api/source-control/github/<id>/setup`.
  * @throws ZodError when the id is not a UUID.
  */
 export function gitHubAppSetupPath(connectionId: string): string {
-  return `${GIT_HOSTS_API_PATH}/github/${IdSchema.parse(connectionId)}/setup`;
+  return `${SOURCE_CONTROL_API_PATH}/github/${IdSchema.parse(connectionId)}/setup`;
 }
 
 /** Webhook path of the App of the `ORCH_GITHUB_*` variables, signed with `ORCH_GITHUB_WEBHOOK_SECRET`. */
@@ -761,8 +1036,8 @@ export function defaultGitHubAppName(suffix: string): string {
  * {@link GITHUB_APP_EVENTS}, never more, and is not public.
  *
  * @param input - `name`: the App's name; `publicOrigin`: the server's
- *   origin, without a trailing slash; `connectionId`: the id reserved for
- *   the connection, in the setup and webhook URLs.
+ *   origin; `connectionId`: the id reserved for the connection, in the setup
+ *   and webhook URLs.
  * @returns The manifest, valid for {@link GitHubAppManifestSchema}.
  * @throws ZodError when the connection id is not a UUID.
  */
@@ -833,8 +1108,8 @@ export function gitHubAppInstallUrl(appHtmlUrl: string): string {
 }
 
 /**
- * Schema of the answer of `POST /api/git-hosts/github/manifest`: what the
- * browser posts to GitHub.
+ * Schema of the answer of `POST /api/source-control/github/manifest`: what
+ * the browser posts to GitHub.
  */
 export const GitHubManifestStartSchema = z.object({
   /** Id reserved for the connection; its row exists once GitHub sent the code back. */
@@ -844,19 +1119,19 @@ export const GitHubManifestStartSchema = z.object({
   /** The form's `manifest` field, to send as JSON text. */
   manifest: GitHubAppManifestSchema,
   /** The flow's state, also in `postUrl`. */
-  state: GitHostStateSchema,
+  state: SourceControlStateSchema,
   /** When the state expires ({@link GITHUB_MANIFEST_STATE_TTL_MS}). */
   expiresAt: TimestampSchema,
 });
 
-/** Answer of `POST /api/git-hosts/github/manifest`. */
+/** Answer of `POST /api/source-control/github/manifest`. */
 export type GitHubManifestStart = z.infer<typeof GitHubManifestStartSchema>;
 
 /** Schema of the query GitHub sends with the code of a new App. */
 export const GitHubAppCallbackQuerySchema = z.object({
   /** The temporary code, valid one hour, exchanged once. */
   code: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/, 'Invalid code'),
-  state: GitHostStateSchema,
+  state: SourceControlStateSchema,
 });
 
 /** Query GitHub sends with the code of a new App. */
@@ -872,7 +1147,7 @@ export type GitHubAppCallbackQuery = z.infer<typeof GitHubAppCallbackQuerySchema
  * show first.
  */
 export const GitHubAppSetupQuerySchema = z.object({
-  installation_id: HostNumericIdSchema.optional().catch(undefined),
+  installation_id: ProviderNumericIdSchema.optional().catch(undefined),
   setup_action: z.string().max(50).optional().catch(undefined),
 });
 
@@ -895,29 +1170,29 @@ export type GitHubAppSetupQuery = z.infer<typeof GitHubAppSetupQuerySchema>;
  */
 export const GITLAB_OAUTH_SCOPES = ['api'] as const;
 
-/** Path GitLab sends the browser to with the code (`GET`), the redirect URI of the application. */
-export const GITLAB_OAUTH_CALLBACK_PATH = `${GIT_HOSTS_API_PATH}/gitlab/callback`;
-
 /** Path that registers a GitLab OAuth application (`POST`, {@link RegisterGitLabRequestSchema}). */
-export const GITLAB_CONNECTIONS_PATH = `${GIT_HOSTS_API_PATH}/gitlab`;
+export const GITLAB_APPLICATIONS_PATH = `${SOURCE_CONTROL_API_PATH}/gitlab/applications`;
+
+/** Path GitLab sends the browser to with the code (`GET`), the redirect URI of the application. */
+export const GITLAB_OAUTH_CALLBACK_PATH = `${SOURCE_CONTROL_API_PATH}/gitlab/callback`;
 
 /**
  * Path that starts the authorization of a GitLab connection (`POST`,
  * answered with {@link GitLabAuthorizationStartSchema}).
  *
  * @param connectionId - Connection id.
- * @returns The path, for example `/api/git-hosts/gitlab/<id>/authorize`.
+ * @returns The path, for example `/api/source-control/gitlab/<id>/authorize`.
  * @throws ZodError when the id is not a UUID.
  */
 export function gitLabAuthorizePath(connectionId: string): string {
-  return `${GITLAB_CONNECTIONS_PATH}/${IdSchema.parse(connectionId)}/authorize`;
+  return `${SOURCE_CONTROL_API_PATH}/gitlab/${IdSchema.parse(connectionId)}/authorize`;
 }
 
 /** Refresh a GitLab access token when it has less than this left, in milliseconds. */
 export const GITLAB_TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
-/** Longest GitLab application id or secret, in characters. */
-export const MAX_GITLAB_APPLICATION_FIELD_LENGTH = 1024;
+/** Longest GitLab application secret, in characters. */
+export const MAX_GITLAB_APPLICATION_SECRET_LENGTH = 1024;
 
 /** Schema of a GitLab OAuth application id. */
 export const GitLabApplicationIdSchema = z
@@ -936,27 +1211,28 @@ export const GitLabApplicationSecretSchema = z
   .string()
   .trim()
   .min(MIN_SECRET_LENGTH)
-  .max(MAX_GITLAB_APPLICATION_FIELD_LENGTH)
+  .max(MAX_GITLAB_APPLICATION_SECRET_LENGTH)
   .refine(isPrintableToken, 'Secret must not contain spaces or control characters');
 
 /**
- * Schema of `POST /api/git-hosts/gitlab`: register a GitLab OAuth
- * application. Answered 201 with the connection, `pending_authorization`;
- * the browser then starts the authorization ({@link gitLabAuthorizePath}).
+ * Schema of `POST /api/source-control/gitlab/applications`: register a
+ * GitLab OAuth application. Answered 201 with the connection,
+ * `action_required` (`authorization_required`); the browser then starts the
+ * authorization ({@link gitLabAuthorizePath}).
  *
  * @remarks
  * The application is created on GitLab by the admin with the redirect URI
- * and scopes of {@link GitHostOptionsSchema}. `secret` is write-only.
+ * and scopes of {@link SourceControlOptionsSchema}. `secret` is write-only.
  * `displayName` defaults to the host of the base URL.
  */
 export const RegisterGitLabRequestSchema = z.object({
-  baseUrl: GitHostBaseUrlSchema.default(GITLAB_COM_BASE_URL),
+  baseUrl: SourceControlBaseUrlSchema.default(GITLAB_COM_BASE_URL),
   applicationId: GitLabApplicationIdSchema,
   secret: GitLabApplicationSecretSchema,
-  displayName: GitHostDisplayNameSchema.nullish().transform(orNull),
+  displayName: SourceControlDisplayNameSchema.nullish().transform(orNull),
 });
 
-/** Body of `POST /api/git-hosts/gitlab`. */
+/** Body of `POST /api/source-control/gitlab/applications`. */
 export type RegisterGitLabRequest = z.input<typeof RegisterGitLabRequestSchema>;
 
 /**
@@ -1002,7 +1278,7 @@ export function gitLabApplicationsUrl(baseUrl: string): string {
 export const GitLabAuthorizationStartSchema = z.object({
   /** GitLab's authorization page ({@link gitLabAuthorizeUrl}). */
   authorizeUrl: z.string().min(1),
-  state: GitHostStateSchema,
+  state: SourceControlStateSchema,
   /** When the state expires ({@link GITLAB_AUTHORIZATION_STATE_TTL_MS}). */
   expiresAt: TimestampSchema,
 });
@@ -1038,7 +1314,7 @@ const MAX_PATH_SEGMENT_LENGTH = 255;
 const MAX_GITLAB_GROUP_DEPTH = 20;
 
 /** A repository a connection serves: `owner` is the namespace (`group/subgroup` on GitLab). */
-export interface GitHostRepository {
+export interface SourceControlRepository {
   /** Account or namespace path; GitLab's nested groups keep their `/`. */
   owner: string;
   /** Repository (project) name. */
@@ -1046,30 +1322,34 @@ export interface GitHostRepository {
 }
 
 /**
- * Names the repository a URL designates on a host, without asking it.
+ * Names the repository a URL designates on a provider's host, without
+ * asking it.
  *
  * @remarks
- * The URL must be `https` (or `http` to a loopback host, as base URLs may
- * be), on exactly `webHost` (no subdomain, no other port), without
- * credentials, query or fragment; a trailing `/` and `.git` are dropped.
- * GitHub: `owner/name`, each of letters, digits, `.`, `_` and `-`, not `.`
- * or `..`. GitLab: one or more namespaces then the project (at most
- * 20 groups, GitLab's limit), each segment starting with a
- * letter, a digit or `_`, then letters, digits, `.`, `_` and `-` (so never
- * `-`, which GitLab keeps for its own pages).
+ * Only the providers this version knows can name a repository: another
+ * one's connection never serves one here. The URL must be `https` (or
+ * `http` to a loopback host, as base URLs may be), on exactly
+ * `repositoryHost` (no subdomain, no other port), without credentials,
+ * query or fragment; a trailing `/` and `.git` are dropped. GitHub:
+ * `owner/name`, each of letters, digits, `.`, `_` and `-`, not `.` or `..`.
+ * GitLab: one or more namespaces then the project (at most 20 groups,
+ * GitLab's limit), each segment starting with a letter, a digit or `_`, then
+ * letters, digits, `.`, `_` and `-` (so never `-`, which GitLab keeps for its
+ * own pages).
  *
- * @param kind - Kind of the host.
- * @param webHost - Host of its repository URLs ({@link gitHostWebHost}).
+ * @param provider - The provider, known or not.
+ * @param repositoryHost - Host of its repository URLs ({@link repositoryHostOf}).
  * @param repoUrl - Repository URL.
  * @returns The repository, or null when the URL is not one of that host.
  */
-export function gitHostRepositoryOf(
-  kind: GitHost,
-  webHost: string,
+export function sourceControlRepositoryOf(
+  provider: string,
+  repositoryHost: string,
   repoUrl: string,
-): GitHostRepository | null {
+): SourceControlRepository | null {
+  if (!isKnownSourceControlProvider(provider)) return null;
   const url = URL.parse(repoUrl);
-  if (url === null || url.host.toLowerCase() !== webHost.toLowerCase()) return null;
+  if (url === null || url.host.toLowerCase() !== repositoryHost.toLowerCase()) return null;
   const loopback = url.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname);
   if (url.protocol !== 'https:' && !loopback) return null;
   if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
@@ -1083,7 +1363,7 @@ export function gitHostRepositoryOf(
   if (segments.some((segment) => segment === '' || segment.length > MAX_PATH_SEGMENT_LENGTH)) {
     return null;
   }
-  if (kind === 'github') {
+  if (provider === 'github') {
     const [owner, name, ...rest] = segments;
     if (owner === undefined || name === undefined || rest.length > 0) return null;
     const valid = (part: string): boolean =>
@@ -1097,16 +1377,16 @@ export function gitHostRepositoryOf(
   return { owner: segments.slice(0, -1).join('/'), name };
 }
 
-/** What {@link selectGitHostConnection} knows of a connection. */
-export interface GitHostCandidate {
+/** What {@link selectSourceControlConnection} knows of a connection. */
+export interface SourceControlCandidate {
   /** Connection id. */
   id: string;
-  /** Kind of the host. */
-  kind: GitHost;
+  /** The provider, known or not. */
+  provider: string;
   /** Where the connection comes from. */
-  source: GitHostConnectionSource;
-  /** Host of its repository URLs ({@link gitHostWebHost}). */
-  webHost: string;
+  source: SourceControlConnectionSource;
+  /** Host of its repository URLs ({@link repositoryHostOf}). */
+  repositoryHost: string;
   /** Creation time (ISO 8601); the environment's connection uses the server's start. */
   createdAt: string;
   /**
@@ -1117,12 +1397,12 @@ export interface GitHostCandidate {
   accounts: readonly string[] | null;
 }
 
-/** A repository and the connection that serves it, from {@link selectGitHostConnection}. */
-export interface GitHostMatch<T extends GitHostCandidate> {
+/** A repository and the connection that serves it, from {@link selectSourceControlConnection}. */
+export interface SourceControlMatch<T extends SourceControlCandidate> {
   /** The connection. */
   connection: T;
-  /** The repository on its host. */
-  repository: GitHostRepository;
+  /** The repository on its provider. */
+  repository: SourceControlRepository;
 }
 
 /**
@@ -1130,9 +1410,9 @@ export interface GitHostMatch<T extends GitHostCandidate> {
  *
  * @remarks
  * Replaces the `ORCH_GITHUB_HOST`-only rule, and stays a security boundary:
- * git sends a credential to the host of the URL it asked about, so a
- * connection only ever serves URLs on its own host
- * ({@link gitHostRepositoryOf}). Among the connections of that host:
+ * a VCS client sends a credential to the host of the URL it asked about, so
+ * a connection only ever serves URLs on its own host
+ * ({@link sourceControlRepositoryOf}). Among the connections of that host:
  * 1. one whose installations cover the repository's owner (or a GitLab
  *    connection, which covers what its user reaches) before one that does
  *    not;
@@ -1150,12 +1430,16 @@ export interface GitHostMatch<T extends GitHostCandidate> {
  * @param candidates - Every connection of the server, any status.
  * @returns The connection and the repository, or null.
  */
-export function selectGitHostConnection<T extends GitHostCandidate>(
+export function selectSourceControlConnection<T extends SourceControlCandidate>(
   repoUrl: string,
   candidates: readonly T[],
-): GitHostMatch<T> | null {
+): SourceControlMatch<T> | null {
   const matches = candidates.flatMap((connection) => {
-    const repository = gitHostRepositoryOf(connection.kind, connection.webHost, repoUrl);
+    const repository = sourceControlRepositoryOf(
+      connection.provider,
+      connection.repositoryHost,
+      repoUrl,
+    );
     if (repository === null) return [];
     const owner = repository.owner.toLowerCase();
     const covers =
@@ -1177,15 +1461,19 @@ export function selectGitHostConnection<T extends GitHostCandidate>(
 
 /**
  * Schema of the connection that serves a project's repository
- * (`Project.gitHost`), as {@link selectGitHostConnection} chose it when the
- * project was read.
+ * (`Project.sourceControl`), as {@link selectSourceControlConnection} chose
+ * it when the project was read: what a client needs to show the project's
+ * source control and offer only what it can do.
  */
-export const ProjectGitHostSchema = z.object({
+export const ProjectSourceControlSchema = z.object({
   connectionId: IdSchema,
-  kind: GitHostSchema,
+  provider: SourceControlNameSchema,
+  vcs: SourceControlNameSchema,
   displayName: z.string(),
-  status: GitHostConnectionStatusSchema,
+  status: SourceControlConnectionStatusSchema,
+  /** The connection's capabilities ({@link SOURCE_CONTROL_CAPABILITIES}). */
+  capabilities: z.array(SourceControlNameSchema).max(50),
 });
 
 /** The connection that serves a project's repository. */
-export type ProjectGitHost = z.infer<typeof ProjectGitHostSchema>;
+export type ProjectSourceControl = z.infer<typeof ProjectSourceControlSchema>;

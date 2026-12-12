@@ -4,15 +4,15 @@ How the server talks to GitHub: as GitHub Apps, with short-lived tokens that
 are each limited to one repository. Code: `apps/server/src/git-host/` (the
 `GitHostProvider` interface the rest of the server depends on) and
 `apps/server/src/github/` (the GitHub implementation). See also
-ARCHITECTURE.md, "Security model", [protocol.md](protocol.md), "Git hosts"
-(the connections and their routes), and [gitlab.md](gitlab.md).
+ARCHITECTURE.md, "Security model", [protocol.md](protocol.md), "Source
+control" (providers, connections and their routes), and [gitlab.md](gitlab.md).
 
 **Status.** The server issues short-lived credentials for sandboxes, opens pull
 requests from sessions, and follows linked pull requests through a GitHub App
 configured with environment variables. Postgres holds the pull request state,
 checks, reviews and mergeability used by the session automation and board.
 Connecting Apps from the app (the one-click flow below) is specified in
-[protocol.md](protocol.md), "Git hosts"; the server implements it next. Until
+[protocol.md](protocol.md), "Source control"; the server implements it next. Until
 then, the environment variables are the way.
 
 ## Without GitHub
@@ -26,7 +26,7 @@ operation fails with a `GitHostError` of kind `not_configured`.
 The way to connect GitHub: one click creates a GitHub App with exactly the
 permissions the server needs, then GitHub's own page installs it.
 
-1. **Settings, Git hosts, Connect GitHub.** Choose github.com or the URL of
+1. **Settings, Source control, Connect GitHub.** Choose github.com or the URL of
    a GitHub Enterprise Server, then the account that will own the App: yours,
    or an organisation you own. The name is optional (a random one is
    proposed; GitHub App names are unique and at most 34 characters).
@@ -76,8 +76,16 @@ permissions; GitHub adds installation events to every App.
 
 **Several Apps.** Connect one App per account or organisation, or per GitHub
 Enterprise Server. Which one serves a repository: the one installed on the
-repository's owner ([protocol.md](protocol.md), "Which host serves a
+repository's owner ([protocol.md](protocol.md), "Which connection serves a
 repository").
+
+**What a connection declares.** A GitHub connection is a source control
+connection of provider `github` and VCS `git`, with every capability
+(repository credentials, branches, change requests, checks, reviews,
+webhooks), but `webhooks` only when GitHub gave the App a webhook secret
+([protocol.md](protocol.md), "Providers, VCS and capabilities"). The
+server's `GitHubGitHostProvider` is its git implementation ("The server
+side: `SourceControlProvider` and `GitHostProvider`").
 
 **Removing.** "Remove" in the settings deletes the connection and its
 secrets. The App itself stays on GitHub with its installations: delete it
@@ -139,7 +147,7 @@ scheme. This is a security boundary, not a convenience: git sends a
 credential to the host of the URL it asked about, so a session whose
 repository is `https://elsewhere.example/acme/widgets` must never be given a
 GitHub token for `acme/widgets`. A connection made from the app follows the
-same rule with the host of its base URL (`selectGitHostConnection`). For a
+same rule with the host of its base URL (`selectSourceControlConnection`). For a
 session whose repository no App's host matches, the server has no git host:
 no credential, no pull request, and the session works as it does without
 GitHub.
@@ -244,8 +252,8 @@ enforced by the server; a runner is not trusted to apply any of them.
    sandbox's session, an unknown one and a malformed id get the same answer.
 2. **Which repository.** The one of the session row, which is its project's.
    The repository the request names is only compared with it. And only when
-   a connection serves that URL ([protocol.md](protocol.md), "Which host
-   serves a repository"): its host is the App's.
+   a connection serves that URL ([protocol.md](protocol.md), "Which
+   connection serves a repository"): its host is the App's.
 3. **Which access.** One permission, on the repository's content: read to
    fetch; write to push, for a worker session that has a branch. Never a
    permission on pull requests, workflows or settings. The answer of the git

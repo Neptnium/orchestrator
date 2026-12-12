@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   checkRunState,
   combineCheckStates,
-  GIT_HOST_PULL_REQUEST_TERMS,
+  CHANGE_REQUEST_TERMS,
+  changeRequestTerms,
+  GENERIC_CHANGE_REQUEST_TERMS,
   gitLabJobCheckRun,
   gitLabMergeability,
   gitLabMergeRequestState,
@@ -156,17 +158,23 @@ describe('GitLab reviewers and approvals', () => {
   });
 });
 
-describe('the words of each host', () => {
+describe('the words of each provider', () => {
   it('call it a merge request on GitLab', () => {
-    expect(GIT_HOST_PULL_REQUEST_TERMS.github).toEqual({
+    expect(CHANGE_REQUEST_TERMS.github).toEqual({
       noun: 'pull request',
       abbreviation: 'PR',
       numberPrefix: '#',
     });
-    expect(GIT_HOST_PULL_REQUEST_TERMS.gitlab).toEqual({
+    expect(CHANGE_REQUEST_TERMS.gitlab).toEqual({
       noun: 'merge request',
       abbreviation: 'MR',
       numberPrefix: '!',
     });
+  });
+
+  it('fall back to generic words for a provider this client does not know', () => {
+    expect(changeRequestTerms('gitlab')).toBe(CHANGE_REQUEST_TERMS.gitlab);
+    expect(changeRequestTerms('bitbucket')).toBe(GENERIC_CHANGE_REQUEST_TERMS);
+    expect(GENERIC_CHANGE_REQUEST_TERMS.noun).toBe('change request');
   });
 });

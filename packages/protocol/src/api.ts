@@ -31,7 +31,6 @@ import {
 import { CueErrorCodeSchema } from './cues.js';
 import { EnvironmentErrorCodeSchema, RunnerEnvironmentErrorCodeSchema } from './environment.js';
 import { SessionEventSchema } from './events.js';
-import { GitHostErrorCodeSchema } from './git-hosts.js';
 import { GitCredentialErrorCodeSchema } from './git.js';
 import { AgentSettingProblemSchema } from './project-settings.js';
 import { ProjectScopeSchema } from './projects.js';
@@ -40,6 +39,7 @@ import { ReviewErrorCodeSchema } from './reviews.js';
 import { RunnerAuthErrorCodeSchema } from './runner-tokens.js';
 import { AutomationErrorCodeSchema } from './scheduled-automations.js';
 import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
+import { SourceControlErrorCodeSchema } from './source-control.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
 import { WorkspaceErrorCodeSchema } from './workspace.js';
 
@@ -76,7 +76,8 @@ export type LoginRequest = z.infer<typeof LoginRequestSchema>;
  * Schema of the authenticated user returned by `GET /api/auth/me` and login.
  *
  * @remarks
- * `admin`: the account manages the instance (the git host connections).
+ * `admin`: the account manages the instance (the source control
+ * connections).
  * The first account (first-run setup, or `ORCH_ADMIN_EMAIL`) is an admin;
  * until invitations exist it is the only account. Optional rather than
  * defaulted, so code that builds a `Me` keeps compiling until it sets the
@@ -425,16 +426,18 @@ export const EnvironmentApiErrorSchema = ApiErrorSchema.extend({
 export type EnvironmentApiError = z.infer<typeof EnvironmentApiErrorSchema>;
 
 /**
- * Schema of the error body of the git host routes (`/api/git-hosts`): the
- * usual API error, plus the code (its HTTP status is
- * `GIT_HOST_ERROR_HTTP_STATUS`). The message never quotes a secret. The
- * browser callbacks answer redirects instead, see
- * `GIT_HOST_CALLBACK_ERROR_CODES`.
+ * Schema of the error body of the source control routes
+ * (`/api/source-control`): the usual API error, plus the code (its HTTP
+ * status is `SOURCE_CONTROL_ERROR_HTTP_STATUS`). The message never quotes a
+ * secret. The browser callbacks answer redirects instead, see
+ * `SOURCE_CONTROL_CALLBACK_ERROR_CODES`.
  */
-export const GitHostApiErrorSchema = ApiErrorSchema.extend({ code: GitHostErrorCodeSchema });
+export const SourceControlApiErrorSchema = ApiErrorSchema.extend({
+  code: SourceControlErrorCodeSchema,
+});
 
-/** Error body of a refused git host request. */
-export type GitHostApiError = z.infer<typeof GitHostApiErrorSchema>;
+/** Error body of a refused source control request. */
+export type SourceControlApiError = z.infer<typeof SourceControlApiErrorSchema>;
 
 /**
  * Schema of the error body of the runner's environment route

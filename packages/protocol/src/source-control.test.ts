@@ -4,13 +4,9 @@ import {
   APP_SLUG,
   buildGitHubAppManifest,
   defaultGitHubAppName,
-  ENVIRONMENT_GIT_HOST_CONNECTION_ID,
-  GIT_HOST_CALLBACK_ERROR_CODES,
-  GIT_HOST_ERROR_CODES,
-  GIT_HOST_ERROR_HTTP_STATUS,
-  GIT_HOST_OPTIONS_PATH,
-  GIT_HOSTS_API_PATH,
-  GIT_HOSTS_SETTINGS_PAGE_PATH,
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+  GIT_HOST_LABELS,
+  GIT_HOSTS,
   GITHUB_APP_CALLBACK_PATH,
   GITHUB_APP_EVENTS,
   GITHUB_APP_MANIFEST_PATH,
@@ -19,20 +15,6 @@ import {
   GITHUB_COM_BASE_URL,
   GITHUB_ENVIRONMENT_WEBHOOK_PATH,
   GITHUB_MANIFEST_STATE_TTL_MS,
-  GitHostApiErrorSchema,
-  GitHostBaseUrlSchema,
-  type GitHostCandidate,
-  gitHostCheckPath,
-  type GitHostConnection,
-  gitHostConnectionPath,
-  GitHostConnectionListSchema,
-  GitHostConnectionSchema,
-  GitHostOptionsSchema,
-  GitHostRedirectQuerySchema,
-  gitHostRepositoryOf,
-  gitHostsSettingsUrl,
-  GitHostStateSchema,
-  gitHostWebHost,
   GitHubAppCallbackQuerySchema,
   gitHubAppInstallUrl,
   GitHubAppManifestSchema,
@@ -42,8 +24,8 @@ import {
   gitHubApiUrl,
   gitHubAppWebhookPath,
   GitHubManifestStartSchema,
+  GITLAB_APPLICATIONS_PATH,
   GITLAB_COM_BASE_URL,
-  GITLAB_CONNECTIONS_PATH,
   GITLAB_OAUTH_CALLBACK_PATH,
   GITLAB_OAUTH_SCOPES,
   gitLabApiUrl,
@@ -52,14 +34,42 @@ import {
   gitLabAuthorizePath,
   gitLabAuthorizeUrl,
   GitLabCallbackQuerySchema,
+  hasSourceControlCapability,
   IdSchema,
+  isKnownSourceControlProvider,
   MAX_GITHUB_APP_NAME_LENGTH,
   MeSchema,
-  normalizeGitHostBaseUrl,
+  normalizeSourceControlBaseUrl,
   ProjectSchema,
   RegisterGitLabRequestSchema,
-  selectGitHostConnection,
+  repositoryHostOf,
+  selectSourceControlConnection,
+  SOURCE_CONTROL_API_PATH,
+  SOURCE_CONTROL_CALLBACK_ERROR_CODES,
+  SOURCE_CONTROL_CAPABILITIES,
+  SOURCE_CONTROL_CONNECTIONS_PATH,
+  SOURCE_CONTROL_ERROR_CODES,
+  SOURCE_CONTROL_ERROR_HTTP_STATUS,
+  SOURCE_CONTROL_OPTIONS_PATH,
+  SOURCE_CONTROL_PROVIDER_PROFILES,
+  SOURCE_CONTROL_PROVIDERS,
+  SOURCE_CONTROL_SETTINGS_PAGE_PATH,
+  SOURCE_CONTROL_STATUS_REASONS,
+  SourceControlApiErrorSchema,
+  SourceControlBaseUrlSchema,
+  type SourceControlCandidate,
+  sourceControlCheckPath,
+  type SourceControlConnection,
+  sourceControlConnectionPath,
+  SourceControlConnectionListSchema,
+  SourceControlConnectionSchema,
+  SourceControlOptionsSchema,
+  SourceControlRedirectQuerySchema,
+  sourceControlRepositoryOf,
+  sourceControlSettingsUrl,
+  SourceControlStateSchema,
   StartGitHubAppRequestSchema,
+  VERSION_CONTROL_SYSTEMS,
 } from './index.js';
 
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
@@ -67,25 +77,27 @@ const OTHER_ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71';
 const TS = '2026-12-12T21:00:00.000Z';
 const STATE = 'Q2hhbmdlIG1lOiAzMiByYW5kb20gYnl0ZXMgaGVyZSE';
 
-const github: GitHostConnection = {
+const github: SourceControlConnection = {
   id: ID,
-  kind: 'github',
+  provider: 'github',
+  vcs: 'git',
+  capabilities: [...SOURCE_CONTROL_CAPABILITIES],
   source: 'settings',
   displayName: 'Orchestrator-k3v9q2xa',
   baseUrl: 'https://github.com',
-  webHost: 'github.com',
+  repositoryHost: 'github.com',
   apiUrl: 'https://api.github.com',
   status: 'connected',
   statusReason: null,
   statusMessage: null,
-  github: {
+  details: {
+    provider: 'github',
     appId: '123456',
     slug: 'orchestrator-k3v9q2xa',
     name: 'Orchestrator-k3v9q2xa',
     owner: 'octocat',
     htmlUrl: 'https://github.com/apps/orchestrator-k3v9q2xa',
     installUrl: 'https://github.com/apps/orchestrator-k3v9q2xa/installations/new',
-    webhooks: true,
     installations: [
       {
         id: '4242',
@@ -96,25 +108,26 @@ const github: GitHostConnection = {
       },
     ],
   },
-  gitlab: null,
   createdAt: TS,
   updatedAt: TS,
   checkedAt: TS,
 };
 
-const gitlab: GitHostConnection = {
+const gitlab: SourceControlConnection = {
   id: OTHER_ID,
-  kind: 'gitlab',
+  provider: 'gitlab',
+  vcs: 'git',
+  capabilities: [...SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities],
   source: 'settings',
   displayName: 'gitlab.example.com',
   baseUrl: 'https://gitlab.example.com',
-  webHost: 'gitlab.example.com',
+  repositoryHost: 'gitlab.example.com',
   apiUrl: 'https://gitlab.example.com/api/v4',
   status: 'connected',
   statusReason: null,
   statusMessage: null,
-  github: null,
-  gitlab: {
+  details: {
+    provider: 'gitlab',
     applicationId: 'a'.repeat(64),
     scopes: ['api'],
     user: {
@@ -130,25 +143,60 @@ const gitlab: GitHostConnection = {
   checkedAt: TS,
 };
 
-describe('git host base URLs', () => {
+describe('source control providers', () => {
+  it('know GitHub and GitLab, both git, and keep GIT_HOSTS the same list', () => {
+    expect(SOURCE_CONTROL_PROVIDERS).toEqual(['github', 'gitlab']);
+    expect(VERSION_CONTROL_SYSTEMS).toEqual(['git']);
+    expect(GIT_HOSTS).toEqual(SOURCE_CONTROL_PROVIDERS);
+    expect(GIT_HOST_LABELS).toEqual({ github: 'GitHub', gitlab: 'GitLab' });
+    for (const provider of SOURCE_CONTROL_PROVIDERS) {
+      expect(SOURCE_CONTROL_PROVIDER_PROFILES[provider].vcs).toBe('git');
+      expect(isKnownSourceControlProvider(provider)).toBe(true);
+    }
+    expect(isKnownSourceControlProvider('bitbucket')).toBe(false);
+  });
+
+  it('declare what each provider can do: GitLab has no webhooks yet', () => {
+    expect([...SOURCE_CONTROL_PROVIDER_PROFILES.github.capabilities]).toEqual([
+      'repository_credentials',
+      'branches',
+      'change_requests',
+      'checks',
+      'reviews',
+      'webhooks',
+    ]);
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).not.toContain('webhooks');
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.github.connectMethod).toBe('app_manifest');
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.connectMethod).toBe('oauth_application');
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.defaultBaseUrl).toBe(GITLAB_COM_BASE_URL);
+  });
+
+  it('let a client ask a connection for a capability', () => {
+    expect(hasSourceControlCapability(github, 'webhooks')).toBe(true);
+    expect(hasSourceControlCapability(gitlab, 'webhooks')).toBe(false);
+    expect(hasSourceControlCapability({ capabilities: ['something_new'] }, 'checks')).toBe(false);
+  });
+});
+
+describe('source control base URLs', () => {
   it('normalise to an origin: lowercase host, no default port, no trailing slash', () => {
-    expect(normalizeGitHostBaseUrl('https://GitLab.Example.com/')).toBe(
+    expect(normalizeSourceControlBaseUrl('https://GitLab.Example.com/')).toBe(
       'https://gitlab.example.com',
     );
-    expect(normalizeGitHostBaseUrl(' https://ghe.example.com:443 ')).toBe(
+    expect(normalizeSourceControlBaseUrl(' https://ghe.example.com:443 ')).toBe(
       'https://ghe.example.com',
     );
-    expect(normalizeGitHostBaseUrl('https://ghe.example.com:8443')).toBe(
+    expect(normalizeSourceControlBaseUrl('https://ghe.example.com:8443')).toBe(
       'https://ghe.example.com:8443',
     );
-    expect(GitHostBaseUrlSchema.parse('https://GITHUB.com')).toBe(GITHUB_COM_BASE_URL);
+    expect(SourceControlBaseUrlSchema.parse('https://GITHUB.com')).toBe(GITHUB_COM_BASE_URL);
   });
 
   it('accept plain http only to the machine itself', () => {
-    expect(normalizeGitHostBaseUrl('http://127.0.0.1:4010')).toBe('http://127.0.0.1:4010');
-    expect(normalizeGitHostBaseUrl('http://localhost:4010')).toBe('http://localhost:4010');
-    expect(normalizeGitHostBaseUrl('http://[::1]:4010')).toBe('http://[::1]:4010');
-    expect(normalizeGitHostBaseUrl('http://gitlab.example.com')).toBeNull();
+    expect(normalizeSourceControlBaseUrl('http://127.0.0.1:4010')).toBe('http://127.0.0.1:4010');
+    expect(normalizeSourceControlBaseUrl('http://localhost:4010')).toBe('http://localhost:4010');
+    expect(normalizeSourceControlBaseUrl('http://[::1]:4010')).toBe('http://[::1]:4010');
+    expect(normalizeSourceControlBaseUrl('http://gitlab.example.com')).toBeNull();
   });
 
   it('refuse a path, credentials, a query, a fragment, an address and other schemes', () => {
@@ -163,139 +211,212 @@ describe('git host base URLs', () => {
       '',
       `https://${'a'.repeat(500)}.com`,
     ]) {
-      expect(normalizeGitHostBaseUrl(text), text).toBeNull();
-      expect(GitHostBaseUrlSchema.safeParse(text).success, text).toBe(false);
+      expect(normalizeSourceControlBaseUrl(text), text).toBeNull();
+      expect(SourceControlBaseUrlSchema.safeParse(text).success, text).toBe(false);
     }
   });
 
-  it('give the host of repository URLs and the API of each kind', () => {
-    expect(gitHostWebHost('https://ghe.example.com:8443')).toBe('ghe.example.com:8443');
+  it('give the host of repository URLs and the API of each provider', () => {
+    expect(repositoryHostOf('https://ghe.example.com:8443')).toBe('ghe.example.com:8443');
     expect(gitHubApiUrl(GITHUB_COM_BASE_URL)).toBe(GITHUB_COM_API_URL);
     expect(gitHubApiUrl('https://ghe.example.com')).toBe('https://ghe.example.com/api/v3');
     expect(gitLabApiUrl(GITLAB_COM_BASE_URL)).toBe('https://gitlab.com/api/v4');
   });
 });
 
-describe('git host connections', () => {
+describe('source control connections', () => {
   it('parse a GitHub and a GitLab connection as the API returns them', () => {
-    expect(GitHostConnectionSchema.parse(github)).toEqual(github);
-    expect(GitHostConnectionSchema.parse(gitlab)).toEqual(gitlab);
-    expect(GitHostConnectionListSchema.parse([github, gitlab])).toHaveLength(2);
+    expect(SourceControlConnectionSchema.parse(github)).toEqual(github);
+    expect(SourceControlConnectionSchema.parse(gitlab)).toEqual(gitlab);
+    expect(SourceControlConnectionListSchema.parse([github, gitlab])).toHaveLength(2);
   });
 
-  it('give the environment App a fixed id that is a valid UUID', () => {
-    expect(IdSchema.parse(ENVIRONMENT_GIT_HOST_CONNECTION_ID)).toBe(
-      ENVIRONMENT_GIT_HOST_CONNECTION_ID,
-    );
-    const environment = {
+  it('parse a connection of a provider and VCS this client does not know, details dropped', () => {
+    const later = {
       ...github,
-      id: ENVIRONMENT_GIT_HOST_CONNECTION_ID,
-      source: 'environment',
-      // An environment App configured with a client id and a plain http API (tests).
-      apiUrl: 'http://127.0.0.1:4010',
-      github: { ...github.github, appId: 'Iv1.0123456789abcdef', slug: null, htmlUrl: null },
+      id: OTHER_ID,
+      provider: 'heptapod',
+      vcs: 'mercurial',
+      capabilities: ['repository_credentials', 'change_requests', 'stacked_changes'],
+      details: { provider: 'heptapod', anything: { nested: true } },
     };
-    expect(GitHostConnectionSchema.safeParse(environment).success).toBe(true);
+    const parsed = SourceControlConnectionSchema.parse(later);
+    expect(parsed.details).toEqual({ provider: 'heptapod' });
+    expect(parsed.provider).toBe('heptapod');
+    expect(hasSourceControlCapability(parsed, 'change_requests')).toBe(true);
+    expect(SourceControlConnectionListSchema.parse([github, later])).toHaveLength(2);
   });
 
-  it('refuse any field that could carry a secret, at every level', () => {
-    const leaks: unknown[] = [
-      { ...github, privateKey: '-----BEGIN RSA PRIVATE KEY-----' },
-      { ...github, github: { ...github.github, webhookSecret: 'x'.repeat(20) } },
-      { ...github, github: { ...github.github, clientSecret: 'x'.repeat(20) } },
-      {
-        ...github,
-        github: {
-          ...github.github,
-          installations: [{ ...github.github?.installations[0], token: 'ghs_x' }],
-        },
-      },
-      { ...gitlab, gitlab: { ...gitlab.gitlab, secret: 'gloas-x' } },
-      { ...gitlab, gitlab: { ...gitlab.gitlab, accessToken: 'x'.repeat(64) } },
-      { ...gitlab, gitlab: { ...gitlab.gitlab, refreshToken: 'x'.repeat(64) } },
-      { ...gitlab, gitlab: { ...gitlab.gitlab, user: { ...gitlab.gitlab?.user, token: 'x' } } },
-    ];
-    for (const leak of leaks) {
-      expect(GitHostConnectionSchema.safeParse(leak).success).toBe(false);
+  it('refuse names that are not names', () => {
+    for (const change of [
+      { provider: 'GitHub' },
+      { vcs: '' },
+      { capabilities: ['Bad Name'] },
+      { status: 'error', statusReason: 'Not A Code' },
+    ]) {
+      expect(SourceControlConnectionSchema.safeParse({ ...github, ...change }).success).toBe(false);
     }
   });
 
-  it('carry the details of their own kind only', () => {
-    expect(GitHostConnectionSchema.safeParse({ ...github, kind: 'gitlab' }).success).toBe(false);
-    expect(GitHostConnectionSchema.safeParse({ ...github, gitlab: gitlab.gitlab }).success).toBe(
-      false,
+  it('give the environment App a fixed id that is a valid UUID', () => {
+    expect(IdSchema.parse(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID)).toBe(
+      ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
     );
-    expect(GitHostConnectionSchema.safeParse({ ...gitlab, gitlab: null }).success).toBe(false);
+    const environment = {
+      ...github,
+      id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+      source: 'environment',
+      // No webhook secret configured, a client id, a plain http API (tests).
+      capabilities: github.capabilities.filter((capability) => capability !== 'webhooks'),
+      apiUrl: 'http://127.0.0.1:4010',
+      details: { ...github.details, appId: 'Iv1.0123456789abcdef', slug: null, htmlUrl: null },
+    };
+    expect(SourceControlConnectionSchema.safeParse(environment).success).toBe(true);
   });
 
-  it('have a reason exactly when in error', () => {
+  it('refuse any field that could carry a secret, at every level of a known provider', () => {
+    const githubDetails = github.details as Extract<
+      SourceControlConnection['details'],
+      { provider: 'github' }
+    >;
+    const gitlabDetails = gitlab.details as Extract<
+      SourceControlConnection['details'],
+      { provider: 'gitlab' }
+    >;
+    const leaks: unknown[] = [
+      { ...github, privateKey: '-----BEGIN RSA PRIVATE KEY-----' },
+      { ...github, details: { ...githubDetails, webhookSecret: 'x'.repeat(20) } },
+      { ...github, details: { ...githubDetails, clientSecret: 'x'.repeat(20) } },
+      {
+        ...github,
+        details: {
+          ...githubDetails,
+          installations: [{ ...githubDetails.installations[0], token: 'ghs_x' }],
+        },
+      },
+      { ...gitlab, details: { ...gitlabDetails, secret: 'gloas-x' } },
+      { ...gitlab, details: { ...gitlabDetails, accessToken: 'x'.repeat(64) } },
+      { ...gitlab, details: { ...gitlabDetails, refreshToken: 'x'.repeat(64) } },
+      { ...gitlab, details: { ...gitlabDetails, user: { ...gitlabDetails.user, token: 'x' } } },
+    ];
+    for (const leak of leaks) {
+      expect(SourceControlConnectionSchema.safeParse(leak).success).toBe(false);
+    }
+  });
+
+  it('carry the details of their own provider only', () => {
+    expect(SourceControlConnectionSchema.safeParse({ ...github, provider: 'gitlab' }).success).toBe(
+      false,
+    );
+    expect(
+      SourceControlConnectionSchema.safeParse({ ...github, details: gitlab.details }).success,
+    ).toBe(false);
+    // A known provider cannot hide behind the lenient details of unknown ones.
+    expect(
+      SourceControlConnectionSchema.safeParse({ ...github, details: { provider: 'github' } })
+        .success,
+    ).toBe(false);
+  });
+
+  it('have a reason exactly when not connected', () => {
     const failed = {
       ...gitlab,
       status: 'error',
       statusReason: 'authorization_revoked',
       statusMessage: 'invalid_grant',
     };
-    expect(GitHostConnectionSchema.safeParse(failed).success).toBe(true);
-    expect(GitHostConnectionSchema.safeParse({ ...failed, statusReason: null }).success).toBe(
+    expect(SourceControlConnectionSchema.safeParse(failed).success).toBe(true);
+    expect(SourceControlConnectionSchema.safeParse({ ...failed, statusReason: null }).success).toBe(
       false,
     );
     expect(
-      GitHostConnectionSchema.safeParse({ ...github, statusReason: 'host_unavailable' }).success,
+      SourceControlConnectionSchema.safeParse({ ...github, statusReason: 'host_unavailable' })
+        .success,
     ).toBe(false);
+    const toInstall = {
+      ...github,
+      status: 'action_required',
+      statusReason: 'install_required',
+      details: { ...github.details, installations: [] },
+    };
+    expect(SourceControlConnectionSchema.safeParse(toInstall).success).toBe(true);
+    // A reason a newer server knows parses too.
     expect(
-      GitHostConnectionSchema.safeParse({
-        ...github,
-        status: 'pending_install',
-        github: { ...github.github, installations: [] },
-      }).success,
+      SourceControlConnectionSchema.safeParse({ ...toInstall, statusReason: 'billing_required' })
+        .success,
     ).toBe(true);
+    expect(SOURCE_CONTROL_STATUS_REASONS).toContain('authorization_required');
   });
 
   it('answer every error code with an HTTP status in an error body', () => {
-    expect(Object.keys(GIT_HOST_ERROR_HTTP_STATUS).sort()).toEqual(
-      [...GIT_HOST_ERROR_CODES].sort(),
+    expect(Object.keys(SOURCE_CONTROL_ERROR_HTTP_STATUS).sort()).toEqual(
+      [...SOURCE_CONTROL_ERROR_CODES].sort(),
     );
-    expect(GIT_HOST_ERROR_HTTP_STATUS.admin_required).toBe(403);
-    expect(GIT_HOST_ERROR_HTTP_STATUS.encryption_key_missing).toBe(409);
+    expect(SOURCE_CONTROL_ERROR_HTTP_STATUS.admin_required).toBe(403);
+    expect(SOURCE_CONTROL_ERROR_HTTP_STATUS.encryption_key_missing).toBe(409);
     const body = {
       statusCode: 409,
       error: 'Conflict',
-      message: 'Set ORCH_ENVIRONMENT_KEY to store git host connections',
+      message: 'Set ORCH_ENVIRONMENT_KEY to store source control connections',
       code: 'encryption_key_missing',
     };
-    expect(GitHostApiErrorSchema.parse(body)).toEqual(body);
-    expect(GitHostApiErrorSchema.safeParse({ ...body, code: 'nope' }).success).toBe(false);
+    expect(SourceControlApiErrorSchema.parse(body)).toEqual(body);
+    expect(SourceControlApiErrorSchema.safeParse({ ...body, code: 'nope' }).success).toBe(false);
   });
 
-  it('describe what the settings page needs', () => {
+  it('describe the providers and what the settings page needs', () => {
     const options = {
       publicOrigin: 'https://app.example.com',
       encryptionAvailable: true,
-      githubWebhooks: true,
-      gitlabRedirectUri: `https://app.example.com${GITLAB_OAUTH_CALLBACK_PATH}`,
-      gitlabScopes: [...GITLAB_OAUTH_SCOPES],
+      providers: SOURCE_CONTROL_PROVIDERS.map((provider) => ({
+        provider,
+        ...SOURCE_CONTROL_PROVIDER_PROFILES[provider],
+        capabilities: [...SOURCE_CONTROL_PROVIDER_PROFILES[provider].capabilities],
+      })),
+      github: { webhooks: true },
+      gitlab: {
+        redirectUri: `https://app.example.com${GITLAB_OAUTH_CALLBACK_PATH}`,
+        scopes: [...GITLAB_OAUTH_SCOPES],
+      },
     };
-    expect(GitHostOptionsSchema.parse(options)).toEqual(options);
+    expect(SourceControlOptionsSchema.parse(options)).toEqual(options);
+    const withLaterProvider = {
+      ...options,
+      providers: [
+        ...options.providers,
+        {
+          provider: 'heptapod',
+          label: 'Heptapod',
+          vcs: 'mercurial',
+          capabilities: ['repository_credentials'],
+          defaultBaseUrl: 'https://foss.heptapod.net',
+          connectMethod: 'personal_token',
+        },
+      ],
+      heptapod: { anything: true },
+    };
+    expect(SourceControlOptionsSchema.parse(withLaterProvider).providers).toHaveLength(3);
   });
 });
 
-describe('git host routes', () => {
-  it('live under /api/git-hosts and the webhook paths, ids checked', () => {
-    expect(GIT_HOSTS_API_PATH).toBe('/api/git-hosts');
-    expect(GIT_HOST_OPTIONS_PATH).toBe('/api/git-hosts/options');
-    expect(gitHostConnectionPath(ID)).toBe(`/api/git-hosts/${ID}`);
-    expect(gitHostCheckPath(ID)).toBe(`/api/git-hosts/${ID}/check`);
-    expect(GITHUB_APP_MANIFEST_PATH).toBe('/api/git-hosts/github/manifest');
-    expect(GITHUB_APP_CALLBACK_PATH).toBe('/api/git-hosts/github/callback');
-    expect(gitHubAppSetupPath(ID)).toBe(`/api/git-hosts/github/${ID}/setup`);
+describe('source control routes', () => {
+  it('live under /api/source-control and the webhook paths, ids checked', () => {
+    expect(SOURCE_CONTROL_API_PATH).toBe('/api/source-control');
+    expect(SOURCE_CONTROL_CONNECTIONS_PATH).toBe('/api/source-control/connections');
+    expect(SOURCE_CONTROL_OPTIONS_PATH).toBe('/api/source-control/options');
+    expect(sourceControlConnectionPath(ID)).toBe(`/api/source-control/connections/${ID}`);
+    expect(sourceControlCheckPath(ID)).toBe(`/api/source-control/connections/${ID}/check`);
+    expect(GITHUB_APP_MANIFEST_PATH).toBe('/api/source-control/github/manifest');
+    expect(GITHUB_APP_CALLBACK_PATH).toBe('/api/source-control/github/callback');
+    expect(gitHubAppSetupPath(ID)).toBe(`/api/source-control/github/${ID}/setup`);
     expect(GITHUB_ENVIRONMENT_WEBHOOK_PATH).toBe('/api/webhooks/github');
     expect(gitHubAppWebhookPath(ID)).toBe(`/api/webhooks/github/${ID}`);
-    expect(GITLAB_CONNECTIONS_PATH).toBe('/api/git-hosts/gitlab');
-    expect(gitLabAuthorizePath(ID)).toBe(`/api/git-hosts/gitlab/${ID}/authorize`);
-    expect(GITLAB_OAUTH_CALLBACK_PATH).toBe('/api/git-hosts/gitlab/callback');
+    expect(GITLAB_APPLICATIONS_PATH).toBe('/api/source-control/gitlab/applications');
+    expect(gitLabAuthorizePath(ID)).toBe(`/api/source-control/gitlab/${ID}/authorize`);
+    expect(GITLAB_OAUTH_CALLBACK_PATH).toBe('/api/source-control/gitlab/callback');
     for (const build of [
-      gitHostConnectionPath,
-      gitHostCheckPath,
+      sourceControlConnectionPath,
+      sourceControlCheckPath,
       gitHubAppSetupPath,
       gitHubAppWebhookPath,
       gitLabAuthorizePath,
@@ -306,16 +427,17 @@ describe('git host routes', () => {
 
   it('never name the product', () => {
     const paths = [
-      GIT_HOSTS_API_PATH,
-      GIT_HOST_OPTIONS_PATH,
+      SOURCE_CONTROL_API_PATH,
+      SOURCE_CONTROL_CONNECTIONS_PATH,
+      SOURCE_CONTROL_OPTIONS_PATH,
       GITHUB_APP_MANIFEST_PATH,
       GITHUB_APP_CALLBACK_PATH,
       gitHubAppSetupPath(ID),
       gitHubAppWebhookPath(ID),
-      GITLAB_CONNECTIONS_PATH,
+      GITLAB_APPLICATIONS_PATH,
       gitLabAuthorizePath(ID),
       GITLAB_OAUTH_CALLBACK_PATH,
-      GIT_HOSTS_SETTINGS_PAGE_PATH,
+      SOURCE_CONTROL_SETTINGS_PAGE_PATH,
     ];
     for (const path of paths) {
       expect(path.toLowerCase()).not.toContain(APP_SLUG.toLowerCase());
@@ -323,29 +445,32 @@ describe('git host routes', () => {
   });
 
   it('use single-use states of 256 bits in base64url', () => {
-    expect(GitHostStateSchema.parse(STATE)).toBe(STATE);
-    expect(GitHostStateSchema.safeParse(`${STATE}=`).success).toBe(false);
-    expect(GitHostStateSchema.safeParse(STATE.slice(1)).success).toBe(false);
-    expect(GitHostStateSchema.safeParse(`${STATE.slice(1)}/`).success).toBe(false);
+    expect(SourceControlStateSchema.parse(STATE)).toBe(STATE);
+    expect(SourceControlStateSchema.safeParse(`${STATE}=`).success).toBe(false);
+    expect(SourceControlStateSchema.safeParse(STATE.slice(1)).success).toBe(false);
+    expect(SourceControlStateSchema.safeParse(`${STATE.slice(1)}/`).success).toBe(false);
   });
 
   it('send the browser back to the settings page with the outcome or the error', () => {
-    expect(gitHostsSettingsUrl({})).toBe('/settings/git-hosts');
-    expect(gitHostsSettingsUrl({ connection: ID, outcome: 'installed' })).toBe(
-      `/settings/git-hosts?connection=${ID}&outcome=installed`,
+    expect(sourceControlSettingsUrl({})).toBe('/settings/source-control');
+    expect(sourceControlSettingsUrl({ connection: ID, outcome: 'installed' })).toBe(
+      `/settings/source-control?connection=${ID}&outcome=installed`,
     );
-    expect(gitHostsSettingsUrl({ error: 'state_expired' })).toBe(
-      '/settings/git-hosts?error=state_expired',
+    expect(sourceControlSettingsUrl({ error: 'state_expired' })).toBe(
+      '/settings/source-control?error=state_expired',
     );
-    expect(GitHostRedirectQuerySchema.parse({ connection: ID, error: 'state_used' })).toEqual({
-      connection: ID,
-      error: 'state_used',
-    });
+    expect(SourceControlRedirectQuerySchema.parse({ connection: ID, error: 'state_used' })).toEqual(
+      { connection: ID, error: 'state_used' },
+    );
     // A newer server's code, or a value typed by hand, reads as absent.
     expect(
-      GitHostRedirectQuerySchema.parse({ connection: 'x', outcome: 'later', error: 'new_code' }),
+      SourceControlRedirectQuerySchema.parse({
+        connection: 'x',
+        outcome: 'later',
+        error: 'new_code',
+      }),
     ).toEqual({ connection: undefined, outcome: undefined, error: undefined });
-    expect(GIT_HOST_CALLBACK_ERROR_CODES).toContain('conversion_failed');
+    expect(SOURCE_CONTROL_CALLBACK_ERROR_CODES).toContain('conversion_failed');
   });
 });
 
@@ -362,8 +487,8 @@ describe('the GitHub App manifest flow', () => {
       name: `${APP_DISPLAY_NAME}-k3v9q2xa`,
       url: 'https://app.example.com',
       public: false,
-      redirect_url: 'https://app.example.com/api/git-hosts/github/callback',
-      setup_url: `https://app.example.com/api/git-hosts/github/${ID}/setup`,
+      redirect_url: 'https://app.example.com/api/source-control/github/callback',
+      setup_url: `https://app.example.com/api/source-control/github/${ID}/setup`,
       setup_on_update: true,
       request_oauth_on_install: false,
       hook_attributes: { url: `https://app.example.com/api/webhooks/github/${ID}`, active: true },
@@ -545,7 +670,7 @@ describe('GitLab OAuth', () => {
     expect(url.origin + url.pathname).toBe('https://gitlab.example.com/oauth/authorize');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       client_id: 'app-id',
-      redirect_uri: 'https://app.example.com/api/git-hosts/gitlab/callback',
+      redirect_uri: 'https://app.example.com/api/source-control/gitlab/callback',
       response_type: 'code',
       state: STATE,
       scope: 'api',
@@ -572,9 +697,9 @@ describe('GitLab OAuth', () => {
   });
 });
 
-describe('which host serves a repository', () => {
+describe('which connection serves a repository', () => {
   it('names a GitHub repository on exactly its host', () => {
-    const of = (url: string) => gitHostRepositoryOf('github', 'github.com', url);
+    const of = (url: string) => sourceControlRepositoryOf('github', 'github.com', url);
     expect(of('https://github.com/example/cctf-2')).toEqual({ owner: 'example', name: 'cctf-2' });
     expect(of('https://GitHub.com/example/cctf-2.git/')).toEqual({
       owner: 'example',
@@ -596,7 +721,7 @@ describe('which host serves a repository', () => {
   });
 
   it('names a GitLab project under nested groups', () => {
-    const of = (url: string) => gitHostRepositoryOf('gitlab', 'gitlab.example.com', url);
+    const of = (url: string) => sourceControlRepositoryOf('gitlab', 'gitlab.example.com', url);
     expect(of('https://gitlab.example.com/group/sub/project.git')).toEqual({
       owner: 'group/sub',
       name: 'project',
@@ -619,26 +744,38 @@ describe('which host serves a repository', () => {
     }
   });
 
-  const candidate = (overrides: Partial<GitHostCandidate>): GitHostCandidate => ({
+  it('names nothing for a provider this version does not know', () => {
+    expect(
+      sourceControlRepositoryOf('heptapod', 'foss.heptapod.net', 'https://foss.heptapod.net/a/b'),
+    ).toBeNull();
+  });
+
+  const candidate = (overrides: Partial<SourceControlCandidate>): SourceControlCandidate => ({
     id: ID,
-    kind: 'github',
+    provider: 'github',
     source: 'settings',
-    webHost: 'github.com',
+    repositoryHost: 'github.com',
     createdAt: TS,
     accounts: [],
     ...overrides,
   });
 
   it('is not configured when no connection is on the host', () => {
-    expect(selectGitHostConnection('https://github.com/example/cctf-2', [])).toBeNull();
+    expect(selectSourceControlConnection('https://github.com/example/cctf-2', [])).toBeNull();
     expect(
-      selectGitHostConnection('https://elsewhere.example/example/cctf-2', [
+      selectSourceControlConnection('https://elsewhere.example/example/cctf-2', [
         candidate({ accounts: ['example'] }),
       ]),
     ).toBeNull();
     expect(
-      selectGitHostConnection('https://gitlab.com/example/cctf-2', [
+      selectSourceControlConnection('https://gitlab.com/example/cctf-2', [
         candidate({ accounts: ['example'] }),
+      ]),
+    ).toBeNull();
+    // A provider this version does not know never serves a repository.
+    expect(
+      selectSourceControlConnection('https://github.com/example/cctf-2', [
+        candidate({ provider: 'heptapod', accounts: null }),
       ]),
     ).toBeNull();
   });
@@ -650,7 +787,7 @@ describe('which host serves a repository', () => {
       [elsewhere, installed],
       [installed, elsewhere],
     ]) {
-      expect(selectGitHostConnection('https://github.com/example/cctf-2', list)).toEqual({
+      expect(selectSourceControlConnection('https://github.com/example/cctf-2', list)).toEqual({
         connection: installed,
         repository: { owner: 'example', name: 'cctf-2' },
       });
@@ -660,12 +797,13 @@ describe('which host serves a repository', () => {
   it('uses the environment App as a fallback', () => {
     const stored = candidate({ id: OTHER_ID, accounts: ['example'] });
     const environment = candidate({
-      id: ENVIRONMENT_GIT_HOST_CONNECTION_ID,
+      id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
       source: 'environment',
       accounts: ['example', 'legacy'],
       createdAt: '2026-01-01T00:00:00.000Z',
     });
-    const pick = (url: string) => selectGitHostConnection(url, [environment, stored])?.connection;
+    const pick = (url: string) =>
+      selectSourceControlConnection(url, [environment, stored])?.connection;
     expect(pick('https://github.com/example/cctf-2')).toBe(stored);
     expect(pick('https://github.com/legacy/tool')).toBe(environment);
   });
@@ -678,26 +816,30 @@ describe('which host serves a repository', () => {
       createdAt: '2026-12-12T22:00:00.000Z',
     });
     expect(
-      selectGitHostConnection('https://github.com/example/x', [newer, older])?.connection,
+      selectSourceControlConnection('https://github.com/example/x', [newer, older])?.connection,
     ).toBe(older);
     const twin = candidate({ id: OTHER_ID, accounts: ['example'] });
     const first = candidate({ id: ID, accounts: ['example'] });
-    expect(selectGitHostConnection('https://github.com/example/x', [twin, first])?.connection).toBe(
-      first,
-    );
+    expect(
+      selectSourceControlConnection('https://github.com/example/x', [twin, first])?.connection,
+    ).toBe(first);
   });
 
   it('still chooses an App installed nowhere when it is the host only one', () => {
     const lonely = candidate({ accounts: [] });
-    expect(selectGitHostConnection('https://github.com/example/x', [lonely])?.connection).toBe(
-      lonely,
-    );
+    expect(
+      selectSourceControlConnection('https://github.com/example/x', [lonely])?.connection,
+    ).toBe(lonely);
   });
 
   it('lets a GitLab connection serve whatever its user reaches on its host', () => {
-    const lab = candidate({ kind: 'gitlab', webHost: 'gitlab.example.com', accounts: null });
+    const lab = candidate({
+      provider: 'gitlab',
+      repositoryHost: 'gitlab.example.com',
+      accounts: null,
+    });
     expect(
-      selectGitHostConnection('https://gitlab.example.com/group/sub/project', [
+      selectSourceControlConnection('https://gitlab.example.com/group/sub/project', [
         candidate({ accounts: ['group'] }),
         lab,
       ]),
@@ -713,7 +855,7 @@ describe('compatibility of the bodies this change extends', () => {
     expect(MeSchema.parse({ id: ID, email: 'admin@example.com', admin: true }).admin).toBe(true);
   });
 
-  it('reads a project of an older server without a git host, and a newer one with it', () => {
+  it('reads a project of an older server without source control, and a newer one with it', () => {
     const project = {
       id: ID,
       name: 'cctf-2',
@@ -725,17 +867,19 @@ describe('compatibility of the bodies this change extends', () => {
       createdAt: TS,
       updatedAt: TS,
     };
-    expect(ProjectSchema.parse(project).gitHost).toBeUndefined();
+    expect(ProjectSchema.parse(project).sourceControl).toBeUndefined();
     const served = {
       ...project,
-      gitHost: {
+      sourceControl: {
         connectionId: OTHER_ID,
-        kind: 'gitlab',
+        provider: 'gitlab',
+        vcs: 'git',
         displayName: 'gitlab.example.com',
         status: 'connected',
+        capabilities: ['repository_credentials', 'change_requests'],
       },
     };
-    expect(ProjectSchema.parse(served).gitHost).toEqual(served.gitHost);
-    expect(ProjectSchema.parse({ ...project, gitHost: null }).gitHost).toBeNull();
+    expect(ProjectSchema.parse(served).sourceControl).toEqual(served.sourceControl);
+    expect(ProjectSchema.parse({ ...project, sourceControl: null }).sourceControl).toBeNull();
   });
 });

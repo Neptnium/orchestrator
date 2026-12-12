@@ -4,7 +4,7 @@ How the server talks to GitLab (gitlab.com or a self-managed instance): as
 one GitLab user, through an OAuth application an admin registers, with
 credentials for sandboxes that are each limited to one project. The
 contracts (connections, routes, flows, the merge request mapping) are in
-[protocol.md](protocol.md), "Git hosts"; this page says how to connect
+[protocol.md](protocol.md), "Source control"; this page says how to connect
 GitLab and how the server uses it. See also [github.md](github.md): GitLab
 plugs into the same `GitHostProvider` interface, and the rules on
 credentials, pull requests and their sync are the same unless this page says
@@ -23,14 +23,14 @@ real GitLab are listed in "Not covered yet".
    applications (group, Settings, Applications) or an instance-wide one
    (Admin area, Applications, self-managed only) work too.
    - **Name**: anything, for example the server's name.
-   - **Redirect URI**: shown on the settings page (`GitHostOptions.gitlabRedirectUri`),
-     `https://YOUR-HOST/api/git-hosts/gitlab/callback`. It must match
+   - **Redirect URI**: shown on the settings page (`SourceControlOptions.gitlab.redirectUri`),
+     `https://YOUR-HOST/api/source-control/gitlab/callback`. It must match
      exactly what the server sends, so set `ORCH_PUBLIC_ORIGIN` behind a
      reverse proxy.
    - **Confidential**: yes (the server keeps the secret).
    - **Scopes**: `api` only (`GITLAB_OAUTH_SCOPES`). An application with
      more scopes works too; the server asks for `api`.
-2. **Register it.** Settings, Git hosts, Connect GitLab: the GitLab URL
+2. **Register it.** Settings, Source control, Connect GitLab: the GitLab URL
    (default `https://gitlab.com`), the Application ID and the Secret. The
    secret is write-only: the server seals it and never shows it again.
 3. **Authorize.** The browser goes to GitLab, which asks the signed-in
@@ -41,6 +41,13 @@ real GitLab are listed in "Not covered yet".
 with it; without it nothing is stored) and a public origin GitLab can send
 the browser back to. GitLab does not need to reach the server: the
 redirects go through the browser, and the server polls.
+
+**What a connection declares.** Provider `gitlab`, VCS `git`, and the
+capabilities repository credentials, branches, change requests (merge
+requests), checks and reviews; not `webhooks` yet
+([protocol.md](protocol.md), "Providers, VCS and capabilities"). Its server
+side is a `GitHostProvider` like GitHub's, wrapped as the connection's
+`SourceControlProvider`.
 
 **Which user.** The connection acts as the user who authorized, and reaches
 what that user reaches. Sandbox credentials are project tokens the user
@@ -145,8 +152,9 @@ The sync, its schedule, its failures and the session automation are the
 ones of [github.md](github.md), "Pull request sync", with these
 differences:
 
-- **No webhook yet: polling.** GitLab webhooks are per project (Maintainer)
-  or per group (Premium); a later change can have the server create a
+- **No webhook yet: polling.** A GitLab connection does not declare
+  `webhooks`. GitLab webhooks are per project (Maintainer) or per group
+  (Premium); a later change can have the server create a
   project webhook (`X-Gitlab-Token`, a secret per connection) when it first
   follows a merge request of the project.
 - **No free reads.** GitLab's REST API has no general conditional requests,

@@ -1,13 +1,14 @@
 import type { HostMergeState, PullRequestReviewState } from './pull-requests.js';
 
 /*
- * GitLab merge requests, read as the pull requests of the protocol. The
- * server's GitLab client turns what GitLab says into the shapes its GitHub
- * client already returns (a check run's status and conclusion, a merge
- * state, a review state), with the functions below; from there the pull
- * request contract is the same for both hosts (`checkRunState`,
- * `mergeabilityOf`, `reviewStateOf`, `PullRequestDetail`). See
- * docs/protocol.md, "Merge requests on GitLab", and docs/gitlab.md.
+ * GitLab merge requests, read as the change requests of the protocol (its
+ * pull requests). The server's GitLab implementation of the source control
+ * provider turns what GitLab says into the shapes its GitHub one already
+ * returns (a check run's status and conclusion, a merge state, a review
+ * state), with the functions below; from there the pull request contract is
+ * the same for both providers (`checkRunState`, `mergeabilityOf`,
+ * `reviewStateOf`, `PullRequestDetail`). See docs/protocol.md, "Merge
+ * requests on GitLab", and docs/gitlab.md.
  */
 
 /** Progress of a check run, as `checkRunState` reads it. */

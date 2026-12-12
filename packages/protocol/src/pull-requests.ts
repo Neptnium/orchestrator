@@ -14,11 +14,14 @@ import {
 } from './board.js';
 import { HttpsUrlSchema, TimestampSchema } from './common.js';
 import { GitCommitSummarySchema, GitRefTextSchema, GitShaSchema } from './git.js';
+import { SOURCE_CONTROL_PROVIDER_PROFILES, SOURCE_CONTROL_PROVIDERS } from './source-control.js';
 
 /*
- * Pull requests: the full DTO of the Info panel, built by the server from
- * what its git host client returns (`GitHostProvider`), and the request to
- * open one. The sidebar and the board keep the minimal
+ * Pull requests: the change requests of source control (GitHub's pull
+ * requests, GitLab's merge requests). The full DTO of the Info panel, built
+ * by the server from what the provider of the session's repository returns
+ * (`GitHostProvider`, see docs/protocol.md, "Source control"), and the
+ * request to open one. The sidebar and the board keep the minimal
  * `SessionPullRequest` of `board.ts`; {@link toSessionPullRequest} maps the
  * full DTO onto it, so both always agree.
  */
@@ -30,15 +33,17 @@ export const MAX_PULL_REQUEST_TITLE_LENGTH = 256;
 export const MAX_PULL_REQUEST_BODY_LENGTH = 65_536;
 
 /**
- * Git hosts a pull request can live on, and kinds of git host connection
- * (see `git-hosts.ts`).
+ * Providers a pull request (a change request) can live on: the source
+ * control providers of `source-control.ts`, under the name this field had
+ * when GitHub was the only one.
  *
  * @remarks
- * `gitlab` was added with the git host connections: a client that only
+ * `gitlab` was added with source control connections: a client that only
  * knew `github` fails to parse a GitLab merge request, which only a server
- * with a GitLab connection sends, and the web app ships with its server.
+ * with a GitLab connection sends, and the web app ships with its server. A
+ * later provider is added here the same way.
  */
-export const GIT_HOSTS = ['github', 'gitlab'] as const;
+export const GIT_HOSTS = SOURCE_CONTROL_PROVIDERS;
 
 /** Schema of a git host. */
 export const GitHostSchema = z.enum(GIT_HOSTS);
@@ -48,28 +53,8 @@ export type GitHost = z.infer<typeof GitHostSchema>;
 
 /** Names of the git hosts, as buttons show them ("View on GitHub"). */
 export const GIT_HOST_LABELS: Readonly<Record<GitHost, string>> = {
-  github: 'GitHub',
-  gitlab: 'GitLab',
-};
-
-/** How a git host names what the protocol calls a pull request. */
-export interface PullRequestTerms {
-  /** Full name, lowercase: "pull request", "merge request". */
-  noun: string;
-  /** Short name: "PR", "MR". */
-  abbreviation: string;
-  /** What comes before the number in a reference: `#95`, `!95`. */
-  numberPrefix: string;
-}
-
-/**
- * The words of each git host for a pull request: GitLab calls it a merge
- * request (`MR !95`). The protocol, the API and the board keep "pull
- * request" for both.
- */
-export const GIT_HOST_PULL_REQUEST_TERMS: Readonly<Record<GitHost, PullRequestTerms>> = {
-  github: { noun: 'pull request', abbreviation: 'PR', numberPrefix: '#' },
-  gitlab: { noun: 'merge request', abbreviation: 'MR', numberPrefix: '!' },
+  github: SOURCE_CONTROL_PROVIDER_PROFILES.github.label,
+  gitlab: SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.label,
 };
 
 /**
