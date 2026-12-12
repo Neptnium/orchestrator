@@ -824,13 +824,27 @@ export class SandboxesService {
       (await cleanupAllowanceMs(this.db, sessionId));
     for (;;) {
       signal?.throwIfAborted();
-      const detached = await this.db
-        .selectFrom('session_events')
-        .select('seq')
-        .where('session_id', '=', sessionId)
-        .where('type', '=', 'session.detached')
+      const session = await this.db
+        .selectFrom('sessions')
+        .select((eb) => [
+          'status',
+          eb
+            .exists(
+              eb
+                .selectFrom('session_events')
+                .select('seq')
+                .whereRef('session_events.session_id', '=', 'sessions.id')
+                .where('type', '=', 'session.detached'),
+            )
+            .as('detached'),
+        ])
+        .where('id', '=', sessionId)
+        .where('sandbox_id', '=', sandboxId)
         .executeTakeFirst();
-      if (detached !== undefined) return true;
+      // A pending detach can still project a live status. A terminal event
+      // during cleanup can queue a separate teardown that needs this worker.
+      if (session === undefined || isTerminalSessionStatus(session.status)) return false;
+      if (session.detached) return true;
       if (Date.now() >= deadline) break;
       const sandbox = await this.find(sandboxId);
       if (sandbox === undefined || !sandbox.runner_connected) {
