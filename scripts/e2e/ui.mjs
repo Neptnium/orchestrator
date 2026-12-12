@@ -191,7 +191,9 @@ async function desktop() {
   if ((await infoSwitch.getAttribute('aria-pressed')) === 'true') await infoSwitch.click();
   await infoSwitch.click();
   await expect(info).toBeVisible();
-  await expect(text(info, 'Idle')).toBeVisible();
+  // The session's facts: Activity also names the state ("Idle" first in its timeline).
+  const facts = info.getByRole('region', { name: 'Session', exact: true });
+  await expect(text(facts, 'Idle')).toBeVisible();
   const documents = [];
   page.on('request', (request) => {
     if (request.resourceType() === 'document') documents.push(request.url());
@@ -201,7 +203,7 @@ async function desktop() {
   await expect(remove).toBeDisabled();
   await stop.click();
   await button(page.getByRole('dialog', { name: 'Stop this session?' }), 'Stop session').click();
-  await expect(text(info, 'Stopped').first()).toBeVisible({ timeout: 90_000 });
+  await expect(text(facts, 'Stopped').first()).toBeVisible({ timeout: 90_000 });
   await expect(row).toHaveAccessibleName(/\bStopped\b/);
   await expect(stop).toBeDisabled();
   await remove.click();
@@ -260,9 +262,11 @@ async function mobile() {
   await button(page, 'Show the session panel').click();
   const sheet = page.getByRole('dialog', { name: 'Session panel' });
   await sheet.getByRole('tab', { name: 'Info', exact: true }).click();
-  await expect(
-    text(sheet.getByRole('tabpanel', { name: 'Info', exact: true }), 'Idle'),
-  ).toBeVisible();
+  // The status in the session's facts (Activity names the state too).
+  const sheetFacts = sheet
+    .getByRole('tabpanel', { name: 'Info', exact: true })
+    .getByRole('region', { name: 'Session', exact: true });
+  await expect(text(sheetFacts, 'Idle')).toBeVisible();
   await button(sheet, 'Close').click();
   await expect(sheet).toBeHidden();
   const message = 'Send a message from mobile';

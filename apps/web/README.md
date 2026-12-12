@@ -42,6 +42,8 @@ src/
     event-log.ts            merge events by seq (dedupe, order)
     use-session-stream.ts   EventSource hook (replay + live + resume); the caller handles status frames
     session-event-signal.ts the batches the stream receives, for views that react to them (Files refresh)
+    session-frame-signal.ts the stream's `pull-request` and `reviews` frames, for the side panel tabs
+    session-events-context.ts the page's events, for the side panel (Info activity, live usage)
     use-stick-to-bottom.ts  keeps a scroll container at the bottom when the user is there,
                             tells when content arrived out of view ("Jump to latest")
     use-now.ts              one shared clock for relative times ("5m", "Thinking · 12s")

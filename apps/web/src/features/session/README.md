@@ -1,7 +1,7 @@
 # Sessions
 
 The session feature owns the home and session routes, the sidebar session list,
-the Info tab, and the New task dialog. Every New task trigger opens the same
+and the New task dialog. Every New task trigger opens the same
 dialog host registered in `register.ts`, so a request keeps running if a
 layout change removes its trigger.
 
@@ -17,5 +17,10 @@ layout change removes its trigger.
   seq (duplicates dropped, order kept). `status` frames replace the session's
   query data and its entry in the sidebar list.
 
-See [timeline](timeline/README.md), [composer](composer/README.md), and
-[Files](panels/files/README.md) for the session views.
+- The page provides its events to the side panel (`SessionEventsContext`,
+  `lib/session-events-context.ts`), and the stream hook publishes the
+  `pull-request` and `reviews` frames (`lib/session-frame-signal.ts`).
+
+See [timeline](timeline/README.md), [composer](composer/README.md),
+[Info](panels/info/README.md) and [Files](panels/files/README.md) for the
+session views.
