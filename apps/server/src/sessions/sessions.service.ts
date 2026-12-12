@@ -31,6 +31,7 @@ import {
   type SessionListQuerySchema,
   sessionSlug,
   SESSION_AUTOMATION_OFF,
+  TERMINAL_SESSION_STATUSES,
   type SessionSummary,
   type UpdateSessionRequestSchema,
   workerBranchName,
@@ -780,6 +781,7 @@ export class SessionsService {
   /**
    * Deletes a terminal session and its history, schedules blob deletion, and removes
    * its sandbox's container and volume when no other session uses the sandbox.
+   * For a worker, reviewer stops are committed before its review history disappears.
    *
    * @param actor - Owner.
    * @param sessionId - Session id.
@@ -802,13 +804,51 @@ export class SessionsService {
       lastUser = users.length === 0;
       if (lastUser) await this.provider.remove(sandboxId, { removeVolume: true });
     }
-    await this.db.transaction().execute(async (tx) => {
+    const stoppingReviewers = await this.db.transaction().execute(async (tx) => {
+      const stopping: { reviewerId: string; sandboxId: string }[] = [];
+      if (session.role === 'worker') {
+        // Delivery and sandbox lifecycle code lock the sandbox before its session.
+        if (sandboxId !== null && lastUser) {
+          await tx
+            .selectFrom('sandboxes')
+            .select('id')
+            .where('id', '=', sandboxId)
+            .forUpdate()
+            .executeTakeFirst();
+        }
+        // Review requests lock the worker before creating their run.
+        await tx
+          .selectFrom('sessions')
+          .select('id')
+          .where('id', '=', sessionId)
+          .forUpdate()
+          .executeTakeFirst();
+        // Final runs may still be waiting for their reviewer stop job.
+        const reviewers = await tx
+          .selectFrom('review_runs as review')
+          .innerJoin('sessions as reviewer', 'reviewer.id', 'review.reviewer_session_id')
+          .select('reviewer.id')
+          .where('review.session_id', '=', sessionId)
+          .where('reviewer.status', 'not in', TERMINAL_SESSION_STATUSES)
+          .where('reviewer.status', '!=', 'stopping')
+          .orderBy('reviewer.id')
+          .execute();
+        for (const { id: reviewerId } of reviewers) {
+          const reviewerSandboxId = await this.stopIn(tx, reviewerId);
+          if (reviewerSandboxId !== null)
+            stopping.push({ reviewerId, sandboxId: reviewerSandboxId });
+        }
+      }
       await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
       await this.blobCleanup.enqueue(tx, `sessions/${sessionId}`);
       if (sandboxId !== null && lastUser) {
         await tx.deleteFrom('sandboxes').where('id', '=', sandboxId).execute();
       }
+      return stopping;
     });
+    for (const reviewer of stoppingReviewers) {
+      this.notifyStopping(reviewer.reviewerId, reviewer.sandboxId);
+    }
     this.bus.publish('session.changed', { sessionId });
     this.bus.publish('project.changed', { projectId: session.project_id });
   }

@@ -18,10 +18,11 @@ import {
   reviewStateOf,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { JobsService } from '../src/jobs/jobs.service.js';
 import type {
   ReviewInputs,
   ReviewPullRequest,
@@ -543,6 +544,62 @@ it('cancels the reviewer turn on request, and settles requested and running revi
   await restart();
   expect(await status(orphan, 'failed')).toEqual(settled);
 });
+
+it.each(['running', 'completed'] as const)(
+  'stops reviewers when deleting a worker with a %s review',
+  async (reviewStatus) => {
+    const worker = await newWorker();
+    const workerPath = `/api/sessions/${worker.id}`;
+    await waitForSandboxStart(api, worker.id);
+    await api.json('POST', `${workerPath}/stop`);
+    await waitFor(async () => {
+      const session = await api.json<SessionDetail>('GET', workerPath);
+      return session.status === 'stopped' ? session : undefined;
+    }, 'stopped worker');
+
+    const run = await request(worker);
+    const reviewerId = run.reviewerSessionId!;
+    const reviewerPath = `/api/sessions/${reviewerId}`;
+    const runner = await begin(run);
+    const jobs = server.app.get(JobsService);
+    const send = jobs.send.bind(jobs);
+    // Keep the normal stop job pending until after the worker and run are gone.
+    const deferStop = vi.spyOn(jobs, 'send').mockImplementation((name, data, options) => {
+      if (
+        name === 'reviews.reconcile' &&
+        'stage' in data &&
+        data.stage === 'stop' &&
+        data.runId === run.id
+      ) {
+        return send(name, data, { ...options, startAfter: 120 });
+      }
+      return send(name, data, options);
+    });
+    try {
+      if (reviewStatus === 'completed') {
+        await runner.emit(reviewerId, 4, [submit(run.id, 'approved'), endTurn()]);
+      }
+      await status(run, reviewStatus);
+
+      await api.json('DELETE', workerPath, undefined, [204]);
+      expect((await api.request('GET', workerPath)).status).toBe(404);
+      expect(await history(reviewerId)).toEqual([]);
+      expect((await api.json<SessionDetail>('GET', reviewerPath)).status).toBe('stopping');
+      expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+      await runner.emit(reviewerId, reviewStatus === 'completed' ? 6 : 4, [
+        { type: 'session.detached', payload: { reason: 'stop_requested' } },
+      ]);
+      await waitFor(async () => {
+        const session = await api.json<SessionDetail>('GET', reviewerPath);
+        return session.status === 'stopped' && session.sandbox?.status === 'stopped'
+          ? session
+          : undefined;
+      }, 'stopped reviewer sandbox');
+    } finally {
+      deferStop.mockRestore();
+    }
+  },
+);
 
 it('delivers automatically once, with bounded text and a durable command and notification across restart', async () => {
   const worker = await newWorker();
