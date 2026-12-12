@@ -39,10 +39,12 @@ const runners: FakeRunner[] = [];
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  // Scaled down: a 1 MiB store, 512 KiB and 3 files per user.
+  // Scaled down: a 2 MiB store; per user, 512 KiB and 3 files not used yet,
+  // and 640 KiB in all.
   config = testConfig(database.url, {
-    ORCH_BLOB_MAX_STORE_BYTES: String(1024 * KiB),
+    ORCH_BLOB_MAX_STORE_BYTES: String(2048 * KiB),
     ORCH_ATTACHMENT_MAX_USER_BYTES: String(512 * KiB),
+    ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: String(640 * KiB),
     ORCH_ATTACHMENT_MAX_USER_COUNT: '3',
   });
   server = await startTestServer(config, provider);
@@ -446,4 +448,40 @@ it('uses and deletes attachments stored before the per-attachment directory (fla
   expect(
     await db.selectFrom('attachments').select('id').where('owner_id', '=', owner.id).execute(),
   ).toEqual([]);
+});
+
+it('bounds the bytes each user keeps, including attachments prompts used', async () => {
+  const owner = await newUser();
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await upload(owner.client, 256 * KiB);
+    expect(response.status).toBe(201);
+    ids.push(((await response.json()) as AttachmentRef).id);
+  }
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'retained bytes',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+  await owner.client.json<CommandAccepted>('POST', `/api/sessions/${session.id}/prompts`, {
+    text: 'use both',
+    attachmentIds: ids,
+  });
+  await runner.nextCommand('session.prompt');
+
+  // The used 512 KiB left the draft quota, but still count in the 640 KiB.
+  expect((await upload(owner.client, 1)).status).toBe(201);
+  const full = await upload(owner.client, 128 * KiB);
+  expect(full.status).toBe(409);
+  const body = (await full.json()) as { code: string; message: string };
+  expect(body.code).toBe('limit_reached');
+  expect(body.message).toMatch(/already sent/);
+  // The used ones are kept: history stays intact.
+  expect(
+    await db.selectFrom('attachments').select('id').where('id', 'in', ids).execute(),
+  ).toHaveLength(2);
 });
