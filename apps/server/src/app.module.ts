@@ -26,6 +26,7 @@ import { RunnerGitController } from './git-credentials/runner-git.controller.js'
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
+import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
@@ -149,6 +150,7 @@ export class AppModule {
         CommandsService,
         JobsService,
         BlobCleanupService,
+        AttachmentRetentionService,
         NotificationsService,
         NotificationStream,
         PushService,

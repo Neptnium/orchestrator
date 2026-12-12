@@ -16,6 +16,7 @@ import { registerConfigSecrets } from './common/secrets.js';
 import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
 import { EnvironmentService } from './environment/environment.service.js';
+import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
@@ -109,6 +110,7 @@ export async function startServer(
   await jobs.start();
   await app.get(NotificationsService).start();
   await app.get(PushService).start();
+  await app.get(AttachmentRetentionService).start();
   const sandboxes = app.get(SandboxesService);
   await sandboxes.start();
   const reviews = app.get(ReviewReconciler);

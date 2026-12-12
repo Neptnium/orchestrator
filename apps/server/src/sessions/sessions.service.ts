@@ -582,6 +582,7 @@ export class SessionsService {
       .selectAll()
       .where('owner_id', '=', actor.id)
       .where('id', 'in', attachmentIds)
+      .where('state', '=', 'ready')
       .execute();
     const refs = new Map(
       rows.map(({ id, name, size, media_type, sha256 }) => [

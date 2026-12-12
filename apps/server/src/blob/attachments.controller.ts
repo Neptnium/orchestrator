@@ -110,6 +110,8 @@ export class AttachmentsController {
     if (ref === undefined) throw new Error('Missing attachment reference');
 
     const key = `attachments/${user.id}/${metadata.id}`;
+    // The row exists, pending, before the bytes: a crash in between leaves a
+    // row the retention sweep deletes with its blob, never an orphan blob.
     // The owner's row lock makes concurrent uploads check the quota one at a time.
     await this.db.transaction().execute(async (tx) => {
       await tx
@@ -119,10 +121,7 @@ export class AttachmentsController {
         .forNoKeyUpdate()
         .executeTakeFirst();
       await this.assertQuota(tx, user.id, data.length);
-    });
-    await this.blobs.put(key, data);
-    try {
-      await this.db
+      await tx
         .insertInto('attachments')
         .values({
           id: ref.id,
@@ -131,9 +130,26 @@ export class AttachmentsController {
           media_type: ref.mediaType,
           size: ref.size,
           sha256,
+          state: 'pending',
         })
         .execute();
+    });
+    try {
+      await this.blobs.put(key, data);
+      const { numUpdatedRows } = await this.db
+        .updateTable('attachments')
+        .set({ state: 'ready' })
+        .where('id', '=', ref.id)
+        .where('state', '=', 'pending')
+        .executeTakeFirstOrThrow();
+      if (numUpdatedRows === 0n) throw new Error('The attachment was swept before it was stored');
     } catch (error) {
+      // Deleting the row queues its blob for deletion; remove the bytes now too.
+      await this.db
+        .deleteFrom('attachments')
+        .where('id', '=', ref.id)
+        .execute()
+        .catch(() => undefined);
       await this.blobs.deletePrefix(key).catch(() => undefined);
       throw error;
     }

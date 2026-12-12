@@ -136,14 +136,20 @@ it('records an upload as pending before its bytes, so the sweep removes what a c
   blobs.put = async (key, data) => {
     if (!key.startsWith(`attachments/${owner.id}/`)) return put(key, data);
     const id = key.split('/')[2] ?? '';
-    const row = await db.selectFrom('attachments').selectAll().where('id', '=', id).executeTakeFirst();
+    const row = await db
+      .selectFrom('attachments')
+      .selectAll()
+      .where('id', '=', id)
+      .executeTakeFirst();
     await put(key, data);
     written = { key, row };
     await crashed;
   };
   try {
     const interrupted = upload(owner.client, 5);
-    await vi.waitFor(() => expect(written).not.toBeNull());
+    await vi.waitFor(() => {
+      expect(written).not.toBeNull();
+    });
     const { key, row } = written as unknown as { key: string; row: unknown };
     const id = key.split('/')[2] ?? '';
     expect(row).toMatchObject({ id, owner_id: owner.id, state: 'pending', size: 5 });
@@ -164,7 +170,12 @@ it('records an upload as pending before its bytes, so the sweep removes what a c
     expect(
       await db.selectFrom('attachments').select('id').where('id', '=', id).executeTakeFirst(),
     ).toBeUndefined();
-    await vi.waitFor(async () => expect(await blobs.get(key)).toBeNull(), { timeout: 10_000 });
+    await vi.waitFor(
+      async () => {
+        expect(await blobs.get(key)).toBeNull();
+      },
+      { timeout: 10_000 },
+    );
     // The ready upload of the same owner is kept.
     expect(await blobs.get(`attachments/${owner.id}/${readyId}`)).not.toBeNull();
 

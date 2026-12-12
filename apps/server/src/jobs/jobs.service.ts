@@ -25,6 +25,8 @@ export interface JobPayloads {
   'pull_request.open': { sessionId: string; seq: number };
   /** Read the pull request of a session on the git host (`PullRequestSyncService`). */
   'pull_request.sync': { sessionId: string };
+  /** Delete attachments nothing will use, with their blobs (`AttachmentRetentionService`). */
+  'attachments.retain': Record<string, never>;
 }
 
 /** Name of a job queue. */
@@ -46,6 +48,7 @@ const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> =
   // Also retried while the git host fails: about 2, 4 and 8 seconds apart.
   'pull_request.open': { retryLimit: 3, expireInSeconds: 180 },
   'pull_request.sync': { retryLimit: 2, expireInSeconds: 120 },
+  'attachments.retain': { retryLimit: 3, expireInSeconds: 120 },
 };
 
 /**
@@ -83,6 +86,7 @@ export class JobsService {
       await boss.createQueue(name, { ...options, retryBackoff: true, retryDelay: 2 });
     }
     await boss.schedule('notifications.retain', '17 * * * *', {});
+    await boss.schedule('attachments.retain', '*/5 * * * *', {});
     this.boss = boss;
   }
 
