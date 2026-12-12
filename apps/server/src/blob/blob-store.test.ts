@@ -68,11 +68,20 @@ describe('blob store', () => {
 
       await store.deletePrefix(rollback);
       await store.deletePrefix(rollback);
+      expect(directories.mock.calls).toEqual([[join(root, rollback)]]);
       await store.put('sessions/s4/current.txt', Buffer.alloc(4));
       const restarted = new LocalDiskBlobStore(root, limits);
       await expect(restarted.put('sessions/s4/overflow', Buffer.alloc(1))).rejects.toThrow(
         /Blob store byte limit/,
       );
+
+      directories.mockClear();
+      await store.deletePrefix('sessions/s2');
+      await store.put('sessions/s4/after-delete.txt', Buffer.alloc(3));
+      await expect(store.put('sessions/s4/overflow', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      expect(directories).not.toHaveBeenCalled();
     } finally {
       await rm(root, { force: true, recursive: true });
     }

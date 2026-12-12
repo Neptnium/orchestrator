@@ -111,9 +111,12 @@ containers. The runner's chunk budget is capped at the server-wide budget.
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
 keeps and acknowledges the inline tool output preview. It records a private
-digest to recognise an identical resend. Local quotas count existing files,
-including legacy blobs and files awaiting cleanup. Full tool outputs that fit
-the blob quotas stream from disk.
+digest to recognise an identical resend. The local store inventories existing
+files at its first quota check, including legacy blobs and files awaiting
+cleanup. The server maintains byte totals as it writes and deletes files.
+Cleanup of a nested prefix measures only that subtree. After a failed disk
+mutation, the next quota check rebuilds the totals from disk. One server owns
+the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
 
 Migration `0013-blob-deletions` adds a durable queue and the preview digest column. Ingest records a cleanup

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, opendir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, opendir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { assertBlobKey, BlobLimitError, type BlobStore } from './blob-store.js';
@@ -11,16 +11,22 @@ export interface BlobLimits {
   maxStoreBytes: number;
 }
 
+interface BlobUsage {
+  storeBytes: number;
+  sessions: Map<string, number>;
+}
+
 /**
  * {@link BlobStore} on a local directory (a Docker volume in compose).
  *
  * @remarks
  * Writes go to a temporary file renamed into place, so a reader never sees a
- * partial blob. Not shared between hosts: replace with S3 for several server
- * instances.
+ * partial blob. One server owns the directory. Its usage index is derived
+ * from the files on disk and kept current by serialized mutations.
  */
 export class LocalDiskBlobStore implements BlobStore {
   private mutations = Promise.resolve();
+  private usage: BlobUsage | null = null;
 
   /**
    * Creates a store rooted at a directory.
@@ -48,15 +54,36 @@ export class LocalDiskBlobStore implements BlobStore {
   put(key: string, data: Buffer): Promise<void> {
     return this.mutate(async () => {
       const path = this.pathOf(key);
-      await this.checkLimits(key, data.length);
+      const bytes = data.length;
+      if (bytes > this.limits.maxObjectBytes)
+        throw new BlobLimitError('Blob object byte limit exceeded');
+      const usage = (this.usage ??= await diskUsage(this.root));
+      const sessionId = sessionOf(key);
+      // The old blob and the temporary replacement coexist until rename.
+      if (
+        sessionId !== undefined &&
+        (usage.sessions.get(sessionId) ?? 0) + bytes > this.limits.maxSessionBytes
+      ) {
+        throw new BlobLimitError('Session blob byte limit exceeded');
+      }
+      if (usage.storeBytes + bytes > this.limits.maxStoreBytes) {
+        throw new BlobLimitError('Blob store byte limit exceeded');
+      }
+      const previous = await lstatIfPresent(path);
       await mkdir(dirname(path), { recursive: true });
       const tmp = `${path}.${randomUUID()}.tmp`;
       try {
         await writeFile(tmp, data);
         await rename(tmp, path);
-      } finally {
+      } catch (error) {
+        // A failed write or failed temporary-file cleanup can leave bytes on disk.
+        this.usage = null;
         await rm(tmp, { force: true }).catch(() => undefined);
+        throw error;
       }
+      const change = bytes - (previous?.isFile() ? previous.size : 0);
+      usage.storeBytes += change;
+      adjustSession(usage, sessionId, change);
     });
   }
 
@@ -98,7 +125,28 @@ export class LocalDiskBlobStore implements BlobStore {
    * @throws Error for an invalid prefix.
    */
   deletePrefix(prefix: string): Promise<void> {
-    return this.mutate(() => rm(this.pathOf(prefix), { recursive: true, force: true }));
+    return this.mutate(async () => {
+      const path = this.pathOf(prefix);
+      const usage = this.usage;
+      const sessionId = sessionOf(prefix);
+      const wholeSession = sessionId !== undefined && prefix === `sessions/${sessionId}`;
+      const removed = usage === null || wholeSession ? null : await diskUsage(this.root, prefix);
+      try {
+        await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        // Recursive deletion can succeed for some paths before it fails.
+        this.usage = null;
+        throw error;
+      }
+      if (usage === null) return;
+      if (wholeSession) {
+        usage.storeBytes -= usage.sessions.get(sessionId) ?? 0;
+        usage.sessions.delete(sessionId);
+      } else if (removed !== null) {
+        usage.storeBytes -= removed.storeBytes;
+        for (const [id, bytes] of removed.sessions) adjustSession(usage, id, -bytes);
+      }
+    });
   }
 
   private mutate(task: () => Promise<void>): Promise<void> {
@@ -110,45 +158,68 @@ export class LocalDiskBlobStore implements BlobStore {
   private pathOf(key: string): string {
     return join(this.root, assertBlobKey(key));
   }
+}
 
-  private async checkLimits(key: string, bytes: number): Promise<void> {
-    if (bytes > this.limits.maxObjectBytes)
-      throw new BlobLimitError('Blob object byte limit exceeded');
-    const [namespace, sessionId] = key.split('/');
-    if (namespace === 'sessions' && sessionId !== undefined) {
-      const available = this.limits.maxSessionBytes - bytes;
-      if (
-        available < 0 ||
-        (await diskBytes(this.pathOf(`sessions/${sessionId}`), available)) > available
-      ) {
-        throw new BlobLimitError('Session blob byte limit exceeded');
+/**
+ * Finds the session namespace for a slash-separated key, if any.
+ * @param key - Path relative to the blob store.
+ * @returns The owning session id, if the path is in a session namespace.
+ */
+function sessionOf(key: string): string | undefined {
+  const [namespace, sessionId] = key.split('/', 2);
+  return namespace === 'sessions' ? sessionId : undefined;
+}
+
+/**
+ * Applies a byte change to the owning session and drops empty entries.
+ * @param usage - Usage index to update.
+ * @param sessionId - Session namespace, if any.
+ * @param change - Signed change in stored bytes.
+ */
+function adjustSession(usage: BlobUsage, sessionId: string | undefined, change: number): void {
+  if (sessionId === undefined) return;
+  const bytes = (usage.sessions.get(sessionId) ?? 0) + change;
+  if (bytes === 0) usage.sessions.delete(sessionId);
+  else usage.sessions.set(sessionId, bytes);
+}
+
+/**
+ * Counts regular files on disk, including legacy blobs and temporary files.
+ * @param root - Store root.
+ * @param prefix - Relative subtree to measure, or empty for the entire store.
+ * @returns The totals for the store and session namespaces in that subtree.
+ */
+async function diskUsage(root: string, prefix = ''): Promise<BlobUsage> {
+  const usage: BlobUsage = { storeBytes: 0, sessions: new Map() };
+  await count(prefix);
+  return usage;
+
+  async function count(key: string): Promise<void> {
+    const path = join(root, key);
+    const entry = await lstatIfPresent(path);
+    if (entry?.isFile()) {
+      usage.storeBytes += entry.size;
+      adjustSession(usage, sessionOf(key), entry.size);
+    } else if (entry?.isDirectory()) {
+      for await (const child of await opendir(path)) {
+        if (child.isFile() || child.isDirectory()) {
+          await count(key === '' ? child.name : `${key}/${child.name}`);
+        }
       }
-    }
-    const available = this.limits.maxStoreBytes - bytes;
-    if (available < 0 || (await diskBytes(this.root, available)) > available) {
-      throw new BlobLimitError('Blob store byte limit exceeded');
     }
   }
 }
 
 /**
- * Counts files already present, including legacy blobs and temporary files.
- * @param path - Directory to scan.
- * @param limit - Stop scanning once this many bytes are exceeded.
- * @returns The size or a value above the limit.
+ * Stats a path without following a symbolic link.
+ * @param path - Path to check.
+ * @returns File information, or undefined if the path is absent.
  */
-async function diskBytes(path: string, limit: number): Promise<number> {
-  let bytes = 0;
+async function lstatIfPresent(path: string) {
   try {
-    for await (const entry of await opendir(path)) {
-      const child = join(path, entry.name);
-      if (entry.isDirectory()) bytes += await diskBytes(child, limit - bytes);
-      if (entry.isFile()) bytes += (await stat(child)).size;
-      if (bytes > limit) break;
-    }
+    return await lstat(path);
   } catch (error) {
-    // The store root or session directory may not exist yet.
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
   }
-  return bytes;
 }
