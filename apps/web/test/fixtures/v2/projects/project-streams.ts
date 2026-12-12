@@ -5,9 +5,8 @@ import {
   type ProjectSnapshot,
   type SessionSummary,
 } from '@app/protocol';
-import { boardProjectStreams } from './board.ts';
-import { project, projectRecord } from './project.ts';
-import { archivedWorkers, workers } from './sessions.ts';
+import { project, projectRecord } from '../shared/project.ts';
+import { archivedWorkers, workers } from '../shared/sessions.ts';
 
 /*
  * What `GET /api/projects/:scope/stream` sends first: the `snapshot` frame of
@@ -50,14 +49,12 @@ export function projectSnapshot(scope: ProjectScope): ProjectSnapshot | undefine
 }
 
 /**
- * The first frame of every project stream the fixtures know, by scope (the
- * cctf-2 project id, `none`, and the board's empty and states projects),
- * for the harness's `EventSource` stand-in.
+ * Snapshots of the cctf-2 and project-less streams.
  *
  * @returns The snapshots.
  */
-export function projectStreams(): Record<string, ProjectSnapshot> {
-  const streams: Record<string, ProjectSnapshot> = { ...boardProjectStreams() };
+export function sampleProjectStreams(): Record<string, ProjectSnapshot> {
+  const streams: Record<string, ProjectSnapshot> = {};
   for (const scope of [project.id, NO_PROJECT]) {
     const snapshot = projectSnapshot(scope);
     if (snapshot !== undefined) streams[scope] = snapshot;

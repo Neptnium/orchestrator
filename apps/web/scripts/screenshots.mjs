@@ -3,7 +3,7 @@
 //
 // Builds the app with the dev-only routes, serves it with `vite preview` on a
 // free port, answers /api/* from the typed fixtures in test/fixtures/v2 (no
-// server, no network), and writes PNGs of every shot of scripts/shots.ts at
+// server, no network), and writes PNGs of every discovered shot at
 // 1440 × 940 and 390 × 844. It also shoots the design file each shot names
 // (`mockup`, in docs/design/v2/preview) at the same viewport, for
 // side-by-side comparison, and any other mockup given with --mockup.
@@ -307,7 +307,7 @@ async function shootApp(browser, baseUrl, options) {
     for (const viewportName of viewports) {
       const context = await newContext(browser, viewportName, options.scale);
       await context.addInitScript(installMockEventSource, streams);
-      const authenticated = shot.authenticated ?? true;
+      const authenticated = shot.authenticated ?? shot.mock?.authenticated ?? true;
       await context.route(`${baseUrl}/api/**`, (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -318,7 +318,7 @@ async function shootApp(browser, baseUrl, options) {
             searchParams: url.searchParams,
             body: request.postData() === null ? undefined : request.postDataJSON(),
           },
-          { authenticated },
+          { ...shot.mock, authenticated },
         );
         return route.fulfill({
           status: answer.status,

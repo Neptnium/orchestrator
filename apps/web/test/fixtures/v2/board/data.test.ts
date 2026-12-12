@@ -17,7 +17,7 @@ import {
   projectStreams,
   stateWorkers,
   statesProject,
-} from './index';
+} from '../index';
 
 describe('board fixtures', () => {
   it('have an empty project, valid for the protocol', () => {

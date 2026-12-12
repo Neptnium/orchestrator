@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { importAppModule } from '../scripts/load-app-module';
 import { MOCKUP_DIR, SHOTS, VIEWPORTS } from '../scripts/shots';
+import type { mockApiResponse } from './fixtures/v2/mock-api';
 
 describe('screenshot shot list', () => {
   it('uses the V2 viewports', () => {
@@ -32,10 +33,15 @@ describe('screenshot shot list', () => {
   });
 
   it('loads the fixtures with the protocol from its sources (no protocol build needed)', async () => {
-    const { module, dependencies } = await importAppModule<{ account: { email: string } }>(
-      'test/fixtures/v2/account.ts',
+    const { module, dependencies } = await importAppModule<{
+      mockApiResponse: typeof mockApiResponse;
+    }>('test/fixtures/v2/index.ts');
+    const me = module.mockApiResponse(
+      { method: 'GET', pathname: '/api/auth/me', searchParams: new URLSearchParams() },
+      { authenticated: true },
     );
-    expect(module.account.email).toBe('you@example.com');
+    expect(me.status).toBe(200);
+    expect(JSON.parse(me.body)).toMatchObject({ email: 'you@example.com' });
     // Resolved like the app's alias, not through the package's dist/ export.
     expect(dependencies.some((file) => file.endsWith('packages/protocol/src/index.ts'))).toBe(true);
   });

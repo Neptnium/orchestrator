@@ -5,7 +5,7 @@ import type { IconName } from '../ui/Icon';
 /*
  * Extension points of the shell. The shell renders whatever is registered in
  * `src/app/registry.ts` and never imports a feature: a feature adds a file
- * with its component and one line in the registry.
+ * with its component and a local register.ts module.
  */
 
 /** A link in the sidebar's navigation group (Board, Automations, Artifacts, ...). */
@@ -109,6 +109,14 @@ export interface SidePanelTab {
   fill?: boolean;
 }
 
+/** A component mounted once in the signed-in layout, independent of its triggers. */
+export interface ShellDialog {
+  /** Stable key. */
+  id: string;
+  /** Owns the dialog and responds to requests to open it. */
+  Component: ComponentType;
+}
+
 /** Everything registered with the shell. */
 export interface ShellExtensions {
   /** Sidebar navigation links, in order. */
@@ -121,6 +129,8 @@ export interface ShellExtensions {
   topBarActions: readonly TopBarAction[];
   /** Side panel tabs, in order; the first is the default. */
   sidePanelTabs: readonly SidePanelTab[];
+  /** Dialog hosts, in mount order. */
+  dialogs?: readonly ShellDialog[];
 }
 
 /** No extensions: what the shell shows when nothing is registered. */

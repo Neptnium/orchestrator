@@ -11,6 +11,8 @@ import {
   mockApiResponse,
   projectStreams,
   sessionStreams,
+  updateMockScenario,
+  type MockApiOptions,
   type MockRequest,
   type MockResponse,
   type SessionStreamFixture,
@@ -54,6 +56,8 @@ export interface RenderAppOptions {
   route: string;
   /** Whether the user starts logged in; true by default. */
   authenticated?: boolean;
+  /** Initial state for feature-specific mock routes. */
+  mock?: Partial<MockApiOptions>;
   /** Phone layout: a 390px wide window, unless `width` says otherwise. */
   mobile?: boolean;
   /** Window width the `matchMedia` stub answers width queries with; 1440 by default. */
@@ -200,7 +204,10 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   const requests: RecordedRequest[] = [];
   const streams: FakeStream[] = [];
   const openedProjects: FakeStream[] = [];
-  let authenticated = options.authenticated ?? true;
+  let scenario: MockApiOptions = {
+    ...options.mock,
+    authenticated: options.authenticated ?? options.mock?.authenticated ?? true,
+  };
 
   vi.stubGlobal(
     'fetch',
@@ -218,10 +225,8 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
         searchParams: url.searchParams,
         body,
       };
-      const answer =
-        (await options.respond?.(request)) ?? mockApiResponse(request, { authenticated });
-      if (url.pathname === '/api/auth/login' && answer.status === 200) authenticated = true;
-      if (url.pathname === '/api/auth/logout') authenticated = false;
+      const answer = (await options.respond?.(request)) ?? mockApiResponse(request, scenario);
+      scenario = updateMockScenario(request, answer, scenario);
       const empty = answer.status === 204 || answer.body === '';
       return new Response(empty ? null : answer.body, {
         status: answer.status,
@@ -265,7 +270,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <ShellExtensionsContext value={options.extensions ?? shellExtensions}>
+      <ShellExtensionsContext value={{ ...shellExtensions, ...options.extensions }}>
         <RouterProvider router={router} />
       </ShellExtensionsContext>
     </QueryClientProvider>,

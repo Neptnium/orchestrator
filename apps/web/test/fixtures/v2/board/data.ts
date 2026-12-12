@@ -17,7 +17,7 @@ import {
   type SessionStatus,
   type SessionSummary,
 } from '@app/protocol';
-import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
+import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../shared/ids.ts';
 
 /*
  * Board states the cctf-2 board does not show: a project created a moment

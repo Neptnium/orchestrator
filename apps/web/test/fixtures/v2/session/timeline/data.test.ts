@@ -1,10 +1,10 @@
 import { planProgress, runningTasks } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { buildTimeline } from '../../../src/features/session/timeline/fold';
-import type { TimelineItem } from '../../../src/features/session/timeline/items';
-import { toolLabel } from '../../../src/features/session/timeline/labels';
-import { turnFolds } from '../../../src/features/session/timeline/turn-fold';
-import { FIXTURE_NOW, sessionEvents, workerBySlug } from './index';
+import { buildTimeline } from '../../../../../src/features/session/timeline/fold';
+import type { TimelineItem } from '../../../../../src/features/session/timeline/items';
+import { toolLabel } from '../../../../../src/features/session/timeline/labels';
+import { turnFolds } from '../../../../../src/features/session/timeline/turn-fold';
+import { FIXTURE_NOW, sessionEvents, workerBySlug } from '../../index';
 
 /**
  * The items of a kind.

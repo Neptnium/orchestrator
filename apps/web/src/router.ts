@@ -6,7 +6,7 @@ import { ApiRequestError, isUnauthorized } from './lib/http';
 import { devUiRoute } from './routes/dev-ui';
 import { rootRoute } from './routes/root';
 
-/** Code-based route tree (no file-based codegen); pages are listed in `app/registry.ts`. */
+/** Code-based route tree (no file-based codegen); feature pages are discovered by `app/registry.ts`. */
 export const routeTree = rootRoute.addChildren([
   ...publicRoutes,
   shellRoute.addChildren([...shellRoutes]),
