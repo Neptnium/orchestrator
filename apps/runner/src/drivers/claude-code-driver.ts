@@ -721,6 +721,8 @@ class TurnState {
   ) {}
 
   onUpdate(update: acp.SessionUpdate): void {
+    // ACP v1 writes one ordered sequence per text kind. A fallback-ID
+    // change at a tool call is a timeline boundary, so no writer ID is passed.
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const text = textOf(update.content);

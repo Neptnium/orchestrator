@@ -24,13 +24,20 @@ import { SessionRuntime, type SessionGitDeps } from './session/session-runtime.j
 import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
 import { CompactedHistoryError, SessionStore, sessionsRoot } from './store/session-store.js';
 import {
+  installOrchestratorCommands,
   installPullRequestCommand,
   installToolCommand,
   toolPaths,
   type ToolPaths,
 } from './tools/install.js';
-import { SUBMIT_REVIEW_TOOL_NAME, type ToolResponse } from './tools/tool-protocol.js';
+import {
+  SUBMIT_REVIEW_TOOL_NAME,
+  type ToolProgress,
+  type ToolResponse,
+} from './tools/tool-protocol.js';
 import { ToolServer, type ParsedToolRequest } from './tools/tool-server.js';
+import { commandAnswer } from './orchestrator/commands.js';
+import { OrchestratorRequests, toolError, validateRequest } from './orchestrator/requests.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
 import { workspaceRpc } from './workspace/rpc.js';
@@ -59,6 +66,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'pull_requests',
   'prompt.source',
   'reviews',
+  'orchestrator.prompts',
 ];
 
 /**
@@ -142,6 +150,16 @@ export class Runner {
   private readonly tools: ToolPaths;
   /** The tool socket, once listening. */
   private toolServer: ToolServer | null = null;
+  private orchestratorToolsReady = false;
+  private readonly orchestratorRequests = new OrchestratorRequests();
+
+  private get capabilities(): RunnerCapability[] {
+    const capabilities = [...SUPPORTED_CAPABILITIES];
+    if (this.orchestratorToolsReady) capabilities.push('orchestrator.tools');
+    // Only the built-in adapters are known to identify every ordered text writer.
+    if (this.driverFactory === createDriver) capabilities.push('redaction.stream');
+    return capabilities;
+  }
 
   /**
    * Creates a stopped runner; call {@link Runner.start}.
@@ -181,7 +199,7 @@ export class Runner {
     this.log.info('Runner starting', {
       sandboxId: config.sandboxId,
       runnerVersion: RUNNER_VERSION,
-      capabilities: SUPPORTED_CAPABILITIES,
+      capabilities: this.capabilities,
       sessions: stores.length,
     });
     await Promise.all([...this.sessions.values()].map((runtime) => runtime.start()));
@@ -200,6 +218,7 @@ export class Runner {
         onClose: () => {
           this.epoch += 1;
           this.welcomed = false;
+          this.orchestratorRequests.disconnect();
           this.cursors.clear();
           this.pendingFlushes.clear();
         },
@@ -223,6 +242,7 @@ export class Runner {
     this.reloads.clear();
     await this.connection?.stop();
     this.welcomed = false;
+    this.orchestratorRequests.disconnect();
     await this.flushTask;
     await this.commands;
     const runtimes = [...this.sessions.values()];
@@ -242,9 +262,11 @@ export class Runner {
    */
   private async startTools(): Promise<void> {
     const { tools } = this;
+    let hasBundle = true;
     try {
       await access(tools.toolsPath);
     } catch {
+      hasBundle = false;
       this.log.error('The tools bundle is missing; git gets no credential', {
         toolsPath: tools.toolsPath,
       });
@@ -254,11 +276,19 @@ export class Runner {
       await installToolCommand(tools, SUBMIT_REVIEW_TOOL_NAME, 'submit-review');
       this.toolServer = await ToolServer.listen(
         tools.socketPath,
-        (request, progress) => this.handleTool(request, progress),
+        (request, progress, signal) => this.handleTool(request, progress, signal),
         this.log,
       );
     } catch (error) {
       this.log.error('Could not start the tool socket', { error: errorMessage(error) });
+    }
+    if (hasBundle && this.toolServer !== null) {
+      try {
+        await installOrchestratorCommands(tools);
+        this.orchestratorToolsReady = true;
+      } catch (error) {
+        this.log.error('Could not install orchestrator commands', { error: errorMessage(error) });
+      }
     }
   }
 
@@ -268,11 +298,13 @@ export class Runner {
    *
    * @param request - The validated request.
    * @param progress - Sends a progress line to the tool.
+   * @param signal - Aborted when the tool leaves the socket.
    * @returns What the tool prints.
    */
   private async handleTool(
     request: ParsedToolRequest,
-    progress: (event: 'recorded') => void,
+    progress: (event: ToolProgress['progress']) => void,
+    signal: AbortSignal,
   ): Promise<ToolResponse> {
     const runtime = this.sessions.get(request.sessionId);
     const usable =
@@ -280,6 +312,41 @@ export class Runner {
     if (request.tool === 'git-credential') {
       if (!usable) return { exitCode: 0, stdout: '', stderr: '' };
       return runtime.gitCredential(request.action, request.input);
+    }
+    if (request.tool === 'orchestrator') {
+      const { requestId, sessionId } = request;
+      if (!usable || runtime.store.state.session.role !== 'orchestrator') {
+        return commandAnswer(
+          requestId,
+          toolError('forbidden', 'Only orchestrator sessions can use these commands.'),
+        );
+      }
+      if (!this.orchestratorToolsReady || !this.welcomed) {
+        return commandAnswer(
+          requestId,
+          toolError(
+            'server_unavailable',
+            'The orchestrator tools have no server connection. Retry with the same request ID.',
+          ),
+        );
+      }
+      const parsed = validateRequest(sessionId, requestId, request.request);
+      if (!parsed.success) {
+        const issues = parsed.error.issues.map(
+          ({ path, message }) => `${path.join('.')}: ${message}`,
+        );
+        return commandAnswer(requestId, toolError('invalid_request', issues.join('\n')));
+      }
+      const result = await runtime.orchestratorTool(
+        parsed.data,
+        (message) =>
+          this.orchestratorRequests.request(message, (frame) => this.welcomed && this.send(frame)),
+        () => {
+          progress('permission');
+        },
+        signal,
+      );
+      return commandAnswer(requestId, result);
     }
     if (!usable) return { exitCode: 1, stdout: '', stderr: 'Unknown session\n' };
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
@@ -293,6 +360,7 @@ export class Runner {
     const { config, git } = this.options;
     return {
       tools: this.tools,
+      orchestratorTools: this.orchestratorToolsReady,
       serverUrl: serverHttpUrl(config.serverUrl),
       runnerToken: config.runnerToken,
       ...(git?.pullRequestTimeoutMs === undefined
@@ -449,7 +517,7 @@ export class Runner {
       protocolVersion: PROTOCOL_VERSION,
       sandboxId: this.options.config.sandboxId,
       runnerVersion: RUNNER_VERSION,
-      capabilities: SUPPORTED_CAPABILITIES,
+      capabilities: this.capabilities,
       sessions: [...this.sessions.values()].map((runtime) => ({
         sessionId: runtime.sessionId,
         lastSeq: runtime.store.lastSeq,
@@ -477,6 +545,9 @@ export class Runner {
         return;
       case 'workspace.request':
         void this.inspectWorkspace(message, this.epoch);
+        return;
+      case 'orchestrator.response':
+        this.orchestratorRequests.receive(message);
         return;
       case 'session.closed':
         this.closeSession(message.sessionId, message.reason);
@@ -785,6 +856,7 @@ export class Runner {
           approvalMode: command.approvalMode,
           ...(command.branch === undefined ? {} : { branch: command.branch }),
           ...(command.baseBranch === undefined ? {} : { baseBranch: command.baseBranch }),
+          ...(command.role === undefined ? {} : { role: command.role }),
         },
         commandId,
         maxLogBytes: this.options.config.eventLogMaxBytes,

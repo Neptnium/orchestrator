@@ -15,6 +15,8 @@ import {
   parseRunnerMessage,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
+  type OrchestratorRequestMessage,
+  type OrchestratorResponseMessage,
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
@@ -81,6 +83,11 @@ export class ServerStorage {
   // Answers the git credential route; null: the route does not exist (a
   // plain 404, like a server that predates it).
   credentialHandler: CredentialHandler | null = null;
+  readonly orchestratorRequests: OrchestratorRequestMessage[] = [];
+  orchestratorHandler?: (
+    request: OrchestratorRequestMessage,
+    send: (response: OrchestratorResponseMessage) => void,
+  ) => void;
 
   // Seeds a session with its server-written `session.created` (seq 1), like the real server.
   createSession(sessionId: string, sandboxId: string): void {
@@ -342,6 +349,12 @@ export class FakeServer {
   private onMessage(ws: WebSocket, message: RunnerMessage): void {
     const { storage } = this;
     switch (message.type) {
+      case 'orchestrator.request':
+        storage.orchestratorRequests.push(message);
+        storage.orchestratorHandler?.(message, (response) => {
+          this.sendTo(ws, response);
+        });
+        return;
       case 'hello': {
         storage.hellos.push(message);
         if (this.options.silent) return;

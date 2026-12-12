@@ -76,12 +76,12 @@ export const PULL_REQUEST_RECORD_WAIT_MS = 45_000;
 export const PULL_REQUEST_ANSWER_WAIT_MS = 75_000;
 
 /**
- * A line the runner may send before its answer. `recorded`: the request is
- * on disk and the answer window starts; the tool restarts its deadline.
+ * A line the runner may send before its answer. `recorded` starts the pull request
+ * answer window. `permission` tells an orchestrator tool it is waiting for user approval.
  */
 export interface ToolProgress {
   /** What happened. */
-  progress: 'recorded';
+  progress: 'recorded' | 'permission';
 }
 
 /** A request of a tool to the runner. */
@@ -121,6 +121,18 @@ export type ToolRequest =
       sessionId: string;
       /** The review, a JSON document as the agent wrote it; the runner parses and checks it. */
       document: string;
+    }
+  | {
+      /** Protocol version. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** An orchestrator command. */
+      tool: 'orchestrator';
+      /** Session that asks. */
+      sessionId: string;
+      /** Idempotency key, reused when the caller retries. */
+      requestId: string;
+      /** Operation and arguments, validated by the runner. */
+      request: unknown;
     };
 
 /** The runner's answer: what the tool prints, and its exit code. */

@@ -36,6 +36,8 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'pull_requests',
     'prompt.source',
     'reviews',
+    'orchestrator.prompts',
+    'orchestrator.tools',
   ]);
   const sessionId = randomUUID();
   await h.attach(sessionId);

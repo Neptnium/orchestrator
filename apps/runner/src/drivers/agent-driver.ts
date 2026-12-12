@@ -149,9 +149,11 @@ export interface TurnContext {
    * numbers it, appends it to the on-disk buffer and sends it, in call order.
    *
    * @param event - The event body.
+   * @param writerId - Logical writer for text from a driver that interleaves
+   * writers. Omit for a single ordered writer of each text kind.
    * @throws Error when the payload does not match the protocol schema.
    */
-  emit(event: DriverEvent): void;
+  emit(event: DriverEvent, writerId?: string): void;
   /**
    * Asks the user for permission and waits for the answer. The runner emits
    * `permission.requested`, then `permission.resolved` when the user answers
