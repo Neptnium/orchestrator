@@ -251,7 +251,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   }
 
   return (
-    <SessionEventsContext value={sessionEvents}>
+    <>
       {topBar}
       <ContentPanel>
         <div className="relative flex min-w-0 flex-1 flex-col">
@@ -288,12 +288,18 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             </div>
           </div>
         </div>
-        <SidePanel sessionId={sessionId} />
+        {/* Only around the panel: the page keeps the same root as its error state,
+            so switching between them does not remount the top bar and the chat. */}
+        <SessionEventsContext value={sessionEvents}>
+          <SidePanel sessionId={sessionId} />
+        </SessionEventsContext>
       </ContentPanel>
-      <SidePanelSheet
-        sessionId={sessionId}
-        returnFocusRef={isMobile ? panelButtonRef : undefined}
-      />
-    </SessionEventsContext>
+      <SessionEventsContext value={sessionEvents}>
+        <SidePanelSheet
+          sessionId={sessionId}
+          returnFocusRef={isMobile ? panelButtonRef : undefined}
+        />
+      </SessionEventsContext>
+    </>
   );
 }

@@ -212,6 +212,20 @@ describe('session page', () => {
     );
   });
 
+  it('settles on its error page for a session the server does not know', async () => {
+    // A session just created elsewhere, or deleted: 404, and no stream.
+    const unknown = fixtureId(2, 999);
+    const { requests } = await renderApp({ route: `/sessions/${unknown}` });
+    await waitFor(() => hasText('This session could not be loaded'));
+    for (let round = 0; round < 5; round += 1) await settle();
+    expect(hasText('This session could not be loaded')).toBe(true);
+    // Read once (and again when the stream gives up), not in a loop of remounts.
+    const reads = requests.filter(
+      (request) => request.method === 'GET' && request.path === `/api/sessions/${unknown}`,
+    );
+    expect(reads.length).toBeLessThanOrEqual(2);
+  });
+
   it('shows how the session ended, disables the composer and lets you delete it', async () => {
     const crashed = crashedElfRun();
     localStorage.setItem('shell.sidePanelOpen', 'true');
