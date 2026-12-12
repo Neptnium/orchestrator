@@ -132,12 +132,19 @@ the app.
 | `topBarActions`   | `{ id, Component }`, receives `{ page, compact }`          |
 | `sidePanelTabs`   | `{ id, label, icon, Component }`, receives `{ sessionId }` |
 | `dialogs`         | `{ id, Component }`, mounted once for the signed-in layout |
+| `chatBlocks`      | `{ id, promptSources, Prompt, rows, Row, useToolLabel }`   |
 
 A top-bar action returns nothing where it doesn't apply. The `page` prop
 identifies a standalone page, project, or session. Side panel tabs can
 supply `useBadge`, a `Toolbar`, and `fill: true` for edge-to-edge content.
 The first tab is the default. Dialog hosts survive layout changes that
-remove the triggers that opened them.
+remove the triggers that opened them. A chat block adds to the session
+chat (every field optional): `Prompt` draws the prompts whose source kind
+is in `promptSources` instead of the user's bubble, `rows(events)` derives
+rows (`{ key, seq, ts, turnId, data }`, data plain JSON) that `Row` draws
+in seq order among the timeline's items (a folded turn keeps them in
+sight), and the hook `useToolLabel(sessionId, call)` gives the collapsed
+line of the tool calls it knows (null for the others).
 
 ### Adding a feature
 

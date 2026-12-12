@@ -1,0 +1,110 @@
+import type { ShotGroup } from '../../../scripts/shots';
+import { MESSAGED_WORKER_ID } from '../../../test/fixtures/v2/orchestrator/data.ts';
+import { project } from '../../../test/fixtures/v2/shared/project.ts';
+
+/** The cctf-2 orchestrator's page. */
+const ROUTE = `/projects/${project.id}/orchestrator`;
+
+/** The worker chat with the orchestrator's messages. */
+const WORKER_ROUTE = `/sessions/${MESSAGED_WORKER_ID}`;
+
+/** The side panel closed, as the orchestrator chat mockup draws it. */
+const PANEL_CLOSED = { 'shell.sidePanelOpen': 'false' };
+
+export default [
+  {
+    order: 70,
+    shots: [
+      // Home (no orchestrator session yet), then a suggestion put in the composer.
+      {
+        name: 'orchestrator-home',
+        mockup: 'V2OrchestratorHome.html',
+        route: ROUTE,
+        mock: { orchestrator: 'none' },
+        fullPage: false,
+        waitFor: 'text=What do you want to work on?',
+      },
+      {
+        name: 'orchestrator-home-suggestion',
+        route: ROUTE,
+        mock: { orchestrator: 'none' },
+        viewports: ['desktop'],
+        fullPage: false,
+        clicks: ['button:has-text("Add tests")'],
+      },
+      // The working orchestrator: three workers spawned in the running turn.
+      {
+        name: 'orchestrator-chat',
+        mockup: 'V2OrchestratorChat.html',
+        route: ROUTE,
+        mock: { orchestrator: 'active' },
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: PANEL_CLOSED,
+        waitFor: 'text=Awaiting review',
+      },
+      {
+        name: 'orchestrator-chat-collapsed',
+        route: ROUTE,
+        mock: { orchestrator: 'active' },
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: PANEL_CLOSED,
+        waitFor: 'text=Awaiting review',
+        clicks: ['button[aria-expanded="true"]:has-text("Spawned 3 agents") >> nth=-1'],
+      },
+      // The first turn opened: its tool lines, the archived and removed rows, the waiting worker.
+      {
+        name: 'orchestrator-chat-earlier',
+        route: ROUTE,
+        mock: { orchestrator: 'active' },
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: PANEL_CLOSED,
+        waitFor: 'text=Removed',
+        clicks: ['button:has-text("Worked for") >> nth=0'],
+      },
+      {
+        name: 'orchestrator-chat-mobile',
+        route: ROUTE,
+        mock: { orchestrator: 'active' },
+        viewports: ['mobile'],
+        fullPage: false,
+        waitFor: 'text=Awaiting review',
+      },
+      // A worker's chat: two messages of the orchestrator, the long one folded.
+      {
+        name: 'orchestrator-worker-message',
+        mockup: 'V2MobileSession.html',
+        route: WORKER_ROUTE,
+        viewports: ['mobile'],
+        fullPage: false,
+        waitFor: 'text=Show more',
+      },
+      {
+        name: 'orchestrator-worker-message-desktop',
+        route: WORKER_ROUTE,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: PANEL_CLOSED,
+        waitFor: 'text=Show more',
+      },
+      // A server without the orchestrator routes (404), and a failing one.
+      {
+        name: 'orchestrator-unavailable',
+        route: ROUTE,
+        mock: { orchestrator: 'unavailable' },
+        fullPage: false,
+      },
+      {
+        name: 'orchestrator-error',
+        route: ROUTE,
+        mock: { orchestrator: 'failing' },
+        viewports: ['desktop'],
+        fullPage: false,
+        // A server error is retried twice before the page says so.
+        waitFor: 'text=could not be loaded',
+      },
+    ],
+  },
+] satisfies readonly ShotGroup[];

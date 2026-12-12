@@ -1,3 +1,4 @@
+import type { PromptSource, PromptSourceKind, SessionEvent } from '@app/protocol';
 import type { LinkOptions } from '@tanstack/react-router';
 import { createContext, useContext, type ComponentType } from 'react';
 import type { IconName } from '../ui/Icon';
@@ -119,6 +120,79 @@ export interface ShellDialog {
   Component: ComponentType;
 }
 
+/** Props of a {@link ChatBlock}'s `Prompt`: a prompt the user did not type. */
+export interface ChatPromptProps {
+  /** Session whose chat shows the prompt. */
+  sessionId: string;
+  /** The prompt's text, as the agent read it. */
+  text: string;
+  /** Where the prompt comes from (one of the block's `promptSources`). */
+  source: PromptSource;
+  /** When the runner accepted it. */
+  ts: string;
+}
+
+/** A row a {@link ChatBlock} adds to a session's chat, derived from its events. */
+export interface ChatRow {
+  /** Unique within the chat and stable from one event to the next (React key). */
+  key: string;
+  /** Seq of the event the row stands for: it is drawn after the items of lower seq. */
+  seq: number;
+  /** Timestamp of that event. */
+  ts: string;
+  /** Turn of the row, or null. A folded turn keeps it visible: it is not a step. */
+  turnId: string | null;
+  /** What the block draws: plain JSON data, compared by value to keep the row's identity. */
+  data: unknown;
+}
+
+/** Props of a {@link ChatBlock}'s `Row`. */
+export interface ChatRowProps {
+  /** Session whose chat shows the row. */
+  sessionId: string;
+  /** The row. */
+  row: ChatRow;
+}
+
+/** What a chat block may read of a tool call to label it. */
+export interface ChatToolCall {
+  /** The agent's own tool name, as the runner reported it. */
+  name: string;
+  /** Latest title of the call. */
+  title: string;
+  /** Latest input of the call. */
+  input: unknown;
+  /** Whether it runs, ended, or was cut short by the end of its turn. */
+  status: 'running' | 'completed' | 'failed' | 'interrupted';
+}
+
+/**
+ * Blocks a feature adds to the session chat (the orchestrator's "Spawned N
+ * agents", its messages in a worker's chat). The session timeline draws the
+ * rest; each field is optional.
+ */
+export interface ChatBlock {
+  /** Stable key. */
+  id: string;
+  /** Prompt sources whose prompts this block draws instead of the user's bubble. */
+  promptSources?: readonly PromptSourceKind[];
+  /** Draws a prompt whose source is one of `promptSources`. */
+  Prompt?: ComponentType<ChatPromptProps>;
+  /**
+   * Derives the block's rows from a session's events (pure, cheap: called
+   * whenever events arrive). Rows join the timeline in seq order.
+   */
+  rows?: (events: readonly SessionEvent[]) => readonly ChatRow[];
+  /** Draws one of the block's rows. */
+  Row?: ComponentType<ChatRowProps>;
+  /**
+   * Hook giving the collapsed line's text of a tool call the block knows, or
+   * null for any other call. Called on every render of every tool line, in
+   * registration order, so it must stay cheap for calls it does not know.
+   */
+  useToolLabel?: (sessionId: string, call: ChatToolCall) => string | null;
+}
+
 /** Everything registered with the shell. */
 export interface ShellExtensions {
   /** Sidebar navigation links, in order. */
@@ -133,6 +207,8 @@ export interface ShellExtensions {
   sidePanelTabs: readonly SidePanelTab[];
   /** Dialog hosts, in mount order. */
   dialogs?: readonly ShellDialog[];
+  /** Blocks of the session chat, in order (the first that claims a prompt or tool draws it). */
+  chatBlocks?: readonly ChatBlock[];
 }
 
 /** No extensions: what the shell shows when nothing is registered. */

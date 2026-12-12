@@ -1,5 +1,6 @@
 import {
   APP_DISPLAY_NAME,
+  SESSION_ROLE_LABELS,
   sessionDisplayTitle,
   type AgentDriverId,
   type SessionActivity,
@@ -17,7 +18,7 @@ import { useShellLayout } from '../../shell/layout';
 import { SidePanel, SidePanelSheet, SidePanelSwitches } from '../../shell/SidePanel';
 import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
-import { AGENT_LABELS } from '../../ui/agents';
+import { AGENT_LABELS, type AgentKind } from '../../ui/agents';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
@@ -27,6 +28,7 @@ import { SessionComposer } from './composer/SessionComposer';
 import { NewTaskButton } from './NewTaskButton';
 import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
 import { SessionActivityIcon } from './SessionActivityIcon';
+import { useBlockItems, withBlockItems } from './timeline/chat-blocks';
 import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
 import { JumpToLatest } from './timeline/JumpToLatest';
 import { useReviewTarget } from './timeline/review-target';
@@ -41,13 +43,14 @@ const PHONE_BUTTON_CLASSES =
  * The session tab of the desktop top bar (SPEC.md "Top bar", session pages):
  * agent badge and title, in the active tab look.
  *
- * @param props - Title and driver (unknown while loading).
+ * @param props - Title and agent: the driver, or the orchestrator for its
+ *   session (unknown while loading).
  * @returns The tab.
  */
-function SessionTab({ title, driver }: { title: string; driver: AgentDriverId | undefined }) {
+function SessionTab({ title, agent }: { title: string; agent: AgentKind | undefined }) {
   return (
     <div className="inline-flex h-[34px] max-w-[260px] min-w-0 items-center gap-2 rounded-[9px] border border-white/[0.06] bg-selected px-2.5 text-ui text-ink">
-      {driver !== undefined && <AgentBadge agent={driver} />}
+      {agent !== undefined && <AgentBadge agent={agent} />}
       <span className="clip min-w-0" title={title}>
         {title}
       </span>
@@ -183,18 +186,29 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
+  // Rows of the registered chat blocks (the orchestrator's spawned agents).
+  const blockItems = useBlockItems(events);
   // A queued prompt shows above the composer until its turn starts; one that
   // never ran (cancelled, dropped by a crash) stays out of the conversation.
   const shown = useMemo(() => {
     const hidden = unstartedPrompts(events);
-    if (hidden.size === 0) return timeline;
-    const items = timeline.items.filter(
-      (item) => item.kind !== 'user-message' || !hidden.has(item.commandId),
-    );
-    return { ...timeline, items };
-  }, [events, timeline]);
+    const started =
+      hidden.size === 0
+        ? timeline.items
+        : timeline.items.filter(
+            (item) => item.kind !== 'user-message' || !hidden.has(item.commandId),
+          );
+    const items = withBlockItems(started, blockItems);
+    return items === timeline.items ? timeline : { ...timeline, items };
+  }, [events, timeline, blockItems]);
 
-  const title = session === undefined ? 'Session' : sessionDisplayTitle(session);
+  // A project has one orchestrator at a time: its chat is named after the role.
+  const title =
+    session === undefined
+      ? 'Session'
+      : session.role === 'orchestrator'
+        ? SESSION_ROLE_LABELS.orchestrator
+        : sessionDisplayTitle(session);
   // What the conversation draws: the items (kept as is by events that change
   // none, such as task progress) and the thinking row. Queued prompts are in
   // the composer's strip, outside the scroll area.
@@ -226,7 +240,10 @@ export function SessionPage({ sessionId }: SessionPageProps) {
     />
   ) : (
     <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches sessionId={sessionId} />}>
-      <SessionTab title={title} driver={session?.driver} />
+      <SessionTab
+        title={title}
+        agent={session?.role === 'orchestrator' ? 'orchestrator' : session?.driver}
+      />
       <NewTaskButton variant="tab" />
     </TopBar>
   );
