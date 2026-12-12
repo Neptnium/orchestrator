@@ -88,6 +88,19 @@ export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const panelInline = !isMobile && (sidebarOpen ? fitsWithSidebar : fitsWithoutSidebar);
+  // The drawer and the sheet are transient: once the layout no longer has
+  // them (wider window, panel inline) they are gone for good, so narrowing the
+  // window again does not reopen a modal that takes focus.
+  const [wasMobile, setWasMobile] = useState(isMobile);
+  if (wasMobile !== isMobile) {
+    setWasMobile(isMobile);
+    if (!isMobile) setDrawerOpen(false);
+  }
+  const [wasInline, setWasInline] = useState(panelInline);
+  if (wasInline !== panelInline) {
+    setWasInline(panelInline);
+    if (panelInline) setSheetOpen(false);
+  }
 
   useEffect(
     () =>
@@ -110,7 +123,7 @@ export function ShellLayoutProvider({ children }: ShellLayoutProviderProps) {
       panelInline,
       panelOpen,
       setPanelOpen,
-      // Likewise the sheet, once the panel fits inline.
+      // The sheet only exists while the panel does not fit inline.
       sheetOpen: !panelInline && sheetOpen,
       setSheetOpen,
       panelTab,

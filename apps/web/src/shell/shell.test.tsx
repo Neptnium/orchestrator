@@ -2,7 +2,7 @@
 import { APP_DISPLAY_NAME } from '@app/protocol';
 import { linkOptions } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { field, hasText, named, renderApp, typeInto, waitFor } from '../../test/app';
+import { field, hasText, named, renderApp, settle, typeInto, waitFor } from '../../test/app';
 import { cleanup, click, focused, press } from '../../test/dom';
 import { CREATED_SESSION_ID, workerBySlug } from '../../test/fixtures/v2';
 import { shellExtensions } from '../app/registry';
@@ -148,6 +148,22 @@ describe('side panel width', () => {
     expect(localStorage.getItem('shell.sidePanelOpen')).toBe('true');
   });
 
+  it('does not reopen the sheet by itself after the panel was inline', async () => {
+    const { resize } = await renderApp({ route: ELF_RUN, width: 1000 });
+    await waitFor(() => hasText('Le checker valide le flag.'));
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Session panel"]'));
+
+    // Wide enough for the panel beside the chat: the sheet goes away.
+    resize(1440);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    // Narrow again: the sheet stays closed until the user opens it.
+    resize(1000);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(named('header button', 'Info')?.getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('keeps the panel inline when hiding the sidebar leaves room for the chat', async () => {
     localStorage.setItem('shell.sidePanelOpen', 'true');
     localStorage.setItem('shell.sidebarOpen', 'false');
@@ -161,6 +177,17 @@ describe('side panel width', () => {
 });
 
 describe('phone layout', () => {
+  it('does not reopen the drawer by itself after a wider layout', async () => {
+    const { resize } = await renderApp({ route: '/', mobile: true });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Navigation"]'));
+    resize(1440);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    resize(390);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('closes the drawer when a task started from it opens its session', async () => {
     const { router } = await renderApp({ route: '/', mobile: true });
     click(named<HTMLButtonElement>('button', 'Open navigation')!);

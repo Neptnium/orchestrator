@@ -70,6 +70,8 @@ export interface RenderedApp {
   requests: RecordedRequest[];
   /** Every stream opened, in order. */
   streams: FakeStream[];
+  /** Changes the window width the `matchMedia` stub answers with, and notifies its listeners. */
+  resize: (width: number) => void;
 }
 
 /**
@@ -193,13 +195,26 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
       }),
     );
   });
-  const width = options.width ?? (options.mobile === true ? 390 : 1440);
+  let width = options.width ?? (options.mobile === true ? 390 : 1440);
+  const mediaListeners = new Set<() => void>();
   vi.stubGlobal('matchMedia', (query: string) => ({
     media: query,
-    matches: matchesWidth(query, width),
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
+    get matches() {
+      return matchesWidth(query, width);
+    },
+    addEventListener: (_type: string, listener: () => void) => {
+      mediaListeners.add(listener);
+    },
+    removeEventListener: (_type: string, listener: () => void) => {
+      mediaListeners.delete(listener);
+    },
   }));
+  const resize = (next: number): void => {
+    width = next;
+    act(() => {
+      for (const listener of mediaListeners) listener();
+    });
+  };
   installEventSource(options.streams ?? sessionStreams(), streams);
   // jsdom has no layout: the router's scroll reset would only log "not implemented".
   vi.stubGlobal('scrollTo', () => undefined);
@@ -218,7 +233,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   );
   await waitFor(() => router.state.status === 'idle' && !router.state.isLoading);
   await settle();
-  return { router, requests, streams };
+  return { router, requests, streams, resize };
 }
 
 /** Lets pending timers, fetches and renders run. */
