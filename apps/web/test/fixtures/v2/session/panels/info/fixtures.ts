@@ -7,9 +7,11 @@ import {
 } from '@app/protocol';
 import type { FixtureContribution, MockResponse } from '../../../contracts.ts';
 import { error, json } from '../../../responses.ts';
-import { sessionStreams } from '../../../streams.ts';
 import {
+  INFO_EMPTY_SESSION_ID,
   INFO_SESSION_ID,
+  infoEmptySession,
+  infoEmptySessionHistory,
   infoSession,
   infoSessionHistory,
   pullRequestVariants,
@@ -22,8 +24,8 @@ import {
 declare module '../../../contracts.ts' {
   interface MockApiOptions {
     /**
-     * What `GET /api/sessions/:id/pull-request` answers for every session
-     * (Info panel); the sample session's own pull request when absent.
+     * What `GET /api/sessions/:id/pull-request` answers for the Info
+     * sessions; their own pull request (or none) when absent.
      */
     infoPullRequest?: PullRequestScenario;
     /** What `GET /api/usage` answers (Info panel); `under-pace` when absent. */
@@ -107,20 +109,21 @@ export default {
       schema: SessionDetailSchema,
       value: infoSession,
     },
+    { name: 'empty Info session', schema: SessionDetailSchema, value: infoEmptySession },
   ],
   sessionStreams: () => ({
     [INFO_SESSION_ID]: { status: infoSession, events: [...infoSessionHistory] },
+    [INFO_EMPTY_SESSION_ID]: { status: infoEmptySession, events: [...infoEmptySessionHistory] },
   }),
   routes: [
     {
+      // Only the Info sessions: the Review fixtures answer this route for the shared samples.
       method: 'GET',
-      path: /^\/api\/sessions\/([^/]+)\/pull-request$/,
-      respond: (_request, options, match) => {
-        const id = decodeURIComponent(match[1]!);
-        return Object.hasOwn(sessionStreams(), id)
-          ? pullRequestResponse(id, options.infoPullRequest)
-          : error(404, 'Not Found', 'Session not found');
-      },
+      path: new RegExp(
+        `^/api/sessions/(${INFO_SESSION_ID}|${INFO_EMPTY_SESSION_ID})/pull-request$`,
+      ),
+      respond: (_request, options, match) =>
+        pullRequestResponse(decodeURIComponent(match[1]!), options.infoPullRequest),
     },
     {
       method: 'GET',

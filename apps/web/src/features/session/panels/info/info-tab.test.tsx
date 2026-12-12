@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { parseSessionEvent, type SessionDetail } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { shellExtensions } from '../../../../app/registry';
 import { hasText, named, renderApp, settle, waitFor } from '../../../../../test/app';
 import { cleanup, click } from '../../../../../test/dom';
 import {
@@ -109,8 +108,8 @@ describe('Info tab', () => {
     expect(hasText('Awaiting review', pr)).toBe(true);
     expect(hasText('Required review not submitted.', pr)).toBe(true);
     expect(hasText('Checking merge readiness', pr)).toBe(true);
-    // No Review tab is registered: the link to it is not drawn.
-    expect(hasText('View review details', panel)).toBe(false);
+    // The Review tab is registered: the review row links to it.
+    expect(named('button', 'View review details ↗')).not.toBeNull();
 
     const commits = Array.from(panel.querySelectorAll('button')).find((button) =>
       button.textContent.startsWith('3 commits'),
@@ -348,7 +347,13 @@ describe('Info tab', () => {
   });
 
   it('shows what the session summary knows when the server has no pull request route', async () => {
-    await renderApp({ route: routeOf('speed-trap'), mock: { infoPullRequest: 'none' } });
+    await renderApp({
+      route: routeOf('speed-trap'),
+      respond: (request) =>
+        request.pathname.endsWith('/pull-request')
+          ? error(404, 'Not Found', 'Cannot GET /api/sessions/x/pull-request')
+          : undefined,
+    });
     const pr = section(await infoPanel(), 'Pull request');
     await waitFor(() => hasText('PR #95', pr));
     expect(pr.querySelector('h3')).toBeNull();
@@ -563,22 +568,8 @@ describe('Info tab', () => {
     await waitFor(() => hasText('This pull request was merged.', pr));
   });
 
-  it('opens the Review tab from "View review details" when that tab exists', async () => {
-    await renderApp({
-      route: INFO_ROUTE,
-      extensions: {
-        ...shellExtensions,
-        sidePanelTabs: [
-          ...shellExtensions.sidePanelTabs,
-          {
-            id: 'review',
-            label: 'Review',
-            icon: 'review',
-            Component: () => <p>Review tab</p>,
-          },
-        ],
-      },
-    });
+  it('opens the Review tab from "View review details" and gives it focus', async () => {
+    await renderApp({ route: INFO_ROUTE });
     const panel = await infoPanel();
     const link = await waitFor(() => named<HTMLButtonElement>('button', 'View review details ↗'));
     expect(hasText('Required review not submitted.', panel)).toBe(true);
@@ -586,7 +577,10 @@ describe('Info tab', () => {
     await waitFor(() => document.querySelector('aside[aria-label="Review"]'));
     expect(localStorage.getItem('shell.sidePanelTab')).toBe('"review"');
     // Focus goes to the Review switch, not to the page.
-    await waitFor(() => document.activeElement?.getAttribute('aria-label') === 'Review');
+    await waitFor(() =>
+      (document.activeElement?.getAttribute('aria-label') ?? '').startsWith('Review'),
+    );
+    expect(document.activeElement?.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('opens the list of commits from the commits row', async () => {

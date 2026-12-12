@@ -1,6 +1,7 @@
 import type { Shot, ShotGroup } from '../../../../../scripts/shots';
 import { fixtureSessionPath } from '../../../../../test/fixtures/v2/shared/sessions.ts';
 import {
+  INFO_EMPTY_SESSION_ID,
   INFO_SESSION_ID,
   type PullRequestScenario,
   type UsageScenario,
@@ -14,6 +15,9 @@ const INFO_PANEL: Readonly<Record<string, string>> = {
 
 /** Page of the Info panel's own speed-trap session (V2WorkerInfo.html). */
 const INFO_ROUTE = `/sessions/${INFO_SESSION_ID}`;
+
+/** Page of the Info panel's speed-trap copy before its first push (no pull request yet). */
+const EMPTY_ROUTE = `/sessions/${INFO_EMPTY_SESSION_ID}`;
 
 /** Waits for the Info tab's pull request section to have settled on its card or message. */
 const PULL_REQUEST_SETTLED = 'section[aria-label="Pull request"] :is(h3, p, a)';
@@ -84,10 +88,10 @@ export default [
       pullRequestShot('closed'),
       pullRequestShot('long'),
       // No pull request yet, no git host (toggles disabled), the git host failing.
-      pullRequestShot('none', fixtureSessionPath('elf-run')),
+      pullRequestShot('none', EMPTY_ROUTE),
       pullRequestShot('not-configured'),
       {
-        ...pullRequestShot('error', fixtureSessionPath('elf-run')),
+        ...pullRequestShot('error', EMPTY_ROUTE),
         waitFor: 'section[aria-label="Pull request"] [role="alert"]',
       },
       // The sample session's own pull request (star-trails: awaiting review), toggles off.

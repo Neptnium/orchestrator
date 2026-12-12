@@ -94,6 +94,25 @@ const INFO_SANDBOX_ID = fixtureId(3, 301);
 const INFO_DRIVER: AgentDriverId = 'claude-code';
 
 /**
+ * speed-trap's shared events (created, cloned, ready) for an Info-owned copy:
+ * its own sandbox, and Claude Code as V2WorkerInfo.html's tab shows.
+ *
+ * @param sandboxId - The copy's sandbox.
+ * @returns The events, seq 1 upwards.
+ */
+function baseEvents(sandboxId: string): SessionEvent[] {
+  return sessionEvents(speedTrap).map((event) =>
+    parseSessionEvent(
+      event.type === 'session.created'
+        ? { ...event, payload: { ...event.payload, sandboxId, driver: INFO_DRIVER } }
+        : event.type === 'session.ready'
+          ? { ...event, payload: { ...event.payload, driver: INFO_DRIVER } }
+          : event,
+    ),
+  );
+}
+
+/**
  * The history of the Info session: speed-trap's shared events (created,
  * cloned, ready), then its branch, a first push, the pull request the agent
  * opened, and two more pushes.
@@ -101,17 +120,7 @@ const INFO_DRIVER: AgentDriverId = 'claude-code';
  * @returns The events, seq continuing the shared ones.
  */
 function speedTrapEvents(): SessionEvent[] {
-  // Its own sandbox, and Claude Code as in the mockup's tab.
-  const base = sessionEvents(speedTrap).map((event) =>
-    event.type === 'session.created'
-      ? {
-          ...event,
-          payload: { ...event.payload, sandboxId: INFO_SANDBOX_ID, driver: INFO_DRIVER },
-        }
-      : event.type === 'session.ready'
-        ? { ...event, payload: { ...event.payload, driver: INFO_DRIVER } }
-        : event,
-  );
+  const base = baseEvents(INFO_SANDBOX_ID);
   const branch = speedTrap.summary.branch ?? 'ao/speed-trap/root';
   const [feat, docs, fix] = SPEED_TRAP_COMMITS;
   const push = (
@@ -161,7 +170,7 @@ function speedTrapEvents(): SessionEvent[] {
     push(fix, docs.sha),
   ];
   return [
-    ...base.map((event) => parseSessionEvent(event)),
+    ...base,
     ...added.map((event, index) =>
       parseSessionEvent({
         seq: base.length + index + 1,
@@ -199,6 +208,29 @@ export const infoSession: SessionDetail = (() => {
     sandbox: detail.sandbox === null ? null : { ...detail.sandbox, id: INFO_SANDBOX_ID },
   });
 })();
+
+/** Id of the Info panel's copy of speed-trap before its first push: no pull request yet. */
+export const INFO_EMPTY_SESSION_ID = fixtureId(2, 302);
+
+/** Sandbox of {@link INFO_EMPTY_SESSION_ID}. */
+const INFO_EMPTY_SANDBOX_ID = fixtureId(3, 302);
+
+/** The empty Info session's events: created, cloned, ready. */
+export const infoEmptySessionHistory: readonly SessionEvent[] = baseEvents(INFO_EMPTY_SANDBOX_ID);
+
+/**
+ * The empty Info session: speed-trap before anything was pushed, with no
+ * pull request (the "No pull request yet" and error states of the card).
+ */
+export const infoEmptySession: SessionDetail = SessionDetailSchema.parse({
+  ...infoSession,
+  id: INFO_EMPTY_SESSION_ID,
+  sandboxId: INFO_EMPTY_SANDBOX_ID,
+  lastSeq: infoEmptySessionHistory.length,
+  pullRequest: null,
+  sandbox:
+    infoSession.sandbox === null ? null : { ...infoSession.sandbox, id: INFO_EMPTY_SANDBOX_ID },
+});
 
 /** What {@link pullRequest} builds a sample from. */
 interface PullRequestInput {
@@ -358,117 +390,14 @@ export const speedTrapPullRequest: PullRequestDetail = pullRequest({
   openedMinutesAgo: 80,
 });
 
-/** The pull requests of the sample workers that have one (and of the Info session), by session id. */
+/**
+ * The pull requests the Info fixtures answer, by session id: only the Info
+ * panel's own sessions. The shared samples' pull requests are the Review
+ * panel fixtures' (`session/panels/review`), which answer the same route for
+ * them.
+ */
 export const samplePullRequests: Readonly<Record<string, PullRequestDetail>> = {
   [INFO_SESSION_ID]: speedTrapPullRequest,
-  [speedTrap.summary.id]: speedTrapPullRequest,
-  [workerBySlug('star-trails').summary.id]: pullRequest({
-    slug: 'star-trails',
-    title: 'feat(osint_multi_star-trails): add Star Trails latitude challenge',
-    commits: [
-      {
-        sha: sha('a17e3b90'),
-        subject: 'feat(osint_multi_star-trails): add the trail photo and solver',
-        minutesAgo: 70,
-      },
-      {
-        sha: sha('b2c4d6e8'),
-        subject: 'test(osint_multi_star-trails): check the latitude tolerance',
-        minutesAgo: 14,
-      },
-    ],
-    changedFiles: 31,
-    additions: 540,
-    deletions: 12,
-    checks: { state: 'passing', items: nineChecks('passing', { audit: 'skipped' }) },
-    reviews: { state: 'required', items: [] },
-    mergeability: { state: 'mergeable', hostState: 'blocked' },
-    openedMinutesAgo: 66,
-  }),
-  [workerBySlug('christmas-bauble').summary.id]: pullRequest({
-    slug: 'christmas-bauble',
-    title: 'feat(forensics_medium_christmas-bauble_qr): add Bauble Trouble',
-    commits: [
-      {
-        sha: sha('c0ffee12'),
-        subject: 'feat(forensics_medium_christmas-bauble_qr): add Bauble Trouble',
-        minutesAgo: 95,
-      },
-    ],
-    changedFiles: 48,
-    additions: 1476,
-    deletions: 0,
-    checks: { state: 'passing', items: nineChecks('passing') },
-    reviews: {
-      state: 'approved',
-      items: [
-        review({
-          id: fixtureId(7, 94),
-          source: 'built_in',
-          author: 'Opus 5.5 (1M context)',
-          state: 'approved',
-          summary: 'Le reflet est lisible et le flag tient dans la boule.',
-          commitSha: sha('c0ffee12'),
-          minutesAgo: 60,
-        }),
-      ],
-    },
-    mergeability: { state: 'mergeable', hostState: 'clean' },
-    openedMinutesAgo: 92,
-  }),
-  [workerBySlug('reindeer-tracker').summary.id]: pullRequest({
-    slug: 'reindeer-tracker',
-    title: 'feat(iot_multi_reindeer-tracker_qr): add the reindeer MQTT broker challenge',
-    commits: [
-      {
-        sha: sha('d00d4e11'),
-        subject: 'feat(iot_multi_reindeer-tracker_qr): add the broker and its capture',
-        minutesAgo: 50,
-      },
-    ],
-    changedFiles: 22,
-    additions: 418,
-    deletions: 9,
-    checks: {
-      state: 'failing',
-      items: nineChecks('passing', { e2e: 'failing', lint: 'failing' }),
-    },
-    reviews: { state: 'none', items: [] },
-    mergeability: { state: 'mergeable', hostState: 'unstable' },
-    autoFixInProgress: true,
-    openedMinutesAgo: 48,
-  }),
-  [workerBySlug('sleigh-bus').summary.id]: pullRequest({
-    slug: 'sleigh-bus',
-    title: 'feat(iot_multi_sleigh-bus): add Sleigh Bus CAN challenge',
-    commits: [
-      {
-        sha: sha('e5e5e5e5'),
-        subject: 'feat(iot_multi_sleigh-bus): add Sleigh Bus CAN challenge',
-        minutesAgo: 110,
-      },
-    ],
-    changedFiles: 17,
-    additions: 302,
-    deletions: 4,
-    checks: { state: 'passing', items: nineChecks('passing') },
-    reviews: {
-      state: 'required',
-      items: [
-        review({
-          id: '4242',
-          source: 'host',
-          author: 'octocat',
-          state: 'commented',
-          summary: 'Looks promising.',
-          commitSha: sha('e5e5e5e5'),
-          minutesAgo: 40,
-        }),
-      ],
-    },
-    mergeability: { state: 'mergeable', hostState: 'blocked' },
-    openedMinutesAgo: 105,
-  }),
 };
 
 /**

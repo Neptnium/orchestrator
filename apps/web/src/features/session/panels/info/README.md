@@ -58,7 +58,9 @@ rows, the pace sentence, the shared tick line).
   something is known (an earlier read, the summary), the tab keeps it and
   says "Showing the last known state" with "Try again".
 
-Fixtures: `test/fixtures/v2/session/panels/info/` (an own copy of speed-trap
-with its git history and toggles, the sample pull requests, and the
-`infoPullRequest` / `infoUsage` scenarios of `MockApiOptions`). Screenshots:
-`shots.ts`.
+Fixtures: `test/fixtures/v2/session/panels/info/`: two own copies of
+speed-trap (with its git history, toggles and PR #95; and before its first
+push, without pull request), the `infoPullRequest` / `infoUsage` scenarios of
+`MockApiOptions`, and the usage reports. The pull request route answers only
+those two sessions: the Review panel fixtures answer it for the shared
+samples. Screenshots: `shots.ts`.
