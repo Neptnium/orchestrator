@@ -183,8 +183,9 @@ export interface RunnerCommandsTable {
   first_dispatched_at: NullableTimestamp;
 }
 
-/** Latest model catalog received for each driver. */
+/** Latest model catalog received for each user and driver. */
 export interface DriverModelCatalogsTable {
+  user_id: string;
   driver: string;
   models: ColumnType<AgentModel[], string, string>;
 }

@@ -369,9 +369,37 @@ it('uses the request decision table, the project repository, and the active-run 
   snapshots.set(worker.id, { ...PR, headCommit: NEW_HEAD });
   const next = await request(worker);
   expect(next).toMatchObject({ trigger: 'manual', headCommit: NEW_HEAD });
+
+  const { id: ownerId } = await api.json<{ id: string }>('GET', '/api/auth/me');
+  const otherId = randomUUID();
+  await db()
+    .insertInto('users')
+    .values({ id: otherId, email: 'review-catalog@example.test', password_hash: 'fixture' })
+    .execute();
+  const report = (userId: string, label: string) =>
+    db()
+      .insertInto('driver_model_catalogs')
+      .values({
+        user_id: userId,
+        driver: 'fake',
+        models: JSON.stringify([
+          { id: 'test-model', label, isDefault: true, supportedEfforts: [] },
+        ]),
+      })
+      .execute();
+  await report(otherId, 'Other Reviewer Model');
+  expect(await service().builtInReviews(db(), worker.id, PR.number)).toMatchObject([
+    { author: 'test-model' },
+  ]);
+  await report(ownerId, 'Owner Reviewer Model');
   const reviews = await service().builtInReviews(db(), worker.id, PR.number);
   expect(reviews).toEqual([
-    expect.objectContaining({ id: first.id, source: 'built_in', commitSha: HEAD }),
+    expect.objectContaining({
+      id: first.id,
+      source: 'built_in',
+      commitSha: HEAD,
+      author: 'Owner Reviewer Model',
+    }),
   ]);
   expect(reviewStateOf(reviews, { headCommit: HEAD, required: true })).toBe('approved');
   expect(reviewStateOf(reviews, { headCommit: NEW_HEAD, required: true })).toBe('required');

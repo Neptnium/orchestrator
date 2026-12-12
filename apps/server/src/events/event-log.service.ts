@@ -312,6 +312,7 @@ export class EventLogService {
             event.payload.models.length > 0
           ) {
             const catalog = {
+              user_id: session.owner_id,
               driver: session.driver,
               models: JSON.stringify(event.payload.models),
             };
@@ -319,7 +320,7 @@ export class EventLogService {
               .insertInto('driver_model_catalogs')
               .values(catalog)
               .onConflict((conflict) =>
-                conflict.column('driver').doUpdateSet({ models: catalog.models }),
+                conflict.columns(['user_id', 'driver']).doUpdateSet({ models: catalog.models }),
               )
               .execute();
           } else if (event.type === 'branch.created' || event.type === 'branch.pushed') {
