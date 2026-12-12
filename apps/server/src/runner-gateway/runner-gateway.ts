@@ -31,6 +31,7 @@ import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.ser
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { InboundBudget, type InboundHold } from './inbound-budget.js';
 import { WorkspaceRequests } from './workspace-requests.js';
 
 /** The server pings every runner this often. */
@@ -39,6 +40,14 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 45_000;
 /** A runner must send `hello` within this delay after connecting. */
 const HELLO_TIMEOUT_MS = 10_000;
+
+/** A text frame received from a runner and not handled yet. */
+interface HeldFrame {
+  /** The frame; null once taken or dropped, so a waiting task does not keep it in memory. */
+  raw: string | null;
+  /** Its UTF-8 size as received, counted by the inbound budget. */
+  bytes: number;
+}
 
 /** State of one runner connection. Connection-scoped only: losing it loses nothing. */
 interface Connection {
@@ -58,6 +67,12 @@ interface Connection {
   superseded: boolean;
   /** Messages are handled one at a time, in order. */
   queue: Promise<void>;
+  /** Frames waiting in {@link queue}; dropped when the connection is retired. */
+  inbox: Set<HeldFrame>;
+  /** What this connection holds of the inbound budget (waiting frames and the one in progress). */
+  held: InboundHold;
+  /** Not read until the writes of the connections it replaced settle (see `gate`). */
+  gated: boolean;
   /** Reassembles events sent as `event.chunk` parts. */
   chunks: EventChunkAssembler;
   /** UTF-8 bytes reserved by the current unfinished event. */
@@ -79,14 +94,22 @@ export class RunnerGateway {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   private readonly connections = new Map<string, Connection>();
   /**
-   * Event ingests in progress per sandbox, whatever connection started them
-   * (one replaced, closed or still current): `hello` waits for them (F10).
+   * Work in progress per sandbox, whatever connection started it (one
+   * replaced, closed or still current): event ingests and `hello` writes,
+   * and all a retired connection was still handling. `hello` waits for it
+   * (F10), and a new connection is not read until it settles (`gate`).
    */
   private readonly writes = new Map<string, Set<Promise<unknown>>>();
   private chunkBytes = 0;
+  /** Runner frames received and not handled yet, across connections (SEC-02). */
+  private readonly inbound: InboundBudget;
+  /** Connections not read until their frames, and all frames, fit the inbound budget again. */
+  private readonly paused = new Set<Connection>();
+  /** Sandboxes waiting for their writes to settle to read their gated connection: one wake-up each. */
+  private readonly wakeups = new Set<string>();
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
-  private unsubscribe: (() => void) | null = null;
+  private readonly unsubscribe: (() => void)[] = [];
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -100,6 +123,7 @@ export class RunnerGateway {
     @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
   ) {
     this.logger = logger.child('runner-gateway');
+    this.inbound = new InboundBudget(config.runnerInbound);
   }
 
   /**
@@ -118,10 +142,16 @@ export class RunnerGateway {
         socket.destroy();
       });
     });
-    this.unsubscribe = this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
-      const connection = this.connections.get(sandboxId);
-      if (connection?.ready) this.enqueue(connection, () => this.deliverCommands(connection));
-    });
+    this.unsubscribe.push(
+      this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
+        const connection = this.connections.get(sandboxId);
+        if (connection?.ready) this.enqueue(connection, () => this.deliverCommands(connection));
+      }),
+      this.bus.subscribe('sandbox.ended', ({ sandboxId }) => {
+        const connection = this.connections.get(sandboxId);
+        if (connection !== undefined) void this.revalidate([connection]);
+      }),
+    );
     this.pingTimer = setInterval(() => {
       this.pingAll();
     }, PING_INTERVAL_MS);
@@ -166,10 +196,10 @@ export class RunnerGateway {
    */
   close(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
-    this.unsubscribe?.();
+    for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
     for (const connection of this.connections.values()) {
       connection.workspace.close();
-      this.resetChunks(connection);
+      this.retire(connection);
       connection.socket.close(1001, 'server shutting down');
     }
     this.connections.clear();
@@ -216,9 +246,8 @@ export class RunnerGateway {
     const previous = this.connections.get(sandboxId);
     if (previous !== undefined) {
       // Fence the old writer first: its queued messages are dropped (F10).
-      previous.superseded = true;
+      this.retire(previous);
       previous.workspace.close();
-      this.resetChunks(previous);
       previous.socket.close(4000, 'replaced by a newer connection');
     }
     const connection: Connection = {
@@ -233,12 +262,17 @@ export class RunnerGateway {
       sent: new Set(),
       superseded: false,
       queue: Promise.resolve(),
+      inbox: new Set(),
+      held: this.inbound.open(),
+      gated: false,
       chunks: new EventChunkAssembler(),
       chunkBytes: 0,
       lastChunkCodeUnit: 0,
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
+    // A replacement's hello would wait for these writes, holding budget.
+    if (this.writes.has(sandboxId)) this.gate(connection);
 
     const helloTimer = setTimeout(() => {
       if (!connection.ready) this.closeWithError(connection, 'hello_timeout', 'No hello received');
@@ -250,18 +284,20 @@ export class RunnerGateway {
     socket.on('message', (data, isBinary) => {
       this.touch(connection);
       if (isBinary) {
+        // None is accepted yet. A binary frame the gateway (or a module it
+        // hands frames to) keeps, rather than relaying it at once, must be
+        // counted like a text frame in `receive`.
         this.closeWithError(connection, 'protocol_error', 'Binary frames are not supported');
         return;
       }
-      const raw = Buffer.isBuffer(data)
-        ? data.toString('utf8')
-        : Buffer.from(data as ArrayBuffer).toString('utf8');
-      this.enqueue(connection, () => this.handleMessage(connection, raw));
+      // Decoded at once: a buffer can be a view that keeps a larger socket chunk alive.
+      const frame = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      this.receive(connection, frame.toString('utf8'), frame.length);
     });
     socket.on('close', () => {
       connection.workspace.close();
       clearTimeout(helloTimer);
-      this.resetChunks(connection);
+      this.retire(connection);
       if (this.connections.get(sandboxId) === connection) {
         this.connections.delete(sandboxId);
         void this.sandboxes.runnerDisconnected(sandboxId).catch((error: unknown) => {
@@ -273,6 +309,141 @@ export class RunnerGateway {
     socket.on('error', (error) => {
       this.logger.warn('runner socket error', { sandboxId, error: error.message });
     });
+  }
+
+  /**
+   * Queues a text frame. It counts against the inbound budget until it is
+   * handled or dropped, and the runner is no longer read while the budget is
+   * spent: the rest of what it sends waits in its own socket (SEC-02).
+   *
+   * @param connection - The receiving connection.
+   * @param raw - The frame's text.
+   * @param bytes - The frame's size as received.
+   */
+  private receive(connection: Connection, raw: string, bytes: number): void {
+    // A replaced or closing connection's messages are dropped anyway (F10).
+    if (!this.isCurrent(connection)) return;
+    const held: HeldFrame = { raw, bytes };
+    connection.inbox.add(held);
+    this.inbound.take(connection.held, bytes);
+    this.throttle(connection);
+    this.enqueue(connection, async () => {
+      const text = held.raw;
+      // Dropped, and already given back, when the connection was retired.
+      if (!connection.inbox.delete(held) || text === null) return;
+      held.raw = null;
+      try {
+        await this.handleMessage(connection, text);
+      } finally {
+        this.inbound.give(connection.held, held.bytes);
+        this.unthrottle();
+      }
+    });
+  }
+
+  /**
+   * Stops reading the connection when it holds its share of the inbound
+   * budget, and, when the server holds all of it, every connection with
+   * frames waiting. One with none is still read, a frame at a time, so
+   * that a runner with no backlog can, say, finish a detach in time.
+   *
+   * @param connection - The connection that just received a frame.
+   */
+  private throttle(connection: Connection): void {
+    if (!this.inbound.totalAllows()) {
+      for (const current of this.connections.values()) {
+        if (!this.inbound.allows(current.held)) this.pause(current);
+      }
+    } else if (!this.inbound.allows(connection.held)) {
+      this.pause(connection);
+    }
+  }
+
+  /** Reads again every paused connection that fits the inbound budget and is not gated. */
+  private unthrottle(): void {
+    for (const connection of this.paused) {
+      if (!connection.gated && this.inbound.allows(connection.held)) this.resume(connection);
+    }
+  }
+
+  /**
+   * Does not read a replacement connection until the work of the
+   * connections it replaced settles. Its `hello` would wait for an ingest,
+   * or for the same locked row as a command delivery still in progress,
+   * charged to the inbound budget and holding a database connection, and
+   * both would outlive the socket if it were replaced in turn: replacing it
+   * again and again would spend the budget and the database pool. One
+   * wake-up per sandbox reads whichever connection is current then.
+   *
+   * @param connection - The new, current connection of a sandbox with work in progress.
+   */
+  private gate(connection: Connection): void {
+    connection.gated = true;
+    this.pause(connection);
+    const { sandboxId } = connection;
+    if (this.wakeups.has(sandboxId)) return;
+    this.wakeups.add(sandboxId);
+    void this.writesSettled(sandboxId).then(() => {
+      this.wakeups.delete(sandboxId);
+      const current = this.connections.get(sandboxId);
+      if (current?.gated !== true) return;
+      current.gated = false;
+      if (this.inbound.allows(current.held)) this.resume(current);
+    });
+  }
+
+  /**
+   * Waits until a sandbox has no write in progress.
+   *
+   * @param sandboxId - The sandbox.
+   */
+  private async writesSettled(sandboxId: string): Promise<void> {
+    for (;;) {
+      const pending = this.writes.get(sandboxId);
+      if (pending === undefined) return;
+      await Promise.allSettled([...pending]);
+    }
+  }
+
+  private pause(connection: Connection): void {
+    if (this.paused.has(connection)) return;
+    this.paused.add(connection);
+    connection.socket.pause();
+    this.logger.debug('runner paused: inbound frames at their budget', {
+      sandboxId: connection.sandboxId,
+      held: connection.held,
+      total: this.inbound.usage(),
+    });
+  }
+
+  private resume(connection: Connection): void {
+    if (!this.paused.delete(connection)) return;
+    // Its silence while paused was the server's doing.
+    connection.lastSeenAt = Date.now();
+    connection.socket.resume();
+  }
+
+  /**
+   * Takes a connection's right to write away: the frames it sent that wait
+   * in its queue are dropped and given back to the inbound budget (the
+   * runner resends unacked events), and it is read again so that its close
+   * handshake completes. Its later messages are dropped on receipt.
+   *
+   * @param connection - The replaced, failed or closed connection.
+   */
+  private retire(connection: Connection): void {
+    connection.superseded = true;
+    this.resetChunks(connection);
+    for (const held of connection.inbox) {
+      held.raw = null;
+      this.inbound.give(connection.held, held.bytes);
+    }
+    connection.inbox.clear();
+    // What it is still handling (an ingest, a command delivery waiting on a
+    // locked row) keeps the sandbox's next connection unread until it is done.
+    void this.trackWrite(connection.sandboxId, connection.queue);
+    this.resume(connection);
+    this.unthrottle();
   }
 
   private async handleMessage(connection: Connection, raw: string): Promise<void> {
@@ -414,11 +585,11 @@ export class RunnerGateway {
   }
 
   /**
-   * Records an ingest in progress for its sandbox until it settles, so that
-   * a later `hello` of that sandbox can wait for it.
+   * Records work in progress for its sandbox until it settles, so that a
+   * later connection of that sandbox waits for it (see {@link writes}).
    *
-   * @param sandboxId - Sandbox of the writing connection.
-   * @param write - The ingest, started synchronously by the caller (so a
+   * @param sandboxId - Sandbox of the connection doing the work.
+   * @param write - The work, started synchronously by the caller (so a
    *   message accepted before a replacement is always recorded).
    * @returns The same promise.
    */
@@ -689,8 +860,7 @@ export class RunnerGateway {
         error: String(error),
       });
       // The runner resends unacked events and commands after reconnecting.
-      connection.superseded = true;
-      this.resetChunks(connection);
+      this.retire(connection);
       connection.socket.close(1011, 'internal error');
     });
   }
@@ -702,8 +872,7 @@ export class RunnerGateway {
   }
 
   private closeWithError(connection: Connection, code: string, message: string): void {
-    connection.superseded = true;
-    this.resetChunks(connection);
+    this.retire(connection);
     this.logger.warn('closing runner connection', {
       sandboxId: connection.sandboxId,
       code,
@@ -730,10 +899,37 @@ export class RunnerGateway {
     }
   }
 
+  /**
+   * Closes the connections whose sandbox ended (SEC-15): its token is
+   * refused from then on, so what holds it keeps nothing open either.
+   *
+   * @param connections - Connections to check against their sandbox rows.
+   */
+  private async revalidate(connections: Connection[]): Promise<void> {
+    let allowed: Set<string>;
+    try {
+      allowed = await this.sandboxes.runnersAllowed(connections.map(({ sandboxId }) => sandboxId));
+    } catch (error) {
+      // The next liveness pass checks again.
+      this.logger.warn('could not check runner sandboxes', { error: String(error) });
+      return;
+    }
+    for (const connection of connections) {
+      // An ended sandbox never runs again, so a newer connection is refused too.
+      if (!allowed.has(connection.sandboxId) && this.isCurrent(connection)) {
+        this.closeWithError(connection, 'unauthorized', 'The sandbox no longer accepts runners');
+      }
+    }
+  }
+
   private pingAll(): void {
+    // Also catches an end this instance was not told about (another
+    // instance, a lost signal).
+    void this.revalidate([...this.connections.values()]);
     const now = Date.now();
     for (const connection of this.connections.values()) {
-      if (now - connection.lastSeenAt > DEAD_AFTER_MS) {
+      // A paused runner is not read: its pongs wait in the socket.
+      if (now - connection.lastSeenAt > DEAD_AFTER_MS && !this.paused.has(connection)) {
         this.logger.warn('runner unresponsive; terminating', { sandboxId: connection.sandboxId });
         connection.socket.terminate();
         continue;

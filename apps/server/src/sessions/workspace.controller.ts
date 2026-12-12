@@ -2,6 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import { Controller, Get, Header, HttpException, Inject, Param, Query } from '@nestjs/common';
 import {
   IdSchema,
+  isTerminalSessionStatus,
   WORKSPACE_ERROR_HTTP_STATUS,
   WorkspaceFileQuerySchema,
   WorkspaceTreeQuerySchema,
@@ -106,6 +107,10 @@ export class WorkspaceController {
     request: T,
   ): Promise<Omit<Extract<WorkspaceResponse, { op: T['op'] }>, 'op'>> {
     const session = await this.sessions.get(user, parseInput(IdSchema, id));
+    // An ended session's sandbox may no longer be the one answering (SEC-15).
+    if (isTerminalSessionStatus(session.status)) {
+      throw workspaceError({ code: 'workspace_unavailable', message: 'The session has ended' });
+    }
     if ('path' in request && secrets.redact(request.path) !== request.path) {
       throw workspaceError({ code: 'not_found', message: 'Workspace entry not found' });
     }

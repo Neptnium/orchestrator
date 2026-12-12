@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 import { loadPushConfig, type PushConfig } from '../notifications/push-config.js';
+import type { InboundLimits } from '../runner-gateway/inbound-budget.js';
 
 /** Injection token of the validated {@link AppConfig}. */
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -143,6 +144,18 @@ const ConfigSchema = z.object({
     .int()
     .min(1024)
     .default(256 * 1024 ** 2),
+  ORCH_RUNNER_INBOUND_CONNECTION_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(16 * 1024 ** 2),
+  ORCH_RUNNER_INBOUND_CONNECTION_FRAMES: z.coerce.number().int().min(1).default(1024),
+  ORCH_RUNNER_INBOUND_TOTAL_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(128 * 1024 ** 2),
+  ORCH_RUNNER_INBOUND_TOTAL_FRAMES: z.coerce.number().int().min(1).default(16384),
   ORCH_WEB_DIST: z.string().default(fileURLToPath(new URL('../../../web/dist', import.meta.url))),
   ORCH_STOP_TIMEOUT_SECONDS: z.coerce.number().int().min(0).default(10),
   ORCH_MONITOR_INTERVAL_MS: z.coerce.number().int().min(100).default(2000),
@@ -269,6 +282,8 @@ export interface AppConfig {
   };
   /** UTF-8 byte budgets for chunk reassembly per event and across all connections. */
   runnerChunks: { maxEventBytes: number; maxTotalBytes: number };
+  /** Runner frames received and not handled yet, per connection and across connections (SEC-02). */
+  runnerInbound: InboundLimits;
   /** Directory of the built web app, served at `/`. */
   webDist: string;
   /** Git host integration. */
@@ -372,6 +387,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     runnerChunks: {
       maxEventBytes: c.ORCH_RUNNER_CHUNK_MAX_BYTES,
       maxTotalBytes: c.ORCH_RUNNER_CHUNKS_TOTAL_BYTES,
+    },
+    runnerInbound: {
+      connectionBytes: c.ORCH_RUNNER_INBOUND_CONNECTION_BYTES,
+      connectionFrames: c.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES,
+      totalBytes: c.ORCH_RUNNER_INBOUND_TOTAL_BYTES,
+      totalFrames: c.ORCH_RUNNER_INBOUND_TOTAL_FRAMES,
     },
     webDist: c.ORCH_WEB_DIST,
     gitHost,

@@ -13,7 +13,9 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import type { AppConfig } from '../src/config/config.js';
+import { EventLogService } from '../src/events/event-log.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ADMIN_EMAIL,
@@ -529,9 +531,33 @@ describe('stop, crash and delete', () => {
     );
     expect(page.events.at(-1)?.type).toBe('session.stopped');
 
-    // Late runner events are refused once the session is terminal.
-    await runner.emit(session.id, 6, [{ type: 'turn.started', payload: { turnId: 'late' } }]);
-    expect(runner.isClosed(session.id)).toBe(true);
+    // The stopped sandbox's runner can send nothing late (SEC-15): its
+    // connection is closed and its token refused.
+    await waitFor(
+      () => (runner.socket?.readyState === WebSocket.CLOSED ? true : undefined),
+      'runner connection closed',
+    );
+    await expect(runner.connect()).rejects.toThrow('HTTP 401');
+    // Ingest itself still refuses late events once the session is terminal.
+    const late = await server.app.get(EventLogService).ingestRunnerEvents(
+      runner.sandboxId,
+      session.id,
+      [
+        {
+          seq: 6,
+          ts: new Date().toISOString(),
+          type: 'turn.started',
+          payload: { turnId: 'late' },
+        },
+      ],
+      () => true,
+    );
+    expect(late).toMatchObject({ closedReason: 'session is stopped', upToSeq: 5 });
+    expect(
+      (
+        await api.json<{ events: { type: string }[] }>('GET', `/api/sessions/${session.id}/events`)
+      ).events.at(-1)?.type,
+    ).toBe('session.stopped');
     expect(
       (await api.request('POST', `/api/sessions/${session.id}/prompts`, { text: 'hi' })).status,
     ).toBe(409);

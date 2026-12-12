@@ -40,10 +40,12 @@ import {
 } from '@app/protocol';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { OrchestratorToolsService } from '../src/orchestrator/orchestrator-tools.service.js';
 import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { SessionsService } from '../src/sessions/sessions.service.js';
@@ -1293,14 +1295,28 @@ describe('what an orchestrator may not do', () => {
     // A request it served before is answered again as it was: that changes nothing.
     expect(await lead.ask(served, servedId)).toEqual(answer);
 
-    // Detached, then ended: nothing, but the stored answer.
+    // Detached, then ended: its sandbox's runner keeps no connection
+    // (SEC-15), and a request that reaches the server anyway gets nothing
+    // but the stored answer.
     await lead.runner.nextCommand('session.detach');
     await lead.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
     await waitForStatus(lead.sessionId, 'stopped');
+    await waitFor(
+      () => (lead.runner.socket?.readyState === WebSocket.CLOSED ? true : undefined),
+      'runner connection closed',
+    );
+    const tools = server.app.get(OrchestratorToolsService);
+    const ask = (request: OrchestratorToolRequest, requestId: string = randomUUID()) =>
+      tools.handle(lead.runner.sandboxId, {
+        type: 'orchestrator.request',
+        requestId,
+        sessionId: lead.sessionId,
+        request,
+      });
     for (const request of [...reads, ...changes()]) {
-      expect(await lead.ask(request), request.op).toEqual(closed);
+      expect(await ask(request), request.op).toEqual(closed);
     }
-    expect(await lead.ask(served, servedId)).toEqual(answer);
+    expect(await ask(served, servedId)).toEqual(answer);
 
     expect(await sessionIds(project.id, 'worker')).toHaveLength(2);
     expect((await detailOf(worker.sessionId)).status).toBe('provisioning');
