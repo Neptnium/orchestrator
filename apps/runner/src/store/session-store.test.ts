@@ -376,6 +376,90 @@ describe('SessionStore', () => {
     }
   });
 
+  it('keeps the git and the task recovery state together when their events are compacted', async () => {
+    const store = await newStore(2, 4096);
+    const head = 'c'.repeat(40);
+    const stopId = randomUUID();
+    const linkId = randomUUID();
+    const usage = { driver: 'fake' as const, accountLabel: 'Example', planLabel: null, meters: [] };
+    const task = {
+      turnId: 't-1',
+      toolCallId: null,
+      kind: 'shell' as const,
+      title: 'Watch',
+      command: null,
+      canStop: true,
+    };
+    const linked = {
+      type: 'pull_request.linked',
+      payload: {
+        commandId: linkId,
+        requestId: null,
+        origin: 'user',
+        number: 3,
+        title: 'Title',
+        draft: false,
+        headRef: 'ws/x/root',
+        baseRef: 'main',
+      },
+    } as const;
+    try {
+      store.state.pendingComposerEvent = linked;
+      store.state.pushBaseline = 'd'.repeat(40);
+      await store.append({
+        type: 'branch.created',
+        payload: { branch: 'ws/x/root', baseBranch: null, baseCommit: 'd'.repeat(40) },
+      });
+      await store.append({ type: 'task.started', payload: { ...task, taskId: 'live' } });
+      await store.append({ type: 'task.started', payload: { ...task, taskId: 'stopped' } });
+      await store.append({
+        type: 'task.ended',
+        payload: {
+          taskId: 'stopped',
+          status: 'stopped',
+          exitCode: null,
+          summary: null,
+          commandId: stopId,
+        },
+      });
+      await store.append({ type: 'usage.updated', payload: usage });
+      await store.append({
+        type: 'branch.pushed',
+        payload: {
+          branch: 'ws/x/root',
+          headCommit: head,
+          previousCommit: 'd'.repeat(40),
+          forced: false,
+          commitCount: 0,
+          commits: [],
+        },
+      });
+      await store.append(linked);
+      const last = store.lastSeq;
+      store.ack(last);
+      await store.append(delta('x'.repeat(3000)));
+      expect(store.state.checkpoint?.throughSeq).toBe(last);
+    } finally {
+      await store.close();
+    }
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect((await readBufferedEvents(loaded)).map((event) => event.type)).toEqual([
+        'assistant.delta',
+      ]);
+      expect(loaded.recovered.openTaskIds).toEqual(new Set(['live']));
+      expect(loaded.hasCommand(stopId)).toBe(true);
+      expect(loaded.recovered.lastUsage).toEqual(usage);
+      expect(loaded.recovered.branchCreated?.branch).toBe('ws/x/root');
+      expect(loaded.recovered.lastPushedHead).toBe(head);
+      expect(loaded.recovered.pullRequestCommandIds.has(linkId)).toBe(true);
+      expect(loaded.state.pushBaseline).toBe('d'.repeat(40));
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('F21: compacts acknowledged lines while preserving the open turn on recovery', async () => {
     const store = await newStore(2, 1024);
     const eventFile = join(store.dir, EVENTS_FILE);
