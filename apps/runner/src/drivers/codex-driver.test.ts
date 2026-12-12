@@ -307,22 +307,34 @@ describe('CodexDriver (app-server, scripted)', () => {
       { itemId: 'cmd-2', processId: 'process-2', command: 'listen' },
     ];
     const sessionEvents: DriverEvent[] = [];
+    let reportTerminals!: () => void;
+    const terminalsReported = new Promise<void>((resolve) => {
+      reportTerminals = resolve;
+    });
     const onFatal = vi.fn();
     const run = await runTurn(
       server,
       () => Promise.resolve({ decision: 'deny', optionId: null }),
       new AbortController(),
-      { emit: (event) => sessionEvents.push(event), onFatal },
+      {
+        emit: (event) => {
+          sessionEvents.push(event);
+          if (event.type === 'task.started' && event.payload.taskId === 'cmd-2') reportTerminals();
+        },
+        onFatal,
+      },
     );
     try {
       await run.result;
-      await vi.waitFor(() => {
-        expect(sessionEvents.filter((event) => event.type === 'task.started')).toHaveLength(2);
-      });
+      await terminalsReported;
+      expect(sessionEvents.filter((event) => event.type === 'task.started')).toHaveLength(2);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       server.stallTerminalStop = true;
       const rejected = vi.fn<(error: unknown) => void>();
       void run.session.stopTask?.('cmd-1').catch(rejected);
+      expect(server.received).toContainEqual(
+        expect.objectContaining({ method: 'thread/backgroundTerminals/terminate' }),
+      );
       await vi.advanceTimersByTimeAsync(5000);
       const rejectedAtDeadline = rejected.mock.calls.length;
       await vi.advanceTimersByTimeAsync(25_000);
@@ -341,7 +353,9 @@ describe('CodexDriver (app-server, scripted)', () => {
     }
   });
 
-  it('reports the plan, evolving tool details, quota and a paged background terminal lifecycle', async () => {
+  it('reports the plan, evolving tool details, quota and a paged background terminal lifecycle', async ({
+    onTestFinished,
+  }) => {
     const server = new FakeAppServer();
     server.accountResponse = {
       account: { type: 'chatgpt', email: 'codex@example.test', planType: 'plus' },
@@ -424,11 +438,29 @@ describe('CodexDriver (app-server, scripted)', () => {
       });
     };
     const sessionEvents: DriverEvent[] = [];
+    let reportTerminals!: () => void;
+    const terminalsReported = new Promise<void>((resolve) => {
+      reportTerminals = resolve;
+    });
+    let reportLoss!: () => void;
+    const lossReported = new Promise<void>((resolve) => {
+      reportLoss = resolve;
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const run = await runTurn(
       server,
       () => Promise.resolve({ decision: 'deny', optionId: null }),
       new AbortController(),
-      { emit: (event) => sessionEvents.push(event) },
+      {
+        emit: (event) => {
+          sessionEvents.push(event);
+          if (event.type === 'task.started' && event.payload.taskId === 'cmd-2') reportTerminals();
+          if (event.type === 'task.ended') reportLoss();
+        },
+      },
     );
     try {
       await run.result;
@@ -463,53 +495,47 @@ describe('CodexDriver (app-server, scripted)', () => {
         },
         { payload: { toolCallId: 'cmd-final', output: 'failed', exitCode: 2 } },
       ]);
-      await vi.waitFor(() => {
-        expect(sessionEvents.filter((event) => event.type === 'task.started')).toMatchObject([
-          { payload: { taskId: 'cmd-1', turnId: 't-1', command: 'watch', canStop: true } },
-          { payload: { taskId: 'cmd-2', turnId: null } },
-        ]);
-      });
+      await terminalsReported;
+      expect(sessionEvents.filter((event) => event.type === 'task.started')).toMatchObject([
+        { payload: { taskId: 'cmd-1', turnId: 't-1', command: 'watch', canStop: true } },
+        { payload: { taskId: 'cmd-2', turnId: null } },
+      ]);
       server.notify('account/rateLimits/updated', {
         rateLimits: { limitId: 'codex', primary: { usedPercent: 24 } },
       });
-      await vi.waitFor(() => {
-        expect(
-          sessionEvents.findLast((event) => event.type === 'usage.updated')?.payload,
-        ).toMatchObject({
-          accountLabel: 'codex@example.test',
-          planLabel: 'plus',
-          meters: [
-            {
-              meterId: 'codex/primary',
-              usedPercent: 24,
-              windowSeconds: 18000,
-              status: null,
-              label: 'Codex',
-            },
-            {
-              meterId: 'model-a/secondary',
-              usedPercent: 30,
-              windowSeconds: 604800,
-              resetsAt: null,
-              model: 'model-a',
-            },
-          ],
-        });
-      });
       await run.session.stopTask?.('cmd-1');
+      expect(
+        sessionEvents.findLast((event) => event.type === 'usage.updated')?.payload,
+      ).toMatchObject({
+        accountLabel: 'codex@example.test',
+        planLabel: 'plus',
+        meters: [
+          {
+            meterId: 'codex/primary',
+            usedPercent: 24,
+            windowSeconds: 18000,
+            status: null,
+            label: 'Codex',
+          },
+          {
+            meterId: 'model-a/secondary',
+            usedPercent: 30,
+            windowSeconds: 604800,
+            resetsAt: null,
+            model: 'model-a',
+          },
+        ],
+      });
       expect(
         server.received.find((message) => message.method === 'thread/backgroundTerminals/terminate')
           ?.params,
       ).toEqual({ threadId: 'thr-1', processId: 'process-1' });
       server.terminals = [];
-      await vi.waitFor(
-        () => {
-          expect(sessionEvents.filter((event) => event.type === 'task.ended')).toMatchObject([
-            { payload: { taskId: 'cmd-2', status: 'lost', exitCode: null } },
-          ]);
-        },
-        { timeout: 3500 },
-      );
+      await vi.advanceTimersToNextTimerAsync();
+      await lossReported;
+      expect(sessionEvents.filter((event) => event.type === 'task.ended')).toMatchObject([
+        { payload: { taskId: 'cmd-2', status: 'lost', exitCode: null } },
+      ]);
     } finally {
       await run.session.close();
     }

@@ -53,6 +53,8 @@ export interface SessionRuntimeDeps {
   store: SessionStore;
   /** Serialized size budget for driver events and file summaries, in UTF-8 bytes. */
   eventPayloadBytes?: number;
+  /** Deadline override for each Git snapshot or diff, in milliseconds. */
+  turnFilesDeadlineMs?: number;
   /** Runner data directory (the workspace lives under it). */
   dataDir: string;
   /** Builds the session's driver. */
@@ -876,6 +878,7 @@ export class SessionRuntime {
     const shutdown = this.attachAbort.signal;
     const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
     let before: string | null = null;
+    const filesDeadlineMs = this.deps.turnFilesDeadlineMs;
     try {
       if (this.agent === null) {
         stopReason = 'error';
@@ -890,7 +893,11 @@ export class SessionRuntime {
         });
       } else {
         const agent = this.agent;
-        before = await snapshotTurnFiles(workdir, AbortSignal.any([signal, shutdown]));
+        before = await snapshotTurnFiles(
+          workdir,
+          AbortSignal.any([signal, shutdown]),
+          filesDeadlineMs,
+        );
         const result = await this.runDriverTurn(agent, active, prompt, settings);
         stopReason = signal.aborted ? 'cancelled' : result.stopReason;
         usage = result.usage;
@@ -917,9 +924,16 @@ export class SessionRuntime {
     }
     active.finished = true;
     if (before !== null && !this.halted) {
-      const after = await snapshotTurnFiles(workdir, this.filesAbort.signal);
+      const after = await snapshotTurnFiles(workdir, this.filesAbort.signal, filesDeadlineMs);
       if (after !== null) {
-        const files = await diffTurnFiles(workdir, turnId, before, after, this.filesAbort.signal);
+        const files = await diffTurnFiles(
+          workdir,
+          turnId,
+          before,
+          after,
+          this.filesAbort.signal,
+          filesDeadlineMs,
+        );
         if (files !== null) await this.emitFilesChanged(files);
       }
     }
