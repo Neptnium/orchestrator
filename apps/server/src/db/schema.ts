@@ -16,6 +16,10 @@ import type {
 import type { UsageReportsTable } from '../usage/usage-projection.js';
 
 import type { ReviewRunsTable } from '../reviews/review-row.js';
+import type {
+  OrchestratorRequestsTable,
+  OrchestratorWorkerCursorsTable,
+} from '../orchestrator/orchestrator-tables.js';
 
 /** A `timestamptz` column: read as Date, written as Date or ISO string. */
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
@@ -132,6 +136,10 @@ export interface SessionsTable {
   branch: string | null;
   /** Orchestrator session that spawned this one, or null. */
   parent_session_id: string | null;
+  /** Initial prompt queued by `create_worker`, if it created this session. */
+  orchestrator_initial_prompt_id: Generated<string | null>;
+  /** Whether every runner connection guaranteed stream redaction, or null before hello. */
+  runner_stream_redacted: Generated<boolean | null>;
   pinned_at: NullableTimestamp;
   archived_at: NullableTimestamp;
   /** Projection of the status and the events (`nextSessionActivity`), written with the status. */
@@ -315,6 +323,8 @@ export interface Database extends NotificationTables {
   session_branches: SessionBranchesTable;
   session_pull_request_links: SessionPullRequestLinksTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
+  orchestrator_requests: OrchestratorRequestsTable;
+  orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
 }
 
 /** A selected `sessions` row. */

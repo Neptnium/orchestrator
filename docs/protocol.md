@@ -1038,6 +1038,8 @@ routes under `/api/runner` take a runner token instead, and ignore the cookie.
 | `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                     |
 | `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                        |
 | `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                 |
+| `GET /api/projects/:id/orchestrator`             |                                     | `OrchestratorHome`, see "Orchestrator agent"                                  |
+| `POST /api/projects/:id/orchestrator`            | `EnsureOrchestratorRequest`         | 201 `OrchestratorHome` when the session was created, 200 when it existed      |
 | `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                 |
 | `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                           |
 | `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                               |
@@ -1099,30 +1101,28 @@ Bodies extended with the projects, board and composer contracts:
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                                          | Body                             | Response                                                                 |
-| -------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------ |
-| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                                  |
-| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                                          |
-| `GET /api/sessions/:id/workspace/git`                    |                                  | `WorkspaceGitSummary`                                                    |
-| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below                |
-| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments") | the attachment's bytes, for runners only                                 |
-| `GET /api/sessions/:id/pull-request`                     |                                  | `PullRequestDetail`; 404 when the session has none                       |
-| `GET /api/sessions/:id/reviews`                          |                                  | `SessionReviews`, see "Review"                                           |
-| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                                    |
-| `POST /api/reviews/:id/cancel`                           |                                  | `ReviewRun` (cancelled); 409 `already_finished`                          |
-| `POST /api/reviews/:id/deliver`                          |                                  | 202 `{ commandId }`: its comments sent to the worker; 409                |
-| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                                          |
-| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                                  |
-| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`   | `NotificationCounts`                                                     |
-| `DELETE /api/notifications`                              |                                  | 204: "Clear all"                                                         |
-| `GET /api/notifications/stream`                          |                                  | SSE, see "Notification stream"                                           |
-| `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                                       |
-| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                               |
-| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                                      |
-| `GET /api/projects/:id/orchestrator`                     |                                  | `OrchestratorHome`, see "Orchestrator agent"                             |
-| `POST /api/projects/:id/orchestrator`                    | `EnsureOrchestratorRequest`      | 201 `OrchestratorHome` when the session was created, 200 when it existed |
-| `POST /api/sessions/:id/browser/commands`                | `BrowserCommand`                 | 204; `BrowserApiError`, see "Live browser"                               |
-| `GET /api/sessions/:id/browser/stream`                   | WebSocket upgrade                | the viewer stream (`browserStreamPath`), see "Live browser"              |
+| Method and path                                          | Body                             | Response                                                    |
+| -------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------- |
+| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                     |
+| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                             |
+| `GET /api/sessions/:id/workspace/git`                    |                                  | `WorkspaceGitSummary`                                       |
+| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below   |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments") | the attachment's bytes, for runners only                    |
+| `GET /api/sessions/:id/pull-request`                     |                                  | `PullRequestDetail`; 404 when the session has none          |
+| `GET /api/sessions/:id/reviews`                          |                                  | `SessionReviews`, see "Review"                              |
+| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                       |
+| `POST /api/reviews/:id/cancel`                           |                                  | `ReviewRun` (cancelled); 409 `already_finished`             |
+| `POST /api/reviews/:id/deliver`                          |                                  | 202 `{ commandId }`: its comments sent to the worker; 409   |
+| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                             |
+| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                     |
+| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`   | `NotificationCounts`                                        |
+| `DELETE /api/notifications`                              |                                  | 204: "Clear all"                                            |
+| `GET /api/notifications/stream`                          |                                  | SSE, see "Notification stream"                              |
+| `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                          |
+| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                  |
+| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                         |
+| `POST /api/sessions/:id/browser/commands`                | `BrowserCommand`                 | 204; `BrowserApiError`, see "Live browser"                  |
+| `GET /api/sessions/:id/browser/stream`                   | WebSocket upgrade                | the viewer stream (`browserStreamPath`), see "Live browser" |
 
 Example `SessionDetail`:
 

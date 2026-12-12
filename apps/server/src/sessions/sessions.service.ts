@@ -48,10 +48,11 @@ import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-session.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
-import { driverAvailability } from './drivers.js';
+import { driverAvailability, sandboxImageForDriver } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 
@@ -59,6 +60,17 @@ import { selectSessions, type SessionSummaryRow } from './session-query.js';
 export interface Actor {
   /** User id. */
   id: string;
+}
+
+/**
+ * Work a caller adds to the transaction that creates a session, see
+ * {@link SessionsService.create}. Throwing from either rolls the creation back.
+ */
+export interface SessionCreationHooks {
+  /** Runs first, under the creation lock, before anything is read or written. */
+  before?(tx: Tx): Promise<void>;
+  /** Runs once the session, its sandbox and its attach command are stored. */
+  after?(tx: Tx, created: { sessionId: string; sandboxId: string }): Promise<void>;
 }
 
 /**
@@ -154,9 +166,11 @@ export class SessionsService {
    * @param actor - Owner.
    * @param request - Validated creation request.
    * @param choseApprovalMode - Whether the request selected an approval mode explicitly.
+   * @param hooks - Work to do in the same transaction (the orchestrator's tools use them).
    * @returns The new session.
    * @throws NotFoundException when the project or the parent session is not the actor's.
-   * @throws ConflictException when the driver is unavailable or the project archived.
+   * @throws ConflictException when the driver is unavailable, the project archived, or the
+   *   project already has an orchestrator session (`OrchestratorSessionExistsError`).
    * @throws BadRequestException when `repoUrl` differs from the project's repository or
    *   the parent session belongs to another project.
    * @throws HttpException 429 when the active sandbox limit is reached.
@@ -165,11 +179,18 @@ export class SessionsService {
     actor: Actor,
     request: z.output<typeof CreateSessionRequestSchema>,
     choseApprovalMode: boolean,
+    hooks: SessionCreationHooks = {},
   ): Promise<SessionDetail> {
-    const session = await this.db.transaction().execute(async (tx) => {
-      await this.lockCreation(tx);
-      return this.createIn(tx, actor, request, choseApprovalMode);
-    });
+    const session = await this.db
+      .transaction()
+      .execute(async (tx) => {
+        await this.lockCreation(tx);
+        await hooks.before?.(tx);
+        const created = await this.createIn(tx, actor, request, choseApprovalMode);
+        await hooks.after?.(tx, created);
+        return created;
+      })
+      .catch(rethrowOrchestratorConflict);
     this.notifyCreated(session);
     return this.get(actor, session.sessionId);
   }
@@ -246,8 +267,7 @@ export class SessionsService {
         owner_id: actor.id,
         status: 'provisioning',
         provider: this.provider.name,
-        image:
-          request.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
+        image: sandboxImageForDriver(this.config, request.driver),
         provider_ref: null,
         volume_ref: null,
         runner_token_hash: null,
@@ -303,6 +323,7 @@ export class SessionsService {
       driver: request.driver,
       repoUrl,
       nextSeq: (created?.seq ?? 1) + 1,
+      role: request.role,
       ...settings,
       ...attachBranches(branch, project),
     });
@@ -443,7 +464,9 @@ export class SessionsService {
       .where('id', '=', sessionId)
       .where('owner_id', '=', actor.id)
       .returning('project_id')
-      .executeTakeFirst();
+      .executeTakeFirst()
+      // Unarchiving an older orchestrator session while the project has another.
+      .catch(rethrowOrchestratorConflict);
     if (row === undefined) throw new NotFoundException('Session not found');
     this.bus.publish('session.changed', { sessionId });
     this.bus.publish('project.changed', { projectId: row.project_id });

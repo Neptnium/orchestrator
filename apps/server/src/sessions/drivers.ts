@@ -1,4 +1,4 @@
-import { AGENT_DRIVER_IDS, type DriverInfo } from '@app/protocol';
+import { AGENT_DRIVER_IDS, type AgentDriverId, type DriverInfo } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 
 /**
@@ -28,4 +28,14 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
     }
     return { id, available: true, reason: null, models: [], modelsSource: 'static' };
   });
+}
+
+/**
+ * Selects the sandbox image provisioned for a driver.
+ * @param config - Server configuration.
+ * @param driver - Driver of the new session.
+ * @returns The configured image reference.
+ */
+export function sandboxImageForDriver(config: AppConfig, driver: AgentDriverId): string {
+  return driver === 'fake' ? config.sandbox.image : config.sandbox.agentsImage;
 }

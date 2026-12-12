@@ -25,6 +25,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import type { WorkerPermissionWait } from '../orchestrator/worker-notifications.js';
 import type { NotificationTables } from './notification-tables.js';
 
 type NotificationRow = Selectable<NotificationTables['notifications']>;
@@ -189,6 +190,24 @@ export class NotificationsService {
     } catch {
       this.logger.warn('could not signal the notification stream');
     }
+  }
+
+  /**
+   * Finds the user's notification for the permission request a worker is waiting on.
+   * @param tx - Transaction queuing the worker's notice.
+   * @param wait - Worker and permission request identifiers.
+   * @returns The notification ID, or null if there is no visible row.
+   */
+  async needsInputNotificationId(tx: Tx, wait: WorkerPermissionWait): Promise<string | null> {
+    const row = await tx
+      .selectFrom('notifications')
+      .select('id')
+      .where('user_id', '=', wait.ownerId)
+      .where('session_id', '=', wait.workerSessionId)
+      .where('type', '=', 'needs_input')
+      .where('dedupe_key', '=', permissionKey(wait.workerSessionId, wait.turnId, wait.requestId))
+      .executeTakeFirst();
+    return row?.id ?? null;
   }
 
   /**

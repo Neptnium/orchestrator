@@ -11,6 +11,7 @@ import type { Job, JobWithMetadata } from 'pg-boss';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
@@ -224,10 +225,61 @@ export class SandboxesService {
     return true;
   }
 
+  /**
+   * Settles a rejected initial orchestrator prompt and fails its worker atomically.
+   * @param sandboxId - Sandbox that received the command.
+   * @param commandId - Rejected command.
+   * @param reason - Why the first prompt was rejected.
+   * @param isCurrent - Whether the runner connection still owns the sandbox.
+   * @returns True when the worker and sandbox were failed.
+   */
+  async failWorkerStart(
+    sandboxId: string,
+    commandId: string,
+    reason: string,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    const message = `The worker's initial prompt failed: ${secrets.redact(reason).slice(0, 1000)}`;
+    const ended = await this.db.transaction().execute(async (tx) => {
+      const command = await tx
+        .selectFrom('runner_commands')
+        .innerJoin('sessions', 'sessions.id', 'runner_commands.session_id')
+        .select('sessions.id')
+        .where('runner_commands.id', '=', commandId)
+        .where('runner_commands.sandbox_id', '=', sandboxId)
+        .where('sessions.orchestrator_initial_prompt_id', '=', commandId)
+        .where('runner_commands.status', '=', 'pending')
+        .executeTakeFirst();
+      if (command === undefined) return null;
+      const sandbox = await this.lock(tx, sandboxId);
+      if (sandbox?.status !== 'running') return null;
+      const worker = await tx
+        .selectFrom('sessions')
+        .select('status')
+        .where('id', '=', command.id)
+        .where('sandbox_id', '=', sandboxId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (
+        worker === undefined ||
+        worker.status === 'stopping' ||
+        isTerminalSessionStatus(worker.status) ||
+        !isCurrent() ||
+        !(await this.commands.settle(sandboxId, commandId, message, tx))
+      ) {
+        return null;
+      }
+      return this.markFailed(tx, sandboxId, 'protocol_error', message);
+    });
+    if (ended === null) return false;
+    await this.afterFailure(sandboxId, ended);
+    return true;
+  }
+
   private async markFailed(
     tx: Tx,
     sandboxId: string,
-    reason: 'provision_failed' | 'runner_timeout',
+    reason: 'provision_failed' | 'runner_timeout' | 'protocol_error',
     message: string,
   ): Promise<string[]> {
     await tx
@@ -476,21 +528,38 @@ export class SandboxesService {
    *
    * @param sandboxId - Sandbox.
    * @param capabilities - Features announced by this connection.
+   * @returns Whether the sandbox still accepts runner connections.
    */
-  async runnerConnected(sandboxId: string, capabilities: string[] = []): Promise<void> {
-    await this.db
-      .updateTable('sandboxes')
-      .set({
-        runner_connected: true,
-        runner_capabilities: capabilities,
-        runner_last_seen_at: sql<Date>`now()`,
-        updated_at: sql<Date>`now()`,
-        status: sql<SandboxStatus>`case when status = 'starting' then 'running' else status end`,
-      })
-      .where('id', '=', sandboxId)
-      .where('status', 'in', RUNNER_STATUSES)
-      .execute();
-    await this.notifySessions(sandboxId);
+  async runnerConnected(sandboxId: string, capabilities: string[] = []): Promise<boolean> {
+    const connected = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await tx
+        .updateTable('sandboxes')
+        .set({
+          runner_connected: true,
+          runner_capabilities: capabilities,
+          runner_last_seen_at: sql<Date>`now()`,
+          updated_at: sql<Date>`now()`,
+          status: sql<SandboxStatus>`case when status = 'starting' then 'running' else status end`,
+        })
+        .where('id', '=', sandboxId)
+        .where('status', 'in', RUNNER_STATUSES)
+        .returning('id')
+        .executeTakeFirst();
+      if (sandbox === undefined) return false;
+      await tx
+        .updateTable('sessions')
+        .set({
+          runner_stream_redacted: sql<boolean>`coalesce(runner_stream_redacted, true)
+            and ${capabilities.includes('redaction.stream')}`,
+        })
+        .where('sandbox_id', '=', sandboxId)
+        .where('role', '=', 'worker')
+        .where('status', 'not in', TERMINAL_STATUSES)
+        .execute();
+      return true;
+    });
+    if (connected) await this.notifySessions(sandboxId);
+    return connected;
   }
 
   /**

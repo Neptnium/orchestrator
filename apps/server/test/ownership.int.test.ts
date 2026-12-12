@@ -60,6 +60,8 @@ it('every entity REST route rejects a different owner with 404', async () => {
     ['PATCH', `/api/projects/${project.id}`, { archived: true }],
     ['GET', `/api/projects/${project.id}/board`],
     ['GET', `/api/projects/${project.id}/stream`],
+    ['GET', `/api/projects/${project.id}/orchestrator`],
+    ['POST', `/api/projects/${project.id}/orchestrator`, {}],
     ['GET', `/api/sessions?projectId=${project.id}`],
     ['POST', '/api/sessions', { name: 'x', projectId: project.id }],
     ['POST', '/api/sessions', { name: 'x', parentSessionId: session.id }],

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   type EventBody,
+  type OrchestratorToolRequest,
+  type OrchestratorToolResult,
   parseServerMessage,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
@@ -290,6 +292,40 @@ export class FakeRunner {
 
   send(message: RunnerMessage): void {
     this.socket?.send(JSON.stringify(message));
+  }
+
+  /** Sends a text frame as it is, for frames the protocol's schemas refuse. */
+  sendRaw(frame: string): void {
+    this.socket?.send(frame);
+  }
+
+  /**
+   * Sends a tool request of an orchestrator's agent and waits for its answer.
+   * Pass the `requestId` of an earlier call to repeat that request.
+   */
+  async orchestrate(
+    sessionId: string,
+    request: OrchestratorToolRequest,
+    requestId: string = randomUUID(),
+  ): Promise<OrchestratorToolResult> {
+    this.send({ type: 'orchestrator.request', requestId, sessionId, request });
+    return this.orchestratorResult(requestId);
+  }
+
+  /** Waits for the `orchestrator.response` of a request, consumes it and returns its result. */
+  orchestratorResult(requestId: string, timeoutMs = 10_000): Promise<OrchestratorToolResult> {
+    return waitFor(
+      () => {
+        const index = this.received.findIndex(
+          (m) => m.type === 'orchestrator.response' && m.requestId === requestId,
+        );
+        if (index < 0) return undefined;
+        const [message] = this.received.splice(index, 1);
+        return message?.type === 'orchestrator.response' ? message.result : undefined;
+      },
+      `orchestrator.response ${requestId}`,
+      timeoutMs,
+    );
   }
 
   /** Waits for a command of a kind not yet consumed, acks it, and returns it. */

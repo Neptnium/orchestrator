@@ -20,6 +20,7 @@ through the socket proxy.
 | `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands    |
 | `src/projects/`         | Projects API, board, project stream, default branch lookup              |
 | `src/reviews/`          | Built-in review runs, review history, runner prompts and recovery       |
+| `src/orchestrator/`     | Orchestrator session of a project, its agent's tools, waiting workers   |
 | `src/events/`           | Append-only event log, ingest, status and activity projection           |
 | `src/usage/`            | Usage projection and authenticated account usage API                    |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
@@ -188,6 +189,74 @@ link, ready, head, close and merge changes. It can combine `builtInReviews` with
 `ReviewNotifications` adapter writes one `review_completed` notification
 per run in the job transaction. Its current default is a no-op.
 
+## Orchestrator agent
+
+Each project has one orchestrator session, whose agent creates workers and
+talks to them (`src/orchestrator/`; the contract is "Orchestrator agent" in
+`docs/protocol.md`). Migration `0012-orchestrator` adds the unique index,
+the request and cursor tables, and per-session worker start and redaction state.
+
+- **Home.** `GET /api/projects/:id/orchestrator` reads the project's
+  orchestrator session (the one with the `orchestrator` role that has not
+  ended and is not archived) and the suggestions; it starts nothing. `POST`
+  creates the session through `SessionsService.create` when there is none
+  (201, else 200). "At most one" is a unique index on `sessions`
+  (`sessions_project_orchestrator_idx`), so two requests at once create one,
+  and a second one through `POST /api/sessions`, or by unarchiving an older
+  one, answers 409. `session.attach` carries the session's role.
+- **Tools.** A runner sends `orchestrator.request` on its WebSocket; the
+  gateway hands it to `OrchestratorChannel`, which serves it beside the
+  connection's message queue (at most 8 at once per connection, `busy`
+  beyond) and answers with `orchestrator.response`. A request whose body does
+  not parse is answered `invalid_request` and does not close the connection.
+- **Authorization** (`OrchestratorToolsService`), from the server's rows on
+  every request, in the protocol's order: the asking session is attached to
+  the sandbox of the runner's token (`forbidden`); a request already served
+  gets its stored answer, as it is; then `decideOrchestratorTool`: the asking
+  session is an orchestrator session of a project (`forbidden`) that has not
+  ended, and is not stopping when the request would change something
+  (`session_closed`); the session named is a worker of the same project and
+  owner (`not_found`, one answer whatever the reason); the limits hold. A
+  request that changes something share-locks the asking session's row in its
+  transaction, so a stop request either came first or waits for it.
+- **Effects.** `create_worker` goes through `SessionsService.create` like
+  "+ Task", with the orchestrator session as parent, an approval mode capped
+  to the orchestrator's own, and the first prompt stored in the same
+  transaction. The selected image must be in
+  `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES`, a comma-separated list of exact
+  image references configured on the server. It defaults to empty. If the
+  connected runner lacks `orchestrator.prompts` or rejects that command, the
+  server fails the worker and releases its sandbox slot. `message_worker`
+  stores a `session.prompt` whose source is the orchestrator. `stop_worker`
+  uses the session stop path. `read_worker_output`
+  gives `recentWorkerOutput` the worker's last 2,000 events, every one and in
+  order, with the server's secret registry: the fold redacts each text after
+  joining its chunks, and detects when older events are missing. It includes
+  assistant text only when every runner connection announced
+  `redaction.stream`. Postgres keeps this guarantee across reconnections
+  and server restarts. Earlier sessions start with unknown provenance and
+  have their assistant text withheld.
+- **Idempotency.** The answer of a request that changed something is a row
+  of `orchestrator_requests`, written in the transaction of the effect and
+  kept a day. The same request id from the same session gets that answer
+  again, also after a restart; under another request it is refused.
+- **A worker waits** (`WorkerWaitingService`). On `session.changed`, and in a
+  sweep at start and every 30 s, the new events of a worker that has a parent
+  are folded from where the last fold stopped (`orchestrator_worker_cursors`).
+  When its activity became `needs_input`, `idle` after a turn, or `failed`,
+  one `session.prompt` with the source `worker_waiting` is stored for its
+  orchestrator session, in the transaction that moves the cursor. Nothing is
+  sent to a session that ended or is stopping, to a runner that did not
+  announce `orchestrator.prompts`, while a notice about the same worker is
+  still queued, or for an idle worker that has a prompt queued. The notice
+  names the user's `needs_input` notification through `WorkerWaitNotifications`
+  (`worker-notifications.ts`) when the notification is available.
+- The runner writes and numbers `worker.spawned` and `user.message` in
+  the session it owns. The server ends runner ownership before persisting
+  `session.failed` for a rejected initial worker prompt. A prompt whose
+  source is `orchestrator` or `worker_waiting` is delivered only to a runner
+  that announced `orchestrator.prompts`, and rejected otherwise.
+
 ## Runner and blob budgets
 
 The server accepts these limits in bytes. Compose exposes the same settings in
@@ -247,7 +316,8 @@ use that one origin. The server ignores forwarded host and scheme headers.
 Set `ORCH_COOKIE_SECURE=true` when serving the application over HTTPS.
 
 Login, first-run setup, project creation and updates, session creation and
-updates, prompts and permission answers require `Content-Type: application/json`.
+updates (the orchestrator home's `POST` included), prompts and permission
+answers require `Content-Type: application/json`.
 Logout, cancel, stop and delete also accept
 an empty request without a content type. A body sent to any mutation must use
 `application/json` or the server responds with 415.

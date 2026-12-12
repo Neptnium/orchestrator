@@ -210,6 +210,15 @@ export class ServerSecrets {
   }
 
   /**
+   * Redacts text whose beginning may be missing, see {@link SecretRedactor.redactPartialHead}.
+   * @param text - Text that may start in the middle of a secret.
+   * @returns The text with whole secrets and a partial leading one replaced.
+   */
+  redactPartialHead(text: string): string {
+    return this.current().redactPartialHead(text);
+  }
+
+  /**
    * Returns a copy of a JSON-like value with every string redacted, property
    * names included, see {@link SecretRedactor.redactDeep}.
    *

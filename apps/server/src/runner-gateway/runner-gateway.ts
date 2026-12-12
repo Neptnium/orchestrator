@@ -24,6 +24,9 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
+import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
+import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -43,6 +46,8 @@ interface Connection {
   ready: boolean;
   capabilities: Set<string>;
   workspace: WorkspaceRequests;
+  /** Tool requests of orchestrator agents, served beside the message queue. */
+  orchestrator: OrchestratorChannel;
   lastSeenAt: number;
   /** Last time liveness was written to the database. */
   lastPersistedAt: number;
@@ -91,6 +96,7 @@ export class RunnerGateway {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
+    @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
   ) {
     this.logger = logger.child('runner-gateway');
   }
@@ -218,6 +224,7 @@ export class RunnerGateway {
       ready: false,
       capabilities: new Set(),
       workspace: new WorkspaceRequests(),
+      orchestrator: new OrchestratorChannel(this.orchestratorTools, sandboxId),
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
       sent: new Set(),
@@ -276,6 +283,13 @@ export class RunnerGateway {
     try {
       message = parseRunnerMessage(raw);
     } catch {
+      // A tool request whose body does not parse fails that tool call only.
+      const refused =
+        connection.ready &&
+        connection.orchestrator.refuseInvalid(raw, (response) => {
+          this.send(connection, response);
+        });
+      if (refused) return;
       // Validation errors can include the raw value of a malformed field.
       this.closeWithError(connection, 'protocol_error', 'Invalid runner message');
       return;
@@ -328,6 +342,12 @@ export class RunnerGateway {
       case 'workspace.response':
         connection.workspace.receive(message);
         return;
+      case 'orchestrator.request':
+        // Not awaited: the answer comes when the request is served.
+        connection.orchestrator.receive(message, (response) => {
+          this.send(connection, response);
+        });
+        return;
       case 'command.ack':
         await this.commands.settle(connection.sandboxId, message.commandId, null);
         return;
@@ -337,12 +357,7 @@ export class RunnerGateway {
           commandId: message.commandId,
           message: message.message,
         });
-        // The reason is the runner's text, and it is stored: redacted like an event.
-        await this.commands.settle(
-          connection.sandboxId,
-          message.commandId,
-          secrets.redact(message.message),
-        );
+        await this.rejectCommand(connection, message.commandId, message.message);
         return;
     }
   }
@@ -471,11 +486,15 @@ export class RunnerGateway {
     const capabilities = RUNNER_CAPABILITIES.filter((capability) =>
       hello.capabilities?.includes(capability),
     );
-    await this.trackWrite(
+    const connected = await this.trackWrite(
       connection.sandboxId,
       this.sandboxes.runnerConnected(connection.sandboxId, capabilities),
     );
     if (!this.isCurrent(connection)) return;
+    if (!connected) {
+      this.closeWithError(connection, 'unauthorized', 'The sandbox no longer accepts runners');
+      return;
+    }
     connection.capabilities = new Set(capabilities);
     if (!connection.capabilities.has('reviews') && live.some(({ role }) => role === 'reviewer')) {
       await this.trackWrite(
@@ -540,7 +559,17 @@ export class RunnerGateway {
             );
             continue;
           }
-          if (command.source !== undefined) {
+          if (isOrchestratorPromptSource(command.source)) {
+            if (!supports('orchestrator.prompts')) {
+              const ended = await this.rejectCommand(
+                connection,
+                command.commandId,
+                'Runner does not support prompts of an orchestrator',
+              );
+              if (ended || !this.isCurrent(connection)) return;
+              continue;
+            }
+          } else if (command.source !== undefined) {
             const review = command.source.kind === 'review_request';
             const capability = review ? 'reviews' : 'prompt.source';
             if (!supports(capability) && (review || !supports('reviews'))) {
@@ -603,6 +632,27 @@ export class RunnerGateway {
       if (!this.isCurrent(connection)) return;
       this.send(connection, { type: 'command', command });
     }
+  }
+
+  private async rejectCommand(
+    connection: Connection,
+    commandId: string,
+    reason: string,
+  ): Promise<boolean> {
+    const ended = await this.trackWrite(
+      connection.sandboxId,
+      this.sandboxes.failWorkerStart(connection.sandboxId, commandId, reason, () =>
+        this.isCurrent(connection),
+      ),
+    );
+    if (this.isCurrent(connection)) {
+      if (ended) {
+        this.closeWithError(connection, 'protocol_error', 'The worker’s initial prompt failed');
+      } else {
+        await this.commands.settle(connection.sandboxId, commandId, secrets.redact(reason));
+      }
+    }
+    return ended;
   }
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {
