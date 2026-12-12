@@ -5,7 +5,7 @@ import {
   type UsageReport,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { FIXTURE_NOW, fixtureTime } from '../../../../../test/fixtures/v2/shared/ids.ts';
+import { FIXTURE_NOW, fixtureId, fixtureTime } from '../../../../../test/fixtures/v2/shared/ids.ts';
 import { usageScenarios } from '../../../../../test/fixtures/v2/session/panels/info/data.ts';
 import { formatDay, formatSoon } from './format';
 import { currentUsage, sharedMeterLine, usageMeterRows, usageNote } from './usage-view';
@@ -161,6 +161,11 @@ describe('usage meter rows', () => {
 });
 
 describe('currentUsage', () => {
+  /** This session, and two others that reported usage. */
+  const THIS = { id: fixtureId(2, 401), driver: 'codex' as const };
+  const OTHER = fixtureId(2, 402);
+  const ANOTHER = fixtureId(2, 403);
+
   /**
    * A `usage.updated` event of the session.
    *
@@ -168,6 +173,7 @@ describe('currentUsage', () => {
    * @param ts - Time.
    * @param driver - Driver reporting.
    * @param usedPercent - The weekly meter's percentage.
+   * @param accountLabel - The account it names.
    * @returns The event.
    */
   function usageEvent(
@@ -175,6 +181,7 @@ describe('currentUsage', () => {
     ts: string,
     driver: 'claude-code' | 'codex',
     usedPercent: number,
+    accountLabel: string | null = 'you@example.com',
   ): SessionEvent {
     return parseSessionEvent({
       seq,
@@ -182,32 +189,97 @@ describe('currentUsage', () => {
       type: 'usage.updated',
       payload: {
         driver,
-        accountLabel: 'you@example.com',
+        accountLabel,
         planLabel: null,
         meters: [{ ...claude('under-pace').meters[0], usedPercent }],
       },
     });
   }
 
-  it('takes the report of the session driver', () => {
-    const reading = currentUsage(usageScenarios['under-pace'], null, 'codex');
+  /**
+   * A Codex report of one account, as `GET /api/usage` lists it.
+   *
+   * @param accountLabel - The account.
+   * @param sessionId - Session whose runner reported it.
+   * @param minute - Minutes after the fixtures' epoch at which it was reported.
+   * @param usedPercent - The weekly meter's percentage.
+   * @returns The report.
+   */
+  function codexReport(
+    accountLabel: string,
+    sessionId: string,
+    minute: number,
+    usedPercent: number,
+  ): UsageReport {
+    return {
+      ...claude('under-pace'),
+      driver: 'codex',
+      accountLabel,
+      sessionId,
+      reportedAt: fixtureTime(minute),
+      meters: [{ ...claude('under-pace').meters[0]!, usedPercent }],
+    };
+  }
+
+  it('takes the report of the session driver when it has one account', () => {
+    const reading = currentUsage(usageScenarios['under-pace'], null, {
+      id: OTHER,
+      driver: 'codex',
+    });
     expect(reading?.meters[1]?.model).toBe('GPT-6.2');
   });
 
   it('prefers the session stream reading when it is newer', () => {
+    const session = { id: OTHER, driver: 'claude-code' as const };
     const newer = usageEvent(40, fixtureTime(119), 'claude-code', 42);
     const older = usageEvent(30, fixtureTime(100), 'claude-code', 7);
     const reports = usageScenarios['under-pace'];
-    expect(currentUsage(reports, [older, newer], 'claude-code')?.meters[0]?.usedPercent).toBe(42);
+    expect(currentUsage(reports, [older, newer], session)?.meters[0]?.usedPercent).toBe(42);
     // The report (3 minutes before "now") is newer than this event.
-    expect(currentUsage(reports, [older], 'claude-code')?.meters[0]?.usedPercent).toBe(10);
+    expect(currentUsage(reports, [older], session)?.meters[0]?.usedPercent).toBe(10);
+  });
+
+  it("takes the report of the account the session's own reading names", () => {
+    // Two Codex accounts, listed by account; the other one reported last.
+    const reports = [
+      codexReport('work@example.com', OTHER, 119, 80),
+      codexReport('you@example.com', ANOTHER, 117, 10),
+    ];
+    const own = usageEvent(5, fixtureTime(110), 'codex', 42);
+    const reading = currentUsage(reports, [own], THIS);
+    expect(reading?.accountLabel).toBe('you@example.com');
+    // That account's report is newer than the session's own reading.
+    expect(reading?.meters[0]?.usedPercent).toBe(10);
+    // No report of that account: the session's own reading, never the other account's.
+    const alone = currentUsage([reports[0]!], [own], THIS);
+    expect(alone).toMatchObject({ accountLabel: 'you@example.com' });
+    expect(alone?.meters[0]?.usedPercent).toBe(42);
+  });
+
+  it('prefers the report this session made before its reading arrives', () => {
+    const reports = [
+      codexReport('work@example.com', OTHER, 119, 80),
+      codexReport('you@example.com', THIS.id, 117, 10),
+    ];
+    expect(currentUsage(reports, [], THIS)?.accountLabel).toBe('you@example.com');
+  });
+
+  it('picks no account when several match the driver and none is the session', () => {
+    const reports = [
+      codexReport('work@example.com', OTHER, 119, 80),
+      codexReport('you@example.com', ANOTHER, 117, 10),
+    ];
+    expect(currentUsage(reports, [], THIS)).toBeNull();
+    // A reading that names no account cannot choose either: its own reading.
+    const unnamed = usageEvent(5, fixtureTime(110), 'codex', 42, null);
+    expect(currentUsage(reports, [unnamed], THIS)?.meters[0]?.usedPercent).toBe(42);
   });
 
   it('ignores the readings of another driver, and has none without any', () => {
     const codex = usageEvent(3, fixtureTime(110), 'codex', 50);
-    expect(currentUsage(null, [codex], 'claude-code')).toBeNull();
-    expect(currentUsage(undefined, null, 'claude-code')).toBeNull();
-    expect(currentUsage(null, [codex], 'codex')?.meters[0]?.usedPercent).toBe(50);
+    expect(currentUsage(null, [codex], { id: OTHER, driver: 'claude-code' })).toBeNull();
+    expect(currentUsage(undefined, null, { id: OTHER, driver: 'claude-code' })).toBeNull();
+    expect(currentUsage(null, [codex], THIS)?.meters[0]?.usedPercent).toBe(50);
   });
 });
 

@@ -41,7 +41,10 @@ rows, the pace sentence, the shared tick line).
   the meters when they share it, with the reset time on phones. One sentence
   at most: limit reached, red ("Big prompts may be cut off until …"), else
   the earliest limit before the reset at the current pace. The pinned account takes at most 45 % of the inline
-  panel; past that its meter list scrolls.
+  panel; past that its meter list scrolls. A driver can have several accounts: the
+  session's own reading names its account, and only that account's report
+  can replace it; before that reading, the report the session made, else
+  the driver's only one (with several, none is picked).
 - **Layouts.** Inline (`useShellLayout().panelInline`): branch line above the
   card, author line, account pinned at the bottom. Sheet: head → base in the
   card, no author line, no merge row while it only says "Checking merge

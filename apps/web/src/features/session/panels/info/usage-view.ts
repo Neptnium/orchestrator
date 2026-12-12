@@ -29,30 +29,54 @@ export interface UsageReading {
   reportedAt: string;
 }
 
+/** The session whose account the usage is shown for. */
+export interface UsageSessionInput {
+  /** Session id, to recognise the reports its runner made. */
+  id: string;
+  /** Its driver. */
+  driver: AgentDriverId;
+}
+
 /**
- * Picks the newest usage reading of a driver: the last report of
- * `GET /api/usage` (any session of that account) or the last `usage.updated`
- * of this session's stream, whichever is newer.
+ * Picks the newest usage reading of the session's account: the report of
+ * `GET /api/usage` for that account, or the last `usage.updated` of this
+ * session's stream, whichever is newer.
+ *
+ * @remarks
+ * The server lists one report per driver and account, so a driver can have
+ * several (two Codex accounts). The session's own reading names its account,
+ * and only that account's report can replace it. Before any reading of the
+ * session, a report its runner made is the session's; else the only report
+ * of the driver; with several accounts and none of them the session's, none
+ * is picked rather than an arbitrary account. A reading that names no account
+ * is compared with no report but the session's own.
  *
  * @param reports - `GET /api/usage`, or null/undefined when unknown (loading, no such route).
  * @param events - The session's events in seq order, or null when not available.
- * @param driver - The session's driver.
- * @returns The reading, or null when the driver reported nothing.
+ * @param session - The session: its id and driver.
+ * @returns The reading, or null when nothing is known of the session's account.
  */
 export function currentUsage(
   reports: readonly UsageReport[] | null | undefined,
   events: readonly SessionEvent[] | null,
-  driver: AgentDriverId,
+  session: UsageSessionInput,
 ): UsageReading | null {
-  const report = reports?.find((entry) => entry.driver === driver);
   let live: UsageReading | null = null;
   const latest = events?.findLast(
-    (event) => event.type === 'usage.updated' && event.payload.driver === driver,
+    (event) => event.type === 'usage.updated' && event.payload.driver === session.driver,
   );
   if (latest?.type === 'usage.updated') {
     const { accountLabel, planLabel, meters } = latest.payload;
     live = { accountLabel, planLabel, meters, reportedAt: latest.ts };
   }
+  const ofDriver = (reports ?? []).filter((entry) => entry.driver === session.driver);
+  const own = ofDriver.find((entry) => entry.sessionId === session.id);
+  const report =
+    live === null
+      ? (own ?? (ofDriver.length === 1 ? ofDriver[0] : undefined))
+      : live.accountLabel === null
+        ? own
+        : ofDriver.find((entry) => entry.accountLabel === live.accountLabel);
   if (report === undefined) return live;
   if (live !== null && Date.parse(live.reportedAt) >= Date.parse(report.reportedAt)) return live;
   const { accountLabel, planLabel, meters, reportedAt } = report;

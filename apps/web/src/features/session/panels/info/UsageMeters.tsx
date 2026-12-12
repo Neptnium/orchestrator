@@ -86,8 +86,8 @@ function UsageBody({ session, events, layout }: UsageBodyProps) {
   const now = useNow(60_000);
   const query = useQuery(usageQuery());
   const reading = useMemo(
-    () => currentUsage(query.data, events, session.driver),
-    [query.data, events, session.driver],
+    () => currentUsage(query.data, events, { id: session.id, driver: session.driver }),
+    [query.data, events, session.id, session.driver],
   );
   const rows = useMemo(
     () => (reading === null ? [] : usageMeterRows(reading.meters, now)),
