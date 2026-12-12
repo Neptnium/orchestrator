@@ -110,21 +110,35 @@ function findCard(container: Element, sessionId: string): HTMLElement | null {
 }
 
 /**
+ * The phone board's selected stage tab, where focus goes when the focused
+ * card leaves the stage shown.
+ *
+ * @param container - Element holding the board.
+ * @returns The selected tab, or null (desktop columns have none).
+ */
+export function selectedStageTab(container: Element): HTMLElement | null {
+  return container.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+}
+
+/**
  * Keeps keyboard focus on a card when it changes column.
  *
  * @remarks
  * A card that changes column is a new element in another list, so the
  * focused one disappears and focus falls back to the page. After each board
  * update, if the focused card was removed and nothing else took focus, the
- * card's new element gets it back. A card that left the board (or the
- * phone's selected stage) is let go.
+ * card's new element gets it back. When the card is no longer drawn (it
+ * left the board, or the phone's selected stage), `fallback` gets focus.
  *
  * @param containerRef - Element holding the columns.
  * @param version - Changes whenever the cards may have moved (the board).
+ * @param fallback - Finds what takes focus when the card is not drawn any
+ *   more (the phone's selected stage tab), or null to leave focus alone.
  */
 export function useKeepCardFocus(
   containerRef: RefObject<HTMLElement | null>,
   version: unknown,
+  fallback: (container: Element) => HTMLElement | null = () => null,
 ): void {
   const focused = useRef<string | null>(null);
 
@@ -163,7 +177,11 @@ export function useKeepCardFocus(
     const active = document.activeElement;
     if (active !== null && active !== document.body) return;
     const card = findCard(container, sessionId);
-    if (card === null) focused.current = null;
-    else card.focus();
-  }, [containerRef, version]);
+    if (card !== null) {
+      card.focus();
+      return;
+    }
+    focused.current = null;
+    fallback(container)?.focus();
+  }, [containerRef, version, fallback]);
 }
