@@ -125,6 +125,8 @@ export default [
       usageShot('expired'),
       usageShot('unpaced'),
       usageShot('long'),
+      // Twenty meters: the pinned account keeps to 45 % of the panel and its list scrolls.
+      usageShot('many'),
       usageShot('none'),
       usageShot('missing'),
       { ...usageShot('error'), waitFor: 'section[aria-label="Account"] [role="alert"]' },

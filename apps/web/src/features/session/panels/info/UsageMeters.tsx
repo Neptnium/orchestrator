@@ -11,7 +11,7 @@ import { RetryButton } from './PullRequestSection';
 import { usageQuery } from './queries';
 import {
   currentUsage,
-  sharedTickLine,
+  sharedMeterLine,
   usageMeterRows,
   usageNote,
   type UsageMeterRow,
@@ -108,9 +108,9 @@ function UsageBody({ session, events, layout }: UsageBodyProps) {
   }
   const account = reading?.accountLabel ?? null;
   const sheet = layout === 'sheet';
-  const resets = new Set(rows.map((row) => row.reset));
-  const sharedReset = sheet && resets.size === 1 && !resets.has(null);
-  const tickLine = sharedTickLine(rows, sharedReset);
+  // The phone layout has no reset column: a reset time all meters share goes under them.
+  const shared = sharedMeterLine(rows, sheet);
+  const sharedReset = shared?.reset === true;
   const note = usageNote(rows, now);
   return (
     <>
@@ -132,28 +132,38 @@ function UsageBody({ session, events, layout }: UsageBodyProps) {
             : 'No current reading: the reported windows have reset.'}
         </p>
       ) : (
+        // Inline, the list scrolls inside the bounded footer (up to 32 meters).
         <div
-          className={cx(
-            'grid items-center gap-x-2.5 text-secondary',
-            sheet
-              ? 'grid-cols-[minmax(0,max-content)_minmax(0,1fr)_max-content] gap-x-3'
-              : // The reset column keeps 64px when a long title takes the rest.
-                'grid-cols-[minmax(0,max-content)_minmax(64px,1fr)_64px_max-content]',
-          )}
+          role="group"
+          aria-label="Usage meters"
+          tabIndex={sheet ? undefined : 0}
+          className={sheet ? undefined : 'min-h-0 overflow-y-auto'}
         >
-          {rows.map((row) => (
-            <MeterRow key={row.key} row={row} sheet={sheet} showReset={!sharedReset} />
-          ))}
+          <div
+            className={cx(
+              'grid items-center gap-x-2.5 text-secondary',
+              sheet
+                ? 'grid-cols-[minmax(0,max-content)_minmax(0,1fr)_max-content] gap-x-3'
+                : // The reset column keeps 64px when a long title takes the rest.
+                  'grid-cols-[minmax(0,max-content)_minmax(64px,1fr)_64px_max-content]',
+            )}
+          >
+            {rows.map((row) => (
+              <MeterRow key={row.key} row={row} sheet={sheet} showReset={!sharedReset} />
+            ))}
+          </div>
         </div>
       )}
-      {tickLine !== null && (
-        <p className="num m-0 flex items-center gap-1.5 text-meta text-ink-3">
-          <span aria-hidden="true" className="h-3 w-0.5 flex-none rounded-[1px] bg-ink" />
-          {tickLine}
+      {shared !== null && (
+        <p className="num m-0 flex flex-none items-center gap-1.5 text-meta text-ink-3">
+          {shared.tick && (
+            <span aria-hidden="true" className="h-3 w-0.5 flex-none rounded-[1px] bg-ink" />
+          )}
+          {shared.text}
         </p>
       )}
       {note !== null && (
-        <p className="m-0 flex items-start gap-1.5 text-secondary text-ink-2">
+        <p className="m-0 flex flex-none items-start gap-1.5 text-secondary text-ink-2">
           <Icon
             name="info"
             size={14}
@@ -234,7 +244,8 @@ export function AccountFooter({
   return (
     <section
       aria-label="Account"
-      className="flex flex-none flex-col gap-2 border-t border-line px-5 pt-3.5 pb-4"
+      // At most 45 % of the panel: many meters scroll, the sections above stay reachable.
+      className="flex max-h-[45%] min-h-0 flex-none flex-col gap-2 border-t border-line px-5 pt-3.5 pb-4"
     >
       <UsageBody session={session} events={events} layout="inline" />
     </section>

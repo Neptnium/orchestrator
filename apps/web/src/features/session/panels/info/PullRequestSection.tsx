@@ -317,7 +317,8 @@ export function PullRequestSection({ session, lookup, layout }: PullRequestSecti
         <BranchLine branch={branch} base={detail?.base.ref ?? null} />
       )}
       {body}
-      {pr !== null && lookup.data === undefined && lookup.error !== null && (
+      {/* The last read failed but something is known (an earlier read, the summary): keep it, say so. */}
+      {lookup.error !== null && (lookup.data !== undefined || pr !== null) && (
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <p role="alert" className="m-0 text-secondary text-ink-3">
             Showing the last known state: {errorMessage(lookup.error)}

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { FIXTURE_NOW, fixtureTime } from '../../../../../test/fixtures/v2/shared/ids.ts';
 import { usageScenarios } from '../../../../../test/fixtures/v2/session/panels/info/data.ts';
 import { formatDay, formatSoon } from './format';
-import { currentUsage, sharedTickLine, usageMeterRows, usageNote } from './usage-view';
+import { currentUsage, sharedMeterLine, usageMeterRows, usageNote } from './usage-view';
 
 const NOW = Date.parse(FIXTURE_NOW);
 const PARIS = 'Europe/Paris';
@@ -52,8 +52,16 @@ describe('usage meter rows', () => {
       description: 'Weekly, Fable: 5% used, now day 6 of 7',
     });
     expect(usageNote(rows('under-pace'), NOW, PARIS)).toBeNull();
-    expect(sharedTickLine(rows('under-pace'), false)).toBe('Now: day 6 of 7');
-    expect(sharedTickLine(rows('under-pace'), true)).toBe('Now: day 6 of 7 · both reset Sat 19:00');
+    expect(sharedMeterLine(rows('under-pace'), false)).toEqual({
+      tick: true,
+      text: 'Now: day 6 of 7',
+      reset: false,
+    });
+    expect(sharedMeterLine(rows('under-pace'), true)).toEqual({
+      tick: true,
+      text: 'Now: day 6 of 7 · both reset Sat 19:00',
+      reset: true,
+    });
   });
 
   it('turns orange ahead of pace and says when the limit comes', () => {
@@ -89,13 +97,34 @@ describe('usage meter rows', () => {
     });
     // No window: the driver's own label names it.
     expect(burst?.title).toBe('Burst limit');
-    expect(sharedTickLine(rows('unknown'), true)).toBeNull();
+    expect(sharedMeterLine(rows('unknown'), true)).toBeNull();
   });
 
   it('hides a reading whose window already reset', () => {
     const shown = rows('expired');
     expect(shown.map((row) => row.title)).toEqual(['5-hour']);
     expect(shown[0]).toMatchObject({ tick: 'Now: hour 4 of 5', reset: 'Resets today 03:00' });
+  });
+
+  it('writes a shared reset time even when there is no tick to share', () => {
+    const meter: UsageMeter = {
+      meterId: 'weekly',
+      label: 'Weekly limit',
+      model: null,
+      windowSeconds: null,
+      usedPercent: 35,
+      resetsAt: fixtureTime(120 + 42 * 60),
+      status: 'ok',
+    };
+    const shown = usageMeterRows([meter], NOW, PARIS);
+    expect(shown[0]?.tick).toBeNull();
+    expect(sharedMeterLine(shown, true)).toEqual({
+      tick: false,
+      text: 'Resets Sat 19:00',
+      reset: true,
+    });
+    // Inline, each row has its reset column: nothing to write under them.
+    expect(sharedMeterLine(shown, false)).toBeNull();
   });
 
   it('draws a known percentage without a tick when the window is unknown', () => {

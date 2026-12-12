@@ -184,23 +184,41 @@ export function usageNote(
   return { hue: 'orange', text: named(pacing.row, `At this pace you hit the limit ${day}`) };
 }
 
+/** The line written once under the meters, from {@link sharedMeterLine}. */
+export interface SharedMeterLine {
+  /** True when it starts with the tick's label (drawn after a small tick). */
+  tick: boolean;
+  /** The text ("Now: day 6 of 7 · both reset Sat 19:00", "Resets Sat 19:00"). */
+  text: string;
+  /** True when it carries the reset time, so the rows leave theirs out. */
+  reset: boolean;
+}
+
 /**
- * The tick label every shown meter shares, written once under them ("Now:
- * day 6 of 7"), with the reset time when they share it too (the phone
- * layout, which has no reset column).
+ * What every shown meter shares, written once under them: the tick's label
+ * ("Now: day 6 of 7") and, in the phone layout (no reset column), the reset
+ * time, also when there is no tick.
  *
  * @param rows - The shown meters.
  * @param withReset - Whether to add the shared reset time.
- * @returns The line, or null when the meters disagree or have no tick.
+ * @returns The line, or null when the meters share neither.
  */
-export function sharedTickLine(rows: readonly UsageMeterRow[], withReset: boolean): string | null {
-  const ticks = new Set(rows.map((row) => row.tick));
-  const [tick] = ticks;
-  if (ticks.size !== 1 || tick === null || tick === undefined) return null;
-  if (!withReset) return tick;
-  const resets = new Set(rows.map((row) => row.reset));
-  const [reset] = resets;
-  if (resets.size !== 1 || reset === null || reset === undefined) return tick;
+export function sharedMeterLine(
+  rows: readonly UsageMeterRow[],
+  withReset: boolean,
+): SharedMeterLine | null {
+  const shared = (values: readonly (string | null)[]): string | null =>
+    new Set(values).size === 1 ? (values[0] ?? null) : null;
+  const tick = shared(rows.map((row) => row.tick));
+  const reset = withReset ? shared(rows.map((row) => row.reset)) : null;
+  if (tick === null && reset === null) return null;
   const subject = rows.length === 1 ? 'resets' : rows.length === 2 ? 'both reset' : 'all reset';
-  return `${tick} · ${reset.replace(/^Resets/, subject)}`;
+  const resetText = reset?.replace(/^Resets/, subject) ?? null;
+  const text =
+    tick === null
+      ? `${(resetText ?? '').charAt(0).toUpperCase()}${(resetText ?? '').slice(1)}`
+      : resetText === null
+        ? tick
+        : `${tick} · ${resetText}`;
+  return { tick: tick !== null, text, reset: reset !== null };
 }

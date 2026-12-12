@@ -1,3 +1,4 @@
+import { isTerminalSessionStatus } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { errorMessage } from '../../../../lib/http';
 import { useSessionEvents } from '../../../../lib/session-events-context';
@@ -13,6 +14,7 @@ import { PullRequestSection } from './PullRequestSection';
 import { SessionSection } from './SessionSection';
 import { AccountFooter, UsageSection } from './UsageMeters';
 import { usePullRequest } from './use-pull-request';
+import { useSnapshotsAfterEnd } from './use-snapshots-after-end';
 
 /**
  * The side panel's Info tab (V2WorkerInfo.html, V2MobilePanel.html): the
@@ -31,6 +33,13 @@ export function InfoTab({ sessionId }: SidePanelTabProps) {
   const { data: session, error } = useQuery(sessionQuery(sessionId));
   const lookup = usePullRequest(sessionId);
   const events = useSessionEvents(sessionId);
+  // After the end, the page's stream is closed: follow the pull request until it is merged.
+  const following =
+    session !== undefined &&
+    isTerminalSessionStatus(session.status) &&
+    lookup.data?.kind !== 'not_configured' &&
+    !(lookup.data?.kind === 'found' && lookup.data.pullRequest.state === 'merged');
+  useSnapshotsAfterEnd(sessionId, session?.lastSeq ?? 0, following);
   const scroll = cx(
     'flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto',
     layout === 'inline' ? 'px-5 pt-[18px] pb-6' : 'px-4 pt-3 pb-6',

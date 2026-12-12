@@ -40,7 +40,8 @@ rows, the pace sentence, the shared tick line).
   percentage; expired readings hidden. The tick's label is written once under
   the meters when they share it, with the reset time on phones. One sentence
   at most: limit reached, red ("Big prompts may be cut off until …"), else
-  the earliest limit before the reset at the current pace.
+  the earliest limit before the reset at the current pace. The pinned account takes at most 45 % of the inline
+  panel; past that its meter list scrolls.
 - **Layouts.** Inline (`useShellLayout().panelInline`): branch line above the
   card, author line, account pinned at the bottom. Sheet: head → base in the
   card, no author line, no merge row while it only says "Checking merge
@@ -50,7 +51,12 @@ rows, the pace sentence, the shared tick line).
   would otherwise be lost) and then follows the frames; the usage is read
   when the tab opens and on window focus once stale. The toggles and the
   activity need no read of their own: the session page, always mounted,
-  keeps the session (`status` frames) and its events.
+  keeps the session (`status` frames) and its events. Once the
+  session has ended, the page closes its stream: the tab then opens one of
+  its own from the last seq (snapshot frames only, no replay) until the pull
+  request is merged (`use-snapshots-after-end.ts`). When a read fails while
+  something is known (an earlier read, the summary), the tab keeps it and
+  says "Showing the last known state" with "Try again".
 
 Fixtures: `test/fixtures/v2/session/panels/info/` (an own copy of speed-trap
 with its git history and toggles, the sample pull requests, and the

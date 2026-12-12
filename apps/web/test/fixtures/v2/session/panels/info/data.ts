@@ -692,6 +692,7 @@ export const USAGE_SCENARIOS = [
   'expired',
   'unpaced',
   'long',
+  'many',
   'none',
   'missing',
   'error',
@@ -841,6 +842,32 @@ export const usageScenarios: Readonly<
         status: 'ok',
       }),
     ],
+  }),
+  // Twenty meters (the protocol allows 32): three windows for the account and six models.
+  many: reports({
+    accountLabel: ACCOUNT,
+    planLabel: 'Max',
+    meters: () =>
+      [null, 'Fable', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6.2', 'GPT-6.1']
+        .flatMap((model) =>
+          (
+            [
+              ['five_hour', 5 * 3600, 120],
+              ['one_day', 24 * 3600, 600],
+              ['seven_day', WEEK_SECONDS, 42 * 60],
+            ] as const
+          ).map(([window, windowSeconds, resetIn], index) =>
+            meter({
+              meterId: `${window}${model === null ? '' : `_${model.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`}`,
+              model,
+              windowSeconds,
+              usedPercent: (index * 17 + (model?.length ?? 0) * 7) % 95,
+              resetsAt: later(resetIn),
+              status: 'ok',
+            }),
+          ),
+        )
+        .slice(0, 20),
   }),
   none: [],
 };

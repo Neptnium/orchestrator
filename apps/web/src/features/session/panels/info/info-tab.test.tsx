@@ -434,6 +434,116 @@ describe('Info tab', () => {
     ).toBe('Committed docs(osint_multi_speed-trap_qr): say why only block 2 gets a limit');
   });
 
+  it('keeps the last pull request and says when reading it again failed', async () => {
+    let failing = false;
+    await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.pathname.endsWith('/pull-request')
+          ? failing
+            ? error(502, 'Bad Gateway', 'The git host did not answer.')
+            : json(200, speedTrapPullRequest)
+          : undefined,
+    });
+    const first = await infoPanel();
+    await waitFor(() => hasText(speedTrapPullRequest.title, first));
+    // Closed and opened again while the git host fails: the read on opening fails.
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    await waitFor(() => document.querySelector('aside') === null);
+    failing = true;
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    const pr = section(await infoPanel(), 'Pull request');
+    const alert = await waitFor(() => pr.querySelector('[role="alert"]'), 5000);
+    expect(alert.textContent).toBe('Showing the last known state: The git host did not answer.');
+    expect(hasText(speedTrapPullRequest.title, pr)).toBe(true);
+    failing = false;
+    click(named<HTMLButtonElement>('button', 'Try again')!);
+    await waitFor(() => pr.querySelector('[role="alert"]') === null);
+    expect(hasText('Checking merge readiness', pr)).toBe(true);
+  });
+
+  it('keeps following the pull request after the session ends', async () => {
+    let session = infoSession;
+    const { streams } = await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.method === 'GET' && request.pathname === `/api/sessions/${INFO_SESSION_ID}`
+          ? json(200, session)
+          : undefined,
+    });
+    const pr = section(await infoPanel(), 'Pull request');
+    await waitFor(() => hasText('Checking merge readiness', pr));
+    expect(streams).toHaveLength(1);
+
+    // The worker stops: the page's stream closes after the terminal event.
+    const lastSeq = infoSession.lastSeq + 1;
+    session = { ...infoSession, status: 'stopped', activity: 'stopped', lastSeq };
+    streams[0]?.emit(
+      parseSessionEvent({
+        seq: lastSeq,
+        ts: fixtureTime(119),
+        type: 'session.stopped',
+        payload: { reason: 'user' },
+      }),
+    );
+    await waitFor(() => streams[0]?.closed());
+    // The panel follows the pull request's snapshots by itself, without replaying the log.
+    const snapshots = await waitFor(() => streams[1]);
+    expect(snapshots.url).toBe(`/api/sessions/${INFO_SESSION_ID}/stream?after=${String(lastSeq)}`);
+
+    // Merged on the git host after the worker stopped.
+    snapshots.send('pull-request', pullRequestVariants.merged);
+    await waitFor(() => hasText('This pull request was merged.', pr));
+    // Merged is final: nothing more to follow.
+    await waitFor(() => snapshots.closed());
+  });
+
+  it('shows the reset of a meter without a tick in the phone sheet', async () => {
+    await renderApp({
+      route: INFO_ROUTE,
+      mobile: true,
+      respond: (request) =>
+        request.pathname === '/api/usage'
+          ? json(200, [
+              {
+                driver: 'claude-code',
+                accountLabel: 'you@example.com',
+                planLabel: null,
+                meters: [
+                  {
+                    meterId: 'weekly',
+                    label: 'Weekly limit',
+                    model: null,
+                    windowSeconds: null,
+                    usedPercent: 35,
+                    resetsAt: fixtureTime(120 + 42 * 60),
+                    status: 'ok',
+                  },
+                ],
+                sessionId: INFO_SESSION_ID,
+                reportedAt: fixtureTime(117),
+              },
+            ])
+          : undefined,
+    });
+    click(named<HTMLButtonElement>('button', 'Show the session panel')!);
+    const usage = await waitFor(() =>
+      document.querySelector<HTMLElement>('[role="dialog"] section[aria-label="Usage"]'),
+    );
+    await waitFor(() => usage.querySelector('[role="img"]'));
+    expect(hasText('Resets', usage)).toBe(true);
+  });
+
+  it('bounds the pinned account so the panel above it stays reachable', async () => {
+    await renderApp({ route: INFO_ROUTE, mock: { infoUsage: 'many' } });
+    const account = section(await infoPanel(), 'Account');
+    await waitFor(() => account.querySelectorAll('[role="img"]').length === 20);
+    expect(account.className).toContain('max-h-');
+    const list = account.querySelector<HTMLElement>('[aria-label="Usage meters"]');
+    expect(list?.className).toContain('overflow-y-auto');
+    expect(list?.querySelectorAll('[role="img"]')).toHaveLength(20);
+  });
+
   it('shows an error when the pull request cannot be read, and tries again', async () => {
     let failing = true;
     await renderApp({
