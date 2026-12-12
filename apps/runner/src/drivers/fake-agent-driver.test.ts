@@ -1,8 +1,11 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import type { OrchestratorToolResponse, OrchestratorWorker } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
+import { FAKE_ORCHESTRATOR_FLOW_MARKER } from '../orchestrator/fake-flow.js';
 import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
 import { ClaudeCodeDriver } from './claude-code-driver.js';
 import { CodexDriver } from './codex-driver.js';
@@ -133,6 +136,66 @@ describe('FakeAgentDriver', () => {
     const scripted = await new FakeAgentDriver(0, usage).startSession(ctx);
     expect(events).toEqual([{ type: 'usage.updated', payload: { driver: 'fake', ...usage } }]);
     await scripted.close();
+  });
+
+  it('waits for an orchestrator command as long as it takes, unlike its git commands', async () => {
+    // create_worker answers late, as when the user takes time to approve it
+    // (`approve_for_me`): the git commands' deadline must not cut it.
+    const bin = join(workdir, 'bin');
+    await mkdir(bin);
+    const worker: OrchestratorWorker = {
+      sessionId: randomUUID(),
+      name: 'fake-worker',
+      title: 'Fake worker',
+      driver: 'fake',
+      model: null,
+      effort: null,
+      approvalMode: 'approve_for_me',
+      status: 'running',
+      activity: 'idle',
+      branch: 'test/fake-worker',
+      pullRequest: null,
+      spawnedByCaller: true,
+      archived: false,
+      createdAt: new Date().toISOString(),
+      lastActivityAt: null,
+    };
+    const responses: OrchestratorToolResponse[] = [
+      { op: 'list_workers', workers: [], truncated: false },
+      { op: 'create_worker', worker },
+      { op: 'message_worker', worker, commandId: randomUUID() },
+    ];
+    for (const response of responses) {
+      const answer = JSON.stringify({ requestId: randomUUID(), status: 'ok', response });
+      const delay = response.op === 'create_worker' ? 'sleep 1\n' : '';
+      await writeFile(
+        join(bin, response.op),
+        `#!/bin/sh\n${delay}cat <<'JSON'\n${answer}\nJSON\n`,
+        { mode: 0o755 },
+      );
+    }
+    const session = await new FakeAgentDriver(0, undefined, 200).startSession({
+      sessionId: 's',
+      workdir,
+      env: { PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` },
+      log: createLogger('silent'),
+    });
+    const events: DriverEvent[] = [];
+    const result = await session.runTurn({
+      turnId: 't-1',
+      text: FAKE_ORCHESTRATOR_FLOW_MARKER,
+      signal: new AbortController().signal,
+      emit: (event) => events.push(event),
+      requestPermission: () => Promise.reject(new Error('The flow asks nothing itself')),
+    });
+    await session.close();
+    expect(result.stopReason).toBe('end_turn');
+    expect(
+      events.flatMap((event) => (event.type === 'tool.result' ? [event.payload.status] : [])),
+    ).toEqual(['completed', 'completed', 'completed']);
+    expect(
+      events.flatMap((event) => (event.type === 'assistant.delta' ? [event.payload.text] : [])),
+    ).toEqual(['I listed the workers, created one, and sent it a follow-up.']);
   });
 
   it('registers the real drivers', () => {

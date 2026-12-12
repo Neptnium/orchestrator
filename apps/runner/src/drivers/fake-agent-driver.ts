@@ -99,10 +99,12 @@ export class FakeAgentDriver implements AgentDriver {
    *
    * @param speed - Multiplier applied to every delay (1 = about 15 s per turn).
    * @param usage - Account snapshot explicitly supplied by a test.
+   * @param gitCommandTimeoutMs - Deadline of each command of the git flow; tests shorten it.
    */
   constructor(
     private readonly speed: number,
     private readonly usage?: Omit<EventPayload<'usage.updated'>, 'driver'>,
+    private readonly gitCommandTimeoutMs = FAKE_GIT_COMMAND_TIMEOUT_MS,
   ) {}
 
   /**
@@ -115,7 +117,9 @@ export class FakeAgentDriver implements AgentDriver {
     if (this.usage !== undefined) {
       ctx.emit?.({ type: 'usage.updated', payload: { ...this.usage, driver: 'fake' } });
     }
-    return Promise.resolve(new FakeAgentSession(ctx.workdir, this.speed, ctx.env ?? {}));
+    return Promise.resolve(
+      new FakeAgentSession(ctx.workdir, this.speed, ctx.env ?? {}, this.gitCommandTimeoutMs),
+    );
   }
 }
 
@@ -145,11 +149,13 @@ class FakeAgentSession implements AgentSession {
    * @param workdir - Directory the fake tools run in.
    * @param speed - Delay multiplier.
    * @param env - Variables the session's commands get (the runner's tools, no prompts).
+   * @param gitCommandTimeoutMs - Deadline of each command of the git flow.
    */
   constructor(
     private readonly workdir: string,
     private readonly speed: number,
     private readonly env: Readonly<Record<string, string>>,
+    private readonly gitCommandTimeoutMs: number,
   ) {}
 
   modelCatalog(): AgentModelCatalog {
@@ -192,7 +198,9 @@ class FakeAgentSession implements AgentSession {
     }
     if (turn.text.includes(FAKE_GIT_FLOW_MARKER)) return this.runGitFlow(turn);
     if (turn.text.includes(FAKE_ORCHESTRATOR_FLOW_MARKER)) {
-      return runFakeOrchestratorTurn(turn, (op, args) => this.command(op, args, turn.signal));
+      // No deadline: a command waits while the user is asked to approve it
+      // (`approve_for_me`), and bounds the rest of its wait itself.
+      return runFakeOrchestratorTurn(turn, (op, args) => this.command(op, args, turn.signal, null));
     }
     const { turnId, signal } = turn;
     const wait = (ms: number): Promise<void> => sleep(ms * this.speed, undefined, { signal });
@@ -460,12 +468,13 @@ class FakeAgentSession implements AgentSession {
   }
 
   /**
-   * Runs a command of the git flow in the workspace, with the session's
-   * environment and a deadline.
+   * Runs a command of a scripted flow in the workspace, with the session's
+   * environment.
    *
    * @param file - Program.
    * @param args - Arguments.
    * @param signal - The turn's signal.
+   * @param timeoutMs - Deadline; the git flow's by default, null for none.
    * @returns Exit code and combined output.
    * @throws AbortError when the turn is cancelled.
    */
@@ -473,12 +482,14 @@ class FakeAgentSession implements AgentSession {
     file: string,
     args: string[],
     signal: AbortSignal,
+    timeoutMs: number | null = this.gitCommandTimeoutMs,
   ): Promise<CommandOutcome> {
     try {
       const { stdout, stderr } = await execFileAsync(file, args, {
         cwd: this.workdir,
         signal,
-        timeout: FAKE_GIT_COMMAND_TIMEOUT_MS,
+        // 0: no deadline (`execFile`).
+        timeout: timeoutMs ?? 0,
         env: { ...withoutSecrets(process.env), ...this.env },
       });
       return { exitCode: 0, output: `${stdout}${stderr}` };

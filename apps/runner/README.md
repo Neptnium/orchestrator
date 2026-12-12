@@ -261,7 +261,14 @@ to run `echo hello from the sandbox`, runs it if allowed (or reports
 "Permission denied by the user"), then streams a summary. A prompt that
 contains `[fake:git]` runs its git flow instead: append a line to
 `fake-agent-change.md` and commit it, `git push`, then `orch-pr`, each as an
-`execute` tool call without a permission request.
+`execute` tool call without a permission request. Each git command has a
+2-minute deadline. In an orchestrator session, a prompt that contains
+`[fake:orchestrator]` runs `list_workers`, `create_worker` and
+`message_worker` through the sandbox's orchestrator commands, so the
+session's approval mode applies as for an agent (docs/protocol.md, "What an
+orchestrator may do"). These commands have no deadline of the driver: one
+waits as long as the user takes to answer its approval, and the command
+bounds the rest of its wait itself.
 
 Drivers receive `DriverSessionContext.env` (the tools' `PATH`, session id,
 socket, no-prompt variables) and add it to their agent's environment.
