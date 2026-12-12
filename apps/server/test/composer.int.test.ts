@@ -120,6 +120,45 @@ it('keeps new fields and commands off a legacy connection', async () => {
   }
 });
 
+it('keeps the shared catalog when a new runner reports an empty list', async () => {
+  const reportModels = async (name: string, models: DriverInfo['models']): Promise<string> => {
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name,
+      driver: 'codex',
+    });
+    const sandboxId = session.sandboxId!;
+    await waitForSandboxStart(api, session.id);
+    const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    try {
+      await runner.connect([], ['agent.models']);
+      await runner.nextCommand('session.attach');
+      await runner.emit(session.id, 2, [
+        {
+          type: 'session.ready',
+          payload: { workdir: '/w', runnerVersion: 'test', driver: 'codex' },
+        },
+        {
+          type: 'agent.models',
+          payload: { driver: 'codex', models, currentModelId: models[0]?.id ?? null },
+        },
+      ]);
+      return session.id;
+    } finally {
+      await runner.close();
+    }
+  };
+
+  await reportModels('signed in', [model]);
+  const emptySession = await reportModels('waiting for login', []);
+  const history = await api.json<EventsPage>('GET', `/api/sessions/${emptySession}/events`);
+  expect(history.events.at(-1)).toMatchObject({ type: 'agent.models', payload: { models: [] } });
+  const catalog = await other.json<DriverInfo[]>('GET', '/api/drivers');
+  expect(catalog.find(({ id }) => id === 'codex')).toMatchObject({
+    models: [model],
+    modelsSource: 'reported',
+  });
+});
+
 it('authenticates, limits, stores and resolves attachment references with the owner', async () => {
   const anonymous = new ApiClient(server.url);
   expect((await upload(anonymous, Buffer.from('hi'), 'hello.txt', 'text/plain')).status).toBe(401);

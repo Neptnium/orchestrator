@@ -175,7 +175,11 @@ export class EventLogService {
             .set({ model, effort, approval_mode: approvalMode })
             .where('id', '=', sessionId)
             .execute();
-        } else if (clean.type === 'agent.models' && clean.payload.driver === session.driver) {
+        } else if (
+          clean.type === 'agent.models' &&
+          clean.payload.driver === session.driver &&
+          clean.payload.models.length > 0
+        ) {
           const catalog = { driver: session.driver, models: JSON.stringify(clean.payload.models) };
           await tx
             .insertInto('driver_model_catalogs')
