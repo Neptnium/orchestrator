@@ -25,6 +25,7 @@ import {
 } from './common.js';
 import type { EventPayload, SessionEvent } from './events.js';
 import type { PermissionOption } from './permission.js';
+import type { SecretRedactor } from './redaction.js';
 import { SessionActivitySchema, sessionDisplayTitle, type SessionRole } from './session-meta.js';
 import { isTerminalSessionStatus, type SessionStatus, SessionStatusSchema } from './status.js';
 
@@ -673,16 +674,41 @@ export interface WorkerOutputView {
  * The newest entries are kept, within `maxChars` in total,
  * {@link MAX_ORCHESTRATOR_OUTPUT_ENTRIES} entries and
  * {@link MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS} per entry; a text that is too
- * long keeps its end, where a conclusion or a question usually is. The
- * events are stored ones, so known secret values are already replaced.
+ * long keeps its end, where a conclusion or a question usually is.
+ *
+ * Secrets: the output leaves the worker's sandbox for the orchestrator's,
+ * which holds less (a worker may push to the repository, an orchestrator
+ * may not). Stored events are redacted one at a time, and a secret that
+ * spans two chunks of a message is in neither of them: joining the chunks
+ * would rebuild it, and returning them apart would still hand over both
+ * halves. So:
+ * - every text is joined first, redacted next with `redactor`, and cut last
+ *   (a cut made first could leave half of a secret);
+ * - when another entry separates two runs of one message (a prompt queued
+ *   while the agent writes) and a secret spans the gap, the message is
+ *   returned whole, redacted, at its first run;
+ * - when `events` is the end of a log and not the whole log, the first run
+ *   of text in it is left out, unless the `turn.started` of its turn is in
+ *   `events` before it: its first chunks may be missing, and a secret that
+ *   started in them could not be recognised. `truncated` says so. An agent
+ *   writes one message at a time, so the messages after that one began
+ *   inside `events`.
+ *
+ * What this cannot do: the redactor only knows the values it holds. The
+ * server's registry holds its configuration secrets and the repository
+ * tokens it issued since it started; a value only the worker's runner knew
+ * is caught only where a single stored event held it whole.
  *
  * @param events - The worker's events, in seq order (the server passes the
  *   last {@link MAX_ORCHESTRATOR_OUTPUT_EVENTS}).
+ * @param redactor - The caller's secret registry: the server's. Required,
+ *   so that no caller returns output it did not redact.
  * @param maxChars - Most characters to return in total.
  * @returns The entries, oldest first, and whether older output was left out.
  */
 export function recentWorkerOutput(
   events: readonly SessionEvent[],
+  redactor: Pick<SecretRedactor, 'redact'>,
   maxChars = DEFAULT_ORCHESTRATOR_OUTPUT_CHARS,
 ): WorkerOutputView {
   interface Draft {
@@ -692,12 +718,18 @@ export function recentWorkerOutput(
     text: string;
     /** Message of an `assistant` draft, so its next chunks join it. */
     message: string | null;
+    /** True for a run of text whose first chunks may not be in `events`. */
+    cut: boolean;
   }
+  // Whether `events` is the end of a log: its first runs of text may have begun before it.
+  const windowed = events[0] !== undefined && events[0].seq > 1;
+  const turnsStarted = new Set<string>();
+  let sawText = false;
   let drafts: Draft[] = [];
   const tools = new Map<string, Draft>();
   const waiting = new Map<string, Draft>();
   const add = (event: SessionEvent, kind: OrchestratorOutputKind, text: string): Draft => {
-    const draft: Draft = { seq: event.seq, ts: event.ts, kind, text, message: null };
+    const draft: Draft = { seq: event.seq, ts: event.ts, kind, text, message: null, cut: false };
     drafts.push(draft);
     return draft;
   };
@@ -723,8 +755,14 @@ export function recentWorkerOutput(
       case 'assistant.delta': {
         const message = `${event.payload.turnId}:${event.payload.messageId}`;
         const last = drafts.at(-1);
-        if (last?.kind === 'assistant' && last.message === message) last.text += event.payload.text;
-        else add(event, 'assistant', event.payload.text).message = message;
+        if (last?.kind === 'assistant' && last.message === message) {
+          last.text += event.payload.text;
+        } else {
+          const run = add(event, 'assistant', event.payload.text);
+          run.message = message;
+          run.cut = windowed && !sawText && !turnsStarted.has(event.payload.turnId);
+          sawText = true;
+        }
         break;
       }
       case 'tool.call':
@@ -762,6 +800,9 @@ export function recentWorkerOutput(
       case 'agent.error':
         add(event, 'error', event.payload.message);
         break;
+      case 'turn.started':
+        turnsStarted.add(event.payload.turnId);
+        break;
       case 'turn.completed':
       case 'session.detached':
       case 'session.stopped':
@@ -773,20 +814,46 @@ export function recentWorkerOutput(
         break;
     }
   }
-  const written = drafts.filter((draft) => draft.text !== '');
+  // Runs of one message that another entry separates would be redacted apart.
+  const runsByMessage = new Map<string, Draft[]>();
+  for (const draft of drafts) {
+    if (draft.message === null) continue;
+    const runs = runsByMessage.get(draft.message);
+    if (runs === undefined) runsByMessage.set(draft.message, [draft]);
+    else runs.push(draft);
+  }
+  for (const runs of runsByMessage.values()) {
+    const [first, ...later] = runs;
+    if (first === undefined || later.length === 0) continue;
+    const joined = runs.map((run) => run.text).join('');
+    const apart = runs.map((run) => redactor.redact(run.text)).join('');
+    if (redactor.redact(joined) === apart) continue;
+    // A secret spans a gap: the message goes out whole, or not at all when its start is missing.
+    first.text = joined;
+    for (const run of later) run.text = '';
+  }
+  const whole = drafts.filter((draft) => !draft.cut);
   const entries: OrchestratorOutputEntry[] = [];
   // NaN compares false with everything, so it would pass every limit below.
   let budget = Number.isNaN(maxChars)
     ? 0
     : Math.max(0, Math.min(Math.floor(maxChars), MAX_ORCHESTRATOR_OUTPUT_CHARS));
-  let truncated = false;
-  for (let index = written.length - 1; index >= 0; index--) {
-    const draft = written[index];
-    if (draft === undefined) continue;
-    const text =
+  let truncated = whole.length < drafts.length;
+  for (let index = whole.length - 1; index >= 0; index--) {
+    const draft = whole[index];
+    if (draft === undefined || draft.text === '') continue;
+    const limit =
       entries.length < MAX_ORCHESTRATOR_OUTPUT_ENTRIES
-        ? cutToTail(draft.text, Math.min(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS, budget))
-        : '';
+        ? Math.min(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS, budget)
+        : 0;
+    if (limit <= 0) {
+      truncated = true;
+      break;
+    }
+    // Joined, then redacted, then cut: in that order, see the remarks.
+    const redacted = redactor.redact(draft.text);
+    if (redacted === '') continue;
+    const text = cutToTail(redacted, limit);
     if (text === '') {
       truncated = true;
       break;
@@ -796,7 +863,7 @@ export function recentWorkerOutput(
       ts: draft.ts,
       kind: draft.kind,
       text,
-      truncated: text.length < draft.text.length,
+      truncated: text.length < redacted.length,
     });
     budget -= text.length;
   }

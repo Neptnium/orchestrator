@@ -2591,8 +2591,24 @@ WebSocket, answered by one `orchestrator.response` with the same
   (`permission`) and per error (`error`). Reasoning, tool inputs and tool
   outputs are left out. The newest entries are kept within `maxChars`; an
   entry longer than 8,000 characters keeps its end (`truncated: true` on the
-  entry). The texts are the stored ones, so known secret values are already
-  replaced.
+  entry).
+- **Secrets in the output.** The output leaves the worker's sandbox for the
+  orchestrator's, which holds less: a worker may push to the repository, an
+  orchestrator may not. Stored events are redacted one at a time, and a
+  secret that spans two chunks of a message is in neither of them: joining
+  the chunks would rebuild it, and returning them apart would still hand
+  over both halves. `recentWorkerOutput` therefore takes the server's secret
+  registry as a required argument, and:
+  - joins every text first, redacts it next and cuts it last (a cut made
+    first could leave half of a secret);
+  - returns a message whole, redacted, at its first run, when another entry
+    separates two runs of it (a prompt queued while the agent writes) and a
+    secret spans the gap;
+  - leaves out the first run of text of the events it is given when they are
+    the end of a log and not the whole log, unless the `turn.started` of its
+    turn is among them before it: its first chunks may be missing, and a
+    secret that started in them could not be recognised. `truncated` says
+    so.
 - **Texts.** A first prompt and a message are 1 to 20,000 characters after
   trimming (`MAX_ORCHESTRATOR_MESSAGE_LENGTH`, the limit of a prompt of the
   user).
@@ -2660,11 +2676,21 @@ worker the mode asked for, or the orchestrator session's own mode at that
 moment when the one asked for is more permissive or `null`. An agent cannot
 hand a worker a freedom the user did not give the agent itself.
 
-**Known limit.** What a worker wrote reaches the orchestrator's agent
+**Known limits.** What a worker wrote reaches the orchestrator's agent
 through `read_worker_output`, and a worker reads files and pages nobody
 checked. Text there can try to steer the orchestrator. The rules above
 bound what that can do: workers of the same project and owner, up to the
 limit, under the session's approval mode.
+
+The redaction of that output only catches what the server's registry holds:
+its configuration secrets and the repository tokens it issued since it
+started. A value only the worker's runner knew, or a token issued before a
+server restart, is caught only where one stored event held it whole. The
+cause is upstream: a runner writes text in chunks and redacts each one, so
+it can store a secret in two halves. Closing it there (holding back the end
+of a chunk that could be the start of a secret, as `redactPartialTail` does
+for streams) is future work for the runner, and would also protect the chat
+itself.
 
 ### Errors
 
