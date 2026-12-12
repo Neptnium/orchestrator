@@ -1,4 +1,4 @@
-import type { SessionEvent } from '@app/protocol';
+import type { ProjectSnapshot, SessionEvent } from '@app/protocol';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { act } from 'react';
@@ -9,6 +9,7 @@ import { ShellExtensionsContext, type ShellExtensions } from '../src/shell/exten
 import { render } from './dom';
 import {
   mockApiResponse,
+  projectStreams,
   sessionStreams,
   type MockRequest,
   type MockResponse,
@@ -18,8 +19,9 @@ import {
 /*
  * Renders the whole app (real routes, shell and features) in jsdom against
  * the V2 fixtures' mock API: `fetch` is answered by `mockApiResponse`, and
- * `EventSource` by a stand-in that replays the fixture streams and lets a
- * test push live frames.
+ * `EventSource` by a stand-in that replays the fixture streams (session
+ * streams, and the project streams' snapshots) and lets a test push live
+ * frames.
  */
 
 /** A request the app sent. */
@@ -38,6 +40,8 @@ export interface FakeStream {
   url: string;
   /** Sends a `session-event` frame. */
   emit: (event: SessionEvent) => void;
+  /** Sends a frame of any event name (project stream frames: `session`, `project`...). */
+  send: (event: string, data: unknown) => void;
   /** The browser gives up on the stream (a non-200 answer): closed, then an `error` event. */
   fail: () => void;
   /** Whether the app closed it. */
@@ -63,6 +67,8 @@ export interface RenderAppOptions {
   respond?: (request: MockRequest) => MockResponse | undefined | Promise<MockResponse | undefined>;
   /** Streams replayed by `EventSource`, by session id; the fixtures' by default. */
   streams?: Record<string, SessionStreamFixture>;
+  /** Project stream snapshots, by scope (project id or `none`); the fixtures' by default. */
+  projectStreams?: Record<string, ProjectSnapshot>;
 }
 
 /** What {@link renderApp} returns. */
@@ -81,10 +87,12 @@ export interface RenderedApp {
  * Replaces `EventSource` with a stand-in replaying `fixtures`.
  *
  * @param fixtures - Status and events per session id.
+ * @param snapshots - First frame of each project stream, by scope.
  * @param opened - Receives each opened stream.
  */
 function installEventSource(
   fixtures: Record<string, SessionStreamFixture>,
+  snapshots: Record<string, ProjectSnapshot>,
   opened: FakeStream[],
 ): void {
   class FakeEventSource extends EventTarget {
@@ -100,6 +108,8 @@ function installEventSource(
       const parsed = new URL(url, 'http://localhost');
       const id = /^\/api\/sessions\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
       const fixture = id === undefined ? undefined : fixtures[decodeURIComponent(id)];
+      const scope = /^\/api\/projects\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
+      const snapshot = scope === undefined ? undefined : snapshots[decodeURIComponent(scope)];
       const after = Number(parsed.searchParams.get('after') ?? '0');
       opened.push({
         url,
@@ -111,6 +121,9 @@ function installEventSource(
             }),
           );
         },
+        send: (event, data) => {
+          this.dispatchEvent(new MessageEvent(event, { data: JSON.stringify(data) }));
+        },
         fail: () => {
           this.readyState = FakeEventSource.CLOSED;
           this.dispatchEvent(new Event('error'));
@@ -119,6 +132,17 @@ function installEventSource(
       });
       setTimeout(() => {
         if (this.readyState === FakeEventSource.CLOSED) return;
+        if (scope !== undefined) {
+          if (snapshot === undefined) {
+            this.readyState = FakeEventSource.CLOSED;
+            this.dispatchEvent(new Event('error'));
+            return;
+          }
+          this.readyState = FakeEventSource.OPEN;
+          this.dispatchEvent(new Event('open'));
+          this.dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) }));
+          return;
+        }
         if (fixture === undefined) {
           this.readyState = FakeEventSource.CLOSED;
           this.dispatchEvent(new Event('error'));
@@ -220,7 +244,11 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
       for (const listener of mediaListeners) listener();
     });
   };
-  installEventSource(options.streams ?? sessionStreams(), streams);
+  installEventSource(
+    options.streams ?? sessionStreams(),
+    options.projectStreams ?? projectStreams(),
+    streams,
+  );
   // jsdom has no layout: the router's scroll reset would only log "not implemented".
   vi.stubGlobal('scrollTo', () => undefined);
 

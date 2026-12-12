@@ -39,6 +39,9 @@ src/
                             timeline/ (the fold and the chat blocks, see "How the session page works"),
                             composer/ (composer, model picker, approval menu, queue, attachments;
                             its own api.ts; the /dev/composer sheet)
+    projects/               api.ts, queries.ts, the project stream (project-stream.ts: pure fold;
+                            project-stream-hub.ts: one connection per scope; use-project-stream.ts:
+                            useProjectStream, useProjectBoard)
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
   lib/                      shared, feature-agnostic code:

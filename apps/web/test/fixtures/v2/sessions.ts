@@ -84,6 +84,8 @@ interface WorkerInput {
   idleMinutes: number;
   /** A chat outside any project (not on the board). */
   projectless?: boolean;
+  /** Minutes after the epoch at which it was archived (listed under "Archived sessions"). */
+  archivedMinutes?: number;
 }
 
 /** What {@link historyOf} needs to know about a session. */
@@ -315,7 +317,7 @@ function historyOf(input: HistoryInput): SessionEvent[] {
  *   change in the status projection).
  */
 function worker(index: number, input: WorkerInput): V2WorkerFixture {
-  const { driver, status: expected, pr, projectless = false, ...board } = input;
+  const { driver, status: expected, pr, projectless = false, archivedMinutes, ...board } = input;
   const id = fixtureId(2, index);
   const sandboxId = fixtureId(3, index);
   const createdAt = fixtureTime(index * 3);
@@ -351,6 +353,7 @@ function worker(index: number, input: WorkerInput): V2WorkerFixture {
       input.branch === null ? null : workerBranchName(project.branchPrefix, sessionSlug(name)),
     activity,
     lastActivityAt: updatedAt,
+    archivedAt: archivedMinutes === undefined ? null : fixtureTime(archivedMinutes),
     pullRequest:
       pr === null
         ? null
@@ -498,6 +501,27 @@ export const workers: readonly V2WorkerFixture[] = [
   }),
 ];
 
+/**
+ * Archived sessions (`GET /api/sessions?archived=true`): one finished cctf-2
+ * worker, the "Archived sessions 1" of the navigation preview. Archiving does
+ * not stop a session, so it is idle.
+ */
+export const archivedWorkers: readonly V2WorkerFixture[] = [
+  worker(11, {
+    slug: 'gift-wrap',
+    title: 'Crypto easy : papier cadeau XOR (gift-wrap)',
+    branch: 'gift-wrap',
+    pr: null,
+    state: 'Idle',
+    stage: null,
+    tone: 'idle',
+    driver: 'claude-code',
+    status: 'ready',
+    idleMinutes: 50,
+    archivedMinutes: 75,
+  }),
+];
+
 /** The cctf-2 board, as `GET /api/projects/:id/board` returns it (built by the protocol). */
 export const board: Board = BoardSchema.parse(
   buildBoard(
@@ -507,14 +531,14 @@ export const board: Board = BoardSchema.parse(
 );
 
 /**
- * Finds a worker by slug.
+ * Finds a worker, archived or not, by slug.
  *
  * @param slug - Short name, such as `elf-run`.
  * @returns The worker.
  * @throws Error when no worker has that slug (a typo in a test or shot).
  */
 export function workerBySlug(slug: string): V2WorkerFixture {
-  const found = workers.find((candidate) => candidate.slug === slug);
+  const found = [...workers, ...archivedWorkers].find((candidate) => candidate.slug === slug);
   if (found === undefined) throw new Error(`No V2 worker fixture "${slug}"`);
   return found;
 }

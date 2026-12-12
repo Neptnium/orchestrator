@@ -9,8 +9,10 @@ import {
   DriverInfoSchema,
   EventsPageSchema,
   MeSchema,
+  NO_PROJECT,
   ProjectListSchema,
   ProjectSchema,
+  ProjectSnapshotSchema,
   SessionDetailSchema,
   SessionEventSchema,
   SessionSummarySchema,
@@ -28,6 +30,7 @@ import { foldSettings, settingsOfSession } from '../../../src/features/session/c
 import type { StatusTone } from '../../../src/ui/tone';
 import { describe, expect, it } from 'vitest';
 import {
+  CREATED_PROJECT_ID,
   CREATED_SESSION_ID,
   FIXTURE_NOW,
   account,
@@ -36,11 +39,14 @@ import {
   fixtureId,
   queuedAttachment,
   uploadedAttachment,
+  archivedWorkers,
   board,
   drivers,
   mockApiResponse,
   project,
   projectRecord,
+  projectSnapshot,
+  projectStreams,
   sessionDetail,
   sessionEvents,
   sessionStreams,
@@ -162,7 +168,36 @@ describe('V2 fixtures', () => {
     },
   );
 
-  it.each(workers.map((w) => [w.slug, w] as const))(
+  it('have one archived cctf-2 session, off the board', () => {
+    expect(archivedWorkers.map((w) => [w.branch, w.state])).toEqual([['gift-wrap', 'Idle']]);
+    const [archived] = archivedWorkers;
+    expect(archived?.summary).toMatchObject({ projectId: project.id, activity: 'idle' });
+    expect(archived?.summary.archivedAt).not.toBeNull();
+    expect(workers.every((w) => w.summary.archivedAt === null)).toBe(true);
+    const ids = board.columns.flatMap((column) => column.cards.map((card) => card.sessionId));
+    expect(ids).not.toContain(archived?.summary.id);
+  });
+
+  it('have the snapshots of the cctf-2 and project-less streams', () => {
+    const streams = projectStreams();
+    expect(Object.keys(streams).sort()).toEqual([project.id, NO_PROJECT].sort());
+    const cctf = ProjectSnapshotSchema.parse(streams[project.id]);
+    expect(cctf).toEqual(streams[project.id]);
+    expect(cctf.project).toEqual(projectRecord());
+    expect(cctf.sessions).toHaveLength(workers.length - 1);
+    expect(cctf.archivedSessionCount).toBe(1);
+    // Newest first, as the server sends them.
+    const created = cctf.sessions.map((session) => Date.parse(session.createdAt));
+    expect(created).toEqual([...created].sort((a, b) => b - a));
+    expect(buildBoard(project.id, cctf.sessions)).toEqual(board);
+    const none = ProjectSnapshotSchema.parse(streams[NO_PROJECT]);
+    expect(none.project).toBeNull();
+    expect(none.sessions.map((session) => session.name)).toEqual(['Liste des challenges']);
+    expect(none.archivedSessionCount).toBe(0);
+    expect(projectSnapshot('00000005-0000-4000-8000-0000000000ff')).toBeUndefined();
+  });
+
+  it.each([...workers, ...archivedWorkers].map((w) => [w.slug, w] as const))(
     '%s: summary, detail and events match the protocol schemas',
     (_slug, fixture) => {
       expect(SessionSummarySchema.parse(fixture.summary)).toEqual(fixture.summary);
@@ -186,7 +221,14 @@ describe('V2 fixtures', () => {
   );
 
   it('never contain a real address or home folder', () => {
-    const text = JSON.stringify({ account, project, workers, streams: sessionStreams() });
+    const text = JSON.stringify({
+      account,
+      project,
+      workers,
+      archivedWorkers,
+      streams: sessionStreams(),
+      projectStreams: projectStreams(),
+    });
     const emails = text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? [];
     expect(new Set(emails)).toEqual(new Set(['you@example.com']));
     expect(text).not.toMatch(/\/Users\/|\/home\/|C:\\\\/);
@@ -235,7 +277,11 @@ describe('mock API', () => {
       body(call('GET', '/api/sessions?projectId=none')),
     );
     expect(none.map((summary) => summary.name)).toEqual(['Liste des challenges']);
-    expect(body(call('GET', '/api/sessions?archived=true'))).toEqual([]);
+    const archived = SessionSummarySchema.array().parse(
+      body(call('GET', '/api/sessions?archived=true')),
+    );
+    expect(archived).toEqual(archivedWorkers.map((fixture) => fixture.summary));
+    expect(body(call('GET', '/api/sessions?projectId=none&archived=true'))).toEqual([]);
     expect(BoardSchema.parse(body(call('GET', `/api/projects/${project.id}/board`)))).toEqual(
       board,
     );
@@ -283,6 +329,67 @@ describe('mock API', () => {
     });
   });
 
+  it('creates a worker in the cctf-2 project with its branch', () => {
+    const created = SessionDetailSchema.parse(
+      body(
+        call('POST', '/api/sessions', true, {
+          name: 'snow-globe',
+          title: 'Forensics easy : boule à neige (snow-globe)',
+          projectId: project.id,
+          role: 'worker',
+          driver: 'claude-code',
+        }),
+      ),
+    );
+    expect(created).toMatchObject({
+      projectId: project.id,
+      role: 'worker',
+      title: 'Forensics easy : boule à neige (snow-globe)',
+      branch: 'ao/snow-globe/root',
+      repoUrl: project.repoUrl,
+    });
+  });
+
+  it('creates a project with the server defaults', () => {
+    const created = call('POST', '/api/projects', true, {
+      name: 'cctf-3',
+      repoUrl: 'https://git.example.com/you/cctf-3.git',
+    });
+    expect(created.status).toBe(201);
+    expect(ProjectSchema.parse(body(created))).toMatchObject({
+      id: CREATED_PROJECT_ID,
+      name: 'cctf-3',
+      defaultBranch: 'main',
+      branchPrefix: 'orch',
+      initial: 'c',
+    });
+  });
+
+  it('updates pin, archive and title of a session, and archives the project', () => {
+    const id = workerBySlug('elf-run').summary.id;
+    const pinned = SessionDetailSchema.parse(
+      body(call('PATCH', `/api/sessions/${id}`, true, { pinned: true })),
+    );
+    expect(pinned.pinnedAt).toBe(FIXTURE_NOW);
+    expect(pinned.archivedAt).toBeNull();
+    const archived = SessionDetailSchema.parse(
+      body(call('PATCH', `/api/sessions/${id}`, true, { archived: true, title: null })),
+    );
+    expect(archived).toMatchObject({ archivedAt: FIXTURE_NOW, title: null });
+    const restored = SessionDetailSchema.parse(
+      body(
+        call('PATCH', `/api/sessions/${workerBySlug('gift-wrap').summary.id}`, true, {
+          archived: false,
+        }),
+      ),
+    );
+    expect(restored.archivedAt).toBeNull();
+    const project200 = ProjectSchema.parse(
+      body(call('PATCH', `/api/projects/${project.id}`, true, { archived: true })),
+    );
+    expect(project200.archivedAt).toBe(FIXTURE_NOW);
+  });
+
   it('deletes only sessions that have ended, like the server', () => {
     const running = call('DELETE', `/api/sessions/${workerBySlug('elf-run').summary.id}`);
     expect(running.status).toBe(409);
@@ -309,8 +416,10 @@ describe('mock API', () => {
 
   it('streams a status snapshot and the events of every session', () => {
     const streams = sessionStreams();
-    expect(Object.keys(streams)).toHaveLength(workers.length + composerSessions.length);
-    for (const fixture of workers) {
+    expect(Object.keys(streams)).toHaveLength(
+      workers.length + archivedWorkers.length + composerSessions.length,
+    );
+    for (const fixture of [...workers, ...archivedWorkers]) {
       const stream = streams[fixture.summary.id]!;
       SessionDetailSchema.parse(stream.status);
       expect(stream.events).toEqual(sessionEvents(fixture));

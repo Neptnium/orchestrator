@@ -43,7 +43,7 @@ const repoRoot = path.resolve(appDir, '../..');
 const configFile = path.join(appDir, 'vite.config.ts');
 
 const { MOCKUP_DIR, SHOTS, VIEWPORTS } = (await importAppModule('scripts/shots.ts')).module;
-const { FIXTURE_NOW, mockApiResponse, sessionStreams } = (
+const { FIXTURE_NOW, mockApiResponse, projectStreams, sessionStreams } = (
   await importAppModule('test/fixtures/v2/index.ts')
 ).module;
 
@@ -177,12 +177,16 @@ function freePort() {
 
 /**
  * Replaces `window.EventSource` in the page with a stand-in that replays the
- * fixture streams and stays open, like the server's SSE endpoint. Runs in the
- * browser (passed to `addInitScript`), so it must be self-contained.
+ * fixture streams and stays open, like the server's SSE endpoint: session
+ * streams replay their status and events, project streams send their
+ * snapshot. Runs in the browser (passed to `addInitScript`), so it must be
+ * self-contained.
  *
- * @param streams - Status snapshot and events per session id.
+ * @param fixtures - `sessions`: status snapshot and events per session id;
+ *   `projects`: snapshot frame per project scope.
  */
-function installMockEventSource(streams) {
+function installMockEventSource(fixtures) {
+  const { sessions: streams, projects } = fixtures;
   class MockEventSource extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -198,9 +202,17 @@ function installMockEventSource(streams) {
       const parsed = new URL(this.url);
       const id = /^\/api\/sessions\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
       const stream = id === undefined ? undefined : streams[decodeURIComponent(id)];
+      const scope = /^\/api\/projects\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
+      const snapshot = scope === undefined ? undefined : projects[decodeURIComponent(scope)];
       const after = Number(parsed.searchParams.get('after') ?? '0');
       setTimeout(() => {
         if (this.readyState === MockEventSource.CLOSED) return;
+        if (snapshot !== undefined) {
+          this.readyState = MockEventSource.OPEN;
+          this.emit(new Event('open'));
+          this.emit(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) }));
+          return;
+        }
         if (stream === undefined) {
           this.readyState = MockEventSource.CLOSED;
           this.emit(new Event('error'));
@@ -287,7 +299,7 @@ async function settle(page, waitFor) {
 async function shootApp(browser, baseUrl, options) {
   const written = [];
   const errors = [];
-  const streams = sessionStreams();
+  const streams = { sessions: sessionStreams(), projects: projectStreams() };
   for (const shot of selectedShots(options)) {
     const viewports = (shot.viewports ?? Object.keys(VIEWPORTS)).filter((name) =>
       options.viewports.includes(name),
