@@ -43,9 +43,12 @@ rows, the pace sentence, the shared tick line).
   card, author line, account pinned at the bottom. Sheet: head → base in the
   card, no author line, no merge row while it only says "Checking merge
   readiness", a "Usage" section after the controls.
-- **Nothing polls.** The pull request and usage are read when the tab opens
-  (and on window focus once stale); the stream's frames and events keep them
-  current.
+- **Nothing polls.** The pull request is read each time the tab opens (the
+  stream's frames are not replayed, so one sent while the panel was closed
+  would otherwise be lost) and then follows the frames; the usage is read
+  when the tab opens and on window focus once stale. The toggles and the
+  activity need no read of their own: the session page, always mounted,
+  keeps the session (`status` frames) and its events.
 
 Fixtures: `test/fixtures/v2/session/panels/info/` (an own copy of speed-trap
 with its git history and toggles, the sample pull requests, and the

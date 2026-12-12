@@ -315,6 +315,65 @@ describe('Info tab', () => {
     await waitFor(() => hasText('No pull request yet.', pr));
   });
 
+  it('reads the pull request again when it opens after a frame it missed', async () => {
+    // What the server has now: PR #95 and the session as the fixtures say, then changed.
+    let current = speedTrapPullRequest;
+    let session = infoSession;
+    const { streams, requests } = await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.pathname.endsWith('/pull-request')
+          ? json(200, current)
+          : request.method === 'GET' && request.pathname === `/api/sessions/${INFO_SESSION_ID}`
+            ? json(200, session)
+            : undefined,
+    });
+    const pr = section(await infoPanel(), 'Pull request');
+    await waitFor(() => hasText('Checking merge readiness', pr));
+
+    // The panel closes; frames and events come while nothing in it listens.
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    await waitFor(() => document.querySelector('aside') === null);
+    current = pullRequestVariants.approved;
+    streams[0]?.send('pull-request', current);
+    session = withAutomation({ archiveOnMerge: true });
+    streams[0]?.send('status', session);
+    streams[0]?.emit(
+      parseSessionEvent({
+        seq: infoSession.lastSeq + 1,
+        ts: fixtureTime(119),
+        type: 'branch.pushed',
+        payload: {
+          branch: 'ao/speed-trap/root',
+          headCommit: 'a'.repeat(40),
+          previousCommit: speedTrapPullRequest.head.sha,
+          forced: false,
+          commitCount: 1,
+          commits: [
+            {
+              sha: 'a'.repeat(40),
+              subject: 'docs(osint_multi_speed-trap_qr): say why only block 2 gets a limit',
+              authoredAt: fixtureTime(119),
+              replaces: null,
+            },
+          ],
+        },
+      }),
+    );
+    await settle();
+
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    const panel = await infoPanel();
+    // The pull request is read again (frames are not replayed)...
+    await waitFor(() => hasText('Ready to merge', section(panel, 'Pull request')));
+    expect(requests.filter((request) => request.path.endsWith('/pull-request'))).toHaveLength(2);
+    // ...while the page kept the session's toggles and events for it.
+    expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('true');
+    expect(
+      panel.querySelector('ol[aria-label="Activity"] li:nth-child(2) .clip')?.textContent,
+    ).toBe('Committed docs(osint_multi_speed-trap_qr): say why only block 2 gets a limit');
+  });
+
   it('shows an error when the pull request cannot be read, and tries again', async () => {
     let failing = true;
     await renderApp({

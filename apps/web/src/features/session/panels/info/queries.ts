@@ -7,6 +7,10 @@ import { fetchPullRequest, fetchUsage } from './api';
  * `pull-request` frames (use-pull-request.ts) and the usage the stream's
  * `usage.updated` events, so neither polls: they are read when the panel
  * opens, on window focus once stale, and after an error by the retry button.
+ * The pull request is read again each time the tab opens: frames are not
+ * replayed, so one sent while the panel was closed (the phone sheet, another
+ * tab) is otherwise lost. The toggles and the activity need nothing of the
+ * kind: the session page, always mounted, keeps the session and its events.
  */
 
 /** Query keys of the Info panel. */
@@ -39,6 +43,7 @@ export function pullRequestQuery(sessionId: string) {
     queryKey: infoKeys.pullRequest(sessionId),
     queryFn: () => fetchPullRequest(sessionId),
     staleTime: 30_000,
+    refetchOnMount: 'always',
     retry: retryOnce,
   });
 }
