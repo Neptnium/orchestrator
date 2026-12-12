@@ -264,9 +264,11 @@ export function SessionComposer({
       errors={errors}
       onDismissErrors={() => {
         drafts.dismissNotices();
-        send.reset();
-        stop.reset();
-        cancelPrompt.reset();
+        // Only failed requests: resetting one in flight would forget it (and
+        // re-enable Send while the prompt is still on its way).
+        for (const request of [send, stop, cancelPrompt]) {
+          if (request.isError) request.reset();
+        }
         settings.dismissError();
       }}
     />

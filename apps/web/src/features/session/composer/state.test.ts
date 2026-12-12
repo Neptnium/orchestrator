@@ -31,7 +31,7 @@ import {
   resolveModel,
   searchModels,
 } from './catalog';
-import { promptQueue } from './queue';
+import { promptQueue, unstartedPrompts } from './queue';
 import {
   appliedConfigureCommands,
   applySettingsChange,
@@ -212,6 +212,40 @@ describe('prompt queue', () => {
     ];
     const sent = [{ commandId: fixtureId(4, 3000), text: 'never echoed', attachments: [] }];
     expect(promptQueue(later, sent)).toEqual([]);
+  });
+});
+
+describe('prompts that never ran', () => {
+  it('are the queued, cancelled and dropped ones, never those whose turn started', () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    expect(unstartedPrompts(events)).toEqual(new Set([fixtureId(4, 2012), fixtureId(4, 2013)]));
+    const last = events.at(-1)!.seq;
+    const cancelled = [
+      ...events,
+      makeEvent(last + 1, 'prompt.cancelled', { commandId: fixtureId(4, 2012), reason: 'user' }),
+      makeEvent(last + 2, 'turn.started', { turnId: 'turn-2', commandId: fixtureId(4, 2013) }),
+    ];
+    expect(unstartedPrompts(cancelled)).toEqual(new Set([fixtureId(4, 2012)]));
+    // A crash drops what was queued without a prompt.cancelled.
+    const crashed = [
+      ...events,
+      makeEvent(last + 1, 'session.crashed', {
+        reason: 'oom_killed',
+        exitCode: 137,
+        oomKilled: true,
+        message: 'Mémoire épuisée.',
+      }),
+    ];
+    expect(unstartedPrompts(crashed)).toEqual(new Set([fixtureId(4, 2012), fixtureId(4, 2013)]));
+    const detached = [...events, makeEvent(last + 1, 'session.detached', { reason: 'stop' })];
+    expect(unstartedPrompts(detached).size).toBe(2);
+  });
+
+  it('starts the oldest queued prompt on a turn.started without commandId (older logs)', () => {
+    const one = makeEvent(1, 'user.message', { commandId: fixtureId(4, 1), text: 'un' });
+    const two = makeEvent(2, 'user.message', { commandId: fixtureId(4, 2), text: 'deux' });
+    const started = makeEvent(3, 'turn.started', { turnId: 'turn-1' });
+    expect(unstartedPrompts([one, two, started])).toEqual(new Set([fixtureId(4, 2)]));
   });
 });
 

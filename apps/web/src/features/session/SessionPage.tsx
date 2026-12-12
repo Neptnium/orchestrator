@@ -1,6 +1,5 @@
 import {
   APP_DISPLAY_NAME,
-  queuedPrompts,
   sessionDisplayTitle,
   type AgentDriverId,
   type SessionActivity,
@@ -22,6 +21,7 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
+import { unstartedPrompts } from './composer/queue';
 import { SessionComposer } from './composer/SessionComposer';
 import { NewTaskButton } from './NewTaskButton';
 import { SessionActivityIcon } from './SessionActivityIcon';
@@ -180,13 +180,10 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
-  // A queued prompt shows above the composer until its turn starts; a
-  // cancelled one never ran, so it stays out of the conversation.
+  // A queued prompt shows above the composer until its turn starts; one that
+  // never ran (cancelled, dropped by a crash) stays out of the conversation.
   const shown = useMemo(() => {
-    const hidden = new Set(queuedPrompts(events).map((prompt) => prompt.commandId));
-    for (const event of events) {
-      if (event.type === 'prompt.cancelled') hidden.add(event.payload.commandId);
-    }
+    const hidden = unstartedPrompts(events);
     if (hidden.size === 0) return timeline;
     const items = timeline.items.filter(
       (item) => item.kind !== 'user-message' || !hidden.has(item.commandId),

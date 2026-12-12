@@ -250,6 +250,31 @@ describe('composer attachments', () => {
     expect(messageBox().value).toBe('Voici la trace. Et la suivante :');
   });
 
+  it('keeps a pending send tracked when the errors are dismissed (review: dismiss)', async () => {
+    const { upload } = manualUploader();
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requests = renderComposer(upload, 'ready', (path) =>
+      path.endsWith('/prompts') ? held : undefined,
+    );
+    pickFiles([file('video.mov', MAX_ATTACHMENT_BYTES + 1)]);
+    expect(alertText()).toContain('video.mov is larger than 25 MiB.');
+    typeInto(messageBox(), 'Lance le checker.');
+    click(named<HTMLButtonElement>('button', 'Send')!);
+    await waitFor(() => requests.find((request) => request.path.endsWith('/prompts')));
+    click(named<HTMLButtonElement>('button', 'Dismiss')!);
+    expect(alertText()).toBe('');
+    // Still sending: the button stays busy, a second click sends nothing.
+    const send = named<HTMLButtonElement>('button', 'Send')!;
+    expect(send.disabled).toBe(true);
+    click(send);
+    release();
+    await waitFor(() => messageBox().value === '');
+    expect(requests.filter((request) => request.path.endsWith('/prompts'))).toHaveLength(1);
+  });
+
   it('refuses files over 25 MiB and beyond 10 per message, with clear errors', () => {
     const { upload, uploads } = manualUploader();
     renderComposer(upload);
@@ -460,6 +485,78 @@ describe('composer on a session page', () => {
     }
     await waitFor(() => queueStrip() === null);
     expect(hasText('Note aussi le débit en bauds.')).toBe(true);
+  });
+
+  it('keeps prompts dropped by a crash out of the conversation (review: crash)', async () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    const { streams } = await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(() => queueStrip());
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'session.crashed', {
+        reason: 'container_exited',
+        exitCode: 137,
+        oomKilled: false,
+        message: 'Le conteneur s’est arrêté.',
+      }),
+    );
+    await waitFor(() => queueStrip() === null);
+    expect(hasText('Ajoute aussi un indice sur la latitude')).toBe(false);
+    expect(hasText('Puis vérifie la trace GPX jointe')).toBe(false);
+    expect(hasText('Ajoute un sixième challenge OSINT')).toBe(true);
+  });
+
+  it('sends approval changes one after the other, in the order chosen (review: config order)', async () => {
+    const { detail, events } = composerSessionBySlug('composer-codex');
+    const holds: (() => void)[] = [];
+    const { requests, streams } = await renderApp({
+      route: routeOf('composer-codex'),
+      respond: (request) =>
+        request.pathname.endsWith('/config')
+          ? new Promise<undefined>((resolve) => {
+              holds.push(() => {
+                resolve(undefined);
+              });
+            })
+          : undefined,
+    });
+    const choose = async (label: string) => {
+      click(document.querySelector<HTMLButtonElement>('button[aria-label^="Approval mode: "]')!);
+      click(
+        await waitFor(() =>
+          Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find(
+            (item) =>
+              item.textContent.startsWith(label) &&
+              !(label === 'Auto' && item.textContent.startsWith('Auto-')),
+          ),
+        ),
+      );
+    };
+    await waitFor(() => named('button', 'Approval mode: Auto'));
+    await choose('Auto-approve');
+    await choose('Approve for me');
+    const config = `/api/sessions/${detail.id}/config`;
+    await settle();
+    // The second waits until the first is accepted, so the server queues them in this order.
+    expect(requests.filter((request) => request.path === config).map((r) => r.body)).toEqual([
+      { approvalMode: 'auto_approve' },
+    ]);
+    expect(named('button', 'Approval mode: Approve for me, applying')).not.toBeNull();
+    holds[0]!();
+    await waitFor(() => requests.filter((request) => request.path === config).length === 2);
+    expect(requests.filter((request) => request.path === config).map((r) => r.body)).toEqual([
+      { approvalMode: 'auto_approve' },
+      { approvalMode: 'approve_for_me' },
+    ]);
+    holds[1]!();
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'session.configured', {
+        commandId: fixtureId(4, 97),
+        model: 'gpt-6.2-sol',
+        effort: 'low',
+        approvalMode: 'approve_for_me',
+      }),
+    );
+    await waitFor(() => named('button', 'Approval mode: Approve for me'));
   });
 
   it('says when a prompt already started and can no longer be cancelled', async () => {

@@ -59,3 +59,48 @@ export function promptQueue(
       .map((prompt): QueueEntry => ({ ...prompt, state: 'sent' })),
   ];
 }
+
+/**
+ * Command ids of the prompts whose turn has not started and those that never
+ * will: still queued, cancelled (`prompt.cancelled`), or dropped when the
+ * session was detached or ended with them still queued (a crash writes no
+ * `prompt.cancelled`). Their `user.message` stays out of the conversation.
+ *
+ * @remarks
+ * Follows the queue rules of `queuedPrompts`: a `turn.started` names its
+ * prompt by `commandId`, or (older logs) starts the oldest queued one.
+ *
+ * @param events - The session's events, in seq order.
+ * @returns The ids.
+ */
+export function unstartedPrompts(events: readonly SessionEvent[]): Set<string> {
+  const never = new Set<string>();
+  let queue: string[] = [];
+  for (const event of events) {
+    switch (event.type) {
+      case 'user.message':
+        queue.push(event.payload.commandId);
+        break;
+      case 'turn.started': {
+        const { commandId } = event.payload;
+        queue = commandId === undefined ? queue.slice(1) : queue.filter((id) => id !== commandId);
+        break;
+      }
+      case 'prompt.cancelled':
+        never.add(event.payload.commandId);
+        queue = queue.filter((id) => id !== event.payload.commandId);
+        break;
+      case 'session.detached':
+      case 'session.stopped':
+      case 'session.crashed':
+      case 'session.failed':
+        for (const id of queue) never.add(id);
+        queue = [];
+        break;
+      default:
+        break;
+    }
+  }
+  for (const id of queue) never.add(id);
+  return never;
+}

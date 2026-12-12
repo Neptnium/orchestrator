@@ -48,7 +48,10 @@ export interface SessionSettings {
  * The settings in effect are folded from the events (`session.created`,
  * then each `session.configured`), starting from the snapshot. A change is
  * shown at once and kept until the `session.configured` naming its command
- * arrives; a refused request drops it and reports the error.
+ * arrives; a refused request drops it and reports the error. Changes are
+ * sent one at a time, each once the previous request settled, so the server
+ * queues the commands (and the runner applies them) in the order chosen: two
+ * quick approval changes can never end on the first.
  *
  * @param sessionId - Session id.
  * @param session - The session snapshot, undefined while loading.
@@ -62,7 +65,11 @@ export function useSessionSettings(
 ): SessionSettings {
   const [pending, setPending] = useState<PendingChange[]>([]);
   const nextId = useRef(0);
-  // Hook-level callbacks run for every call (per-call ones only for the last).
+  // Changes not sent yet, in the order chosen, and whether a request runs.
+  const unsent = useRef<{ id: number; change: SettingsChange }[]>([]);
+  const inFlight = useRef(false);
+  // Hook-level callbacks run for every call (per-call ones only for the last)
+  // and even after `reset()`.
   const mutation = useMutation({
     mutationFn: ({ change }: { id: number; change: SettingsChange }) =>
       configureSession(sessionId, change),
@@ -74,7 +81,20 @@ export function useSessionSettings(
     onError: (_error, { id }) => {
       setPending((current) => current.filter((entry) => entry.id !== id));
     },
+    onSettled: () => {
+      inFlight.current = false;
+      sendNext();
+    },
   });
+  const { mutate } = mutation;
+  /** Sends the oldest unsent change, unless a request is still running. */
+  function sendNext(): void {
+    if (inFlight.current) return;
+    const next = unsent.current.shift();
+    if (next === undefined) return;
+    inFlight.current = true;
+    mutate(next);
+  }
   const base = settingsOfSession(session);
   const folded = useMemo(
     () => foldSettings(events, base),
@@ -102,10 +122,12 @@ export function useSessionSettings(
       nextId.current += 1;
       const id = nextId.current;
       setPending((current) => [...current, { id, commandId: null, change }]);
-      mutation.mutate({ id, change });
+      unsent.current.push({ id, change });
+      sendNext();
     },
     dismissError: () => {
-      mutation.reset();
+      // Only a failed request: resetting one in flight would forget it.
+      if (mutation.isError) mutation.reset();
     },
   };
 }
