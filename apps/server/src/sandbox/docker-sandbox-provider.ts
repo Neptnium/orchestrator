@@ -307,6 +307,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       Labels: labels,
       HostConfig: {
         NetworkMode: this.network,
+        CapDrop: ['NET_RAW'],
         Mounts: [{ Type: 'volume', Source: handle.volumeRef, Target: SANDBOX_DATA_DIR }],
         Memory: spec.resources.memoryBytes,
         // Memory + swap = memory: no swap, so the OOM killer acts at the limit.
@@ -450,6 +451,29 @@ export class DockerSandboxProvider implements SandboxProvider {
     validateSandboxId('inspect', sandboxId);
     const info = await this.inspectOwned('inspect', sandboxId);
     return info === null ? { ...MISSING_STATE } : mapContainerState(info.State);
+  }
+
+  /**
+   * Looks up the live endpoint on the configured Docker network.
+   *
+   * @param sandboxId - Sandbox id, checked against the container labels.
+   * @param token - Provisioned token, checked to distinguish containers reusing the name.
+   * @returns The assigned IPv4 and IPv6 addresses, when available.
+   * @throws DockerSandboxError if inspection fails or the container has foreign labels.
+   */
+  async runnerAddresses(sandboxId: string, token: string): Promise<string[]> {
+    validateSandboxId('inspect', sandboxId);
+    const info = await this.inspectOwned('inspect', sandboxId);
+    if (
+      info?.State.Status !== 'running' ||
+      !info.Config.Env.includes(`ORCH_RUNNER_TOKEN=${token}`)
+    ) {
+      return [];
+    }
+    const network = info.NetworkSettings.Networks[this.network];
+    return network === undefined
+      ? []
+      : [network.IPAddress, network.GlobalIPv6Address].filter(Boolean);
   }
 
   /**

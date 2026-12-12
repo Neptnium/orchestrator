@@ -284,8 +284,10 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   token; only the last one stored works.
 - **Runners**: one random token per sandbox, only its hash stored, presented
   as a bearer token on the WebSocket upgrade and on the routes under
-  `/api/runner`. A runner can only write to sessions attached to its
-  sandbox, and only ask git credentials for them.
+  `/api/runner`. Docker authentication also checks the direct TCP peer
+  against the running container's current address on the sandbox network.
+  A runner can only write to sessions attached to its sandbox, and only ask
+  git credentials for them.
 - **Orchestrator tools**: the runner only carries the calls. The server
   believes a request only for a session attached to the sandbox of the
   runner's token, serves it only when that session is an orchestrator
@@ -298,8 +300,8 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   server's registry before it leaves for the orchestrator's sandbox, after
   its chunks are joined. Known limits: what a worker wrote reaches the
   orchestrator's agent through `read_worker_output` and can try to steer it
-  (these rules bound what that can do), and that redaction only catches the
-  values the server holds.
+  (these rules bound what that can do), and redaction is limited to known
+  values and credential formats.
 - **Docker**: the server never mounts the Docker socket. It talks to a
   `wollomatic/socket-proxy:1.14.0` container that allows only the calls the
   provider makes (ping/version, list containers, create/start/stop/inspect/
@@ -313,8 +315,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   the request body, never in a URL. Details and every regex: docs/docker.md.
 - **Sandboxes**: siblings of the server on a dedicated Docker network
   (`ORCH_SANDBOX_NETWORK`), with CPU, memory and PID limits, internet egress,
-  a non-root `agent` user that has passwordless sudo (owner decision: agents
-  must be able to install what they need).
+  and a non-root `agent` user that has passwordless sudo (owner decision:
+  agents must be able to install what they need). Newly created containers
+  drop `NET_RAW` from the capability bounding set, including for root.
 - **Outbound requests from the server**: creating a project without a
   default branch makes one HTTPS GET to the repository's `info/refs`, only
   to public addresses (checked when the socket connects, so DNS answers
@@ -330,17 +333,24 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
     provider with admission policies.
   - `GET /containers/json` through the proxy lists every container of the
     host (names and labels), not only sandboxes.
-  - Sandboxes on the same network can reach each other.
-  - The runner token is visible to anyone who can inspect the container.
+  - Sandboxes on the same network can reach each other. The runner channel
+    uses plaintext `ws://` by default. Peer-address checks rely on the
+    Docker network and do not authenticate the process within a sandbox.
+    Any process in the originating sandbox can use its runner token or
+    relay requests through that sandbox.
+  - Sandbox processes can read the runner token from the initial environment
+    of Docker's init or the runner via `/proc`, even without sudo. Anyone
+    who can inspect the container can also read it.
   - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
 - **Agent credentials**: none stored by the server. `CLAUDE_CODE_OAUTH_TOKEN`
   comes from the server's environment (compose loads `.env.secrets`) and is
   passed only to sandboxes of `claude-code` sessions, only as container
-  environment at creation. Inside the sandbox only the Claude adapter gets it
-  (not git, not shell commands, not Codex). Codex logs in with a device code
-  inside its sandbox and keeps its credentials on the sandbox volume; the
-  device code is shown in the session history on purpose. See
-  docs/real-agents.md.
+  environment at creation. The runner passes it directly to the Claude
+  adapter and filters it from ordinary child environments. Any process in a
+  Claude sandbox can still read the operator's token via `/proc`, even
+  without sudo. Codex logs in with a device code inside its sandbox and
+  keeps its credentials on the sandbox volume; the device code is shown in
+  the session history on purpose. See docs/real-agents.md.
 - **Git host credentials**: the GitHub App private key and webhook secret
   come from the server's environment and stay in the server. The key only
   signs JWTs that live nine minutes and obtain installation access tokens;
@@ -368,23 +378,22 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   an hour after its last request, on any branch the git host lets the App
   push to (a token is bound to a repository, not to a branch: protect the
   default branch on the host). Tokens are not revoked when a session ends.
-- **Redaction**: the exact values of known secrets (runner token, credential
-  environment variables, the admin and database passwords, the GitHub App key
-  and webhook secret, every git host token from the moment it is issued
-  until a day after it expires, and the first-run setup token, except in
-  the one line that prints it) are replaced by `[redacted]` in runner and
-  server log lines, in every stored event and in frames the runner sends. In
-  events, only free-form content is rewritten
+- **Redaction**: the runner replaces known secret environment values,
+  including its own token, in logs and outgoing frames. The server redacts
+  configured secrets (including credential environment variables, admin and
+  database passwords, and the GitHub App key and webhook secret), the
+  first-run setup token (except in the line that prints it), and the values
+  of git host tokens it issued until a day after their expiry or until the
+  server restarts, whichever comes first. The server redacts these in logs
+  and stored events. In events, only free-form content is rewritten
   (text, titles, outputs, tool inputs with their property names): enum
   values and identifiers stay as they are, so an event stays valid even when
   a secret equals a protocol value. Only known values are caught: a
   credential the server and runner never held (for example one a tool
-  prints from a file) is not. One exception, in the server: the tokens of
-  its git host are also recognised by their format (`ghs_…` for GitHub), in
-  the same places. The values are held in memory, so a server that restarts
-  has forgotten the tokens it issued while they are still valid; their
-  format is what keeps them out of the history then. See docs/github.md,
-  "Secrets".
+  prints from a file) is not. The server also redacts tokens that match
+  known formats (`runner_…` for newly issued runner tokens and `ghs_…` for
+  GitHub), including after a restart. Older unprefixed runner tokens still
+  rely on runner-side redaction. See docs/github.md, "Secrets".
 
 ## Known limitations
 

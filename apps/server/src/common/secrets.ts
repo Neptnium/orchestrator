@@ -3,6 +3,7 @@ import { REDACTED, SECRET_ENV_NAMES, SecretRedactor, type SessionEventType } fro
 import type { AppConfig } from '../config/config.js';
 import { privateKeySecretParts } from '../github/github-app-key.js';
 import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
+import { RUNNER_TOKEN_PREFIX } from './crypto.js';
 
 /**
  * What a kind of credential looks like, for redaction that does not depend
@@ -25,6 +26,20 @@ export interface SecretFormat {
    */
   partialTail: RegExp;
 }
+
+/** Base64url characters, also excluded immediately beside a runner token. */
+const RUNNER_TOKEN_CHAR = '[A-Za-z0-9_-]';
+
+/** A delimited prefix and the 43 base64url characters of a 256-bit runner token. */
+const RUNNER_TOKEN_FORMAT: SecretFormat = {
+  pattern: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${RUNNER_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{43}(?!${RUNNER_TOKEN_CHAR})`,
+    'g',
+  ),
+  partialTail: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${RUNNER_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
+  ),
+};
 
 /**
  * A value that occurs in no text. The protocol's redactor skips its work
@@ -310,6 +325,7 @@ export const secrets = new ServerSecrets();
 export function registerConfigSecrets(config: AppConfig): void {
   // A token issued before a restart can still be valid with the host disabled.
   secrets.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
+  secrets.addFormat(RUNNER_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
   secrets.add(config.admin?.password);
   secrets.add(config.push.encryptionKey);

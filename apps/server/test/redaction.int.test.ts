@@ -45,7 +45,8 @@ describe('F07: redaction keeps events valid', () => {
     const session = await api.json<SessionDetail>('POST', '/api/sessions', { name: 'redaction' });
     const sandboxId = session.sandboxId ?? '';
     await waitForSandboxStart(api, session.id);
-    const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    const token = provider.tokenOf(sandboxId);
+    const runner = new FakeRunner(server.url, sandboxId, token);
     await runner.connect();
     await runner.nextCommand('session.attach');
     await runner.emit(session.id, 2, [
@@ -82,7 +83,7 @@ describe('F07: redaction keeps events valid', () => {
           turnId: 't1',
           toolCallId: `call-${PASSWORD}`,
           status: 'completed',
-          output: `the build ${PASSWORD}`,
+          output: `the build ${PASSWORD}; runner token ${token}`,
           truncated: false,
           blobKey: null,
         },
@@ -111,9 +112,9 @@ describe('F07: redaction keeps events valid', () => {
       title: 'Run echo [redacted]',
       options: [{ optionId: PASSWORD, label: 'Mark [redacted]', kind: 'allow_once' }],
     });
-    expect(byType('tool.result')).toMatchObject({
-      status: 'completed',
-      output: 'the build [redacted]',
-    });
+    const result = byType('tool.result') as { status: string; output: string };
+    expect(result.status).toBe('completed');
+    expect(result.output.includes(token)).toBe(false);
+    expect(result.output).toBe('the build [redacted]; runner token [redacted]');
   });
 });
