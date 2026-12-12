@@ -5,9 +5,10 @@ import {
   PROJECT_COLORS,
   defaultProjectColor,
   projectInitial,
+  type CreateProjectRequest,
   type Project,
 } from '@app/protocol';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useRef, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
@@ -58,8 +59,8 @@ function byName(projects: readonly Project[]): Project[] {
 interface CreateProjectFormProps {
   /** Receives the name input, the dialog's first focus. */
   nameRef: RefObject<HTMLInputElement | null>;
-  /** Called after the project is created (the page has moved to it). */
-  onCreated: () => void;
+  /** The creation, held by the dialog so it cannot close while it runs. */
+  mutation: UseMutationResult<Project, Error, CreateProjectRequest>;
   /** Called by the Cancel button. */
   onCancel: () => void;
 }
@@ -70,30 +71,16 @@ interface CreateProjectFormProps {
  * name's default colour until one is picked), with a live avatar preview.
  * Validated with `CreateProjectRequestSchema`; opens the project on success.
  *
- * @param props - Name input ref, success and cancel handlers.
+ * @param props - Name input ref, the creation and the cancel handler.
  * @returns The form.
  */
-function CreateProjectForm({ nameRef, onCreated, onCancel }: CreateProjectFormProps) {
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
+function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormProps) {
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('');
   const [branchPrefix, setBranchPrefix] = useState(DEFAULT_BRANCH_PREFIX);
   const [pickedColor, setPickedColor] = useState<string | null>(null);
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
-  const mutation = useMutation({
-    mutationFn: createProject,
-    onSuccess: async (project) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
-        list === undefined ? list : byName([...list, project]),
-      );
-      queryClient.setQueryData(projectKeys.project(project.id), project);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
-      onCreated();
-      await navigate({ to: '/projects/$projectId', params: { projectId: project.id } });
-    },
-  });
   const color = pickedColor ?? defaultProjectColor(name.trim());
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -235,7 +222,7 @@ function CreateProjectForm({ nameRef, onCreated, onCancel }: CreateProjectFormPr
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
-        <Button onClick={onCancel} className="h-10 px-3.5">
+        <Button onClick={onCancel} disabled={mutation.isPending} className="h-10 px-3.5">
           Cancel
         </Button>
         <Button type="submit" variant="primary" disabled={mutation.isPending} className="h-10">
@@ -255,24 +242,46 @@ export interface CreateProjectModalProps {
 }
 
 /**
- * The "New project" dialog (V2 modal). The form is mounted only while open,
- * so it starts empty each time.
+ * The "New project" dialog (V2 modal); it cannot be closed while the project
+ * is being created. The form is mounted only while open, so it starts empty
+ * each time. The app mounts one (`project-dialogs.tsx`).
  *
  * @param props - Open state and close handler.
  * @returns The dialog.
  */
 export function CreateProjectModal({ open, onClose }: CreateProjectModalProps) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const nameRef = useRef<HTMLInputElement>(null);
+  const mutation = useMutation({
+    mutationFn: createProject,
+    onSuccess: async (project) => {
+      queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
+        list === undefined ? list : byName([...list, project]),
+      );
+      queryClient.setQueryData(projectKeys.project(project.id), project);
+      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
+      onClose();
+      await navigate({ to: '/projects/$projectId', params: { projectId: project.id } });
+    },
+  });
+  const close = (): void => {
+    if (mutation.isPending) return;
+    // The next opening starts without the last attempt's error.
+    mutation.reset();
+    onClose();
+  };
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={close}
       title="New project"
       className="max-w-[560px]"
       initialFocusRef={nameRef}
       closeOnVeilClick={false}
+      dismissible={!mutation.isPending}
     >
-      {open && <CreateProjectForm nameRef={nameRef} onCreated={onClose} onCancel={onClose} />}
+      {open && <CreateProjectForm nameRef={nameRef} mutation={mutation} onCancel={close} />}
     </Modal>
   );
 }

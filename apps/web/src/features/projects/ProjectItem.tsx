@@ -1,7 +1,7 @@
 import type { Project, SessionActivity } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, type CSSProperties } from 'react';
 import { errorMessage } from '../../lib/http';
 import { focusWhenRendered } from '../../shell/focus-targets';
 import { isBoolean, usePersistentState } from '../../shell/use-persistent-state';
@@ -10,8 +10,8 @@ import { Icon } from '../../ui/Icon';
 import { IconButton } from '../../ui/IconButton';
 import { Menu, type MenuItem } from '../../ui/Menu';
 import { setProjectArchived } from './api';
-import { NewTaskModal } from './NewTaskModal';
 import { PROJECT_ORCHESTRATOR_PATH, projectPageHref } from './paths';
+import { openProjectTask } from './project-dialogs';
 import { ProjectAvatar } from './ProjectAvatar';
 import { projectKeys } from './queries';
 import { ScopeSessionList } from './ScopeSessionList';
@@ -63,7 +63,6 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
   const router = useRouter();
   const [open, setOpen] = usePersistentState(`project.${project.id}.open`, true, isBoolean);
   const { sessions, error } = useScopeSessions(project.id, live, open);
-  const [creating, setCreating] = useState(false);
   const hasOrchestratorPage = useRouteExists(PROJECT_ORCHESTRATOR_PATH);
   const listId = useId();
   const archive = useMutation({
@@ -144,7 +143,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           placement="bottom-end"
           className="min-w-[200px]"
           onSelect={(action) => {
-            if (action === 'task') setCreating(true);
+            if (action === 'task') openProjectTask(project.id);
             else archive.mutate();
           }}
           renderTrigger={(props) => (
@@ -174,13 +173,6 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           emptyLabel="No tasks yet."
         />
       )}
-      <NewTaskModal
-        open={creating}
-        project={project}
-        onClose={() => {
-          setCreating(false);
-        }}
-      />
     </div>
   );
 }

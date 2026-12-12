@@ -1,11 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
 import { Tooltip } from '../../ui/Tooltip';
-import { CreateProjectModal } from './CreateProjectModal';
+import { openCreateProject } from './project-dialogs';
 import { ADD_PROJECT_BUTTON_ID, ProjectItem } from './ProjectItem';
 import { projectsQuery } from './queries';
 import { useSidebarSelection } from './use-sidebar';
@@ -24,10 +23,7 @@ const ADD_PROJECT_LABEL = 'Add project';
 export function ProjectsSection() {
   const { data, error, isPending } = useQuery(projectsQuery());
   const { routeProjectId, sessionId, liveProjectId } = useSidebarSelection();
-  const [creating, setCreating] = useState(false);
-  const show = (): void => {
-    setCreating(true);
-  };
+  const show = openCreateProject;
   const projects = data?.filter((project) => project.archivedAt === null) ?? [];
 
   let body;
@@ -86,12 +82,6 @@ export function ProjectsSection() {
       }
     >
       {body}
-      <CreateProjectModal
-        open={creating}
-        onClose={() => {
-          setCreating(false);
-        }}
-      />
     </SidebarGroup>
   );
 }

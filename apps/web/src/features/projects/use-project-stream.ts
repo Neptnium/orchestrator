@@ -1,7 +1,7 @@
 import type { Board, BoardSessionSource, ProjectScope } from '@app/protocol';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { authKeys } from '../auth/queries';
+import { meQuery } from '../auth/queries';
 import {
   boardInputOf,
   initialProjectStreamState,
@@ -40,7 +40,10 @@ export function projectStreamHub(
   if (hub === undefined) {
     hub = new ProjectStreamHub({
       onError: () => {
-        void queryClient.invalidateQueries({ queryKey: authKeys.me });
+        // Often an expired login. Fetch it even when nothing observes the query
+        // (invalidating only refetches observed ones): a 401 reaches the query
+        // cache's error handler, which opens the login page.
+        void queryClient.query({ ...meQuery(), staleTime: 0 }).catch(() => undefined);
       },
       onArchivedCount: () => {
         void queryClient.invalidateQueries({ queryKey: projectKeys.archived });

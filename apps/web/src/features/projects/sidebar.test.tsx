@@ -466,4 +466,63 @@ describe('creating', () => {
     // The new worker is in the project's list at once.
     expect(hasText('Forensics easy : boule à neige', nav())).toBe(true);
   });
+
+  it('cannot close the project dialog while the project is being created', async () => {
+    let answer: (response: MockResponse) => void = () => undefined;
+    const app = await renderApp({
+      route: '/',
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === '/api/projects'
+          ? new Promise<MockResponse>((resolve) => {
+              answer = resolve;
+            })
+          : undefined,
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Add project')));
+    await waitFor(() => field('Name'));
+    typeInto(field('Name')!, 'cctf-3');
+    typeInto(field('Repository')!, 'https://git.example.com/you/cctf-3.git');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
+    await waitFor(() => hasText('Creating…'));
+    press(document.querySelector('[role="dialog"]')!, 'Escape');
+    expect(named<HTMLButtonElement>('[role="dialog"] button', 'Cancel')?.disabled).toBe(true);
+    expect(named<HTMLButtonElement>('[role="dialog"] button', 'Close')?.disabled).toBe(true);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    act(() => {
+      answer({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...projectRecord(), id: CREATED_PROJECT_ID, name: 'cctf-3' }),
+      });
+    });
+    await waitFor(() => app.router.state.location.pathname === `/projects/${CREATED_PROJECT_ID}`);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+  });
+
+  it('keeps a "+ Task" dialog opened from the phone drawer when the drawer goes away', async () => {
+    const app = await renderApp({ route: '/', mobile: true });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    click(
+      await waitFor(() => named<HTMLButtonElement>('[role="dialog"] button', 'cctf-2 actions')),
+    );
+    const item = await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (entry) => entry.textContent === 'New task',
+      ),
+    );
+    click(item);
+    await waitFor(() => field('Task'));
+    typeInto(field('Task')!, 'Web easy : la hotte');
+    // Rotating the phone leaves the phone layout: the drawer (and its rows) go away.
+    app.resize(1000);
+    await waitFor(
+      () => document.querySelector('[role="dialog"][aria-label="Navigation"]') === null,
+    );
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(field<HTMLInputElement>('Task')?.value).toBe('Web easy : la hotte');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => app.router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+  });
 });

@@ -5,19 +5,25 @@ import {
   sessionSlug,
   workerBranchName,
   type AgentDriverId,
+  type CreateSessionRequest,
   type DriverInfo,
   type Project,
+  type SessionDetail,
 } from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+} from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useId, useRef, useState, type RefObject, type SubmitEvent } from 'react';
+import { useId, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
 import { DropdownTrigger } from '../../ui/DropdownTrigger';
 import { Menu, type MenuItem } from '../../ui/Menu';
-import { Modal } from '../../ui/Modal';
 import { TextField } from '../../ui/TextField';
 import { createProjectSession } from './api';
 import { ProjectAvatar } from './ProjectAvatar';
@@ -53,14 +59,50 @@ function driverItems(drivers: readonly DriverInfo[]): MenuItem<AgentDriverId>[] 
   }));
 }
 
+/** The creation of a worker in a project, see {@link useCreateProjectTask}. */
+export type CreateProjectTaskMutation = UseMutationResult<
+  SessionDetail,
+  Error,
+  CreateSessionRequest
+>;
+
+/**
+ * Creates a worker in a project (`POST /api/sessions`): on success the new
+ * session shows in the project's list at once, `onCreated` runs and its page
+ * opens. Held by the dialog, so it can refuse to close while the request runs.
+ *
+ * @param projectId - The project.
+ * @param onCreated - Closes the dialog.
+ * @returns The mutation.
+ */
+export function useCreateProjectTask(
+  projectId: string,
+  onCreated: () => void,
+): CreateProjectTaskMutation {
+  const queryClient = useQueryClient();
+  const hub = useProjectStreamHub();
+  const navigate = useNavigate();
+  return useMutation({
+    mutationFn: createProjectSession,
+    onSuccess: async (detail) => {
+      const { sandbox: _sandbox, ...summary } = detail;
+      hub.applySession(summary);
+      queryClient.setQueryData(projectKeys.sessionProject(detail.id), detail.projectId);
+      void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) });
+      onCreated();
+      await navigate({ to: '/sessions/$sessionId', params: { sessionId: detail.id } });
+    },
+  });
+}
+
 /** Props of {@link NewTaskForm}. */
 export interface NewTaskFormProps {
   /** Project the worker belongs to. */
   project: Project;
   /** Receives the title input, the dialog's first focus. */
   titleRef: RefObject<HTMLInputElement | null>;
-  /** Called after the session is created (the page has moved to it). */
-  onCreated: () => void;
+  /** The creation, held by the dialog ({@link useCreateProjectTask}). */
+  mutation: CreateProjectTaskMutation;
   /** Called by the Cancel button. */
   onCancel: () => void;
 }
@@ -71,29 +113,15 @@ export interface NewTaskFormProps {
  * `CreateSessionRequestSchema`; the new session shows in the project's list
  * at once and its page opens.
  *
- * @param props - Project, title ref, success and cancel handlers.
+ * @param props - Project, title ref, the creation and the cancel handler.
  * @returns The form.
  */
-export function NewTaskForm({ project, titleRef, onCreated, onCancel }: NewTaskFormProps) {
-  const queryClient = useQueryClient();
-  const hub = useProjectStreamHub();
-  const navigate = useNavigate();
+export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFormProps) {
   const [title, setTitle] = useState('');
   const [driver, setDriver] = useState<AgentDriverId>(DEFAULT_DRIVER);
   const [titleError, setTitleError] = useState<string | null>(null);
   const drivers = useQuery(projectDriversQuery());
   const agentLabelId = useId();
-  const mutation = useMutation({
-    mutationFn: createProjectSession,
-    onSuccess: async (detail) => {
-      const { sandbox: _sandbox, ...summary } = detail;
-      hub.applySession(summary);
-      queryClient.setQueryData(projectKeys.sessionProject(detail.id), detail.projectId);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(project.id) });
-      onCreated();
-      await navigate({ to: '/sessions/$sessionId', params: { sessionId: detail.id } });
-    },
-  });
   const slug = sessionSlug(title);
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -170,7 +198,7 @@ export function NewTaskForm({ project, titleRef, onCreated, onCancel }: NewTaskF
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
-        <Button onClick={onCancel} className="h-10 px-3.5">
+        <Button onClick={onCancel} disabled={mutation.isPending} className="h-10 px-3.5">
           Cancel
         </Button>
         <Button type="submit" variant="primary" disabled={mutation.isPending} className="h-10">
@@ -178,41 +206,5 @@ export function NewTaskForm({ project, titleRef, onCreated, onCancel }: NewTaskF
         </Button>
       </div>
     </form>
-  );
-}
-
-/** Props of {@link NewTaskModal}. */
-export interface NewTaskModalProps {
-  /** Whether the dialog is shown. */
-  open: boolean;
-  /** Project the task belongs to. */
-  project: Project;
-  /** Closes it; focus goes back to the control that opened it. */
-  onClose: () => void;
-}
-
-/**
- * The "+ Task" dialog of a project (V2 modal): starts a worker session on
- * its own branch of the project's repository. The form is mounted only while
- * open, so it starts empty each time.
- *
- * @param props - Open state, project and close handler.
- * @returns The dialog.
- */
-export function NewTaskModal({ open, project, onClose }: NewTaskModalProps) {
-  const titleRef = useRef<HTMLInputElement>(null);
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="New task"
-      className="max-w-[520px]"
-      initialFocusRef={titleRef}
-      closeOnVeilClick={false}
-    >
-      {open && (
-        <NewTaskForm project={project} titleRef={titleRef} onCreated={onClose} onCancel={onClose} />
-      )}
-    </Modal>
   );
 }

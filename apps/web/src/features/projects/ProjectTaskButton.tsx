@@ -1,8 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
 import type { TopBarActionProps } from '../../shell/extensions';
 import { Button } from '../../ui/Button';
-import { ProjectTaskDialog } from './ProjectTaskDialog';
+import { openProjectTask } from './project-dialogs';
 import { projectQuery } from './queries';
 
 /** Props of {@link ProjectTaskButton}. */
@@ -13,40 +12,31 @@ export interface ProjectTaskButtonProps {
 
 /**
  * The light "+ Task" button of a project's pages: opens the "New task"
- * dialog of that project. Disabled while the project loads and once it is
- * archived (the server refuses new sessions there).
+ * dialog of that project (mounted once by the app, `project-dialogs.tsx`).
+ * Disabled while the project loads and once it is archived (the server
+ * refuses new sessions there).
  *
  * @param props - The project.
- * @returns The button and its dialog.
+ * @returns The button.
  */
 export function ProjectTaskButton({ projectId }: ProjectTaskButtonProps) {
   const { data: project } = useQuery(projectQuery(projectId));
-  const [open, setOpen] = useState(false);
   const archived = project !== undefined && project.archivedAt !== null;
   return (
-    <>
-      <Button
-        variant="primary"
-        icon="plus"
-        aria-label="New task"
-        aria-haspopup="dialog"
-        disabled={project === undefined || archived}
-        title={archived ? 'Restore the project to start tasks' : undefined}
-        onClick={() => {
-          setOpen(true);
-        }}
-        className="mobile:h-10"
-      >
-        Task
-      </Button>
-      <ProjectTaskDialog
-        open={open}
-        projectId={projectId}
-        onClose={() => {
-          setOpen(false);
-        }}
-      />
-    </>
+    <Button
+      variant="primary"
+      icon="plus"
+      aria-label="New task"
+      aria-haspopup="dialog"
+      disabled={project === undefined || archived}
+      title={archived ? 'Restore the project to start tasks' : undefined}
+      onClick={() => {
+        openProjectTask(projectId);
+      }}
+      className="mobile:h-10"
+    >
+      Task
+    </Button>
   );
 }
 

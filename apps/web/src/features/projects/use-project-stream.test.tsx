@@ -221,7 +221,7 @@ describe('useProjectStream', () => {
   });
 
   it('reconnects with backoff, keeps the data meanwhile and re-checks the login', () => {
-    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const query = vi.spyOn(client, 'query').mockResolvedValue({ id: 'u', email: 'x' });
     renderWithClient(<Probe scope={project.id} name="a" />);
     last().snapshot();
     const ids = probe('a').dataset.ids;
@@ -231,7 +231,10 @@ describe('useProjectStream', () => {
     expect(probe('a').dataset.connection).toBe('reconnecting');
     expect(probe('a').dataset.failures).toBe('1');
     expect(probe('a').dataset.ids).toBe(ids);
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: authKeys.me });
+    // The login is fetched, not just invalidated: nothing may observe it.
+    expect(query).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: authKeys.me, staleTime: 0 }),
+    );
 
     // 1 s, then 2 s, then 4 s between attempts.
     advance(999);

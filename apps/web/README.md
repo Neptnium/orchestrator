@@ -161,7 +161,8 @@ drawer), and no second form can be opened meanwhile.
   `EventSource` per scope, shared by every subscriber (sidebar, project page,
   board): it folds the frames (`project-stream.ts`), reconnects with backoff
   (1 s doubling to 30 s, ±20%), keeps the last data meanwhile, re-checks the
-  login after an error, and closes 1 s after the last subscriber leaves.
+  login after an error (fetching `/api/auth/me`, observed or not), and closes
+  1 s after the last subscriber leaves.
 - A row shows the board state of a worker on the board (pink spinner while
   fixing CI, orange circle awaiting review, green check once ready) and the
   activity otherwise (`session-state.ts`). Pinned sessions come first, then
@@ -169,6 +170,11 @@ drawer), and no second form can be opened meanwhile.
 - Pin, archive and unarchive answers are applied to the stream and the polled
   lists at once (`use-session-update.ts`); the stream's own frame follows.
   Archived sessions are listed at `/archived`.
+- "New project" and a project's "+ Task" are mounted once next to "New task"
+  (`project-dialogs.tsx`, in `app/shell-route.tsx`) and opened with
+  `openCreateProject()` and `openProjectTask(projectId)`, so a creation
+  outlives the row or button that opened it; neither closes while its
+  request runs.
 - `/projects/:projectId` opens the board when a route is registered at
   `/projects/$projectId/board` (`paths.ts`), and lists the project's
   sessions otherwise. The orchestrator button of a project row appears once

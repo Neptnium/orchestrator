@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Modal } from '../../ui/Modal';
-import { NewTaskForm } from './NewTaskModal';
+import { NewTaskForm, useCreateProjectTask } from './NewTaskForm';
 import { projectQuery } from './queries';
 import { useProjectStreamHub } from './use-project-stream';
 
@@ -17,10 +17,12 @@ export interface ProjectTaskDialogProps {
 }
 
 /**
- * The "+ Task" dialog of a project, for callers that hold only its id (the
- * board's empty columns): the same form as {@link NewTaskForm}, once the
- * project is known. It comes from the project's stream when someone follows
- * it (the board does), else from `GET /api/projects/:id`.
+ * The "+ Task" dialog of a project, given its id: the task and agent form
+ * ({@link NewTaskForm}) once the project is known. The project comes from
+ * its stream when someone follows it (the board does), else from
+ * `GET /api/projects/:id`. It cannot be closed while the worker is being
+ * created. The app mounts one, opened with `openProjectTask(projectId)`
+ * (`project-dialogs.tsx`).
  *
  * @param props - Open state, close handler and project id.
  * @returns The dialog.
@@ -35,6 +37,13 @@ export function ProjectTaskDialog({ open, onClose, projectId }: ProjectTaskDialo
   });
   const project = query.data;
   const loaded = project !== undefined;
+  const mutation = useCreateProjectTask(projectId, onClose);
+  const close = (): void => {
+    // No closing while the sandbox is being created: its answer opens the session.
+    if (mutation.isPending) return;
+    mutation.reset();
+    onClose();
+  };
 
   // The modal focuses its first control on open; the title once the project is known.
   useEffect(() => {
@@ -44,7 +53,7 @@ export function ProjectTaskDialog({ open, onClose, projectId }: ProjectTaskDialo
   let body;
   if (project !== undefined) {
     body = (
-      <NewTaskForm project={project} titleRef={titleRef} onCreated={onClose} onCancel={onClose} />
+      <NewTaskForm project={project} titleRef={titleRef} mutation={mutation} onCancel={close} />
     );
   } else if (query.error !== null) {
     body = (
@@ -58,11 +67,12 @@ export function ProjectTaskDialog({ open, onClose, projectId }: ProjectTaskDialo
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={close}
       title="New task"
       className="max-w-[520px]"
       initialFocusRef={titleRef}
       closeOnVeilClick={false}
+      dismissible={!mutation.isPending}
     >
       {open && body}
     </Modal>
