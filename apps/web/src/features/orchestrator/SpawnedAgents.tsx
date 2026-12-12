@@ -58,8 +58,8 @@ interface SpawnedRowProps {
  * One worker of the block: live from the project's sessions; asked once
  * with `GET /api/sessions/:id` when they do not list it (archived, deleted,
  * or older than what the stream lists), then not live. Each absence gets its
- * own lookup: the answer is forgotten whenever the stream lists it again (a
- * worker restored, then deleted, reads "Removed").
+ * own lookup: the block forgets the answer whenever the stream lists the
+ * worker again (see {@link SpawnedAgents}).
  *
  * @param props - Worker and the project's sessions.
  * @returns The row: a link to the worker, or plain text once it was removed.
@@ -68,15 +68,6 @@ function SpawnedRow({ worker, sessions }: SpawnedRowProps) {
   const listed = sessions?.find((session) => session.id === worker.workerSessionId);
   const missing = sessions !== undefined && listed === undefined;
   const fetched = useQuery({ ...missingWorkerQuery(worker.workerSessionId), enabled: missing });
-  const queryClient = useQueryClient();
-  const isListed = listed !== undefined;
-  useEffect(() => {
-    if (!isListed) return;
-    queryClient.removeQueries({
-      queryKey: orchestratorKeys.worker(worker.workerSessionId),
-      exact: true,
-    });
-  }, [isListed, queryClient, worker.workerSessionId]);
   const session = listed ?? (missing ? fetched.data : undefined);
   const view = spawnedRowView(worker, session);
   const details = [AGENT_DRIVER_LABELS[worker.driver], worker.branch].filter(Boolean).join(' · ');
@@ -131,12 +122,25 @@ export function SpawnedAgents({ sessionId, row }: ChatRowProps) {
   const group = spawnGroupOf(row.data);
   const [expanded, setExpanded] = useState(true);
   const listId = useId();
+  const queryClient = useQueryClient();
   // The orchestrator's session (the session page loaded it) gives the project.
   const { data: session } = useQuery({ ...sessionQuery(sessionId), enabled: false });
   const projectId = session?.projectId ?? null;
   const scope = useScopeSessions(projectId ?? 'none', true, projectId !== null);
   // Until the project is known there is no list: the rows wait, and ask nothing.
   const sessions = projectId === null ? undefined : scope.sessions;
+  // A worker back in the stream loses its lookup, so its next absence gets one
+  // of its own: here, mounted while the rows are folded away.
+  const listed = (group?.workers ?? [])
+    .filter((worker) => sessions?.some((entry) => entry.id === worker.workerSessionId) === true)
+    .map((worker) => worker.workerSessionId)
+    .join(' ');
+  useEffect(() => {
+    for (const workerId of listed.split(' ')) {
+      if (workerId === '') continue;
+      queryClient.removeQueries({ queryKey: orchestratorKeys.worker(workerId), exact: true });
+    }
+  }, [listed, queryClient]);
   if (group === null) return null;
   const label = spawnedLabel(group.workers.length);
   return (

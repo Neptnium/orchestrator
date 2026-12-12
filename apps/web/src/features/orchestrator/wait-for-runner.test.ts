@@ -81,6 +81,49 @@ describe('waitForRunner', () => {
     await expect(failure).rejects.toThrow('your message and files are kept');
   });
 
+  it('reports no readiness once the home is left during a check', async () => {
+    let answer = (_session: SessionDetail): void => undefined;
+    // A check the server answers late, and that ignores the abort (as a slow proxy may).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = (session) => {
+              resolve(new Response(JSON.stringify(session), { status: 200 }));
+            };
+          }),
+      ),
+    );
+    const controller = new AbortController();
+    const waited = waitForRunner(STARTED_ORCHESTRATOR_ID, controller.signal);
+    controller.abort();
+    answer(up);
+    await expect(waited).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('bounds a stalled check by the deadline, and cancels it', async () => {
+    vi.useFakeTimers();
+    let cancelled = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              cancelled = true;
+              reject(new DOMException('Request aborted', 'AbortError'));
+            });
+          }),
+      ),
+    );
+    const waited = waitForRunner(STARTED_ORCHESTRATOR_ID, undefined, 1000);
+    const outcome = expect(waited).rejects.toThrow('still starting');
+    await vi.advanceTimersByTimeAsync(1000);
+    await outcome;
+    expect(cancelled).toBe(true);
+  });
+
   it('stops when the home goes away', async () => {
     serve(starting);
     const controller = new AbortController();

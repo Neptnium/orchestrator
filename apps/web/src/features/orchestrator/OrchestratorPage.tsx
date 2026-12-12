@@ -12,6 +12,7 @@ import { Button } from '../../ui/Button';
 import { Spinner } from '../../ui/Spinner';
 import { projectQuery } from '../projects/queries';
 import { useProjectStream } from '../projects/use-project-stream';
+import { sessionQuery } from '../session/queries';
 import { SessionPage } from '../session/SessionPage';
 import { isNotFound } from './api';
 import { OrchestratorHome } from './OrchestratorHome';
@@ -112,15 +113,24 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   const showChat = sessionId !== null && !draftHeld;
 
   // The orchestrator ended, or left the project's sessions: read the home again.
+  // The project stream may not list it (it lists the newest sessions only), so
+  // its own session, which its chat's stream keeps current, says so too.
   const sessions = stream?.data?.sessions;
   const current = sessions?.find((session) => session.id === sessionId);
-  const ended =
+  const leftStream =
     sessionId !== null &&
     sessions !== undefined &&
     (current === undefined || isTerminalSessionStatus(current.status));
+  const { data: open } = useQuery({ ...sessionQuery(sessionId ?? ''), enabled: false });
+  const ended =
+    sessionId !== null &&
+    open !== undefined &&
+    (isTerminalSessionStatus(open.status) || open.archivedAt !== null);
   useEffect(() => {
-    if (ended) void queryClient.invalidateQueries({ queryKey: orchestratorKeys.home(projectId) });
-  }, [ended, projectId, queryClient]);
+    if (leftStream || ended) {
+      void queryClient.invalidateQueries({ queryKey: orchestratorKeys.home(projectId) });
+    }
+  }, [leftStream, ended, projectId, queryClient]);
 
   useEffect(() => {
     if (showChat) return;
