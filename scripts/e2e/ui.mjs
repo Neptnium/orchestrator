@@ -112,10 +112,13 @@ async function desktop() {
 
   step('send a prompt, see streaming text and expand tool output');
   const first = 'Inspect the workspace';
-  await prompt(main, first);
+  // The sidebar polls independently of the timeline stream.
+  await Promise.all([
+    expect(row).toHaveAccessibleName(/\bWorking\b/),
+    expect(main.getByText(/^You asked:(?!.*workspace first\.$)/)).toBeVisible(),
+    prompt(main, first),
+  ]);
   await expect(userBubble(main, first)).toBeVisible();
-  await expect(row).toHaveAccessibleName(/\bWorking\b/);
-  await expect(main.getByText(/^You asked:(?!.*workspace first\.$)/)).toBeVisible();
   await expect(text(main, `You asked: ${first}. I'll look at the workspace first.`)).toBeVisible();
   const listing = main.getByRole('button', { name: /List files in the workspace/ });
   await expect(listing).toHaveAttribute('aria-expanded', 'false');
