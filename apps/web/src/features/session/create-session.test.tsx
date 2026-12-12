@@ -118,6 +118,44 @@ describe('new task dialog', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps one pending creation when the layout replaces the button that opened it', async () => {
+    let release = (): void => undefined;
+    const held = new Promise<undefined>((resolve) => {
+      release = () => {
+        resolve(undefined);
+      };
+    });
+    const { router, requests, resize } = await renderApp({
+      route: '/',
+      mobile: true,
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === '/api/sessions' ? held : undefined,
+    });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Navigation"]'));
+    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'New task')!);
+    await waitFor(() => named('button', 'Start task'));
+    typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
+    click(named<HTMLButtonElement>('button', 'Start task')!);
+    await waitFor(() => named('button', 'Starting…'));
+
+    // Rotating to a wide layout removes the drawer and its button…
+    resize(1440);
+    await waitFor(() => document.querySelector('[aria-label="Navigation"]') === null);
+    // …but the pending dialog stays, and "+ Task" cannot open a second form.
+    expect(named('button', 'Starting…')).not.toBeNull();
+    click(topBarTask());
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(named('button', 'Start task')).toBeNull();
+
+    release();
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(
+      requests.filter((request) => request.method === 'POST' && request.path === '/api/sessions'),
+    ).toHaveLength(1);
+  });
+
   it('reports a lost connection instead of waiting on "Starting…"', async () => {
     let offline = false;
     await renderApp({

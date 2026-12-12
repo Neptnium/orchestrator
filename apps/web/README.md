@@ -28,7 +28,8 @@ src/
   router.ts                 route tree, router and query client factories (global 401 handling)
   app/
     registry.ts             THE registration file: pages, sidebar, top bar, side panel tabs
-    shell-route.tsx         pathless layout route of signed-in pages (login check + AppShell)
+    shell-route.tsx         pathless layout route of signed-in pages (login check, AppShell,
+                            the one "New task" dialog every `+` opens)
   routes/                   app-level routes: root (V2 page root, 404, errors), dev-ui (/dev/ui)
   shell/                    the screen shell (see "Layout"); imports no feature
   features/
@@ -130,6 +131,11 @@ link. A top-bar action receives the page it is drawn for (`{ kind: 'page' }`
 or `{ kind: 'session', sessionId }`) and returns nothing where it does not
 apply. Each side panel tab gets a switch in the desktop top bar and a tab in
 the phone sheet. `src/shell/shell.test.tsx` registers one of each.
+
+Every `+` / "+ Task" opens the same "New task" dialog, mounted once by the
+signed-in layout route (`app/shell-route.tsx`), so a creation in progress
+survives a layout change that removes the button that opened it (the phone
+drawer), and no second form can be opened meanwhile.
 
 ## How the session page works
 
