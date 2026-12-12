@@ -329,12 +329,14 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             <div className="flex-none px-7 pb-5 mobile:flex mobile:max-h-full mobile:flex-col mobile:px-3 mobile:pt-1 mobile:pb-[max(24px,env(safe-area-inset-bottom))]">
               <div className="relative mx-auto w-full max-w-chat mobile:flex mobile:min-h-0 mobile:flex-col">
                 {unseen && <JumpToLatest onJump={jumpToLatest} />}
-                <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
                 <SessionComposer
                   sessionId={sessionId}
                   session={session}
                   status={status}
                   events={events}
+                  backgroundTasks={
+                    <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
+                  }
                 />
               </div>
             </div>

@@ -53,6 +53,8 @@ export interface ComposerProps {
   approvalControl?: ReactNode;
   /** The attachment chips, above the text. */
   attachments?: ReactNode;
+  /** Background tasks, above the errors and queued messages. */
+  backgroundTasks?: ReactNode;
   /** Attached above the frame (the queue strip). */
   above?: ReactNode;
   /** Project strip under the frame (folder icon and project name). */
@@ -120,6 +122,7 @@ export function Composer({
   modelControl,
   approvalControl,
   attachments,
+  backgroundTasks,
   above,
   project,
   errors = [],
@@ -172,37 +175,41 @@ export function Composer({
         };
 
   return (
-    <form onSubmit={onFormSubmit} className="flex flex-col gap-2 mobile:min-h-0">
+    <form onSubmit={onFormSubmit} className="flex flex-col mobile:min-h-0">
       {statusRegion}
-      {errors.length > 0 && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 px-1 text-secondary wrap-anywhere text-red mobile:min-h-0 mobile:max-h-24 mobile:overflow-y-auto mobile:overscroll-contain"
-        >
-          <ul className="m-0 flex min-w-0 flex-1 list-none flex-col gap-0.5 p-0">
-            {errors.map((message) => (
-              <li key={message}>{message}</li>
-            ))}
-          </ul>
-          {onDismissErrors !== undefined && (
-            <IconButton
-              icon="x"
-              size={24}
-              iconSize={13}
-              muted
-              label="Dismiss"
-              onClick={onDismissErrors}
-              className="-mt-0.5 mobile:size-9"
-            />
-          )}
-        </div>
-      )}
-      <div className="flex flex-col mobile:min-h-0">
+      {/* On a short phone all three strips share the space above the draft and controls. */}
+      <div className="contents mobile:flex mobile:min-h-0 mobile:flex-col">
+        {backgroundTasks}
+        {errors.length > 0 && (
+          <div
+            role="alert"
+            className="mb-2 flex items-start gap-2 px-1 text-secondary wrap-anywhere text-red mobile:min-h-0 mobile:max-h-24 mobile:overflow-y-auto mobile:overscroll-contain"
+          >
+            <ul className="m-0 flex min-w-0 flex-1 list-none flex-col gap-0.5 p-0">
+              {errors.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+            {onDismissErrors !== undefined && (
+              <IconButton
+                icon="x"
+                size={24}
+                iconSize={13}
+                muted
+                label="Dismiss"
+                onClick={onDismissErrors}
+                className="-mt-0.5 mobile:size-9"
+              />
+            )}
+          </div>
+        )}
         {above}
+      </div>
+      <div className="flex flex-col mobile:shrink-0">
         <div
           {...dropHandlers}
           className={cx(
-            'relative flex flex-col gap-2 rounded-composer border bg-surface pt-3.5 pr-3.5 pb-2.5 pl-[18px] shadow-composer mobile:shrink-0 mobile:pt-3 mobile:pr-2 mobile:pb-1.5 mobile:pl-4',
+            'relative flex flex-col gap-2 rounded-composer border bg-surface pt-3.5 pr-3.5 pb-2.5 pl-[18px] shadow-composer mobile:pt-3 mobile:pr-2 mobile:pb-1.5 mobile:pl-4',
             dragging ? 'border-focus' : 'border-white/[0.08]',
           )}
         >
