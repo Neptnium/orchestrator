@@ -166,13 +166,26 @@ it.each([
           fatal: true,
         });
         expect(typesOf(h.storage, sessionId).slice(-2)).toEqual(['agent.error', 'turn.completed']);
+        const queuedId = randomUUID();
         h.server.sendCommand({
           kind: 'session.prompt',
-          commandId: randomUUID(),
+          commandId: queuedId,
           sessionId,
           text: 'again',
         });
-        expect((await h.nth(sessionId, 'turn.completed', 2)).payload.stopReason).toBe('error');
+        await h.nth(sessionId, 'user.message', 2);
+        h.server.sendCommand({
+          kind: 'session.detach',
+          commandId: randomUUID(),
+          sessionId,
+          reason: 'driver_failed',
+        });
+        expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
+          commandId: queuedId,
+          reason: 'detached',
+        });
+        expect((await h.nth(sessionId, 'session.detached')).payload.reason).toBe('driver_failed');
+        expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
         expect(runTurn).toHaveBeenCalledTimes(1);
       }
     } finally {
