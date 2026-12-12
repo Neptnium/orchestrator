@@ -1,4 +1,9 @@
-import { parentWorkspacePath, type WorkspaceFile, type WorkspacePath } from '@app/protocol';
+import {
+  parentWorkspacePath,
+  type WorkspaceErrorCode,
+  type WorkspaceFile,
+  type WorkspacePath,
+} from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { cx } from '../../../../ui/cx';
@@ -8,8 +13,19 @@ import { TONE_TEXT_CLASS } from '../../../../ui/tone';
 import { Tooltip } from '../../../../ui/Tooltip';
 import { binaryKindLabel, formatBytes, gitMark, utf8Length } from './file-kinds';
 import { PanelMessage } from './PanelMessage';
+import { workspaceErrorCode } from './api';
 import { workspaceFileQuery } from './queries';
 import { describeWorkspaceError } from './workspace-errors';
+
+/**
+ * Answers meaning the file is not there any more: they win over the content
+ * read before (TanStack Query keeps the last data on a failed refetch).
+ */
+const GONE_CODES: ReadonlySet<WorkspaceErrorCode | null> = new Set([
+  'not_found',
+  'not_a_file',
+  'outside_workspace',
+]);
 
 /** Props of {@link FilePreview}. */
 export interface FilePreviewProps {
@@ -109,7 +125,7 @@ function PreviewBody({ file, name }: { file: WorkspaceFile; name: string }) {
  */
 export function FilePreview({ sessionId, path, readable, onBack }: FilePreviewProps) {
   const {
-    data: file,
+    data: lastRead,
     error,
     isPending,
     refetch,
@@ -119,6 +135,9 @@ export function FilePreview({ sessionId, path, readable, onBack }: FilePreviewPr
     backRef.current?.focus();
   }, []);
 
+  // A file that is gone (or no longer a file) hides the last content read.
+  const gone = error !== null && GONE_CODES.has(workspaceErrorCode(error));
+  const file = gone ? undefined : lastRead;
   const name = path.slice(path.lastIndexOf('/') + 1);
   const folder = parentWorkspacePath(path) ?? '';
   const mark = gitMark(file?.git ?? null);

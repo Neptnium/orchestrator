@@ -122,8 +122,9 @@ function TreeView({ sessionId, readable, view, actions, focusOnMount, onOpen }: 
 /**
  * The side panel's Files tab (V2WorkerFiles.html): the workspace tree read
  * from the runner, with git marks, filtered from the toolbar, a file preview
- * in place of the tree, and the git footer. It refreshes itself when a turn
- * completes, the workspace becomes ready or the runner reconnects.
+ * in place of the tree, and the git footer. The session page keeps its
+ * queries current (`useWorkspaceAutoRefresh`): they are read again when a
+ * turn completes, the workspace becomes ready or the runner reconnects.
  *
  * @param props - Session id.
  * @returns The tab content (fills the panel column).

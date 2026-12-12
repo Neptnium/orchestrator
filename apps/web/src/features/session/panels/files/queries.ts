@@ -12,7 +12,7 @@ import {
  * Queries of the files panel. Their keys start with `workspace`, not the
  * session's key, so refreshing the session snapshot never asks the runner
  * again. They stay fresh until a refresh: the files change when the agent
- * works, and the panel refreshes itself when a turn completes.
+ * works, and the session page refreshes them when a turn completes.
  */
 
 /** How long a listing or preview is reused without asking the runner again, in milliseconds. */

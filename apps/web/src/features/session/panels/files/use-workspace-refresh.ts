@@ -52,8 +52,8 @@ function refreshStateOf(queryClient: QueryClient, sessionId: string): RefreshSta
  * summary are refetched, the others marked stale.
  *
  * @remarks
- * Calls in the same task are one refresh (the panel and the top-bar badge
- * both react to the same events). A read already on its way when the refresh
+ * Calls in the same task are one refresh (an event and the Refresh button,
+ * say). A read already on its way when the refresh
  * comes may have looked at the workspace before the change, so it is not
  * trusted: the request is reused, then the query is read once more when it
  * settles.
@@ -104,23 +104,34 @@ export interface WorkspaceSession {
 }
 
 /**
- * Follows the session and refreshes its workspace queries when it may have
- * changed: a turn completed or listed changed files, the workspace became
- * ready, or the runner connected again.
- *
- * @remarks
- * The stream replays the whole history before the live events, so only
- * events after the snapshot's `lastSeq` when the hook first saw it count.
- * The panel and the top-bar badge both call it: {@link refreshWorkspace}
- * makes their refreshes of one batch a single one.
+ * Whether a session's workspace can be read, for the panel and its badge.
  *
  * @param sessionId - Session id.
  * @returns The snapshot and whether the workspace can be read.
  */
 export function useWorkspaceSession(sessionId: string): WorkspaceSession {
-  const queryClient = useQueryClient();
   const { data: session } = useQuery(sessionQuery(sessionId));
   const ended = session !== undefined && isTerminalSessionStatus(session.status);
+  return { session, readable: session !== undefined && !ended, ended };
+}
+
+/**
+ * Keeps a session's workspace queries current: refreshes them when the
+ * workspace may have changed (a turn completed or listed changed files, the
+ * workspace became ready) or the runner connected again.
+ *
+ * @remarks
+ * Mounted once by the session page, so changes are seen while no files view
+ * is shown (the phone sheet closed): queries nobody shows are marked stale
+ * and read again when they are shown. The stream replays the whole history
+ * before the live events, so only events after the snapshot's `lastSeq` when
+ * the hook first saw it count; the first snapshot is no reconnection.
+ *
+ * @param sessionId - Session of the page.
+ */
+export function useWorkspaceAutoRefresh(sessionId: string): void {
+  const queryClient = useQueryClient();
+  const { data: session } = useQuery(sessionQuery(sessionId));
   // Null until the snapshot is known: its first value is no reconnection.
   const connected = session === undefined ? null : (session.sandbox?.runnerConnected ?? false);
 
@@ -145,6 +156,4 @@ export function useWorkspaceSession(sessionId: string): WorkspaceSession {
   useEffect(() => {
     if (reconnects > 0) refresh();
   }, [reconnects]);
-
-  return { session, readable: session !== undefined && !ended, ended };
 }

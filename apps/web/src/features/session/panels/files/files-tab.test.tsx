@@ -551,6 +551,70 @@ describe('Files tab', () => {
     await waitFor(() => named('header button', 'Files, 2 changed'));
   });
 
+  it('shows that the open file is gone when a refresh finds it missing', async () => {
+    openFilesPanel();
+    let deleted = false;
+    const record = workspaceRequests((call) =>
+      deleted && call === 'file?path=README.md' ? workspaceError('not_found') : undefined,
+    );
+    await renderApp({ route: routeOf('sleigh-bus'), respond: record.respond });
+    await waitFor(() => row('README.md, modified'));
+    click(row('README.md, modified')!);
+    await waitFor(() => hasText('Les challenges du CTF de Noël 2026'));
+
+    // The agent deletes it; the user refreshes.
+    deleted = true;
+    click(named<HTMLButtonElement>('header button', 'Refresh files')!);
+    await waitFor(() => count(record.calls, 'file?path=README.md') === 2);
+    await waitFor(() => hasText('File not found'));
+    expect(hasText('Les challenges du CTF de Noël 2026')).toBe(false);
+    expect(document.querySelector('aside [role="region"]')).toBeNull();
+  });
+
+  it('sees the changes of a turn that completed while the phone sheet was closed', async () => {
+    let turnDone = false;
+    const { streams } = await renderApp({
+      route: routeOf('star-trails'),
+      mobile: true,
+      respond: (request) => {
+        if (!request.pathname.endsWith('/workspace/tree') || request.searchParams.has('path')) {
+          return undefined;
+        }
+        const answer = mockApiResponse(request, { authenticated: true });
+        if (!turnDone) return answer;
+        const listing = JSON.parse(answer.body) as { entries: unknown[] };
+        listing.entries.push({ name: 'NOTES.md', type: 'file', size: 12, git: 'new' });
+        return { ...answer, body: JSON.stringify(listing) };
+      },
+    });
+    const openFiles = async (): Promise<void> => {
+      click(named<HTMLButtonElement>('button', 'Show the session panel')!);
+      const sheet = await waitFor(() =>
+        document.querySelector('[role="dialog"][aria-label="Session panel"]'),
+      );
+      click(
+        Array.from(sheet.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+          (tab) => tab.textContent === 'Files',
+        )!,
+      );
+    };
+    await openFiles();
+    await waitFor(() => row('challenges'));
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Close')!);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+
+    // The turn completes while the sheet (and so the Files tab) is closed.
+    turnDone = true;
+    const lastSeq = workerBySlug('star-trails').summary.lastSeq;
+    streams
+      .at(-1)!
+      .emit(makeEvent(lastSeq + 1, 'turn.completed', { turnId: 't-9', stopReason: 'end_turn' }));
+    await settle();
+
+    await openFiles();
+    await waitFor(() => row('NOTES.md, new'));
+  });
+
   it('lives in the panel sheet on phones, with the filter above the tree', async () => {
     await renderApp({ route: routeOf('sleigh-bus'), mobile: true });
     click(named<HTMLButtonElement>('button', 'Show the session panel')!);

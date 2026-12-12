@@ -11,39 +11,42 @@ import type { StatusTone } from '../../../../ui/tone';
 /** The leading glyph of a file row. */
 export type FileGlyph = { kind: 'markdown' } | { kind: 'dot'; tone: StatusTone } | { kind: 'icon' };
 
-/** Dot hue by lower-case extension. */
-const DOT_TONES: Readonly<Record<string, StatusTone>> = {
-  yaml: 'pink',
-  yml: 'pink',
-  toml: 'violet',
-  ini: 'violet',
-  cfg: 'violet',
-  conf: 'violet',
-  env: 'violet',
-  json: 'orange',
-  jsonc: 'orange',
-  lock: 'orange',
-  py: 'green',
-  sh: 'green',
-  bash: 'green',
-  js: 'green',
-  mjs: 'green',
-  cjs: 'green',
-  ts: 'green',
-  tsx: 'green',
-  jsx: 'green',
-  go: 'green',
-  rs: 'green',
-  c: 'green',
-  h: 'green',
-  cpp: 'green',
-  java: 'green',
-  rb: 'green',
-  lua: 'green',
-  txt: 'idle',
-  log: 'idle',
-  csv: 'idle',
-};
+/**
+ * Dot hue by lower-case extension. A `Map`, so a name ending in
+ * `.__proto__` or `.constructor` finds nothing instead of an inherited property.
+ */
+const DOT_TONES: ReadonlyMap<string, StatusTone> = new Map<string, StatusTone>([
+  ['yaml', 'pink'],
+  ['yml', 'pink'],
+  ['toml', 'violet'],
+  ['ini', 'violet'],
+  ['cfg', 'violet'],
+  ['conf', 'violet'],
+  ['env', 'violet'],
+  ['json', 'orange'],
+  ['jsonc', 'orange'],
+  ['lock', 'orange'],
+  ['py', 'green'],
+  ['sh', 'green'],
+  ['bash', 'green'],
+  ['js', 'green'],
+  ['mjs', 'green'],
+  ['cjs', 'green'],
+  ['ts', 'green'],
+  ['tsx', 'green'],
+  ['jsx', 'green'],
+  ['go', 'green'],
+  ['rs', 'green'],
+  ['c', 'green'],
+  ['h', 'green'],
+  ['cpp', 'green'],
+  ['java', 'green'],
+  ['rb', 'green'],
+  ['lua', 'green'],
+  ['txt', 'idle'],
+  ['log', 'idle'],
+  ['csv', 'idle'],
+]);
 
 /** Extensions of Markdown files. */
 const MARKDOWN = new Set(['md', 'markdown', 'mdx']);
@@ -70,39 +73,39 @@ export function fileGlyph(name: string): FileGlyph {
   if (MARKDOWN.has(extension)) return { kind: 'markdown' };
   if (name.startsWith('.git')) return { kind: 'dot', tone: 'red' };
   if (name === 'Dockerfile' || name === 'Makefile') return { kind: 'dot', tone: 'blue' };
-  const tone = DOT_TONES[extension];
+  const tone = DOT_TONES.get(extension);
   return tone === undefined ? { kind: 'icon' } : { kind: 'dot', tone };
 }
 
-/** Readable kind by lower-case extension, for binary files. */
-const BINARY_KINDS: Readonly<Record<string, string>> = {
-  png: 'PNG image',
-  jpg: 'JPEG image',
-  jpeg: 'JPEG image',
-  gif: 'GIF image',
-  webp: 'WebP image',
-  ico: 'Icon',
-  pdf: 'PDF document',
-  zip: 'ZIP archive',
-  gz: 'Gzip archive',
-  tgz: 'Gzip archive',
-  tar: 'Tar archive',
-  '7z': '7-Zip archive',
-  pcap: 'Packet capture',
-  pcapng: 'Packet capture',
-  sqlite: 'SQLite database',
-  db: 'Database',
-  wav: 'WAV audio',
-  mp3: 'MP3 audio',
-  flac: 'FLAC audio',
-  mp4: 'MP4 video',
-  bin: 'Binary data',
-  elf: 'ELF executable',
-  so: 'Shared library',
-  pyc: 'Python bytecode',
-  sal: 'Logic analyser capture',
-  woff2: 'Web font',
-};
+/** Readable kind by lower-case extension, for binary files (a `Map`, see {@link DOT_TONES}). */
+const BINARY_KINDS: ReadonlyMap<string, string> = new Map([
+  ['png', 'PNG image'],
+  ['jpg', 'JPEG image'],
+  ['jpeg', 'JPEG image'],
+  ['gif', 'GIF image'],
+  ['webp', 'WebP image'],
+  ['ico', 'Icon'],
+  ['pdf', 'PDF document'],
+  ['zip', 'ZIP archive'],
+  ['gz', 'Gzip archive'],
+  ['tgz', 'Gzip archive'],
+  ['tar', 'Tar archive'],
+  ['7z', '7-Zip archive'],
+  ['pcap', 'Packet capture'],
+  ['pcapng', 'Packet capture'],
+  ['sqlite', 'SQLite database'],
+  ['db', 'Database'],
+  ['wav', 'WAV audio'],
+  ['mp3', 'MP3 audio'],
+  ['flac', 'FLAC audio'],
+  ['mp4', 'MP4 video'],
+  ['bin', 'Binary data'],
+  ['elf', 'ELF executable'],
+  ['so', 'Shared library'],
+  ['pyc', 'Python bytecode'],
+  ['sal', 'Logic analyser capture'],
+  ['woff2', 'Web font'],
+]);
 
 /**
  * Names the kind of a binary file from its name.
@@ -113,7 +116,7 @@ const BINARY_KINDS: Readonly<Record<string, string>> = {
 export function binaryKindLabel(name: string): string {
   const extension = extensionOf(name);
   return (
-    BINARY_KINDS[extension] ??
+    BINARY_KINDS.get(extension) ??
     (extension === '' ? 'Binary file' : `${extension.toUpperCase()} file`)
   );
 }

@@ -31,8 +31,8 @@ const KEPT_SESSIONS = 30;
 /** Expanded folders kept per session. */
 const KEPT_PATHS = 500;
 
-/** Stored form: expanded paths and when they changed, by session id. */
-type StoredExpanded = Record<string, { paths: string[]; at: number }>;
+/** Stored form: expanded paths and when they changed, by session id (a `Map`: ids come from the URL). */
+type StoredExpanded = Map<string, { paths: string[]; at: number }>;
 
 /** Views by session id. */
 const views = new Map<string, FilesViewState>();
@@ -49,17 +49,17 @@ function readStored(): StoredExpanded {
   try {
     const raw = window.localStorage.getItem(EXPANDED_STORAGE_KEY);
     const value: unknown = raw === null ? null : JSON.parse(raw);
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
-    const stored: StoredExpanded = {};
+    const stored: StoredExpanded = new Map();
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return stored;
     for (const [sessionId, entry] of Object.entries(value as Record<string, unknown>)) {
       if (typeof entry !== 'object' || entry === null) continue;
       const { paths, at } = entry as { paths?: unknown; at?: unknown };
       if (!Array.isArray(paths) || typeof at !== 'number') continue;
-      stored[sessionId] = { paths: paths.filter((p): p is string => typeof p === 'string'), at };
+      stored.set(sessionId, { paths: paths.filter((p): p is string => typeof p === 'string'), at });
     }
     return stored;
   } catch {
-    return {};
+    return new Map();
   }
 }
 
@@ -72,10 +72,8 @@ function readStored(): StoredExpanded {
  */
 function writeStored(sessionId: string, expanded: ReadonlySet<string>): void {
   const stored = readStored();
-  stored[sessionId] = { paths: [...expanded].slice(0, KEPT_PATHS), at: Date.now() };
-  const kept = Object.entries(stored)
-    .sort(([, a], [, b]) => b.at - a.at)
-    .slice(0, KEPT_SESSIONS);
+  stored.set(sessionId, { paths: [...expanded].slice(0, KEPT_PATHS), at: Date.now() });
+  const kept = [...stored].sort(([, a], [, b]) => b.at - a.at).slice(0, KEPT_SESSIONS);
   try {
     window.localStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
   } catch {
@@ -96,7 +94,7 @@ function viewOf(sessionId: string): FilesViewState {
       filter: '',
       openFile: null,
       selected: null,
-      expanded: new Set(readStored()[sessionId]?.paths ?? []),
+      expanded: new Set(readStored().get(sessionId)?.paths ?? []),
     };
     views.set(sessionId, view);
   }
