@@ -365,6 +365,11 @@ resume from its last received event id.
 
 ## Running outside Docker
 
+Run the server on the Docker Engine's Linux host for this recipe. Runner
+authentication requires the server to see the sandbox's original Docker
+network IP. Use the Compose stack with Docker Desktop, where routing from a
+sandbox to the host can rewrite its source IP.
+
 Leave out the two `ORCH_ADMIN_*` variables to try the first-run setup page
 instead (the token is printed at start).
 
@@ -374,7 +379,8 @@ pnpm build
 ORCH_DATABASE_URL=postgres://postgres:orch@127.0.0.1:5432/postgres \
 ORCH_ADMIN_EMAIL=admin@example.com ORCH_ADMIN_PASSWORD=change-me-now \
 ORCH_DOCKER_HOST=unix:///var/run/docker.sock ORCH_SANDBOX_NETWORK=bridge \
-ORCH_RUNNER_SERVER_URL=ws://host.docker.internal:3000 ORCH_BLOB_DIR=.data/blobs \
+ORCH_RUNNER_SERVER_URL="ws://$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'):3000" \
+ORCH_BLOB_DIR=.data/blobs \
 node apps/server/dist/main.js
 ```
 

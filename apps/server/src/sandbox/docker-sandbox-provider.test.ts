@@ -43,7 +43,7 @@ function inspectBody(
   labels: Record<string, string>,
   state: Record<string, unknown> = {},
   env: string[] = [],
-): unknown {
+) {
   return {
     Id: 'abc',
     Config: { Labels: labels, Env: env },
@@ -342,6 +342,34 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     routes = [];
     route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'gone' } });
     await expect(provider.inspect(SANDBOX_ID)).resolves.toMatchObject({ status: 'missing' });
+  });
+
+  it('only uses the configured network of the running container for the provisioned token', async () => {
+    const networks: Record<string, { IPAddress: string; GlobalIPv6Address: string }> = {
+      'orch-sandboxes': { IPAddress: '192.0.2.10', GlobalIPv6Address: '2001:db8::10' },
+      other: { IPAddress: '192.0.2.20', GlobalIPv6Address: '2001:db8::20' },
+    };
+    const container = {
+      ...inspectBody(ownLabels, {}, [`ORCH_RUNNER_TOKEN=${SECRET}`]),
+      NetworkSettings: { Networks: networks },
+    };
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: container });
+    await expect(provider.runnerAddresses(SANDBOX_ID, SECRET)).resolves.toEqual([
+      '192.0.2.10',
+      '2001:db8::10',
+    ]);
+    await expect(provider.runnerAddresses(SANDBOX_ID, 'another-attempt')).resolves.toEqual([]);
+
+    // A disconnected network and a stopped container with stale addresses
+    // are both insufficient to authenticate.
+    delete networks['orch-sandboxes'];
+    await expect(provider.runnerAddresses(SANDBOX_ID, SECRET)).resolves.toEqual([]);
+    networks['orch-sandboxes'] = { IPAddress: '192.0.2.30', GlobalIPv6Address: '' };
+    await expect(provider.runnerAddresses(SANDBOX_ID, SECRET)).resolves.toEqual(['192.0.2.30']);
+    container.State.Status = 'exited';
+    await expect(provider.runnerAddresses(SANDBOX_ID, SECRET)).resolves.toEqual([]);
+    container.Config.Labels = { ...ownLabels, 'orch.instance': 'someone-else' };
+    await expect(provider.runnerAddresses(SANDBOX_ID, SECRET)).rejects.toThrow(/not managed/);
   });
 
   it('list filters on managed and instance labels and inspects each container', async () => {

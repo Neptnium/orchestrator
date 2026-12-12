@@ -119,7 +119,9 @@ it('F13: overlapping provision attempts cannot both create or replace the runner
     await Promise.all([firstRun, secondRun]);
   }
   expect(spy).toHaveBeenCalledTimes(1);
-  expect((await sandboxes.authenticateRunner(provider.tokenOf(sandboxId)))?.id).toBe(sandboxId);
+  expect(
+    (await sandboxes.authenticateRunner(provider.tokenOf(sandboxId), provider.runnerAddress))?.id,
+  ).toBe(sandboxId);
 });
 
 it('F13: an expired claim cannot start a container or commit its runner token', async () => {

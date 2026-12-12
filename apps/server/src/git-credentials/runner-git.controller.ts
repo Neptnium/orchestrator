@@ -1,4 +1,4 @@
-import { STATUS_CODES } from 'node:http';
+import { type IncomingMessage, STATUS_CODES } from 'node:http';
 import {
   Body,
   Controller,
@@ -8,6 +8,7 @@ import {
   Inject,
   Param,
   Post,
+  Req,
   Res,
 } from '@nestjs/common';
 import {
@@ -41,8 +42,8 @@ const RequestSchema = GitCredentialRequestSchema.extend({ repoUrl: z.string().ma
  *
  * @remarks
  * `POST /api/runner/sessions/:sessionId/git-credential`, see
- * docs/protocol.md, "Git credentials". Only a runner token opens it: the
- * route ignores login cookies, so its answer cannot reach a browser, and
+ * docs/protocol.md, "Git credentials". It requires the runner token and
+ * its sandbox address. The route ignores login cookies, and
  * every answer says `Cache-Control: no-store`. It is the only route whose
  * answer carries a secret; nothing here logs or stores the answer.
  */
@@ -65,6 +66,7 @@ export class RunnerGitController {
    * @param sessionId - Session git works for.
    * @param authorization - `Bearer <runner token>`.
    * @param body - `GitCredentialRequest`.
+   * @param incoming - HTTP request carrying the direct socket peer.
    * @param response - Receives `Cache-Control: no-store`, whatever the answer.
    * @returns The credential (200).
    * @throws HttpException with a `GitCredentialError` body and the status of
@@ -77,6 +79,7 @@ export class RunnerGitController {
     @Param('sessionId') sessionId: string,
     @Headers('authorization') authorization: string | undefined,
     @Body() body: unknown,
+    @Req() incoming: IncomingMessage,
     @Res({ passthrough: true }) response: Response,
   ): Promise<GitCredentialResponse> {
     response.setHeader('Cache-Control', 'no-store');
@@ -88,7 +91,11 @@ export class RunnerGitController {
     const header = authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
     const sandbox =
-      token === '' ? undefined : await this.sandboxes.authenticateRunner(token).catch(() => null);
+      token === ''
+        ? undefined
+        : await this.sandboxes
+            .authenticateRunner(token, incoming.socket.remoteAddress)
+            .catch(() => null);
     if (sandbox === null) throw fail('internal');
     if (sandbox === undefined) throw fail('unauthorized');
 

@@ -49,6 +49,8 @@ Container settings:
   the limit and the server sees `oomKilled`), `NanoCpus` = `cpus × 10⁹`,
   `PidsLimit`;
 - `Init: true` (tini reaps zombies left by agents and forwards SIGTERM);
+- `CapDrop: ['NET_RAW']`: even sandbox root lacks raw and packet sockets.
+  Existing containers need to be recreated for this setting to take effect;
 - no restart policy: the server detects exits and OOM kills and records them;
 - json-file logs capped at 3 × 10 MB;
 - not privileged, no published ports, no host mounts.
@@ -86,22 +88,32 @@ environment values: messages name the operation and sandbox id, Docker's
 reason is redacted of every env value, and the original dockerode error is not
 attached as `cause`.
 
+For WebSocket upgrades and runner HTTP requests, the server verifies the
+bearer token and checks the direct TCP peer against the assigned addresses of
+the running container on `ORCH_SANDBOX_NETWORK`. It uses the existing container
+inspect endpoint, checks the ownership labels and verifies the provisioned
+token. The runner must reach the server without a proxy or NAT that rewrites
+its source address. This check limits off-sandbox use of a stolen token.
+Processes inside the sandbox can still read and use its token or relay
+requests through it. The shared network and its default plaintext runner
+channel remain in use.
+
 ## Endpoints the provider calls
 
 All addressed by name, unversioned paths (dockerode's default):
 
-| Method   | Path                                  | Used by                              |
-| -------- | ------------------------------------- | ------------------------------------ |
-| `POST`   | `/volumes/create`                     | `create`                             |
-| `GET`    | `/volumes/orch-sbx-<id>-data`         | `create`, `remove` (ownership check) |
-| `DELETE` | `/volumes/orch-sbx-<id>-data`         | `remove` with `removeVolume`         |
-| `POST`   | `/containers/create?name=…`           | `create`                             |
-| `GET`    | `/containers/orch-sbx-<id>/json`      | every method (state, ownership)      |
-| `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                              |
-| `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                               |
-| `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                             |
-| `GET`    | `/containers/json?all=true&filters=…` | `list`                               |
-| `GET`    | `/_ping`                              | `ping()` (health check)              |
+| Method   | Path                                  | Used by                                    |
+| -------- | ------------------------------------- | ------------------------------------------ |
+| `POST`   | `/volumes/create`                     | `create`                                   |
+| `GET`    | `/volumes/orch-sbx-<id>-data`         | `create`, `remove` (ownership check)       |
+| `DELETE` | `/volumes/orch-sbx-<id>-data`         | `remove` with `removeVolume`               |
+| `POST`   | `/containers/create?name=…`           | `create`                                   |
+| `GET`    | `/containers/orch-sbx-<id>/json`      | state, ownership and runner authentication |
+| `POST`   | `/containers/orch-sbx-<id>/start`     | `start`                                    |
+| `POST`   | `/containers/orch-sbx-<id>/stop`      | `stop`                                     |
+| `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                   |
+| `GET`    | `/containers/json?all=true&filters=…` | `list`                                     |
+| `GET`    | `/_ping`                              | `ping()` (health check)                    |
 
 ## Socket proxy
 

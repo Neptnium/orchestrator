@@ -87,13 +87,13 @@ server passes `CLAUDE_CODE_OAUTH_TOKEN` in the container environment of
 sandboxes whose session uses `claude-code`, and only those, at creation → the
 runner hands it to the adapter, which hands it to Claude Code. It is never
 stored in the database, never sent to the browser and never in an image. Fake
-and Codex sandboxes do not receive it, and inside a Claude sandbox git and
-shell commands run by the runner do not receive it either. The server and the
-runner replace its exact value by `[redacted]` in their logs, in every stored
-event and in what the runner sends; Claude Code itself can still read it (it
-needs it), so a tool the agent runs could print it in a form that is not
-recognised. Anyone with access to the Docker host can read it with
-`docker inspect` on a Claude sandbox.
+and Codex sandboxes do not receive it. The runner filters it and the runner
+token from ordinary child environments. Inside a Claude sandbox, any agent,
+tool or shell process can still read both values from the initial environment
+of Docker's init or the runner via `/proc`, even without sudo. The server and
+runner redact the Claude token's exact value in logs, stored event text and
+outgoing runner frames. A tool can still expose it in a transformed form.
+Anyone with Docker inspect access to the container can also read both values.
 
 ## Plug in your Codex subscription
 

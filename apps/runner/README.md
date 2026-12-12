@@ -225,20 +225,20 @@ ends a device-code login wait immediately. See [Real agents](../../docs/real-age
 
 ## Configuration
 
-| Variable                          | Default     | Meaning                                                                                    |
-| --------------------------------- | ----------- | ------------------------------------------------------------------------------------------ |
-| `ORCH_SERVER_URL`                 | required    | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)                 |
-| `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                          |
-| `ORCH_RUNNER_TOKEN`               | required    | Bearer token of the sandbox. Never logged; removed from the environment of child processes |
-| `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                          |
-| `ORCH_FAKE_SPEED`                 | `1`         | Multiplier of every fake driver delay (`0.02` in tests)                                    |
-| `ORCH_LOG_LEVEL`                  | `info`      | `debug`, `info`, `warn`, `error` or `silent`                                               |
-| `ORCH_AGENT_STARTUP_TIMEOUT_MS`   | `30000`     | Time to start the driver and open the agent session after workspace preparation.           |
-| `ORCH_AGENT_CANCEL_GRACE_MS`      | `15000`     | Time for a cancelled turn to finish while the session stays attached.                      |
-| `ORCH_AGENT_DETACH_GRACE_MS`      | `2000`      | Time for an active turn to finish when detaching or halting.                               |
-| `ORCH_AGENT_STOP_GRACE_MS`        | `3000`      | Time between SIGTERM and SIGKILL when closing an agent process.                            |
-| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` | Per-session JSONL buffer budget (256 MiB)                                                  |
-| `ORCH_RUNNER_CHUNK_MAX_BYTES`     | `33554432`  | UTF-8 byte budget for events sent in chunks (32 MiB)                                       |
+| Variable                          | Default     | Meaning                                                                             |
+| --------------------------------- | ----------- | ----------------------------------------------------------------------------------- |
+| `ORCH_SERVER_URL`                 | required    | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)          |
+| `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                   |
+| `ORCH_RUNNER_TOKEN`               | required    | Sandbox bearer token. Filtered from child environments, still readable via `/proc`. |
+| `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                   |
+| `ORCH_FAKE_SPEED`                 | `1`         | Multiplier of every fake driver delay (`0.02` in tests)                             |
+| `ORCH_LOG_LEVEL`                  | `info`      | `debug`, `info`, `warn`, `error` or `silent`                                        |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS`   | `30000`     | Time to start the driver and open the agent session after workspace preparation.    |
+| `ORCH_AGENT_CANCEL_GRACE_MS`      | `15000`     | Time for a cancelled turn to finish while the session stays attached.               |
+| `ORCH_AGENT_DETACH_GRACE_MS`      | `2000`      | Time for an active turn to finish when detaching or halting.                        |
+| `ORCH_AGENT_STOP_GRACE_MS`        | `3000`      | Time between SIGTERM and SIGKILL when closing an agent process.                     |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` | Per-session JSONL buffer budget (256 MiB)                                           |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`     | `33554432`  | UTF-8 byte budget for events sent in chunks (32 MiB)                                |
 
 With Compose, set the deadlines in `deploy/compose/.env` and recreate the
 server. It passes those values to newly created sandbox runners. For a

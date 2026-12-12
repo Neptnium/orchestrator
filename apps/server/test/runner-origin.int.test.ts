@@ -79,4 +79,8 @@ it.each([
   expect(await status()).toBe(expected);
   provider.runnerAddress = '192.0.2.10';
   expect(await status()).toBe(401);
+  provider.runnerAddress = '';
+  expect(await status()).toBe(401);
+  provider.runnerAddress = '::ffff:7f00:1';
+  expect(await status()).toBe(expected);
 });
