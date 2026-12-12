@@ -513,6 +513,80 @@ describe('foldTimeline: rich timelines', () => {
     expect(isEmptyItem(plan)).toBe(true);
   });
 
+  describe('a plan whose turn ended', () => {
+    /** A plan of `t-1` (or between turns) at 1/2, its second step in progress. */
+    const halfDone = (turnId: string | null = 't-1', planId = 'plan') => ({
+      turnId,
+      planId,
+      entries: [
+        { content: 'Scaffold', status: 'completed' as const, priority: null },
+        { content: 'Build', status: 'in_progress' as const, priority: null },
+      ],
+      explanation: null,
+    });
+
+    it.each(['end_turn', 'cancelled', 'max_tokens', 'refusal', 'error'] as const)(
+      'is ended once its turn completed with %s, its steps as the agent sent them',
+      (stopReason) => {
+        const log = opening().add('plan.updated', halfDone());
+        expect(only(buildTimeline(log.events), 'plan')).toMatchObject({ ended: false });
+        log.add('turn.completed', { turnId: 't-1', stopReason });
+        const plan = only(buildTimeline(log.events), 'plan');
+        expect(plan).toMatchObject({ ended: true });
+        expect(plan.entries).toEqual(halfDone().entries);
+      },
+    );
+
+    it('is ended when the session ends during its turn', () => {
+      const log = opening()
+        .add('plan.updated', halfDone())
+        .add('session.stopped', { reason: 'user' });
+      expect(only(buildTimeline(log.events), 'plan')).toMatchObject({ ended: true });
+    });
+
+    it('is ended when another turn starts before its turn completed', () => {
+      const log = opening()
+        .add('plan.updated', halfDone())
+        .add('turn.started', { turnId: 't-2' })
+        .add('plan.updated', halfDone('t-2'));
+      const plans = buildTimeline(log.events).items.filter((item) => item.kind === 'plan');
+      expect(plans).toMatchObject([
+        { turnId: 't-1', ended: true },
+        { turnId: 't-2', ended: false },
+      ]);
+    });
+
+    it('stays ended when its turn reports it again, and is ended at once if new', () => {
+      const log = opening()
+        .add('plan.updated', halfDone())
+        .add('turn.completed', { turnId: 't-1', stopReason: 'cancelled' })
+        .add('plan.updated', halfDone())
+        .add('plan.updated', halfDone('t-1', 'late'));
+      const plans = buildTimeline(log.events).items.filter((item) => item.kind === 'plan');
+      expect(plans).toMatchObject([
+        { planId: 'plan', updatedSeq: 7, ended: true },
+        { planId: 'late', ended: true },
+      ]);
+    });
+
+    it('between turns, stays open until the session ends', () => {
+      const log = opening()
+        .add('turn.completed', { turnId: 't-1', stopReason: 'end_turn' })
+        .add('plan.updated', halfDone(null))
+        .add('user.message', { commandId: COMMAND_ID_2, text: 'Et ensuite ?' })
+        .add('turn.started', { turnId: 't-2' })
+        .add('turn.completed', { turnId: 't-2', stopReason: 'end_turn' });
+      expect(only(buildTimeline(log.events), 'plan')).toMatchObject({ ended: false });
+      log.add('session.crashed', {
+        reason: 'container_exited',
+        exitCode: 1,
+        oomKilled: false,
+        message: 'gone',
+      });
+      expect(only(buildTimeline(log.events), 'plan')).toMatchObject({ ended: true });
+    });
+  });
+
   it('adds the files a turn changed before its end', () => {
     const files = [
       {
@@ -707,6 +781,28 @@ const LOGS: [string, SessionEvent[]][] = [
         commandId: null,
       })
       .add('assistant.delta', { turnId: 't-2', messageId: 'm-1', text: 'Je pousse' }).events,
+  ],
+  [
+    'rich log with a turn cancelled during its plan',
+    opening()
+      .add('plan.updated', {
+        turnId: 't-1',
+        planId: 'plan',
+        entries: [
+          { content: 'Scaffold', status: 'completed', priority: null },
+          { content: 'Build', status: 'in_progress', priority: null },
+        ],
+        explanation: null,
+      })
+      .add('tool.call', exec('c-1', 'pnpm build'))
+      .add('turn.completed', { turnId: 't-1', stopReason: 'cancelled' })
+      .add('plan.updated', {
+        turnId: null,
+        planId: 'plan',
+        entries: [{ content: 'Push', status: 'in_progress', priority: null }],
+        explanation: null,
+      })
+      .add('session.stopped', { reason: 'user' }).events,
   ],
 ];
 
