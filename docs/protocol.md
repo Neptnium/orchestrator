@@ -646,7 +646,12 @@ runner never writes it" (for example: usage unknown).
    resend of a stored event is ignored; a different event at a stored seq is
    refused with the error `seq_conflict` and the connection is closed.
 3. After any reconnect, the runner resends every buffered event with
-   `seq > welcome.acked[sessionId]`, in order, before new ones.
+   `seq > welcome.acked[sessionId]`, in order, before new ones. The sender
+   reads the event log incrementally and pauses event frames whenever the
+   WebSocket has at least 4 MiB buffered. A frame queued below that threshold
+   can carry it over by up to one frame. The sender resumes as the socket
+   drains, independently of event acks. An event interrupted mid-chunk is
+   resent starting at chunk index 0 if it is above the welcome watermark.
 4. Only the current connection of a sandbox may write events or ack commands:
    when a new connection replaces an older one, messages still queued from
    the older one are dropped (one server instance).

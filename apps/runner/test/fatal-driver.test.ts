@@ -5,7 +5,7 @@ import {
   type TurnContext,
   type TurnResult,
 } from '../src/drivers/agent-driver.js';
-import { waitFor } from './helpers.js';
+import { readBufferedEvents, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 let harness: RuntimeHarness | null = null;
@@ -55,8 +55,11 @@ describe('F06: a fatal driver error stops the session runtime', () => {
     });
     const h = harness;
     await h.prompt('first');
-    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn 1');
-    const events = h.store.eventsAfter(0);
+    await waitFor(
+      async () => (await readBufferedEvents(h.store)).some((e) => e.type === 'turn.completed'),
+      'turn 1',
+    );
+    const events = await readBufferedEvents(h.store);
     const error = events.find((e) => e.type === 'agent.error');
     expect(error?.payload).toMatchObject({ code: 'permission_mode_changed', fatal: true });
     expect(events.find((e) => e.type === 'turn.completed')?.payload).toMatchObject({
@@ -65,13 +68,13 @@ describe('F06: a fatal driver error stops the session runtime', () => {
     expect(closed).toBe(1);
     await h.prompt('second');
     await waitFor(
-      () => h.store.eventsAfter(0).filter((e) => e.type === 'turn.completed').length === 2,
+      async () =>
+        (await readBufferedEvents(h.store)).filter((e) => e.type === 'turn.completed').length === 2,
       'turn 2',
     );
     expect(turns).toBe(1);
     expect(
-      h.store
-        .eventsAfter(0)
+      (await readBufferedEvents(h.store))
         .filter((e) => e.type === 'agent.error')
         .map((e) => e.payload),
     ).toContainEqual(expect.objectContaining({ code: 'driver_unavailable', fatal: true }));

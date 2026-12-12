@@ -12,6 +12,7 @@ import {
   Harness,
   permissionCommand,
   promptCommand,
+  readBufferedEvents,
   waitFor,
 } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
@@ -99,10 +100,13 @@ describe('F07: redaction keeps events and frames valid', () => {
     runtime = harness;
     await harness.prompt();
     await waitFor(
-      () => harness.store.eventsAfter(0).some((e) => e.type === 'permission.requested'),
+      async () =>
+        (await readBufferedEvents(harness.store)).some((e) => e.type === 'permission.requested'),
       'permission request',
     );
-    const requested = harness.store.eventsAfter(0).find((e) => e.type === 'permission.requested');
+    const requested = (await readBufferedEvents(harness.store)).find(
+      (e) => e.type === 'permission.requested',
+    );
     if (requested?.type !== 'permission.requested') throw new Error('no permission request');
     // Answered with the option id as stored (what the web client sends).
     const option = requested.payload.options[0]!;
@@ -112,12 +116,15 @@ describe('F07: redaction keeps events and frames valid', () => {
       optionId: option.optionId,
     } as Parameters<RuntimeHarness['command']>[0]);
     await waitFor(
-      () => harness.store.eventsAfter(0).some((e) => e.type === 'turn.completed'),
+      async () =>
+        (await readBufferedEvents(harness.store)).some((e) => e.type === 'turn.completed'),
       'turn completed',
     );
 
     expect(answers).toEqual([{ decision: 'allow', optionId: `opt-${STATUS}` }]);
-    const events = harness.store.eventsAfter(0).map((event) => parseSessionEvent(event));
+    const events = (await readBufferedEvents(harness.store)).map((event) =>
+      parseSessionEvent(event),
+    );
     const stored = events.find((e) => e.type === 'permission.requested');
     expect(stored?.payload).toMatchObject({
       toolCallId: `call-${STATUS}`,

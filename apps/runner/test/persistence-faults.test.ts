@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionRuntime } from '../src/session/session-runtime.js';
 import { SessionStore } from '../src/store/session-store.js';
-import { testLog, waitFor } from './helpers.js';
+import { readBufferedEvents, testLog, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -78,7 +78,7 @@ describe('F01: an uncertain append is repaired before a seq is reused', () => {
     const queued = store.append(delta('queued'));
     await expect(failed).rejects.toThrow('EIO');
     await expect(queued).rejects.toThrow(/an earlier append failed/);
-    expect(store.eventsAfter(0).map((event) => event.seq)).toEqual([2]);
+    expect((await readBufferedEvents(store)).map((event) => event.seq)).toEqual([2]);
     expect(await lines(store)).toEqual([{ seq: 2, text: 'a' }]);
   });
 

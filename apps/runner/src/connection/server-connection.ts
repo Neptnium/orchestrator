@@ -1,7 +1,14 @@
-import { parseServerMessage, type RunnerMessage, type ServerMessage } from '@app/protocol';
+import {
+  FRAME_BUDGET_BYTES,
+  parseServerMessage,
+  type RunnerMessage,
+  type ServerMessage,
+} from '@app/protocol';
 import { secrets } from '../secrets.js';
 import { WebSocket } from 'ws';
 import { errorMessage, type Logger } from '../log.js';
+
+const EVENT_BUFFER_HIGH_WATER_BYTES = 4 * FRAME_BUDGET_BYTES;
 
 /** Timing parameters of the connection; defaults in {@link DEFAULT_CONNECTION_TIMINGS}. */
 export interface ConnectionTimings {
@@ -78,6 +85,17 @@ export class ServerConnection {
   /** True when the socket is open and frames can be sent. */
   get isOpen(): boolean {
     return this.socket?.readyState === WebSocket.OPEN;
+  }
+
+  /**
+   * True when an event frame can be queued. Check before each frame so event
+   * sends can overshoot the high-water mark by at most one frame.
+   */
+  get canSendEvents(): boolean {
+    const socket = this.socket;
+    return (
+      socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < EVENT_BUFFER_HIGH_WATER_BYTES
+    );
   }
 
   /**

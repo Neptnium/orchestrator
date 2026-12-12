@@ -9,7 +9,7 @@ import { describeInput } from '../src/drivers/claude-code-driver.js';
 import { createLogger } from '../src/log.js';
 import { secrets } from '../src/secrets.js';
 import { cloneRepository } from '../src/session/workspace.js';
-import { waitFor } from './helpers.js';
+import { readBufferedEvents, waitFor } from './helpers.js';
 import { type RuntimeHarness, runtimeHarness } from './runtime-harness.js';
 
 // Synthetic values only: real credentials are never used in tests.
@@ -35,11 +35,14 @@ describe('F07: known secret values never reach logs, events or errors', () => {
     });
     const h = harness;
     await h.prompt();
-    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn');
+    await waitFor(
+      async () => (await readBufferedEvents(h.store)).some((e) => e.type === 'turn.completed'),
+      'turn',
+    );
     const written = await readFile(join(h.store.dir, 'events.jsonl'), 'utf8');
     expect(written).not.toContain(SECRET);
     expect(written).toContain('[redacted]');
-    const error = h.store.eventsAfter(0).find((e) => e.type === 'agent.error');
+    const error = (await readBufferedEvents(h.store)).find((e) => e.type === 'agent.error');
     expect(error?.payload).toMatchObject({ message: 'stderr tail: token=[redacted]' });
   });
 
@@ -111,7 +114,7 @@ describe('F07: redaction happens before text is split or shortened', () => {
       startSession: () => Promise.reject(new Error(`${'x'.repeat(1990)}${SECRET}`)),
     });
     const h = harness;
-    const error = h.store.eventsAfter(0).find((event) => event.type === 'agent.error');
+    const error = (await readBufferedEvents(h.store)).find((event) => event.type === 'agent.error');
     expect(error).toBeDefined();
     expect(JSON.stringify(error)).not.toContain(SECRET.slice(0, 9));
   });
@@ -171,8 +174,11 @@ describe('F07: redaction before every cut (second review)', () => {
     });
     const h = harness;
     await h.prompt();
-    await waitFor(() => h.store.eventsAfter(0).some((e) => e.type === 'turn.completed'), 'turn');
-    const result = h.store.eventsAfter(0).find((e) => e.type === 'tool.result');
+    await waitFor(
+      async () => (await readBufferedEvents(h.store)).some((e) => e.type === 'turn.completed'),
+      'turn',
+    );
+    const result = (await readBufferedEvents(h.store)).find((e) => e.type === 'tool.result');
     expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 5));
   });
 });

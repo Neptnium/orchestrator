@@ -8,6 +8,7 @@ import {
   type ServerMessage,
   type SessionEvent,
 } from '@app/protocol';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { RunnerConfig } from './config.js';
 import {
   DEFAULT_CONNECTION_TIMINGS,
@@ -20,6 +21,14 @@ import { SessionRuntime } from './session/session-runtime.js';
 import { SessionStore, sessionsRoot } from './store/session-store.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
+
+const EVENT_BUFFER_POLL_MS = 25;
+
+/** Last fully sent sequence and next log position on this connection. */
+interface ReplayCursor {
+  seq: number;
+  offset: number;
+}
 
 /** Everything a {@link Runner} needs; only `config` is required. */
 export interface RunnerOptions {
@@ -44,9 +53,10 @@ export interface RunnerOptions {
  * the last seq it holds per session, waits for `welcome`, drops the sessions
  * the server closed, resends every buffered event after the server's
  * `acked` seq in order, in frames planned by encoded size (an event too
- * large for one frame goes as `event.chunk` parts), then
- * sends live events as they are written. While disconnected, events only go
- * to disk. Commands are handled one at a time, idempotently by `commandId`.
+ * large for one frame goes as `event.chunk` parts). The sender reads a page
+ * at a time and waits for space in the WebSocket's write queue. Live events
+ * use the same path after they reach disk. Commands are handled one at a
+ * time, idempotently by `commandId`.
  *
  * Several instances can run in one process (tests): all state is per
  * instance and on disk under `config.dataDir`.
@@ -56,13 +66,16 @@ export class Runner {
   private readonly driverFactory: DriverFactory;
   private readonly timings: ConnectionTimings;
   private readonly sessions = new Map<string, SessionRuntime>();
-  /** Highest seq sent per session on the current connection; absent until `welcome`. */
-  private readonly sentSeq = new Map<string, number>();
+  /** Replay positions on the current connection, absent until `welcome`. */
+  private readonly cursors = new Map<string, ReplayCursor>();
+  /** Sessions with work for the shared event sender. */
+  private readonly pendingFlushes = new Set<string>();
+  private flushTask: Promise<void> | null = null;
   /** Teardowns of sessions closed by the server, awaited by {@link Runner.stop}. */
   private readonly closing = new Set<Promise<void>>();
   private connection: ServerConnection | null = null;
   private welcomed = false;
-  /** Incremented on every new socket, to drop work started for an older one. */
+  /** Incremented when a socket opens or closes, to invalidate its pending sends. */
   private epoch = 0;
   /** Tail of the command queue. */
   private commands: Promise<void> = Promise.resolve();
@@ -129,8 +142,10 @@ export class Runner {
           this.onMessage(message);
         },
         onClose: () => {
+          this.epoch += 1;
           this.welcomed = false;
-          this.sentSeq.clear();
+          this.cursors.clear();
+          this.pendingFlushes.clear();
         },
       },
     });
@@ -152,6 +167,7 @@ export class Runner {
     this.reloads.clear();
     await this.connection?.stop();
     this.welcomed = false;
+    await this.flushTask;
     await this.commands;
     const runtimes = [...this.sessions.values()];
     await Promise.all(runtimes.map((runtime) => runtime.halt()));
@@ -180,7 +196,7 @@ export class Runner {
       agentDeadlines: this.options.config,
       log: this.log.child({ sessionId: store.sessionId }),
       onEvent: (sessionId) => {
-        this.flush(sessionId);
+        this.queueFlush(sessionId);
       },
       onStorageFailed: (sessionId) => {
         this.onStorageFailed(sessionId);
@@ -274,6 +290,8 @@ export class Runner {
     }
     const runtime = this.createRuntime(store);
     this.sessions.set(sessionId, runtime);
+    const cursor = this.cursors.get(sessionId);
+    if (cursor !== undefined) cursor.offset = store.replayOffset(cursor.seq);
     await runtime.start();
     // Failed again while starting: its own failure scheduled the next reload.
     if (runtime.storageFailed) return;
@@ -281,13 +299,15 @@ export class Runner {
     // Reconnecting drops the socket every session shares: only when the
     // server must resend something this session dropped.
     if (this.resendNeeded.delete(sessionId)) this.connection?.reconnect();
+    else this.queueFlush(sessionId);
   }
 
   /** New socket: forget what was sent on the previous one and say hello. */
   private onOpen(): void {
     this.epoch += 1;
     this.welcomed = false;
-    this.sentSeq.clear();
+    this.cursors.clear();
+    this.pendingFlushes.clear();
     this.send({
       type: 'hello',
       protocolVersion: PROTOCOL_VERSION,
@@ -357,7 +377,7 @@ export class Runner {
           ackedSeq: store.state.ackedSeq,
         });
         try {
-          await store.rewindAck(serverSeq, this.log);
+          await store.rewindAck(serverSeq);
         } catch (error) {
           // One session must not stop the others. Treated as a storage
           // failure of that session: it is reloaded from disk, then resent
@@ -378,39 +398,146 @@ export class Runner {
       } else {
         store.ack(serverSeq);
       }
-      this.sentSeq.set(store.sessionId, serverSeq);
+      const current = this.sessions.get(store.sessionId);
+      if (current !== undefined) {
+        this.cursors.set(store.sessionId, {
+          seq: serverSeq,
+          offset: current.store.replayOffset(serverSeq),
+        });
+      }
     }
     this.welcomed = true;
     this.log.info('Welcomed by the server', { sessions: this.sessions.size });
-    for (const sessionId of this.sessions.keys()) this.flush(sessionId);
+    for (const sessionId of this.sessions.keys()) this.queueFlush(sessionId);
   }
 
   /**
-   * Sends every buffered event of a session that was not sent on the current
-   * connection, in order and in batches.
+   * Schedules a session to send its durable events when the socket has room.
    *
    * @param sessionId - Session id.
    */
-  private flush(sessionId: string): void {
-    if (!this.welcomed || this.connection?.isOpen !== true) return;
-    const sent = this.sentSeq.get(sessionId);
-    const runtime = this.sessions.get(sessionId);
-    if (sent === undefined || runtime === undefined) return;
-    // Redacted before planning: an `event.chunk` part is a slice of the
-    // serialised event, which cannot be redacted afterwards (F07).
-    const pending = runtime.store.eventsAfter(sent).map((event) => ({
-      ...event,
-      payload: secrets.redactEventPayload(event.type, event.payload),
-    }));
-    for (const frame of planEventFrames(sessionId, pending as SessionEvent[])) {
-      if (!this.send(frame)) return;
-      if (frame.type === 'events') {
-        const last = frame.events.at(-1);
-        if (last !== undefined) this.sentSeq.set(sessionId, last.seq);
-      } else if (frame.index === frame.count - 1) {
-        this.sentSeq.set(sessionId, frame.seq);
+  private queueFlush(sessionId: string): void {
+    if (!this.welcomed || !this.cursors.has(sessionId) || this.stopping) return;
+    this.pendingFlushes.add(sessionId);
+    this.startFlush();
+  }
+
+  /** Starts at most one flush, including across socket replacements. */
+  private startFlush(): void {
+    if (
+      this.flushTask !== null ||
+      this.pendingFlushes.size === 0 ||
+      this.stopping ||
+      !this.welcomed ||
+      this.connection?.isOpen !== true
+    )
+      return;
+    this.flushTask = this.flush(this.epoch).finally(() => {
+      this.flushTask = null;
+      this.startFlush();
+    });
+  }
+
+  /**
+   * Takes one page per session in turn. All chunks of an event go out before
+   * the sender can start another event, since the server assembles one at a time.
+   *
+   * @param epoch - Socket that is allowed to send these events.
+   */
+  private async flush(epoch: number): Promise<void> {
+    while (this.welcomed && this.connection?.isOpen && !this.stopping && epoch === this.epoch) {
+      const sessionId = this.pendingFlushes.values().next().value;
+      if (sessionId === undefined) return;
+      this.pendingFlushes.delete(sessionId);
+      const runtime = this.sessions.get(sessionId);
+      const cursor = this.cursors.get(sessionId);
+      if (runtime === undefined || cursor === undefined || cursor.offset >= runtime.store.logEnd) {
+        continue;
+      }
+      try {
+        await this.flushPage(runtime, cursor, epoch);
+      } catch (error) {
+        if (epoch === this.epoch && this.isCurrent(sessionId, runtime) && !runtime.storageFailed) {
+          this.log.error('Could not send a page of events; it is resent after reload', {
+            sessionId,
+            error: errorMessage(error),
+          });
+          this.resendNeeded.add(sessionId);
+          runtime.reportStorageFailure(error);
+        }
       }
     }
+  }
+
+  /**
+   * Reads and sends one log page. Advances the cursor only when the whole
+   * page is sent. On reconnect the server's committed ack is authoritative.
+   *
+   * @param runtime - Session whose events to send.
+   * @param cursor - Replay position on the current socket.
+   * @param epoch - Socket that is allowed to send these events.
+   */
+  private async flushPage(
+    runtime: SessionRuntime,
+    cursor: ReplayCursor,
+    epoch: number,
+  ): Promise<void> {
+    if (!(await this.waitForEventCapacity(runtime, epoch)) || !this.canFlush(runtime, epoch))
+      return;
+    const { store, sessionId } = runtime;
+    const page = await store.readPage(cursor.offset, this.log.child({ sessionId }));
+    if (!this.canFlush(runtime, epoch) || page.nextOffset === cursor.offset) return;
+    // Chunks carry a slice of serialized JSON. Redact the event before splitting it (F07).
+    const pending = page.events
+      .filter((event) => event.seq > cursor.seq)
+      .map((event) => ({
+        ...event,
+        payload: secrets.redactEventPayload(event.type, event.payload),
+      })) as SessionEvent[];
+    for (const frame of planEventFrames(sessionId, pending)) {
+      if (
+        !(await this.waitForEventCapacity(runtime, epoch)) ||
+        !this.canFlush(runtime, epoch) ||
+        !this.send(frame)
+      )
+        return;
+    }
+    cursor.seq = pending.at(-1)?.seq ?? cursor.seq;
+    cursor.offset = page.nextOffset;
+    store.rememberReplayOffset(cursor.seq, cursor.offset);
+    if (cursor.offset < store.logEnd) this.pendingFlushes.add(sessionId);
+  }
+
+  /**
+   * Checks that a read belongs to the current session and open, welcomed socket.
+   *
+   * @param runtime - Session whose events to send.
+   * @param epoch - Socket that started the read.
+   * @returns True when sending is still allowed.
+   */
+  private canFlush(runtime: SessionRuntime, epoch: number): boolean {
+    return (
+      epoch === this.epoch &&
+      this.welcomed &&
+      this.connection?.isOpen === true &&
+      this.isCurrent(runtime.sessionId, runtime)
+    );
+  }
+
+  /**
+   * Waits for WebSocket write capacity. `ws` exposes the buffered amount
+   * without a public drain event, so only a backed-up sender polls.
+   *
+   * @param runtime - Session whose events to send.
+   * @param epoch - Socket to wait on.
+   * @returns True if the same session and socket can continue sending.
+   */
+  private async waitForEventCapacity(runtime: SessionRuntime, epoch: number): Promise<boolean> {
+    while (this.canFlush(runtime, epoch)) {
+      if (this.connection?.canSendEvents) return true;
+      await delay(EVENT_BUFFER_POLL_MS);
+    }
+    return false;
   }
 
   /**
@@ -469,7 +596,7 @@ export class Runner {
       });
       const created = this.createRuntime(store);
       this.sessions.set(sessionId, created);
-      if (this.welcomed) this.sentSeq.set(sessionId, store.lastSeq);
+      if (this.welcomed) this.cursors.set(sessionId, { seq: store.lastSeq, offset: store.logEnd });
       ack();
       this.log.info('Session attached', { sessionId, driver: command.driver });
       await created.start();
@@ -510,7 +637,8 @@ export class Runner {
     const runtime = this.sessions.get(sessionId);
     if (runtime === undefined) return;
     this.sessions.delete(sessionId);
-    this.sentSeq.delete(sessionId);
+    this.cursors.delete(sessionId);
+    this.pendingFlushes.delete(sessionId);
     this.storageFailures.delete(sessionId);
     this.resendNeeded.delete(sessionId);
     const reload = this.reloads.get(sessionId);
