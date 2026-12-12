@@ -22,6 +22,7 @@ import {
   type RunnerCommand,
 } from '@app/protocol';
 import type { ArtifactUploads } from '../artifacts/uploads.js';
+import { AttachmentUnavailableError, type AttachmentDownloads } from '../attachments/downloads.js';
 import type { SessionBrowserHooks } from '../browser/browser-manager.js';
 import type { BrowserSessionPort } from '../browser/session-browser.js';
 import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
@@ -32,6 +33,7 @@ import {
   type AgentSettings,
   type AgentModelCatalog,
   type DriverEvent,
+  type DriverAttachment,
   type DriverSessionEvent,
   type PermissionDecision,
   type PermissionOption,
@@ -139,6 +141,8 @@ export interface SessionRuntimeDeps {
    * and the agent no tool (the branch is still created).
    */
   git?: SessionGitDeps;
+  /** Runner-wide attachment downloader. */
+  attachmentDownloads?: AttachmentDownloads;
   /** HTTP route serving each session's project environment. */
   environmentEndpoint?: EnvironmentEndpoint;
   /** The session's browser, when the sandbox has one (see `browser/`). */
@@ -1592,15 +1596,12 @@ export class SessionRuntime {
     let usage: TokenUsage | null = null;
     const signal = active.controller.signal;
     const shutdown = this.attachAbort.signal;
+    const turnSignal = AbortSignal.any([signal, shutdown]);
     const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
     let before: string | null = null;
     const filesDeadlineMs = this.deps.turnFilesDeadlineMs;
     // A review turn starts with the checkout of the commit to review.
-    const reviewProblem = await this.reviews.begin(
-      turnId,
-      prompt.source,
-      AbortSignal.any([signal, shutdown]),
-    );
+    const reviewProblem = await this.reviews.begin(turnId, prompt.source, turnSignal);
     try {
       if (this.agent === null) {
         stopReason = 'error';
@@ -1627,12 +1628,20 @@ export class SessionRuntime {
         });
       } else {
         const agent = this.agent;
-        before = await snapshotTurnFiles(
-          workdir,
-          AbortSignal.any([signal, shutdown]),
-          filesDeadlineMs,
-        );
-        const result = await this.runDriverTurn(agent, active, prompt, settings);
+        const refs = prompt.attachments;
+        let attachments: DriverAttachment[] | undefined;
+        if (refs?.[0] !== undefined) {
+          if (this.deps.attachmentDownloads === undefined)
+            throw new AttachmentUnavailableError(refs[0].name);
+          attachments = await this.deps.attachmentDownloads.prepare(
+            this.store.sessionId,
+            this.store.dir,
+            refs,
+            turnSignal,
+          );
+        }
+        before = await snapshotTurnFiles(workdir, turnSignal, filesDeadlineMs);
+        const result = await this.runDriverTurn(agent, active, prompt, settings, attachments);
         stopReason = signal.aborted ? 'cancelled' : result.stopReason;
         usage = result.usage;
       }
@@ -1645,13 +1654,19 @@ export class SessionRuntime {
         stopReason = 'cancelled';
       } else {
         stopReason = 'error';
-        this.deps.log.error('Driver failed during a turn', { turnId, error: errorMessage(error) });
+        const code =
+          error instanceof AttachmentUnavailableError ? 'attachment_unavailable' : 'driver_error';
+        if (code === 'driver_error')
+          this.deps.log.error('Driver failed during a turn', {
+            turnId,
+            error: errorMessage(error),
+          });
         await this.emit({
           type: 'agent.error',
           payload: {
             turnId,
             message: truncate(errorMessage(error)),
-            code: 'driver_error',
+            code,
             fatal: false,
           },
         });
@@ -1692,6 +1707,7 @@ export class SessionRuntime {
    * @param active - The running turn.
    * @param prompt - The queued prompt.
    * @param settings - Model and effort captured at the start of the turn.
+   * @param attachments - Verified files for the driver, when the prompt named any.
    * @returns The turn result, or a cancelled result while detaching or halting.
    * @throws FatalDriverError when a cancellation times out in an attached session.
    */
@@ -1700,6 +1716,7 @@ export class SessionRuntime {
     active: ActiveTurn,
     prompt: QueuedPrompt,
     settings: AgentSettings,
+    attachments: DriverAttachment[] | undefined,
   ): Promise<TurnResult> {
     const signal = active.controller.signal;
     if (signal.aborted) return { stopReason: 'cancelled', usage: null };
@@ -1725,7 +1742,7 @@ export class SessionRuntime {
       const configured = await this.applySettings(agent, settings, active.turnId, signal);
       signal.throwIfAborted();
       if (!configured) return { stopReason: 'cancelled', usage: null };
-      return agent.runTurn(this.turnContext(active, prompt));
+      return agent.runTurn(this.turnContext(active, prompt, attachments));
     };
     let result: TurnResult | null;
     try {
@@ -1753,13 +1770,18 @@ export class SessionRuntime {
    *
    * @param active - The turn.
    * @param prompt - The queued prompt.
+   * @param attachments - Verified files for the driver, when the prompt named any.
    * @returns The context.
    */
-  private turnContext(active: ActiveTurn, prompt: QueuedPrompt): TurnContext {
+  private turnContext(
+    active: ActiveTurn,
+    prompt: QueuedPrompt,
+    attachments: DriverAttachment[] | undefined,
+  ): TurnContext {
     return {
       turnId: active.turnId,
       text: prompt.text,
-      attachments: prompt.attachments,
+      attachments,
       ...(prompt.source === undefined ? {} : { source: prompt.source }),
       signal: active.controller.signal,
       emit: (event: DriverEvent, writerId?: string) => {

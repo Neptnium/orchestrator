@@ -14,6 +14,7 @@ import {
 import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ArtifactUploads } from './artifacts/uploads.js';
+import { AttachmentDownloads } from './attachments/downloads.js';
 import { BrowserManager, type BrowserOverrides } from './browser/browser-manager.js';
 import { DEFAULT_BROWSER_CONFIG } from './browser/config.js';
 import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
@@ -162,6 +163,7 @@ export class Runner {
   private toolServer: ToolServer | null = null;
   private artifactToolReady = false;
   private readonly artifactUploads: ArtifactUploads;
+  private readonly attachmentDownloads: AttachmentDownloads;
   private orchestratorToolsReady = false;
   private readonly orchestratorRequests = new OrchestratorRequests();
   /** The sessions' browsers (see `browser/`). */
@@ -171,8 +173,9 @@ export class Runner {
     const capabilities = [...SUPPORTED_CAPABILITIES];
     if (this.artifactToolReady) capabilities.push('artifacts');
     if (this.orchestratorToolsReady) capabilities.push('orchestrator.tools');
-    // Only the built-in adapters are known to identify every ordered text writer.
-    if (this.driverFactory === createDriver) capabilities.push('redaction.stream');
+    // The built-in adapters identify ordered text writers and consume local attachments.
+    if (this.driverFactory === createDriver)
+      capabilities.push('redaction.stream', 'prompt.attachments');
     if (this.browsers.available) capabilities.push('browser');
     return capabilities;
   }
@@ -194,6 +197,10 @@ export class Runner {
       serverHttpUrl(options.config.serverUrl),
       options.config.runnerToken,
       options.config.dataDir,
+    );
+    this.attachmentDownloads = new AttachmentDownloads(
+      serverHttpUrl(options.config.serverUrl),
+      options.config.runnerToken,
     );
     this.browsers = new BrowserManager({
       dataDir: options.config.dataDir,
@@ -451,6 +458,7 @@ export class Runner {
         this.onStorageFailed(sessionId);
       },
       git: this.gitDeps,
+      attachmentDownloads: this.attachmentDownloads,
       environmentEndpoint: {
         serverUrl: serverHttpUrl(this.options.config.serverUrl),
         runnerToken: this.options.config.runnerToken,

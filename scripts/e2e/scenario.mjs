@@ -2,6 +2,7 @@
 // Plain Node 24 (fetch, child_process), no dependencies. Every check throws on
 // failure; the process exits non-zero.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const BASE = mustEnv('E2E_BASE_URL');
@@ -716,9 +717,12 @@ async function waitHealthy(timeoutMs = 120_000) {
   );
 }
 
-async function runTurn(client, stream, sessionId, text, decision) {
+async function runTurn(client, stream, sessionId, text, decision, attachmentIds = []) {
   const before = stream.events.length;
-  const { commandId } = await client.json('POST', `/api/sessions/${sessionId}/prompts`, { text });
+  const { commandId } = await client.json('POST', `/api/sessions/${sessionId}/prompts`, {
+    text,
+    attachmentIds,
+  });
   const userMessage = await waitFor(
     () => stream.find((e) => e.type === 'user.message' && e.payload.commandId === commandId),
     `user.message for "${text}"`,
@@ -888,7 +892,33 @@ async function main() {
   );
   log(`4-5. turn 1 streamed ${types1.length} events, permission allowed, command ran`);
 
-  const turn2 = await runTurn(client, stream, sessionId, 'Try again', 'deny');
+  const attachmentBytes = Buffer.from([0x00, 0x1f, 0x80, 0xff]);
+  const uploaded = await fetch(`${BASE}/api/attachments`, {
+    method: 'POST',
+    headers: {
+      cookie: client.cookie,
+      'content-type': 'application/octet-stream',
+      'x-attachment-name': 'sample.bin',
+    },
+    body: attachmentBytes,
+  });
+  assert(uploaded.status === 201, `attachment upload returned ${uploaded.status}`);
+  const attachment = await uploaded.json();
+  const turn2 = await runTurn(client, stream, sessionId, 'Try again', 'deny', [attachment.id]);
+  const digest = createHash('sha256').update(attachmentBytes).digest('hex');
+  assert(
+    turn2.events.find((e) => e.type === 'user.message').payload.attachments?.[0]?.id ===
+      attachment.id,
+    'prompt attachment appears in the timeline',
+  );
+  const turn2Text = turn2.events
+    .filter((e) => e.type === 'assistant.delta')
+    .map((e) => e.payload.text)
+    .join('');
+  assert(
+    turn2Text.includes(`Read attachment sample.bin (4 bytes, SHA-256 ${digest})`),
+    'fake agent read the uploaded bytes',
+  );
   assert(
     turn2.events.find((e) => e.type === 'permission.resolved').payload.decision === 'deny',
     'permission denied',

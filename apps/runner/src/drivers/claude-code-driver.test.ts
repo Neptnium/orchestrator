@@ -1,7 +1,13 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
 import {
+  type DriverAttachment,
   type DriverEvent,
   FatalDriverError,
   type PermissionDecision,
@@ -64,6 +70,7 @@ function scriptedAgent(options: AgentOptions = {}) {
     initialize: 0,
     cancels: 0,
     prompts: [] as string[],
+    promptBlocks: [] as acp.ContentBlock[][],
     cwd: '',
     capabilities: undefined as acp.ClientCapabilities | undefined,
     systemPrompt: undefined as acp.SystemPrompt | null | undefined,
@@ -207,6 +214,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       cancelled?.();
     })
     .onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
+      seen.promptBlocks.push(params.prompt);
       const text = params.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('');
       seen.prompts.push(text);
       const update = (u: acp.SessionUpdate) =>
@@ -451,6 +459,7 @@ async function runTurn(
   agent: ReturnType<typeof scriptedAgent>,
   answer: (request: PermissionRequest) => Promise<PermissionDecision>,
   controller = new AbortController(),
+  attachments?: readonly DriverAttachment[],
 ) {
   const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
   const events: DriverEvent[] = [];
@@ -464,6 +473,7 @@ async function runTurn(
   const result = session.runTurn({
     turnId: 't-1',
     text: 'create hello.txt containing hello',
+    attachments,
     signal: controller.signal,
     emit: (event) => events.push(event),
     requestPermission: (request) => {
@@ -475,6 +485,106 @@ async function runTurn(
 }
 
 describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
+  it('links attachments that exceed the inline file or prompt budgets', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
+    const kib = 1024;
+    const mib = kib * kib;
+    const files = [
+      { mediaType: 'image/png', size: 4 * mib, expected: 'resource_link' },
+      { mediaType: 'application/pdf', size: 4 * mib, expected: 'resource_link' },
+      { mediaType: 'text/plain', size: 3 * mib, expected: 'resource_link' },
+      { mediaType: 'text/plain', size: 32 * kib, expected: 'resource' },
+      { mediaType: 'text/plain', size: 32 * kib, expected: 'resource' },
+      { mediaType: 'text/plain', size: 32 * kib, expected: 'resource_link' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'image' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'image' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'image' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'resource_link' },
+    ];
+    try {
+      const attachments = await Promise.all(
+        files.map(async ({ mediaType, size }, index) => {
+          const extension =
+            mediaType === 'image/png' ? '.png' : mediaType === 'application/pdf' ? '.pdf' : '';
+          const path = join(dir, `${index}${extension}`);
+          await writeFile(path, Buffer.alloc(size, 0x41));
+          return { id: randomUUID(), path, name: `file-${index}`, mediaType, size };
+        }),
+      );
+      const agent = scriptedAgent();
+      const run = await runTurn(
+        agent,
+        () => Promise.resolve({ decision: 'deny', optionId: null }),
+        undefined,
+        attachments,
+      );
+      try {
+        await run.result;
+        const blocks = agent.seen.promptBlocks[0]?.filter(({ type }) => type !== 'text');
+        expect(blocks?.map(({ type }) => type)).toEqual(files.map(({ expected }) => expected));
+        expect(blocks?.[0]).toMatchObject({ uri: pathToFileURL(join(dir, '0.png')).href });
+        expect(blocks?.[1]).toMatchObject({ uri: pathToFileURL(join(dir, '1.pdf')).href });
+        expect(blocks?.[9]).toMatchObject({ uri: pathToFileURL(join(dir, '9.png')).href });
+      } finally {
+        await run.session.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes images, embedded resources and local resource links over ACP', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
+    try {
+      const bytes = Buffer.from([0x41, 0x80, 0xff]);
+      const attachments = await Promise.all(
+        ['image/png', 'text/plain', 'application/zip'].map(async (mediaType, index) => {
+          const path = join(dir, String(index));
+          await writeFile(path, bytes);
+          return { id: randomUUID(), path, name: `file-${index}`, mediaType, size: bytes.length };
+        }),
+      );
+      const agent = scriptedAgent();
+      const run = await runTurn(
+        agent,
+        () => Promise.resolve({ decision: 'deny', optionId: null }),
+        undefined,
+        attachments,
+      );
+      try {
+        await run.result;
+        const [image, text, archive] = attachments;
+        expect(agent.seen.promptBlocks[0]?.filter(({ type }) => type !== 'text')).toEqual([
+          {
+            type: 'image',
+            data: bytes.toString('base64'),
+            mimeType: 'image/png',
+            uri: pathToFileURL(image!.path).href,
+          },
+          {
+            type: 'resource',
+            resource: {
+              blob: bytes.toString('base64'),
+              mimeType: 'text/plain',
+              uri: pathToFileURL(text!.path).href,
+            },
+          },
+          {
+            type: 'resource_link',
+            name: archive!.name,
+            size: bytes.length,
+            mimeType: 'application/zip',
+            uri: pathToFileURL(archive!.path).href,
+          },
+        ]);
+      } finally {
+        await run.session.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('maps pinned plan operations, late tool details, async tasks, and quota', async () => {
     const agent = scriptedAgent({ timeline: true });
     const run = await runTurn(agent, () => Promise.resolve({ decision: 'allow', optionId: null }));

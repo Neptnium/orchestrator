@@ -1,4 +1,6 @@
 import { addAbortListener } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import * as acp from '@agentclientprotocol/sdk/unstable';
@@ -71,6 +73,57 @@ export const CLAUDE_PERMISSION_MODE = 'default';
  * actions run without approval.
  */
 const ACCEPTED_MODES: ReadonlySet<string> = new Set([CLAUDE_PERMISSION_MODE, 'plan']);
+
+const CLAUDE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const CLAUDE_TEXT_RESOURCE_TYPES = new Set([
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+  'application/x-yaml',
+  'application/yaml',
+  'application/toml',
+  'application/x-sh',
+  'application/sql',
+  'application/graphql',
+]);
+
+// Bound base64 expansion, request size, and text context before reading files.
+// Larger files remain accessible through an ACP link to the verified local copy.
+const MAX_INLINE_FILE_BYTES = 3 * 1024 * 1024;
+const MAX_INLINE_PROMPT_BYTES = 12 * 1024 * 1024;
+const MAX_INLINE_TEXT_FILE_BYTES = 32 * 1024;
+const MAX_INLINE_TEXT_PROMPT_BYTES = 64 * 1024;
+
+async function promptBlocks(turn: TurnContext): Promise<acp.ContentBlock[]> {
+  const prompt: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
+  let remainingBytes = MAX_INLINE_PROMPT_BYTES;
+  let remainingTextBytes = MAX_INLINE_TEXT_PROMPT_BYTES;
+  for (const { path, name, size, mediaType } of turn.attachments ?? []) {
+    const uri = pathToFileURL(path).href;
+    const mimeType = mediaType === 'image/jpg' ? 'image/jpeg' : mediaType;
+    prompt.push({ type: 'text', text: `Attached file ${JSON.stringify(name)}` });
+    const image = CLAUDE_IMAGE_TYPES.has(mimeType);
+    const text =
+      CLAUDE_TEXT_RESOURCE_TYPES.has(mimeType) ||
+      mimeType.startsWith('text/') ||
+      /\+(json|xml)$/.test(mimeType);
+    const supported = image || text || mimeType === 'application/pdf';
+    const fileBudget = text
+      ? Math.min(MAX_INLINE_TEXT_FILE_BYTES, remainingTextBytes)
+      : MAX_INLINE_FILE_BYTES;
+    if (!supported || size > fileBudget || size > remainingBytes) {
+      prompt.push({ type: 'resource_link', name, size, mimeType, uri });
+      continue;
+    }
+    const blob = await readFile(path, { encoding: 'base64', signal: turn.signal });
+    if (image) prompt.push({ type: 'image', data: blob, mimeType, uri });
+    else prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
+    remainingBytes -= size;
+    if (text) remainingTextBytes -= size;
+  }
+  return prompt;
+}
 
 /** Where the ACP connection of a session comes from. */
 export type AcpTarget = acp.Stream | acp.AgentApp;
@@ -614,9 +667,11 @@ class ClaudeCodeSession implements AgentSession {
     };
     turn.signal.addEventListener('abort', onAbort, { once: true });
     try {
+      const prompt = await promptBlocks(turn);
+      turn.signal.throwIfAborted();
       const response = await connection.agent.request(acp.methods.agent.session.prompt, {
         sessionId,
-        prompt: [{ type: 'text', text: turn.text }],
+        prompt,
       });
       this.throwIfFatal();
       const stopReason = mapStopReason(response.stopReason, turn.signal);

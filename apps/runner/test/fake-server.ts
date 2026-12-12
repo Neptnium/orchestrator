@@ -89,6 +89,7 @@ export class ServerStorage {
   credentialHandler: CredentialHandler | null = null;
   // When absent, the upload route falls through to the legacy 404.
   artifactHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+  attachmentHandler?: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>;
   readonly environmentRequests: Array<{
     sessionId: string;
     authorized: boolean;
@@ -345,6 +346,18 @@ export class FakeServer {
   private async onHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? '';
     const route = url.startsWith(`${this.pathPrefix}/`) ? url.slice(this.pathPrefix.length) : '';
+    if (
+      req.method === 'GET' &&
+      /^\/api\/runner\/sessions\/[^/]+\/attachments\/[^/]+$/.test(route) &&
+      this.storage.attachmentHandler !== undefined
+    ) {
+      try {
+        await this.storage.attachmentHandler(req, res);
+      } catch {
+        res.destroy();
+      }
+      return;
+    }
     if (
       req.method === 'POST' &&
       /^\/api\/runner\/sessions\/[^/]+\/artifacts\?/.test(route) &&

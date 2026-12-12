@@ -538,7 +538,16 @@ class CodexSession implements AgentSession {
     threadId: string,
     turn: TurnContext,
   ): Promise<z.output<typeof TurnStartResult>> {
-    const params = { threadId, input: [{ type: 'text', text: turn.text }] };
+    const input: ({ type: 'text'; text: string } | { type: 'localImage'; path: string })[] = [];
+    const files: string[] = [];
+    for (const { path, name, mediaType } of turn.attachments ?? []) {
+      files.push(`${JSON.stringify(name)} (${mediaType}): ${JSON.stringify(path)}`);
+      if (mediaType.startsWith('image/')) input.push({ type: 'localImage', path });
+    }
+    const text =
+      files.length === 0 ? turn.text : `${turn.text}\n\nAttached files:\n${files.join('\n')}`;
+    input.unshift({ type: 'text', text });
+    const params = { threadId, input };
     const { model, effort } = this.settings;
     const changed = this.settings !== this.appliedSettings;
     if (!changed) return rpc.request('turn/start', params, TurnStartResult);

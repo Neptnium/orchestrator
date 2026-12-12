@@ -1,7 +1,7 @@
 import { DEFAULT_PLAN_ID, type AgentModel, type EventPayload, type PlanEntry } from '@app/protocol';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { appendFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFile, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -175,6 +175,18 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    for (const [index, attachment] of (turn.attachments ?? []).entries()) {
+      const bytes = await readFile(attachment.path, { signal: turn.signal });
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      turn.emit({
+        type: 'assistant.delta',
+        payload: {
+          turnId: turn.turnId,
+          messageId: `${turn.turnId}-attachment-${index}`,
+          text: `Read attachment ${attachment.name} (${bytes.length} bytes, SHA-256 ${digest})`,
+        },
+      });
+    }
     if (turn.source?.kind === 'review_request') {
       return runFakeReview(turn, { workdir: this.workdir, env: this.env, speed: this.speed });
     }
