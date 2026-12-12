@@ -1,8 +1,10 @@
 import { rm } from 'node:fs/promises';
 import type { EventsPage, SessionDetail, SessionEvent } from '@app/protocol';
 import { sql } from 'kysely';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -40,11 +42,26 @@ it('charges history once across batches and ends the session at its byte limit',
     await waitFor(() => sender.received.find((frame) => frame.type === 'ack'), 'retry ack');
 
     sender.received.length = 0;
+    const db = server.app.get<Db>(DATABASE);
+    const pending = await server.app.get(CommandsService).enqueue(db, sandboxId, {
+      kind: 'session.cancel',
+      sessionId: session.id,
+    });
+    const blobs = server.app.get<BlobStore>(BLOB_STORE);
+    const put = vi.spyOn(blobs, 'put');
     const accepted: SessionEvent = { ...body, seq: 3, ts: new Date().toISOString() };
     const rejected: SessionEvent = {
-      ...accepted,
+      type: 'tool.result',
       seq: 4,
-      payload: { ...body.payload, text: 'é'.repeat(450) },
+      ts: accepted.ts,
+      payload: {
+        turnId: 't',
+        toolCallId: 'tool',
+        status: 'completed',
+        output: 'é'.repeat(700),
+        truncated: false,
+        blobKey: null,
+      },
     };
     sender.send({
       type: 'events',
@@ -60,22 +77,32 @@ it('charges history once across batches and ends the session at its byte limit',
 
     const path = `/api/sessions/${session.id}`;
     const history = await api.json<EventsPage>('GET', `${path}/events?after=1`);
-    expect(history.events).toEqual([
-      ...first,
-      accepted,
-      {
-        seq: 4,
-        type: 'session.failed',
-        ts: expect.any(String),
-        payload: { reason: 'protocol_error', message: expect.stringMatching(/history.*budget/i) },
-      },
-    ]);
+    expect(history.events.slice(0, -1)).toEqual([...first, accepted]);
+    const failure = history.events.at(-1);
+    expect(failure).toMatchObject({
+      seq: 4,
+      type: 'session.failed',
+      payload: { reason: 'protocol_error', message: 'Session history byte budget exceeded.' },
+    });
+    expect(Date.parse(failure?.ts ?? '')).not.toBeNaN();
     expect(await api.json<SessionDetail>('GET', path)).toMatchObject({
       status: 'failed',
       lastSeq: 4,
     });
 
-    const db = server.app.get<Db>(DATABASE);
+    const command = await db
+      .selectFrom('runner_commands')
+      .select('status')
+      .where('id', '=', pending.commandId)
+      .executeTakeFirstOrThrow();
+    expect(command.status).toBe('rejected');
+    expect(put).toHaveBeenCalledOnce();
+    const key = put.mock.calls[0]?.[0] ?? '';
+    await waitFor(
+      async () => ((await blobs.get(key)) === null ? true : undefined),
+      'unused blob cleanup',
+    );
+
     const { rows } = await sql<{ history_bytes: string; event_bytes: string }>`
       select sessions.history_bytes, sum(session_events.event_bytes)::text as event_bytes
       from sessions join session_events on session_events.session_id = sessions.id

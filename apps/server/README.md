@@ -257,12 +257,31 @@ the request and cursor tables, and per-session worker start and redaction state.
   source is `orchestrator` or `worker_waiting` is delivered only to a runner
   that announced `orchestrator.prompts`, and rejected otherwise.
 
-## Runner and blob budgets
+## History, runner and blob budgets
 
 The server accepts these limits in bytes, or in frames where the name says so.
 Compose exposes the same settings in its `.env`. The event log and per-event
 chunk settings are passed to new runner containers. The runner's chunk budget
 is capped at the server-wide budget.
+
+| Server history variable               |             Default | Scope                        |
+| ------------------------------------- | ------------------: | ---------------------------- |
+| `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES` |   `4194304` (4 MiB) | One REST or SSE history page |
+| `ORCH_SESSION_HISTORY_MAX_BYTES`      | `67108864` (64 MiB) | Stored events per session    |
+
+Postgres measures each event as the UTF-8 bytes of its stored JSON payload plus
+192 bytes for the event envelope and overhead. History pages keep their row
+limits and advance in sequence order. An event larger than the page limit is
+represented by an omission marker at its original sequence. Page limits can
+be set from 1 KiB to 4 MiB. SSE holds one page and waits for socket backpressure
+before requesting the next.
+
+The session budget counts redacted payloads and inline tool previews. Out-of-line
+tool outputs use the separate blob budget. When a batch reaches the history
+budget, the server commits the prefix that fits, records a small terminal
+`session.failed` event (which can exceed the remaining allowance), and sends
+`protocol_error` and `session.closed` to the runner. Retried events are counted
+once. Existing history is included in the budget on upgrade and remains readable.
 
 | Variable                                |               Default | Scope                                                             |
 | --------------------------------------- | --------------------: | ----------------------------------------------------------------- |

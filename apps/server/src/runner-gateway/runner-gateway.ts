@@ -570,8 +570,11 @@ export class RunnerGateway {
       return;
     }
     if (result.rejected !== null) {
-      this.closeWithError(connection, 'protocol_error', result.rejected);
-      return;
+      if (result.closedReason === null) {
+        this.closeWithError(connection, 'protocol_error', result.rejected);
+        return;
+      }
+      this.send(connection, { type: 'error', code: 'protocol_error', message: result.rejected });
     }
     if (result.closedReason !== null) {
       this.send(connection, { type: 'session.closed', sessionId, reason: result.closedReason });

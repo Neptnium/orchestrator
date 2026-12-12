@@ -54,7 +54,7 @@ it('pages history by bytes without skipping entries and replays the same history
           payload: {
             turnId: null,
             code: 'history_event_too_large',
-            message: expect.any(String),
+            message: 'A stored event was omitted because it exceeds the history page byte limit.',
             fatal: false,
           },
         },

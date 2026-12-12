@@ -510,10 +510,8 @@ export class SessionsService {
    * @throws NotFoundException when the session is absent or not owned.
    */
   async events(actor: Actor, sessionId: string, after: number, limit: number): Promise<EventsPage> {
-    const session = await this.requireOwned(actor, sessionId);
-    const events = await this.eventLog.listEvents(sessionId, after, limit);
-    const nextAfter = events.at(-1)?.seq ?? after;
-    return { events, nextAfter, hasMore: nextAfter < session.last_seq };
+    await this.requireOwned(actor, sessionId);
+    return this.eventLog.listEvents(sessionId, after, limit);
   }
 
   /**

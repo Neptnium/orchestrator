@@ -116,18 +116,25 @@ it('backfills the activity of existing sessions, which keep working', async () =
       'activity',
       'last_activity_at',
       'updated_at',
+      'history_bytes',
       'role',
       'project_id',
       'automation',
     ])
     .execute();
   const byId = new Map(rows.map((row) => [row.id, row]));
+  const { rows: historySizes } = await sql<{ session_id: string; bytes: string }>`
+    select session_id, sum(octet_length(payload::text) + 192) as bytes
+    from session_events group by session_id
+  `.execute(db);
+  const bytesById = new Map(historySizes.map((row) => [row.session_id, row.bytes]));
   for (const [index, entry] of cases.entries()) {
     const row = byId.get(ids[index] ?? '');
     expect(row?.activity, `${entry.status} ${index.toString()}`).toBe(entry.activity);
     expect(row?.last_activity_at.toISOString()).toBe(row?.updated_at.toISOString());
     expect(row).toMatchObject({ role: 'worker', project_id: null });
     expect(row?.automation).toEqual(SESSION_AUTOMATION_OFF);
+    expect(row?.history_bytes).toBe(bytesById.get(ids[index] ?? '') ?? '0');
   }
 
   // The server starts on the migrated database and serves the old sessions.
