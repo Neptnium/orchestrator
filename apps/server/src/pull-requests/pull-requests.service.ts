@@ -35,6 +35,25 @@ import { openedPullRequestDetail } from './pull-request-detail.js';
  */
 export const PULL_REQUEST_OPEN_TIMEOUT_MS = 45_000;
 
+/**
+ * Most requests of one session's agent the server answers within
+ * {@link PULL_REQUEST_REQUEST_WINDOW_MS}.
+ *
+ * @remarks
+ * A sandbox writes `pull_request.requested` events, and each one makes the
+ * server ask the git host. A worker asks once, and again after a refusal it
+ * can fix (nothing pushed yet, nothing to merge): ten in ten minutes is far
+ * above that, and bounds what a sandbox can make the server ask. The user's
+ * route has no such limit.
+ */
+export const PULL_REQUEST_REQUEST_LIMIT = 10;
+
+/** Sliding window of {@link PULL_REQUEST_REQUEST_LIMIT}, in milliseconds. */
+export const PULL_REQUEST_REQUEST_WINDOW_MS = 10 * 60 * 1000;
+
+/** The two commands that answer an agent's request. */
+const ANSWER_KINDS = ['session.link_pull_request', 'session.fail_pull_request'] as const;
+
 /** What a pull request is opened with; the head and the base are never the caller's. */
 export interface PullRequestInput {
   /** Title. */
@@ -150,6 +169,11 @@ interface Opened {
  *   `session.fail_pull_request` command (the runner writes the event: the
  *   server never appends to the log of a session a runner owns), and a
  *   unique index allows one per session and `requestId`.
+ * - **Bounded.** A sandbox writes those events. They are handled only for a
+ *   live session whose runner announced `pull_requests`, and at most
+ *   {@link PULL_REQUEST_REQUEST_LIMIT} per session in
+ *   {@link PULL_REQUEST_REQUEST_WINDOW_MS}; the next ones are answered
+ *   `rate_limited` without a call to the git host.
  * - **The link only.** `session_pull_request_links` says which pull request
  *   belongs to the session. Its state on the git host (checks, reviews,
  *   mergeability) is the pull request sync's to read and store.
@@ -234,8 +258,16 @@ export class PullRequestsService {
    * The request is read from the stored event (already redacted). A request
    * that has its answer is left alone, so a second run of the job changes
    * nothing. While the git host fails, the job is retried; its last attempt
-   * answers the failure. A session that ended, or whose runner cannot take
-   * the answer, still gets its pull request and its link, and no command.
+   * answers the failure.
+   *
+   * A sandbox writes these events, so two things bound what they cost. A
+   * request is handled only for a live session whose runner announced
+   * `pull_requests`: any other is dropped before the git host is asked (the
+   * user's route still opens the pull request of such a session). And at
+   * most {@link PULL_REQUEST_REQUEST_LIMIT} requests of a session are
+   * answered in {@link PULL_REQUEST_REQUEST_WINDOW_MS}: the next ones are
+   * answered `rate_limited` without asking the git host. The count is of
+   * the answers stored, on the database's clock, never of what events say.
    *
    * @param data - Session and seq of the event.
    * @param job - Claimed pg-boss attempt.
@@ -255,6 +287,16 @@ export class PullRequestsService {
       .where('id', '=', data.sessionId)
       .executeTakeFirst();
     if (session === undefined) return;
+    const admitted = await this.admit(session.id);
+    if (admitted !== true) {
+      this.logger.warn('pull request request not handled', {
+        sessionId: session.id,
+        requestId,
+        reason: admitted === false ? 'no live runner announcing pull_requests' : admitted.code,
+      });
+      if (admitted !== false) await this.fail(session, requestId, admitted);
+      return;
+    }
     let opened: Opened;
     try {
       opened = await this.open(session, { title, body, draft });
@@ -503,11 +545,49 @@ export class PullRequestsService {
       .selectFrom('runner_commands')
       .select('id')
       .where('session_id', '=', sessionId)
-      .where('kind', 'in', ['session.link_pull_request', 'session.fail_pull_request'])
+      .where('kind', 'in', ANSWER_KINDS)
       .where(sql<string>`command->>'requestId'`, '=', requestId)
       .limit(1)
       .executeTakeFirst();
     return row !== undefined;
+  }
+
+  /**
+   * Decides whether an agent's request is handled now.
+   *
+   * @remarks
+   * Every handled request ends with one stored answer (the session is live
+   * and its runner takes the command), so the answers of the last minutes
+   * are the count of what the session made the server ask. They are dated
+   * by the database; the `ts` of an event is the sandbox's.
+   *
+   * @param sessionId - Session.
+   * @returns True to handle it; false to drop it (no live runner that
+   *   announced `pull_requests`); or the `rate_limited` failure to answer.
+   */
+  private async admit(sessionId: string): Promise<boolean | PullRequestFailure> {
+    const sandboxId = await this.db.transaction().execute((tx) => this.runnerOf(tx, sessionId));
+    if (sandboxId === null) return false;
+    const recent = await this.db
+      .selectFrom('runner_commands')
+      .select((eb) => [eb.fn.countAll<string>().as('count'), eb.fn.min('created_at').as('oldest')])
+      .where('session_id', '=', sessionId)
+      .where('kind', 'in', ANSWER_KINDS)
+      // The answers to requests: not the link the user's route stores.
+      .where(sql<string>`command->>'requestId'`, 'is not', null)
+      .where(
+        'created_at',
+        '>',
+        sql<Date>`now() - make_interval(secs => ${PULL_REQUEST_REQUEST_WINDOW_MS / 1000})`,
+      )
+      .executeTakeFirstOrThrow();
+    if (Number(recent.count) < PULL_REQUEST_REQUEST_LIMIT) return true;
+    // When the oldest answer of the window leaves it.
+    const retryAt = new Date(new Date(recent.oldest).getTime() + PULL_REQUEST_REQUEST_WINDOW_MS);
+    return new PullRequestFailure(
+      'rate_limited',
+      `Too many pull requests asked for this session; ask again after ${retryAt.toISOString()}`,
+    );
   }
 
   /**

@@ -20,7 +20,11 @@ import pg from 'pg';
 import type { JobWithMetadata } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DATABASE, type Db } from '../src/db/database.js';
-import { PullRequestsService } from '../src/pull-requests/pull-requests.service.js';
+import {
+  PULL_REQUEST_REQUEST_LIMIT,
+  PULL_REQUEST_REQUEST_WINDOW_MS,
+  PullRequestsService,
+} from '../src/pull-requests/pull-requests.service.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import { FakeGitHub, type FakeInstallation, type FakeRepository } from './fake-github.js';
@@ -890,6 +894,89 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     const pull = widgets.pulls.find((candidate) => candidate.head.ref === from.branch);
     expect(pull?.title).toBe('fix: use [redacted]');
     expect(JSON.stringify(widgets.pulls)).not.toContain(token);
+  });
+
+  it('drops an agent request from a runner that never announced pull requests', async () => {
+    // A sandbox can write the event without announcing anything.
+    const silent = await worker('silent runner', ['git.branches']);
+    push(silent);
+    await silent.request('uninvited');
+    // Requests are handled in order: once the next one is answered, this one was handled.
+    const witness = await worker('witness');
+    await witness.request('after');
+    expect(await witness.runner.nextCommand('session.fail_pull_request')).toMatchObject({
+      requestId: 'after',
+      code: 'no_branch',
+    });
+
+    // The git host was not asked about it, and nothing was opened or stored.
+    const about = fake.requests.filter(
+      (request) =>
+        request.path.includes(silent.branch) || (request.query.head ?? '').includes(silent.branch),
+    );
+    expect(about).toEqual([]);
+    expect(widgets.pulls.filter((pull) => pull.head.ref === silent.branch)).toEqual([]);
+    expect(await link(silent.id)).toEqual([]);
+    expect(await answers(silent.id)).toEqual([]);
+
+    // The user's route still opens the pull request of such a session.
+    expect((await open(silent.id, { title: 'feat: by the user' })).status).toBe(201);
+  });
+
+  it("bounds how many pull requests a session's agent can make the server ask for", async () => {
+    const from = await worker('asks in a loop');
+    // Nothing is pushed: each request costs the host two calls and is refused.
+    const loop = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT }, (_, index) => `loop-${index}`);
+    for (const requestId of loop) await from.request(requestId);
+    for (const requestId of loop) {
+      expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
+        requestId,
+        code: 'no_branch',
+      });
+    }
+    // The oldest of those answers (the session's attach command is older, and is not one).
+    const [{ oldest } = { oldest: new Date(Number.NaN) }] = await query<{ oldest: Date }>(
+      database.url,
+      `select min(created_at) as oldest from runner_commands
+       where session_id = $1 and kind = 'session.fail_pull_request'`,
+      [from.id],
+    );
+
+    // The next one is answered without asking the host.
+    const asked = fake.requests.length;
+    await from.request('one-too-many');
+    const limited = await from.runner.nextCommand('session.fail_pull_request');
+    expect(limited).toMatchObject({ requestId: 'one-too-many', code: 'rate_limited' });
+    // It says when the oldest answer leaves the window.
+    expect(limited.message).toBe(
+      `Too many pull requests asked for this session; ask again after ${new Date(
+        oldest.getTime() + PULL_REQUEST_REQUEST_WINDOW_MS,
+      ).toISOString()}`,
+    );
+    expect(fake.requests).toHaveLength(asked);
+
+    // The limit is the session's: another one is answered, and so is the user.
+    const other = await worker('asks once');
+    await other.request('mine');
+    expect(await other.runner.nextCommand('session.fail_pull_request')).toMatchObject({
+      requestId: 'mine',
+      code: 'no_branch',
+    });
+    expect((await open(from.id, { title: 'feat: by the user' })).status).toBe(409);
+    expect(fake.requests.length).toBeGreaterThan(asked);
+
+    // Once the window has passed (the answers are ten minutes older), it is handled again.
+    await query(
+      database.url,
+      `update runner_commands set created_at = created_at - make_interval(secs => $2)
+       where session_id = $1`,
+      [from.id, PULL_REQUEST_REQUEST_WINDOW_MS / 1000 + 1],
+    );
+    await from.request('later');
+    expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
+      requestId: 'later',
+      code: 'no_branch',
+    });
   });
 
   it('lets the database refuse a second answer to the same request', async () => {
