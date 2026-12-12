@@ -36,13 +36,30 @@ import {
   startTestServer,
   testConfig,
   waitFor,
-  waitForSandboxStart,
 } from './harness.js';
 
 const WIDGETS_URL = 'https://github.example/acme/widgets.git';
 /** What a runner of this change announces. */
 const GIT_CAPABILITIES = ['git.credentials', 'git.branches', 'pull_requests'];
 const SHA = (digit: string): string => digit.repeat(40);
+
+/**
+ * Waits for a session's sandbox to start, like the harness's
+ * `waitForSandboxStart`, with three times its patience: this file starts
+ * some twenty sandboxes on one server, and on a loaded machine the last of
+ * them have taken longer than ten seconds.
+ */
+async function sandboxStarted(api: ApiClient, sessionId: string): Promise<void> {
+  await waitFor(
+    async () => {
+      const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
+      const status = session.sandbox?.status;
+      return status === 'starting' || status === 'running' ? true : undefined;
+    },
+    'committed sandbox start',
+    30_000,
+  );
+}
 
 /** A session with its scripted runner, which numbers the events it writes. */
 class Attached {
@@ -141,7 +158,7 @@ describe('pull requests on a server without a git host', () => {
       projectId: project.id,
     });
     const sandboxId = session.sandboxId ?? '';
-    await waitForSandboxStart(api, session.id);
+    await sandboxStarted(api, session.id);
     const runner = new FakeRunner(server.url, sandboxId, sandboxes.tokenOf(sandboxId));
     await runner.connect([], GIT_CAPABILITIES);
     // The worker still gets its branch: it works on it, and pushes if it can.
@@ -203,7 +220,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
   ): Promise<Attached> {
     const session = await api.json<SessionDetail>('POST', '/api/sessions', body);
     const sandboxId = session.sandboxId ?? '';
-    await waitForSandboxStart(api, session.id);
+    await sandboxStarted(api, session.id);
     const runner = new FakeRunner(server.url, sandboxId, sandboxes.tokenOf(sandboxId));
     runners.push(runner);
     await runner.connect([], capabilities);

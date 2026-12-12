@@ -33,11 +33,28 @@ import {
   startTestServer,
   testConfig,
   waitFor,
-  waitForSandboxStart,
 } from './harness.js';
 
 const WIDGETS_URL = 'https://github.example/acme/widgets.git';
 const GADGETS_URL = 'https://github.example/acme/gadgets.git';
+
+/**
+ * Waits for a session's sandbox to start, like the harness's
+ * `waitForSandboxStart`, with three times its patience: this file starts
+ * some twenty sandboxes on one server, and on a loaded machine the last of
+ * them have taken longer than ten seconds.
+ */
+async function sandboxStarted(api: ApiClient, sessionId: string): Promise<void> {
+  await waitFor(
+    async () => {
+      const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
+      const status = session.sandbox?.status;
+      return status === 'starting' || status === 'running' ? true : undefined;
+    },
+    'committed sandbox start',
+    30_000,
+  );
+}
 
 /** What the route answered. */
 interface Answer {
@@ -146,7 +163,7 @@ describe('git credentials on a server without a git host', () => {
       repoUrl: WIDGETS_URL,
     });
     const sandboxId = session.sandboxId ?? '';
-    await waitForSandboxStart(api, session.id);
+    await sandboxStarted(api, session.id);
     const runnerToken = sandboxes.tokenOf(sandboxId);
 
     const requestId = randomUUID();
@@ -208,7 +225,7 @@ describe('git credentials on a server with a GitHub App', () => {
   async function attached(body: Record<string, unknown>): Promise<Attached> {
     const session = await api.json<SessionDetail>('POST', '/api/sessions', body);
     const sandboxId = session.sandboxId ?? '';
-    await waitForSandboxStart(api, session.id);
+    await sandboxStarted(api, session.id);
     return { session, sandboxId, runnerToken: sandboxes.tokenOf(sandboxId) };
   }
 
@@ -1114,7 +1131,7 @@ describe('git credentials across a server restart', () => {
         projectId: project.id,
       });
       const sandboxId = session.sandboxId ?? '';
-      await waitForSandboxStart(api, session.id);
+      await sandboxStarted(api, session.id);
       const runnerToken = sandboxes.tokenOf(sandboxId);
       const issued = GitCredentialResponseSchema.parse(
         (
