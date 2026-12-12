@@ -105,9 +105,9 @@ async function signIn(): Promise<void> {
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  // Sessions are not stopped between tests: leave room for all of them.
+  // Sessions accumulate across cases. Leave room without starting 1,000 stop workers.
   config = testConfig(database.url, {
-    ORCH_MAX_SANDBOXES: '1000',
+    ORCH_MAX_SANDBOXES: '200',
     ORCH_SANDBOX_IMAGE: 'test-orchestrator-runner',
     ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'test-orchestrator-runner',
     ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
