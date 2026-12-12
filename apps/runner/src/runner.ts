@@ -401,6 +401,7 @@ export class Runner {
       return runtime.saveArtifact(this.artifactUploads, request.path, signal);
     }
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
+    if (request.tool === 'browser') return this.browsers.handleTool(request.sessionId, request);
     return runtime.requestPullRequest(request, () => {
       progress('recorded');
     });
@@ -454,7 +455,7 @@ export class Runner {
         serverUrl: serverHttpUrl(this.options.config.serverUrl),
         runnerToken: this.options.config.runnerToken,
       },
-      browser: this.browsers.hooksFor(store.sessionId),
+      browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
     });
     this.browsers.bind(store.sessionId, runtime.browserPort());
     return runtime;

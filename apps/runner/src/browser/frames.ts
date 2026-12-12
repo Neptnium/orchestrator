@@ -49,6 +49,13 @@ export interface CapturedFrame {
   data: string;
   /** When the browser produced it. */
   ts: string;
+  /**
+   * Called when the sender is done with the picture: it was sent, or dropped
+   * (replaced by a newer one, too large, the stream stopped). The browser is
+   * told then, and not before, that the frame was consumed. It may be called
+   * more than once for a picture that is offered again.
+   */
+  done?: () => void;
 }
 
 /** The page a frame shows, read when the frame is sent. */
@@ -92,6 +99,9 @@ export interface FrameSenderOptions {
  *
  * A picture is decoded from base64 only when it is sent: at 60 pictures a
  * second from the browser and 10 sent, the others cost one assignment.
+ *
+ * Every picture's `done` is called once the sender let go of it, so the only
+ * picture a browser may be waiting on is the one that waits here.
  */
 export class FrameSender {
   private latest: CapturedFrame | null = null;
@@ -126,15 +136,30 @@ export class FrameSender {
    * @param frame - The picture.
    */
   offer(frame: CapturedFrame): void {
-    if (this.stopped) return;
+    if (this.stopped) {
+      frame.done?.();
+      return;
+    }
+    const replaced = this.latest;
     this.latest = frame;
+    if (replaced !== null && replaced !== frame) replaced.done?.();
     this.pump();
+  }
+
+  /**
+   * Drops the waiting picture, if any, without ending the stream: the page
+   * it shows is gone (its browser closed).
+   */
+  discard(): void {
+    const waiting = this.latest;
+    this.latest = null;
+    waiting?.done?.();
   }
 
   /** Ends the stream: drops the waiting picture and sends nothing more. */
   stop(): void {
     this.stopped = true;
-    this.latest = null;
+    this.discard();
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -158,6 +183,20 @@ export class FrameSender {
     }
     const frame = this.latest;
     this.latest = null;
+    try {
+      this.send(frame);
+    } finally {
+      // Sent or dropped: either way the sender is done with it.
+      frame.done?.();
+    }
+  }
+
+  /**
+   * Encodes one picture and sends it, unless it must be dropped.
+   *
+   * @param frame - The picture.
+   */
+  private send(frame: CapturedFrame): void {
     const image = Buffer.from(frame.data, 'base64');
     if (image.byteLength === 0) return;
     if (image.byteLength > MAX_BROWSER_FRAME_BYTES) {

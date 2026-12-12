@@ -2,8 +2,7 @@ import { connect } from 'node:net';
 import type { ToolProgress, ToolRequest, ToolResponse } from './tool-protocol.js';
 
 /*
- * The client side of the tool socket, used by the tools' entry point
- * (`main.ts`). Node built-ins only.
+ * The client side of the tool socket. Node built-ins only.
  */
 
 /** How long {@link ask} waits. */
@@ -12,6 +11,8 @@ export interface AskWaits {
   firstMs: number;
   /** From each progress line to the answer; null suspends the deadline, absent uses `firstMs`. */
   afterProgressMs?: number | null;
+  /** Maximum bytes in a response line, when the caller sets a limit. */
+  maxReplyBytes?: number;
 }
 
 /**
@@ -19,9 +20,9 @@ export interface AskWaits {
  *
  * @remarks
  * The runner may send progress lines ({@link ToolProgress}) before its
- * answer, the last line. Each one restarts the deadline with
- * `afterProgressMs`: the pull request tool's answer window starts when the
- * runner recorded the request, not when the tool connected.
+ * answer, the last line. Each progress line uses `afterProgressMs` to
+ * restart or suspend the deadline. The pull request tool starts its answer
+ * window when the runner records the request.
  *
  * @param socketPath - The runner's tool socket.
  * @param request - The request.
@@ -36,7 +37,8 @@ export function ask(
 ): Promise<ToolResponse> {
   return new Promise((resolve, reject) => {
     const socket = connect(socketPath);
-    let pending = '';
+    let pending: string[] = [];
+    let pendingBytes = 0;
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
     const settle = (outcome: ToolResponse | Error): void => {
@@ -60,18 +62,39 @@ export function ask(
     });
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
-      pending += chunk;
-      for (let newline = pending.indexOf('\n'); newline !== -1; newline = pending.indexOf('\n')) {
-        const line = pending.slice(0, newline);
-        pending = pending.slice(newline + 1);
-        let message: Partial<ToolResponse & ToolProgress>;
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf('\n', start);
+        const part = newline === -1 ? chunk.slice(start) : chunk.slice(start, newline);
+        pending.push(part);
+        pendingBytes += Buffer.byteLength(part);
+        if (waits.maxReplyBytes !== undefined && pendingBytes > waits.maxReplyBytes) {
+          settle(new Error('the runner answer is too large'));
+          return;
+        }
+        if (newline === -1) return;
+        start = newline + 1;
+        const line = pending.join('');
+        pending = [];
+        pendingBytes = 0;
+        let decoded: unknown;
         try {
-          message = JSON.parse(line) as Partial<ToolResponse & ToolProgress>;
+          decoded = JSON.parse(line);
         } catch {
           settle(new Error('invalid answer'));
           return;
         }
-        if (typeof message.exitCode === 'number') {
+        if (decoded === null || typeof decoded !== 'object') {
+          settle(new Error('invalid answer'));
+          return;
+        }
+        const message = decoded as Partial<ToolResponse & ToolProgress>;
+        if (
+          typeof message.exitCode === 'number' &&
+          typeof message.stdout === 'string' &&
+          typeof message.stderr === 'string' &&
+          (message.file === undefined || typeof message.file === 'string')
+        ) {
           settle(message as ToolResponse);
           return;
         }

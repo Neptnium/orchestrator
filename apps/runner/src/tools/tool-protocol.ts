@@ -1,6 +1,5 @@
 /*
- * The line protocol between the runner's tools (git's credential helper and
- * the pull request command, `tools.mjs`) and the runner, over a Unix socket.
+ * The line protocol between the runner's tools and the runner over a Unix socket.
  * One JSON request line, one JSON response line, then the connection
  * closes. This module has no dependency, so the tools' bundle stays small.
  */
@@ -146,6 +145,18 @@ export type ToolRequest =
       requestId: string;
       /** Operation and arguments, validated by the runner. */
       request: unknown;
+    }
+  | {
+      /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** The live-browser command. */
+      tool: 'browser';
+      /** Session whose browser the agent drives. */
+      sessionId: string;
+      /** Browser subcommand. */
+      command: string;
+      /** Arguments to the subcommand. */
+      args: string[];
     };
 
 /** The runner's answer: what the tool prints, and its exit code. */
@@ -156,4 +167,6 @@ export interface ToolResponse {
   stdout: string;
   /** Text for the tool's standard error. */
   stderr: string;
+  /** Base64-encoded screenshot, when requested by the browser tool. */
+  file?: string;
 }

@@ -313,12 +313,11 @@ its browser with it.
 
 **Frames only flow while somebody watches, and only the latest.** The first
 viewer of a session makes the server send `screencast_start`; the last one
-leaving, `screencast_stop`. The runner acknowledges every picture the
-browser produces at once (a browser stops after a few unacknowledged frames,
-and would then never send the last picture of a page that stopped changing)
-and keeps one: it goes out when the socket has at most 256 KiB waiting and
-100 ms passed since the previous frame, and is replaced by the next one
-otherwise. A picture above 512 KiB is never sent: the stream lowers its
+leaving, `screencast_stop`. The runner keeps one pending picture and
+acknowledges each picture to Chromium when it sends or drops it. A newer
+picture replaces the one still waiting. The runner sends when the socket has
+at most 256 KiB waiting and 100 ms have passed since the previous frame.
+A picture above 512 KiB is dropped and the stream lowers its
 JPEG quality, then its size. The server relays the bytes it checked,
 unchanged, to each viewer whose socket has room and skips the frame for the
 others, so a slow viewer delays nobody. It keeps one frame per watched
@@ -326,10 +325,10 @@ session in memory, only while that session has a viewer.
 
 **The agent** drives the browser with the `orch-browser` command on the
 sandbox's `PATH` (open, click, type, press, text, wait, scroll, eval,
-screenshot, back, forward, reload, status, close). The command only carries
-words to the runner over a Unix socket (`/data/runner/browser.sock`, mode
-0600); the runner owns the browser. Drivers pass the socket and the session
-in the agent's environment.
+screenshot, back, forward, reload, status, close). The runner owns the
+browser. The command uses `/data/runner/tools.sock` (mode 0600), shared with
+`orch-pr`, `submit_review`, and the Git credential helper. Drivers pass `ORCH_RUNNER_SOCKET`
+and `ORCH_SESSION_ID` in the agent's environment.
 
 **Server** (`apps/server/src/browser`). `BrowserRelay` checks every binary
 frame (layout, a session watched through that very runner connection, the
@@ -515,26 +514,23 @@ session and eight requests waiting per runner connection.
     keeps the sandbox). In a container as the provider creates it there is
     no alternative, checked with Chromium 156 on Docker 29:
 
-    | Container                                                      | Chromium's sandbox                                                             |
-    | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-    | as created today (default seccomp profile and capabilities)    | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
-    | plus `no-new-privileges` (the planned hardening)               | fails: the setuid helper is no longer root                                     |
-    | `seccomp=unconfined`, or a profile that allows user namespaces | starts                                                                         |
-    | `--cap-add SYS_ADMIN`                                          | starts                                                                         |
+    | Container                                                   | Chromium's sandbox                                                             |
+    | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
+    | as created today (default seccomp profile and capabilities) | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
+    | plus `no-new-privileges` (the planned hardening)            | fails: the setuid helper is no longer root                                     |
+    | `seccomp=unconfined`                                        | starts                                                                         |
+    | `--cap-add SYS_ADMIN`                                       | starts                                                                         |
 
-    The two rows that work give every process of the sandbox, the agent's
-    included, user namespaces or `CAP_SYS_ADMIN`: a larger attack surface on
-    the host's kernel to protect the agent from a web page, when the
-    container is the boundary for both. So the trade-off taken: a page that
-    exploits the renderer gets what the agent's shell already has in that
-    sandbox (its workspace, passwordless `sudo`, the sandbox's network, and
-    the runner token of that sandbox, readable by its user), and nothing
-    outside the container. What limits it: the browser's environment has no
-    credential and no runner setting; the binary is Debian's
-    security-supported build, pinned; downloads are denied; the profile is
-    empty and temporary. A seccomp profile that allows user namespaces would
-    let the flag go: a decision for the sandbox hardening work, since it
-    changes what every sandbox may do.
+    The settings that allow Chromium's sandbox broaden the kernel surface
+    available to every container process. The image keeps the provider's
+    default seccomp profile and capabilities and uses the container as the
+    isolation boundary. A compromised renderer can access the workspace,
+    passwordless `sudo`, the runner token readable by the sandbox user, the
+    local tool socket, and any network services reachable from the sandbox.
+    For a session with Git credentials, the same tool socket can request
+    the repository access described above.
+    Chromium starts with a temporary profile, a filtered environment, and
+    downloads disabled. The image pins Debian's security-supported build.
 
   - **Pictures cannot be redacted.** The address and the title are redacted
     like any event text, in events and in frame metadata. A secret a page
@@ -583,10 +579,9 @@ session and eight requests waiting per runner connection.
   filter in the browser alone would not.
 - Chromium runs without its own sandbox inside the sandbox container (see
   "Security model", "Live browser").
-- Real agents are not told about the `orch-browser` command yet: neither
-  driver passes instructions to its agent. `orch-browser --help` is written
-  to be that description. Only the fake driver's scripted flow drives the
-  browser in the tests.
+- The fake driver drives the browser in the tests. The Codex and Claude Code
+  handshakes are tested with scripted servers. Claude Code receives the
+  instructions when its adapter advertises support for appending them.
 
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 

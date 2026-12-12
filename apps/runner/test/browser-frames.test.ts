@@ -172,6 +172,57 @@ describe('FrameSender', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('is done with a picture when it was sent or dropped, and not before', () => {
+    const { sender, state, markers } = setup();
+    const done: number[] = [];
+    const tracked = (marker: number, bytes = 64): CapturedFrame => ({
+      ...picture(marker, bytes),
+      done: () => done.push(marker),
+    });
+    // Sent at once.
+    sender.offer(tracked(1));
+    expect(done).toEqual([1]);
+    // Waits for its turn: not done while it waits.
+    sender.offer(tracked(2));
+    expect(done).toEqual([1]);
+    // Replaced by a newer picture: dropped, so done.
+    sender.offer(tracked(3));
+    expect(done).toEqual([1, 2]);
+    vi.advanceTimersByTime(BROWSER_FRAME_MIN_INTERVAL_MS);
+    expect(done).toEqual([1, 2, 3]);
+    expect(markers()).toEqual([1, 3]);
+    // Too large: dropped, so done.
+    vi.advanceTimersByTime(BROWSER_FRAME_MIN_INTERVAL_MS);
+    sender.offer(tracked(4, MAX_BROWSER_FRAME_BYTES + 1));
+    expect(done).toEqual([1, 2, 3, 4]);
+    // A stalled link: however long, exactly one picture is held, the latest.
+    state.buffered = BROWSER_FRAME_BACKPRESSURE_BYTES + 1;
+    for (let marker = 5; marker <= 9; marker++) {
+      sender.offer(tracked(marker));
+      vi.advanceTimersByTime(BROWSER_FRAME_MIN_INTERVAL_MS);
+    }
+    expect(done).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    // The stream stops: the picture that waited is dropped, and so is one offered later.
+    sender.stop();
+    expect(done).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    sender.offer(tracked(10));
+    expect(done).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(markers()).toEqual([1, 3]);
+  });
+
+  it('drops the picture that waits when its browser closes, and stays usable', () => {
+    const { sender, markers } = setup();
+    const done: number[] = [];
+    sender.offer(picture(1));
+    sender.offer({ ...picture(2), done: () => done.push(2) });
+    sender.discard();
+    expect(done).toEqual([2]);
+    vi.advanceTimersByTime(1000);
+    expect(markers()).toEqual([1]);
+    sender.offer(picture(3));
+    expect(markers()).toEqual([1, 3]);
+  });
+
   it('replaces known secrets in the address and the title, then cuts them to their limits', () => {
     const secret = `frame-secret-${randomUUID()}`;
     secrets.add(secret);

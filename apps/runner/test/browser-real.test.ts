@@ -12,9 +12,11 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { delimiter } from 'node:path';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
   browserState,
@@ -22,16 +24,17 @@ import {
   decodeBrowserFrame,
   MAX_BROWSER_FRAME_BYTES,
   type BrowserFrameMeta,
+  type BrowserRequest,
   type SessionEvent,
 } from '@app/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { agentSocketPath } from '../src/browser/agent-socket.js';
-import type { BrowserOverrides } from '../src/browser/browser-manager.js';
+import { BrowserManager, type BrowserOverrides } from '../src/browser/browser-manager.js';
 import { findBrowserExecutable } from '../src/browser/config.js';
 import { launchBrowser, type BrowserProcess } from '../src/browser/launcher.js';
 import { secrets } from '../src/secrets.js';
+import { toolPaths } from '../src/tools/install.js';
 import { BUNDLE_HOOK_TIMEOUT_MS, buildBundles, type Bundles } from './bundles.js';
-import { delay, Harness, promptCommand, TOKEN, waitFor } from './helpers.js';
+import { delay, Harness, promptCommand, testLog, TOKEN, waitFor } from './helpers.js';
 
 const configured = process.env.ORCH_TEST_BROWSER;
 const executable =
@@ -388,8 +391,8 @@ describe.skipIf(executable === null)(
       const clicked = await execFileAsync(bundles.cli, ['click', '#tab'], {
         env: {
           ...process.env,
-          ORCH_BROWSER_SOCKET: agentSocketPath(h.dataDir),
-          ORCH_BROWSER_SESSION: sessionId,
+          ORCH_RUNNER_SOCKET: toolPaths(h.dataDir).socketPath,
+          ORCH_SESSION_ID: sessionId,
         },
       });
       expect(clicked.stdout).toContain('Clicked "Open in a new tab"');
@@ -433,6 +436,77 @@ describe.skipIf(executable === null)(
         error: { code: 'browser_unavailable' },
       });
       expect(alive(started[0]!.pid)).toBe(true);
+    });
+  },
+);
+
+describe.skipIf(executable === null)(
+  'a link that stalls',
+  { timeout: REAL_BROWSER_TEST_TIMEOUT_MS },
+  () => {
+    it('holds one picture, does not freeze the browser, and shows the latest when the link frees', async () => {
+      const pages = await servePages();
+      const origin = `http://127.0.0.1:${(pages.address() as AddressInfo).port}`;
+      const dataDir = await mkdtemp(join(tmpdir(), 'orch-browser-stall-'));
+      const sent: BrowserFrameMeta[] = [];
+      const link = { buffered: 0 };
+      // The manager alone, so the test decides how full the link is.
+      const manager = new BrowserManager({
+        dataDir,
+        config: { executable, noSandbox, idleCloseMs: 600_000 },
+        sink: {
+          bufferedBytes: () => link.buffered,
+          send: (frame) => {
+            sent.push(decodeBrowserFrame(frame).meta);
+            return true;
+          },
+        },
+        log: testLog,
+      });
+      const sessionId = randomUUID();
+      const ask = (request: BrowserRequest) =>
+        manager.handle({ type: 'browser.request', requestId: randomUUID(), sessionId, request });
+      try {
+        await manager.start();
+        manager.bind(sessionId, {
+          emit: () => Promise.resolve(true),
+          turnId: () => null,
+          attached: () => true,
+        });
+        expect(await ask({ op: 'navigate', url: `${origin}/moving` })).toEqual({ status: 'ok' });
+        await ask({ op: 'screencast_start', streamId: randomUUID() });
+        await waitFor(() => sent.length >= 5, 'frames before the stall', 30_000);
+
+        // Two seconds with a full link: nothing is sent, and nothing is queued.
+        link.buffered = 10 * 1024 * 1024;
+        await delay(200);
+        const before = sent.length;
+        await delay(2000);
+        expect(sent.length).toBe(before);
+        link.buffered = 0;
+        const freedAt = Date.now();
+
+        await waitFor(() => sent.length >= before + 5, 'frames after the link freed', 20_000);
+        const after = sent.slice(before);
+        // The first picture sent is the latest the browser produced, a moment
+        // before the link freed. A browser frozen by the picture that waited
+        // unacknowledged would only have one from the start of the stall.
+        expect(Date.parse(after[0]!.ts)).toBeGreaterThan(freedAt - 1000);
+        // Nothing was sent meanwhile: seq goes on without a gap.
+        expect(after[0]!.seq).toBe(sent[before - 1]!.seq + 1);
+        expect(after.map((frame) => frame.seq)).toEqual(
+          after.map((_, index) => after[0]!.seq + index),
+        );
+        // And the stream is back: five frames, each a new picture.
+        const times = after.slice(0, 5).map((frame) => Date.parse(frame.ts));
+        expect([...times].sort((a, b) => a - b)).toEqual(times);
+        expect(new Set(times).size).toBe(5);
+      } finally {
+        await manager.close();
+        pages.close();
+        pages.closeAllConnections();
+        await rm(dataDir, { recursive: true, force: true });
+      }
     });
   },
 );

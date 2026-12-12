@@ -2,17 +2,19 @@
 // each subcommand does to the browser (a fake DevTools endpoint here).
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { agentSocketPath } from '../src/browser/agent-socket.js';
 import { MAX_AGENT_OUTPUT_CHARS } from '../src/browser/agent-tool.js';
 import { BrowserManager } from '../src/browser/browser-manager.js';
-import { BROWSER_TOOL_HELP, MAX_AGENT_REQUEST_BYTES, runCli } from '../src/browser/cli.js';
+import { BROWSER_TOOL_HELP, runCli } from '../src/browser/cli.js';
 import type { BrowserEventBody } from '../src/browser/session-browser.js';
+import { agentToolEnvironment, toolPaths } from '../src/tools/install.js';
+import { TOOL_PROTOCOL_VERSION } from '../src/tools/tool-protocol.js';
+import { ToolServer } from '../src/tools/tool-server.js';
 import { BUNDLE_HOOK_TIMEOUT_MS, buildBundles, type Bundles } from './bundles.js';
 import { FakeCdpBrowser } from './fake-cdp.js';
 import { testLog } from './helpers.js';
@@ -24,6 +26,7 @@ let fake: FakeCdpBrowser;
 let dataDir: string;
 let cwd: string;
 let manager: BrowserManager;
+let tools: ToolServer;
 let sessionId: string;
 let events: BrowserEventBody[];
 let env: Record<string, string>;
@@ -54,7 +57,7 @@ function bind(id: string, attached = true): void {
 /** Sends raw bytes to the runner's socket and returns what it answers. */
 function raw(payload: string | Buffer): Promise<string> {
   return new Promise((resolve, reject) => {
-    const socket = connect(env.ORCH_BROWSER_SOCKET ?? '');
+    const socket = connect(env.ORCH_RUNNER_SOCKET ?? '');
     let answer = '';
     socket.once('connect', () => socket.write(payload));
     socket.on('data', (chunk: Buffer) => (answer += chunk.toString('utf8')));
@@ -115,10 +118,20 @@ beforeEach(async () => {
   });
   await manager.start();
   bind(sessionId);
-  env = manager.hooksFor(sessionId).env();
+  const paths = toolPaths(dataDir);
+  env = agentToolEnvironment(paths, sessionId);
+  tools = await ToolServer.listen(
+    paths.socketPath,
+    (request) =>
+      request.tool === 'browser'
+        ? manager.handleTool(request.sessionId, request)
+        : Promise.resolve({ exitCode: 0, stdout: request.tool, stderr: '' }),
+    testLog,
+  );
 });
 
 afterEach(async () => {
+  await tools.close();
   await manager.close();
   await fake.close();
   await rm(dataDir, { recursive: true, force: true });
@@ -147,17 +160,42 @@ describe('command line', () => {
 
   it('fails with status 2 for an unknown option or a runner it cannot reach', async () => {
     expect(await cli('--bogus')).toMatchObject({ status: 2, stdout: '' });
-    env = { ORCH_BROWSER_SOCKET: join(dataDir, 'nobody-listens.sock') };
+    env.ORCH_RUNNER_SOCKET = join(dataDir, 'nobody-listens.sock');
     const result = await cli('status');
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('Cannot reach the runner');
   });
 
-  it('gives the agent its socket and session through the environment', () => {
-    expect(env).toEqual({
-      ORCH_BROWSER_SOCKET: agentSocketPath(dataDir),
-      ORCH_BROWSER_SESSION: sessionId,
+  it('uses the same socket as the other runner tools', async () => {
+    const pr = {
+      v: TOOL_PROTOCOL_VERSION,
+      tool: 'pull-request',
+      sessionId,
+      title: 'Title',
+      body: '',
+      draft: false,
+    };
+    expect(JSON.parse(await raw(JSON.stringify(pr) + '\n'))).toMatchObject({
+      exitCode: 0,
+      stdout: 'pull-request',
     });
+    const review = { v: TOOL_PROTOCOL_VERSION, tool: 'submit-review', sessionId, document: '{}' };
+    expect(JSON.parse(await raw(JSON.stringify(review) + '\n'))).toMatchObject({
+      exitCode: 0,
+      stdout: 'submit-review',
+    });
+    const orchestrator = {
+      v: TOOL_PROTOCOL_VERSION,
+      tool: 'orchestrator',
+      sessionId,
+      requestId: randomUUID(),
+      request: { op: 'list_workers' },
+    };
+    expect(JSON.parse(await raw(JSON.stringify(orchestrator) + '\n'))).toMatchObject({
+      exitCode: 0,
+      stdout: 'orchestrator',
+    });
+    expect((await cli('status')).status).toBe(0);
   });
 });
 
@@ -332,84 +370,48 @@ describe('commands', () => {
 });
 
 describe('sessions', () => {
-  it('needs no session in the environment when the sandbox has one session', async () => {
-    env = { ORCH_BROWSER_SOCKET: env.ORCH_BROWSER_SOCKET ?? '' };
-    expect((await cli('open', 'http://localhost/')).status).toBe(0);
+  it('requires the session from the shared tool environment', async () => {
+    delete env.ORCH_SESSION_ID;
+    expect(await cli('open', 'http://localhost/')).toMatchObject({
+      status: 2,
+      stderr: 'orch-browser: run this command inside an attached session\n',
+    });
+    expect(fake.launches).toBe(0);
   });
 
-  it('asks for the session when the sandbox has several, and refuses one that is not attached', async () => {
-    const other = randomUUID();
-    bind(other);
-    const socket = env.ORCH_BROWSER_SOCKET ?? '';
-    env = { ORCH_BROWSER_SOCKET: socket };
-    expect(await cli('status')).toMatchObject({
-      status: 1,
-      stderr: 'This sandbox has 2 attached sessions: set ORCH_BROWSER_SESSION\n',
-    });
-    env = { ORCH_BROWSER_SOCKET: socket, ORCH_BROWSER_SESSION: randomUUID() };
+  it('refuses unknown and detached sessions', async () => {
+    env.ORCH_SESSION_ID = randomUUID();
     expect((await cli('open', 'http://localhost/')).stderr).toBe(
       'This session has no browser: it is not attached\n',
     );
     const detached = randomUUID();
     bind(detached, false);
-    env = { ORCH_BROWSER_SOCKET: socket, ORCH_BROWSER_SESSION: detached };
+    env.ORCH_SESSION_ID = detached;
     expect((await cli('open', 'http://localhost/')).status).toBe(1);
     expect(fake.launches).toBe(0);
   });
 });
 
-describe('the socket', () => {
-  it('is a file only the sandbox user can open, under the data directory', async () => {
-    const path = agentSocketPath(dataDir);
-    expect(env.ORCH_BROWSER_SOCKET).toBe(path);
-    const info = await stat(path);
-    expect(info.isSocket()).toBe(true);
-    expect(info.mode & 0o777).toBe(0o600);
-    await manager.close();
-    await expect(stat(path)).rejects.toThrow();
-  });
-
-  it('uses a short path when the data directory is too deep for a socket address', () => {
-    expect(agentSocketPath('/data')).toBe('/data/runner/browser.sock');
-    const deep = `/${'d'.repeat(120)}`;
-    const path = agentSocketPath(deep);
-    expect(Buffer.byteLength(path)).toBeLessThanOrEqual(100);
-    expect(path.startsWith(tmpdir())).toBe(true);
-    expect(agentSocketPath(`${deep}x`)).not.toBe(path);
-  });
-
-  it('replaces a socket file a previous runner left', async () => {
-    await manager.close();
-    await writeFile(agentSocketPath(dataDir), 'stale');
-    manager = new BrowserManager({
-      dataDir,
-      config: { executable: null, noSandbox: false, idleCloseMs: 60_000 },
-      sink: { bufferedBytes: () => 0, send: () => true },
-      log: testLog,
-      launcher: fake.launcher,
-      executable: '/fake/chromium',
-    });
-    await manager.start();
-    bind(sessionId);
-    expect((await cli('status')).status).toBe(0);
-  });
-
-  it('answers an error to a line it does not understand, or that is too long', async () => {
-    for (const line of [
-      'not json\n',
-      '{"command":5,"args":[]}\n',
-      '{"command":"open","args":[1]}\n',
+describe('browser requests on the tool socket', () => {
+  it('rejects invalid browser requests before starting Chromium', async () => {
+    const request = {
+      v: TOOL_PROTOCOL_VERSION,
+      tool: 'browser',
+      sessionId,
+      command: 'open',
+      args: [],
+    };
+    for (const invalid of [
+      { ...request, command: 5 },
+      { ...request, args: [1] },
+      { ...request, args: Array(17).fill('arg') },
+      { ...request, sessionId: 'invalid' },
     ]) {
-      expect(JSON.parse(await raw(line))).toEqual({
-        ok: false,
-        output: 'The runner did not understand the command',
+      expect(JSON.parse(await raw(JSON.stringify(invalid) + '\n'))).toMatchObject({
+        exitCode: 2,
+        stderr: 'Invalid tool request\n',
       });
     }
-    const huge = Buffer.alloc(MAX_AGENT_REQUEST_BYTES + 1, 0x61);
-    expect(JSON.parse(await raw(huge))).toEqual({
-      ok: false,
-      output: 'The command line is too long',
-    });
     expect(fake.launches).toBe(0);
   });
 });
@@ -432,7 +434,7 @@ describe('the executable the image installs', () => {
     expect(failed).toMatchObject({ code: 1, stderr: 'No element matches #missing\n' });
 
     const unreachable = await execFileAsync(bundles.cli, ['status'], {
-      env: { ...process.env, ORCH_BROWSER_SOCKET: join(dataDir, 'nothing.sock') },
+      env: { ...process.env, ...env, ORCH_RUNNER_SOCKET: join(dataDir, 'nothing.sock') },
     }).catch((error: unknown) => error as { code: number; stderr: string });
     expect(unreachable).toMatchObject({ code: 2 });
   });

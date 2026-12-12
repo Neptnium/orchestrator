@@ -434,6 +434,7 @@ class CodexSession implements AgentSession {
       {
         cwd: this.ctx.workdir,
         ...CODEX_THREAD_SETTINGS,
+        developerInstructions: this.ctx.browserInstructions,
       },
       ThreadStartResult,
     );

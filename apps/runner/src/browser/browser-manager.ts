@@ -8,14 +8,9 @@ import { join } from 'node:path';
 import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 import { sliceText } from '../session/event-bounds.js';
-import { AgentSocket, agentSocketPath } from './agent-socket.js';
-import { runAgentCommand } from './agent-tool.js';
-import {
-  BROWSER_SESSION_ENV,
-  BROWSER_SOCKET_ENV,
-  type AgentBrowserReply,
-  type AgentBrowserRequest,
-} from './cli.js';
+import type { ToolResponse } from '../tools/tool-protocol.js';
+import { runAgentCommand, type AgentBrowserRequest } from './agent-tool.js';
+import { BROWSER_TOOL_HELP } from './cli.js';
 import { BROWSER_VIEWPORT, findBrowserExecutable, type BrowserConfig } from './config.js';
 import type { FrameSink } from './frames.js';
 import { launchBrowser, type BrowserLauncher } from './launcher.js';
@@ -28,13 +23,8 @@ import {
 
 /** What a session's runtime calls about its browser. */
 export interface SessionBrowserHooks {
-  /**
-   * Extra environment for the agent's processes: where the `orch-browser`
-   * command finds the runner, and for which session.
-   *
-   * @returns The variables; empty when the sandbox has no browser.
-   */
-  env(): Record<string, string>;
+  /** Browser tool instructions when the browser and the tool socket are available. */
+  toolInstructions?: string;
   /**
    * Called before the runtime writes `turn.completed`: the "Agent is
    * browsing" indicator turns off first.
@@ -59,7 +49,7 @@ export interface BrowserOverrides {
 
 /** Everything a {@link BrowserManager} needs. */
 export interface BrowserManagerOptions extends BrowserOverrides {
-  /** Runner data directory: the agent socket lives under it. */
+  /** Runner data directory: browser profiles live under it. */
   dataDir: string;
   /** Browser settings. */
   config: BrowserConfig;
@@ -74,8 +64,8 @@ export interface BrowserManagerOptions extends BrowserOverrides {
  *
  * @remarks
  * It answers the server's `browser.request` messages (a user's commands and
- * the start and stop of the frame stream), serves the socket of the
- * `orch-browser` command, and closes every browser with its session or with
+ * the start and stop of the frame stream), handles `orch-browser` commands from the
+ * tool socket, and closes every browser with its session or with
  * the runner. A sandbox without a Chromium binary has no browser: the runner
  * then does not announce the `browser` capability.
  */
@@ -87,7 +77,6 @@ export class BrowserManager {
   private readonly profileRoot: string;
   private readonly ports = new Map<string, BrowserSessionPort>();
   private readonly browsers = new Map<string, SessionBrowser>();
-  private socket: AgentSocket | null = null;
   private closed = false;
 
   /**
@@ -109,36 +98,13 @@ export class BrowserManager {
     return this.executable !== null;
   }
 
-  /**
-   * Opens the socket of the `orch-browser` command, when the sandbox has a
-   * browser. A socket that cannot be opened is logged: the user's commands
-   * and the frames still work, only the agent's command does not.
-   */
+  /** Removes profiles left behind by a killed runner. */
   async start(): Promise<void> {
-    const { log, dataDir } = this.options;
-    // What a previous runner process left when it was killed: its browser died
-    // with it, its profile could not be removed.
     await rm(this.profileRoot, { recursive: true, force: true }).catch((error: unknown) => {
-      log.warn('Could not remove old browser profiles', { error: errorMessage(error) });
-    });
-    if (this.executable === null) {
-      log.info('No browser is installed; the browser capability is not announced');
-      return;
-    }
-    const socket = new AgentSocket({
-      path: agentSocketPath(dataDir),
-      handle: (request) => this.agentRequest(request),
-      log,
-    });
-    try {
-      await socket.listen();
-      this.socket = socket;
-      log.info('Browser ready', { executable: this.executable, socket: socket.path });
-    } catch (error) {
-      log.error('Could not open the socket of the browser command', {
+      this.options.log.warn('Could not remove old browser profiles', {
         error: errorMessage(error),
       });
-    }
+    });
   }
 
   /**
@@ -155,14 +121,12 @@ export class BrowserManager {
    * Returns what a session's runtime calls about its browser.
    *
    * @param sessionId - Session id.
+   * @param toolSocketAvailable - Whether the runner opened its tool socket.
    * @returns The hooks.
    */
-  hooksFor(sessionId: string): SessionBrowserHooks {
+  hooksFor(sessionId: string, toolSocketAvailable = false): SessionBrowserHooks {
     return {
-      env: (): Record<string, string> => {
-        if (this.socket === null) return {};
-        return { [BROWSER_SOCKET_ENV]: this.socket.path, [BROWSER_SESSION_ENV]: sessionId };
-      },
+      toolInstructions: this.available && toolSocketAvailable ? BROWSER_TOOL_HELP : undefined,
       turnEnding: async () => {
         await this.browsers.get(sessionId)?.agentStopped();
       },
@@ -237,14 +201,12 @@ export class BrowserManager {
     this.ports.delete(sessionId);
   }
 
-  /** Closes every browser and the agent socket; nothing can open afterwards. */
+  /** Closes every browser; nothing can open afterwards. */
   async close(): Promise<void> {
     this.closed = true;
     const browsers = [...this.browsers.values()];
     this.browsers.clear();
     await Promise.all(browsers.map((browser) => browser.dispose()));
-    await this.socket?.close();
-    this.socket = null;
   }
 
   /**
@@ -289,29 +251,30 @@ export class BrowserManager {
   }
 
   /**
-   * Runs one request of the `orch-browser` command.
+   * Answers a browser request from the runner's shared tool socket.
    *
-   * @param request - The request.
-   * @returns The answer; never throws.
+   * @param sessionId - Session named by the command.
+   * @param request - Browser command and arguments.
+   * @returns The tool's output and exit code.
    */
-  private async agentRequest(request: AgentBrowserRequest): Promise<AgentBrowserReply> {
-    let sessionId = request.session;
-    if (sessionId === undefined) {
-      // A command started without its environment: unambiguous with one session.
-      const attached = [...this.ports].filter(([, port]) => port.attached());
-      if (attached.length !== 1) {
-        return {
-          ok: false,
-          output: `This sandbox has ${attached.length} attached sessions: set ${BROWSER_SESSION_ENV}`,
-        };
-      }
-      sessionId = attached[0]?.[0] ?? '';
-    }
+  async handleTool(sessionId: string, request: AgentBrowserRequest): Promise<ToolResponse> {
     const browser = this.browserFor(sessionId);
     if (browser === null) {
-      return { ok: false, output: 'This session has no browser: it is not attached' };
+      const stderr =
+        this.executable === null
+          ? 'No browser is installed in this sandbox'
+          : 'This session has no browser: it is not attached';
+      return { exitCode: 1, stdout: '', stderr };
     }
-    return runAgentCommand(browser, request);
+    const result = await runAgentCommand(browser, request);
+    return result.ok
+      ? {
+          exitCode: 0,
+          stdout: result.output,
+          stderr: '',
+          ...(result.file === undefined ? {} : { file: result.file }),
+        }
+      : { exitCode: 1, stdout: '', stderr: result.output };
   }
 }
 

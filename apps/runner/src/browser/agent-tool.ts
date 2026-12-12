@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { errorMessage } from '../log.js';
 import { sliceText } from '../session/event-bounds.js';
 import { CdpError } from './cdp.js';
-import type { AgentBrowserReply, AgentBrowserRequest } from './cli.js';
 import {
   BROWSER_KEYS,
   BrowserUnavailableError,
@@ -12,6 +11,24 @@ import {
   type SessionBrowser,
   type ShownPage,
 } from './session-browser.js';
+
+/** Arguments to an agent browser command. */
+export interface AgentBrowserRequest {
+  /** Subcommand, for example `open`. */
+  command: string;
+  /** Its arguments, in order. */
+  args: string[];
+}
+
+/** Outcome of running an agent browser command. */
+export interface AgentBrowserReply {
+  /** Whether the command did what was asked. */
+  ok: boolean;
+  /** Text for the agent: printed on stdout when `ok`, on stderr otherwise. */
+  output: string;
+  /** A file the command produced (a screenshot), base64; the command writes it. */
+  file?: string;
+}
 
 /** Most characters of page text or of a script's value one command prints. */
 export const MAX_AGENT_OUTPUT_CHARS = 20_000;

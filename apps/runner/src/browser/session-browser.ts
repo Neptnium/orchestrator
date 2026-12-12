@@ -946,17 +946,43 @@ export class SessionBrowser {
           .catch(() => undefined);
         return;
       case 'Page.screencastFrame': {
-        // Acknowledged at once: a browser stops after a few frames nobody
-        // acknowledged, and would then never send the last picture of a page
-        // that stopped changing. Rate and backpressure are the sender's.
-        void live.cdp
-          .send('Page.screencastFrameAck', { sessionId: params.sessionId }, event.sessionId)
-          .catch(() => undefined);
-        if (page === undefined || page !== live.casting || typeof params.data !== 'string') return;
+        // A frame is acknowledged once it was sent or dropped, not when it
+        // arrives: the browser is told about a picture only when the runner
+        // is done with it. At most one picture waits (the sender's), so at
+        // most one is unacknowledged. That matters: a browser stops after a
+        // few unacknowledged frames (three, measured) and does not send the
+        // latest picture again when they are acknowledged later, so holding
+        // more than one would freeze the viewers on a stale picture of a
+        // page that stopped changing.
+        const acknowledge = (): void => {
+          void live.cdp
+            .send('Page.screencastFrameAck', { sessionId: params.sessionId }, event.sessionId)
+            .catch(() => undefined);
+        };
+        const stream = this.stream;
+        if (
+          stream === null ||
+          page === undefined ||
+          page !== live.casting ||
+          typeof params.data !== 'string'
+        ) {
+          // Nobody is to be shown this picture: dropped here.
+          acknowledge();
+          return;
+        }
         const metadata = params.metadata as { timestamp?: number } | undefined;
-        const frame: CapturedFrame = { data: params.data, ts: frameTime(metadata?.timestamp) };
+        let acknowledged = false;
+        const frame: CapturedFrame = {
+          data: params.data,
+          ts: frameTime(metadata?.timestamp),
+          done: () => {
+            if (acknowledged) return;
+            acknowledged = true;
+            acknowledge();
+          },
+        };
         live.lastCaptured = frame;
-        this.stream?.offer(frame);
+        stream.offer(frame);
         return;
       }
       default:
@@ -1003,7 +1029,11 @@ export class SessionBrowser {
     const page = live.pages.get(targetId);
     if (page === undefined) return;
     live.pages.delete(targetId);
-    if (live.casting === page) live.casting = null;
+    if (live.casting === page) {
+      live.casting = null;
+      live.lastCaptured = null;
+      this.stream?.discard();
+    }
     if (live.current !== page) return;
     const next = [...live.pages.values()].at(-1);
     if (next !== undefined) {
@@ -1249,10 +1279,12 @@ export class SessionBrowser {
     if (previous === page) return;
     live.casting = page;
     live.lastCaptured = null;
+    this.stream.discard();
     try {
       if (previous !== null) {
         await live.cdp.send('Page.stopScreencast', {}, previous.session).catch(() => undefined);
       }
+      if (this.live !== live || live.casting !== page) return;
       await this.startScreencast(live, page);
     } catch (error) {
       if (live.casting === page) live.casting = null;
@@ -1348,6 +1380,8 @@ export class SessionBrowser {
     this.idleTimer = null;
     live.reportTimer = null;
     live.off();
+    // A picture of the browser that closes is not sent after it closed.
+    this.stream?.discard();
     if (reason !== null) await this.emit({ type: 'browser.closed', payload: { reason } });
     live.cdp.close();
     await live.process.stop();

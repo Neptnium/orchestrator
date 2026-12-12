@@ -179,6 +179,8 @@ export interface DriverSessionContext {
    * process they start for the agent.
    */
   env?: Readonly<Record<string, string>>;
+  /** Instructions for the session's browser tool, when available. */
+  browserInstructions?: string;
   /** Selection requested at attach or recovered after restart. */
   settings?: AgentSettings;
   /** Triggers a new catalog report when the driver receives updated model information. */

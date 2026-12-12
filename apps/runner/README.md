@@ -262,9 +262,7 @@ contains `[fake:git]` runs its git flow instead: append a line to
 `execute` tool call without a permission request.
 
 Drivers receive `DriverSessionContext.env` (the tools' `PATH`, session id,
-socket, no-prompt variables) and add it to their agent's environment. They
-do not tell the agent about `orch-pr` in its instructions yet: neither real
-driver passes instructions today.
+socket, no-prompt variables) and add it to their agent's environment.
 
 The prompt `browse` runs another script: the fake agent serves a small page
 from inside the sandbox and drives the browser on it with the `orch-browser`
@@ -280,13 +278,12 @@ binary is installed; it never downloads one.
 
 | File                 | Role                                                                                                  |
 | -------------------- | ----------------------------------------------------------------------------------------------------- |
-| `browser-manager.ts` | One per runner: answers `browser.request`, owns the agent socket, closes browsers with their session  |
+| `browser-manager.ts` | Answers server and tool requests, and closes browsers with their sessions                             |
 | `session-browser.ts` | The browser of one session: lifecycle, the page shown, `browser.*` events, screencast, user commands  |
 | `launcher.ts`        | Starts and stops the Chromium process (own process group, loopback DevTools port, pipe as a lifeline) |
 | `cdp.ts`             | Minimal DevTools protocol client over `ws`                                                            |
 | `frames.ts`          | `FrameSender`: the latest frame only, by the protocol's rate and backpressure rule                    |
 | `agent-tool.ts`      | What each `orch-browser` subcommand does                                                              |
-| `agent-socket.ts`    | The Unix socket the command talks to                                                                  |
 | `cli.ts`             | The `orch-browser` command itself (Node built-ins only; bundled alone)                                |
 | `config.ts`          | `ORCH_BROWSER_*` settings and where the binary is looked for                                          |
 
@@ -313,9 +310,9 @@ binary is installed; it never downloads one.
   `browser.request`. The address is checked again here
   (`isBrowserNavigateUrl`). A navigation has 10 s to commit, then the answer
   is `navigation_failed`.
-- **Frames.** Nothing is captured without a started stream. The browser's
-  screencast frames are acknowledged at once; the runner keeps the latest
-  and sends it when the socket has at most 256 KiB waiting and 100 ms passed
+- **Frames.** The runner captures while a stream is active, keeps the latest
+  frame, and acknowledges each frame to Chromium when it is sent or dropped.
+  It sends when the socket has at most 256 KiB waiting and 100 ms have passed
   since the previous frame. Pictures are JPEG at quality 70, 1280 × 800. One
   above 512 KiB is dropped and the stream restarts at quality 50, 30, 15,
   then at 75 %, 50 %, 35 % of the size. A screencast the browser refuses
@@ -336,16 +333,15 @@ A selector is a CSS selector, or `text=<label>` for a link or button by its
 visible text. A command that acts on the page prints the page it ends on;
 `orch-browser --help` is the full description, written for an agent. Exit status: 0 done, 1 the
 command failed, 2 the runner cannot be reached or the command line was not
-understood. The command sends one JSON line to `ORCH_BROWSER_SOCKET` (default
-`/data/runner/browser.sock`) for the session `ORCH_BROWSER_SESSION` (not
-needed when the sandbox has one session), and prints the runner's answer.
-The runner passes both variables to the drivers, which pass them to their
-agent's process. Unlike a user's command it accepts any scheme (`file:`
-included): it is the agent's own browser, in a sandbox where it has a shell.
+understood. The command sends a `browser` request over `ORCH_RUNNER_SOCKET`,
+the Unix socket shared by `orch-pr`, `submit_review`, and the Git credential helper. It uses
+`ORCH_SESSION_ID` to name the session and prints the runner's answer. The
+runner passes both variables to the drivers. The agent can also open a
+local file in its own sandbox through this command.
 
-The socket is the smallest local channel for commands of the sandbox's
-agents: one line in, one line out. Another runner command (the git task's)
-can share it; the two are meant to be unified.
+When Chromium and the tool socket are available, Codex receives the command
+description with `thread/start`. The Claude Code driver appends it to the
+session prompt when the ACP adapter advertises `systemPrompt` support.
 
 The Codex driver validates inbound JSON-RPC and handles pipe failures. It limits
 frames to 8 MiB, enforces a 30-second RPC reply deadline, and scopes turn events
@@ -403,10 +399,9 @@ ${ORCH_DATA_DIR}/
                                  branch, baseBranch), pushBaseline, attached / detached, the last 1000
                                  processed command ids, pending prompts and recovery
                                  checkpoint, when present
-  runner/tools.sock              the tool socket (git's credential helper, orch-pr), mode 0600
+  runner/tools.sock              Git credential helper, orch-pr, submit_review and orch-browser, mode 0600
   runner/bin/orch-pr             the pull request command, on the agents' PATH
   runner/bin/submit_review       the review submission command, on the agents' PATH
-  runner/browser.sock            socket of the orch-browser command (mode 0600)
   runner/browser-profiles/       one temporary Chromium profile per open browser; emptied when the runner starts
 ```
 

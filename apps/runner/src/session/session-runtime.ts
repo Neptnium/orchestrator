@@ -1357,6 +1357,7 @@ export class SessionRuntime {
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
+        browserInstructions: this.deps.browser?.toolInstructions,
         env: {
           ...this.projectEnvironment,
           ...(this.deps.git === undefined
@@ -1368,7 +1369,6 @@ export class SessionRuntime {
                 this.deps.git.orchestratorTools === true &&
                   this.store.state.session.role === 'orchestrator',
               )),
-          ...this.deps.browser?.env(),
         },
         settings: this.settings,
         onModelsChanged: () => {

@@ -15,7 +15,6 @@ import {
 } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager, type SessionBrowserHooks } from '../src/browser/browser-manager.js';
-import { requestAgentSocket } from '../src/browser/cli.js';
 import { FRAME_QUALITIES } from '../src/browser/frames.js';
 import type { BrowserEventBody, BrowserTimings } from '../src/browser/session-browser.js';
 import { FakeCdpBrowser } from './fake-cdp.js';
@@ -79,14 +78,9 @@ function ask(request: BrowserRequest): Promise<BrowserRpcResult> {
   return manager.handle({ type: 'browser.request', requestId: randomUUID(), sessionId, request });
 }
 
-/** Runs an `orch-browser` command the way the command does: over the runner's socket. */
+/** Runs a browser tool request directly; browser-cli tests the shared socket. */
 function agent(command: string, ...args: string[]) {
-  const env = hooks.env();
-  return requestAgentSocket(env.ORCH_BROWSER_SOCKET ?? '', {
-    session: env.ORCH_BROWSER_SESSION,
-    command,
-    args,
-  });
+  return manager.handleTool(sessionId, { command, args });
 }
 
 const types = (): string[] => events.map((event) => event.type);
@@ -304,9 +298,9 @@ describe('the agent', () => {
   it('turns "Agent is browsing" on at a tool call and off after the idle delay', async () => {
     state.turnId = 'turn-1';
     const reply = await agent('open', 'http://localhost:3000/');
-    expect(reply).toMatchObject({ ok: true });
-    expect(reply.output).toContain('Opened http://localhost:3000/');
-    expect(reply.output).toContain(
+    expect(reply).toMatchObject({ exitCode: 0 });
+    expect(reply.stdout).toContain('Opened http://localhost:3000/');
+    expect(reply.stdout).toContain(
       'Page: http://localhost:3000/ (Title of http://localhost:3000/)',
     );
     // Opened first: an indicator of a browser that is not open is ignored by the fold.
@@ -345,14 +339,14 @@ describe('the agent', () => {
 
   it("closes the browser on the agent's close, which ends the indicator without an event", async () => {
     await agent('open', 'http://localhost/');
-    expect(await agent('close')).toEqual({ ok: true, output: 'Closed the browser' });
+    expect(await agent('close')).toMatchObject({ exitCode: 0, stdout: 'Closed the browser' });
     expect(events.at(-1)).toEqual({ type: 'browser.closed', payload: { reason: 'agent' } });
     expect(ofType('browser.agent_browsing')).toHaveLength(1);
     expect(fake.stops).toBe(1);
     expect(folded()).toMatchObject({ open: false, agentBrowsing: false });
     await delay(TIMINGS.agentIdleMs + 100);
     expect(events.at(-1)?.type).toBe('browser.closed');
-    expect(await agent('close')).toEqual({ ok: true, output: 'No browser was open' });
+    expect(await agent('close')).toMatchObject({ exitCode: 0, stdout: 'No browser was open' });
   });
 });
 
@@ -383,11 +377,62 @@ describe('frames', () => {
       viewport: { width: 1280, height: 800 },
       url: 'http://localhost/',
     });
-    // Every picture is acknowledged at once, whatever is sent on.
+    // A burst of five: four are replaced (dropped, so acknowledged), the
+    // fifth waits for its turn and is acknowledged when it is sent.
+    expect(fake.acks).toBe(1);
     for (let i = 0; i < 5; i++) fake.paint();
-    await waitFor(() => fake.acks === 6, 'six acknowledgements');
+    await waitFor(() => fake.acks >= 5, 'the replaced pictures acknowledged');
     await waitFor(() => frames.length === 2, 'the latest of the burst');
+    await waitFor(() => fake.acks === 6, 'the picture that was sent acknowledged');
     expect(metas().map((meta) => meta.seq)).toEqual([1, 2]);
+  });
+
+  it('acknowledges a picture only once it was sent or dropped: one waits at most', async () => {
+    await ask({ op: 'navigate', url: 'http://localhost/' });
+    state.buffered = 10 * 1024 * 1024;
+    const streamId = randomUUID();
+    await ask({ op: 'screencast_start', streamId });
+    await waitFor(() => fake.casts.length === 1, 'the screencast');
+    // The link is stalled: the first picture waits, unacknowledged.
+    await delay(150);
+    expect(frames).toEqual([]);
+    expect(fake.acks).toBe(0);
+    // The browser keeps painting: each new picture frees the one before.
+    for (let i = 0; i < 9; i++) {
+      fake.paint();
+      await delay(10);
+    }
+    await waitFor(() => fake.acks === 9, 'nine pictures dropped and acknowledged');
+    await delay(150);
+    expect(fake.acks).toBe(9);
+    expect(frames).toEqual([]);
+    // The link frees: the one that waited is sent, then acknowledged.
+    state.buffered = 0;
+    await waitFor(() => frames.length === 1, 'the latest picture');
+    await waitFor(() => fake.acks === 10, 'the last acknowledgement');
+    // Without a stream a picture is nobody's: acknowledged at once.
+    await ask({ op: 'screencast_stop', streamId });
+    expect(frames).toHaveLength(1);
+  });
+
+  it('acknowledges the picture that waited when the stream stops or the browser closes', async () => {
+    await ask({ op: 'navigate', url: 'http://localhost/' });
+    state.buffered = 10 * 1024 * 1024;
+    const streamId = randomUUID();
+    await ask({ op: 'screencast_start', streamId });
+    await waitFor(() => fake.casts.length === 1, 'the screencast');
+    await delay(100);
+    expect(fake.acks).toBe(0);
+    await ask({ op: 'screencast_stop', streamId });
+    await waitFor(() => fake.acks === 1, 'the waiting picture acknowledged at the stop');
+    // A picture that waits when the browser closes is never sent afterwards.
+    await ask({ op: 'screencast_start', streamId: randomUUID() });
+    await waitFor(() => fake.casts.length === 2, 'the second screencast');
+    await delay(100);
+    await agent('close');
+    state.buffered = 0;
+    await delay(250);
+    expect(frames).toEqual([]);
   });
 
   it('accepts a stream before any browser is open, and starts when one opens', async () => {
@@ -602,7 +647,10 @@ describe('lifetime', () => {
       attached: () => true,
     });
     expect(manager.available).toBe(false);
-    expect(manager.hooksFor(sessionId).env()).toEqual({});
+    expect(await agent('status')).toMatchObject({
+      exitCode: 1,
+      stderr: 'No browser is installed in this sandbox',
+    });
     expect(await ask({ op: 'navigate', url: 'http://localhost/' })).toEqual({
       status: 'error',
       error: { code: 'browser_unavailable', message: 'No browser is installed in this sandbox' },
