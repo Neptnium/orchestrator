@@ -684,7 +684,7 @@ describe('Web Push', () => {
     const other = await loginOther();
     const transport = server.app.get(PushTransport);
     vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
-    vi.spyOn(transport, 'send').mockResolvedValue(201);
+    const send = vi.spyOn(transport, 'send').mockResolvedValue(201);
     const theirs = await other.json<PushSubscriptionInfo>(
       'POST',
       PUSH + '/subscriptions',
@@ -724,6 +724,26 @@ describe('Web Push', () => {
       select count(*) as n from pgboss.job where name = 'notifications.push'
     `.execute(db);
     expect(Number(rows[0]?.n)).toBe(10);
+    // The request the alert was raised for is answered within the push delay,
+    // while the others still wait: the alert is still delivered.
+    await runner.emit(session.id, attach.nextSeq + 20, [
+      {
+        type: 'permission.resolved',
+        payload: {
+          turnId: 'turn-test',
+          requestId: 'flood-0',
+          decision: 'allow',
+          optionId: 'allow',
+          source: 'user',
+        },
+      },
+    ]);
+    await waitFor(
+      () => (send.mock.calls.length >= 10 ? true : undefined),
+      'push to every kept subscription',
+      20_000,
+    );
+    expect(send).toHaveBeenCalledTimes(10);
   });
 
   it('dedupes concurrent transactional raises, drops rolled-back jobs, retries independently, and removes 404/410 endpoints', async () => {

@@ -59,6 +59,14 @@ function permission(requestId: string): EventBody {
 
 const TURN: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
 
+/** A `permission.resolved` body of turn `t-1`. */
+function resolved(requestId: string, source: 'user' | 'approval_mode' = 'user'): EventBody {
+  return {
+    type: 'permission.resolved',
+    payload: { turnId: 't-1', requestId, decision: 'allow', optionId: 'allow', source },
+  };
+}
+
 /** A numbered and stamped {@link usage} event. */
 function reading(
   seq: number,
@@ -415,6 +423,44 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     const after = await needsInput(session.id);
     expect(after.map((row) => row.read_at === null)).toEqual([false, true]);
     expect(after[0]?.id).toBe(unread?.id);
+  });
+
+  it('keeps the session alert unread while another of its requests waits', async () => {
+    const { session, runner } = await attachedSession('overlapping requests');
+    let seq = 3;
+    const emit = async (...bodies: EventBody[]) => {
+      await runner.emit(session.id, seq, bodies);
+      seq += bodies.length;
+      return (await needsInput(session.id)).map((row) => ({
+        key: JSON.parse(row.dedupe_key) as string[],
+        unread: row.read_at === null,
+      }));
+    };
+    const key = (request: string) => [session.id, 't-1', request];
+
+    await emit(TURN, permission('a'), permission('b'));
+    // The alert stands for every open request: answering one leaves it while b waits.
+    expect(await emit(resolved('a'))).toEqual([{ key: key('a'), unread: true }]);
+    expect(await emit(resolved('b'))).toEqual([{ key: key('a'), unread: false }]);
+
+    // An automatic answer to the request it was raised for does not remove it
+    // while another request waits, nor once that one is answered by the user.
+    await emit(permission('c'), permission('d'));
+    expect(await emit(resolved('c', 'approval_mode'))).toEqual([
+      { key: key('a'), unread: false },
+      { key: key('c'), unread: true },
+    ]);
+    expect(await emit(resolved('d'))).toEqual([
+      { key: key('a'), unread: false },
+      { key: key('c'), unread: false },
+    ]);
+
+    // Alone, a request answered automatically removes its alert, as before.
+    await emit(permission('e'));
+    expect(await emit(resolved('e', 'approval_mode'))).toEqual([
+      { key: key('a'), unread: false },
+      { key: key('c'), unread: false },
+    ]);
   });
 
   it('deletes notification receipts with their session', async () => {
