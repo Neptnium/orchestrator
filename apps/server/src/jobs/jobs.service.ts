@@ -15,6 +15,8 @@ export interface JobPayloads {
   'sandbox.provision': { sandboxId: string };
   /** Stop a session's sandbox after a stop request. */
   'sandbox.stop': { sandboxId: string; sessionId: string; reason: 'user' };
+  /** Reconcile a finished review or scan for incomplete lifecycle work. */
+  'reviews.reconcile': { stage: 'scan' } | { stage: 'recover' | 'effects' | 'stop'; runId: string };
 }
 
 /** Name of a job queue. */
@@ -26,6 +28,7 @@ const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> =
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: 300 },
+  'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
 };
 
 /**

@@ -10,6 +10,8 @@ export interface BusSignals {
   'notifications.changed': { userId: string };
   /** New rows were appended to `session_events` for the session. */
   'session.events': { sessionId: string };
+  /** The session's review snapshot changed. */
+  'session.reviews': { sessionId: string };
   /** The session row or its sandbox row changed (status, activity, runner connection). */
   'session.changed': { sessionId: string };
   /**

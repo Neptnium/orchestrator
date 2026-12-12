@@ -13,6 +13,8 @@ import {
   type ServerMessage,
   type SessionDetail,
   type SessionEvent,
+  SessionReviewsSchema,
+  type SessionReviews,
 } from '@app/protocol';
 import pg from 'pg';
 import { inject } from 'vitest';
@@ -347,6 +349,7 @@ export class FakeRunner {
 /** Reads an SSE stream with fetch, collecting frames. */
 export class SseReader {
   readonly events: SessionEvent[] = [];
+  readonly reviews: SessionReviews[] = [];
   readonly statuses: { status: string; sandbox: { runnerConnected: boolean } | null }[] = [];
   private readonly controller = new AbortController();
   private done: Promise<void> = Promise.resolve();
@@ -402,6 +405,7 @@ export class SseReader {
     }
     if (data === '') return;
     if (event === 'session-event') this.events.push(JSON.parse(data) as SessionEvent);
+    if (event === 'reviews') this.reviews.push(SessionReviewsSchema.parse(JSON.parse(data)));
     if (event === 'status') this.statuses.push(JSON.parse(data) as SseReader['statuses'][number]);
   }
 

@@ -12,6 +12,8 @@ import type {
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
 
+import type { AutomationColumn, ReviewRunsTable } from '../reviews/review-row.js';
+
 /** A `timestamptz` column: read as Date, written as Date or ISO string. */
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
@@ -110,6 +112,7 @@ export interface SessionsTable {
   model: Generated<string | null>;
   effort: Generated<AgentEffort | null>;
   approval_mode: Generated<ApprovalMode>;
+  automation: AutomationColumn;
   status: SessionStatus;
   /** Highest contiguous seq stored in `session_events`. */
   last_seq: Generated<number>;
@@ -197,6 +200,7 @@ export interface Database extends NotificationTables {
   attachments: AttachmentsTable;
   blob_deletions: BlobDeletionsTable;
   usage_reports: UsageReportsTable;
+  review_runs: ReviewRunsTable;
 }
 
 /** A selected `sessions` row. */

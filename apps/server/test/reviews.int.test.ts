@@ -1,0 +1,674 @@
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import {
+  type EventBody,
+  MAX_PROMPT_LENGTH,
+  MAX_SESSION_REVIEW_RUNS,
+  type Project,
+  type ReviewComment,
+  ReviewApiErrorSchema,
+  type ReviewErrorCode,
+  type ReviewRun,
+  ReviewRunSchema,
+  type SessionDetail,
+  SessionReviewsSchema,
+  reviewStateOf,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { hashPassword } from '../src/auth/password.js';
+import { JsonLogger } from '../src/common/logger.js';
+import { DATABASE, type Db } from '../src/db/database.js';
+import type {
+  ReviewInputs,
+  ReviewPullRequest,
+  ReviewPullRequestChange,
+} from '../src/reviews/review-inputs.js';
+import { SUBMIT_REVIEW_TOOL } from '../src/reviews/review-prompts.js';
+import { ReviewsService } from '../src/reviews/reviews.service.js';
+import { startServer, type RunningServer } from '../src/server.js';
+import {
+  ApiClient,
+  createTestDatabase,
+  FakeRunner,
+  SseReader,
+  StubSandboxProvider,
+  testConfig,
+  waitFor,
+  waitForSandboxStart,
+} from './harness.js';
+
+const HEAD = 'a'.repeat(40);
+const NEW_HEAD = 'b'.repeat(40);
+const REPO = 'https://example.test/team/repo.git';
+const PR: ReviewPullRequest = {
+  number: 12,
+  title: 'Update the parser',
+  headCommit: HEAD,
+  state: 'open',
+  draft: false,
+};
+const BLOCKING: ReviewComment = {
+  path: 'src/parser.ts',
+  line: 12,
+  severity: 'blocking',
+  body: 'Handle the empty input.',
+};
+const provider = new StubSandboxProvider();
+const snapshots = new Map<string, ReviewPullRequest>();
+const inputs: ReviewInputs = {
+  pullRequests: { find: (_db, sessionId) => Promise.resolve(snapshots.get(sessionId) ?? null) },
+  notifications: {
+    async completed(tx, ownerId, run) {
+      // The primary key also detects accidentally invoking the notification adapter twice.
+      await sql`insert into review_notification_fixture values (${run.id}, ${ownerId}, ${run.verdict})`.execute(
+        tx,
+      );
+      return undefined;
+    },
+  },
+};
+const runners = new Set<FakeRunner>();
+const streams = new Set<SseReader>();
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let config: ReturnType<typeof testConfig>;
+let server: RunningServer;
+let api: ApiClient;
+let project: Project;
+
+beforeAll(async () => {
+  database = await createTestDatabase();
+  config = testConfig(database.url);
+  server = await startServer(config, provider, new JsonLogger(config.logLevel), inputs);
+  api = new ApiClient(server.url);
+  expect((await api.login()).status).toBe(200);
+  project = await api.json<Project>('POST', '/api/projects', { name: 'Reviews', repoUrl: REPO });
+  await sql`
+    create table review_notification_fixture (id uuid primary key, owner_id uuid, verdict text)
+  `.execute(db());
+});
+
+afterEach(async () => {
+  await Promise.all([...streams].map((stream) => stream.close()));
+  await Promise.all([...runners].map((runner) => runner.close()));
+  streams.clear();
+  runners.clear();
+});
+
+afterAll(async () => {
+  await server.close();
+  await database.drop();
+  await rm(config.blob.dir, { recursive: true, force: true });
+});
+
+function db(): Db {
+  return server.app.get<Db>(DATABASE);
+}
+
+function service(): ReviewsService {
+  return server.app.get(ReviewsService);
+}
+
+async function newWorker(pr: ReviewPullRequest | null = PR): Promise<SessionDetail> {
+  const worker = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'Review worker',
+    projectId: project.id,
+  });
+  if (pr !== null) snapshots.set(worker.id, pr);
+  return worker;
+}
+
+function requestPath(sessionId: string): string {
+  return `/api/sessions/${sessionId}/reviews`;
+}
+
+function runPath(run: ReviewRun, operation = ''): string {
+  return `/api/reviews/${run.id}${operation}`;
+}
+
+async function request(worker: SessionDetail, options: unknown = {}): Promise<ReviewRun> {
+  return ReviewRunSchema.parse(await api.json('POST', requestPath(worker.id), options, [201]));
+}
+
+async function history(sessionId: string): Promise<ReviewRun[]> {
+  return SessionReviewsSchema.parse(await api.json('GET', requestPath(sessionId))).runs;
+}
+
+async function status(run: ReviewRun, expected: ReviewRun['status']): Promise<ReviewRun> {
+  return waitFor(async () => {
+    const current = (await history(run.sessionId)).find(({ id }) => id === run.id);
+    return current?.status === expected ? current : undefined;
+  }, `review ${expected}`);
+}
+
+async function expectConflict(response: Promise<Response>, code: ReviewErrorCode): Promise<void> {
+  const result = await response;
+  expect(result.status).toBe(409);
+  expect(ReviewApiErrorSchema.parse(await result.json())).toMatchObject({ statusCode: 409, code });
+}
+
+async function connect(
+  sessionId: string,
+  capabilities: string[],
+  lastSeq?: number,
+): Promise<FakeRunner> {
+  await waitForSandboxStart(api, sessionId);
+  const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
+  const runner = new FakeRunner(
+    server.url,
+    session.sandboxId!,
+    provider.tokenOf(session.sandboxId!),
+  );
+  runners.add(runner);
+  await runner.connect(lastSeq === undefined ? [] : [{ sessionId, lastSeq }], capabilities);
+  return runner;
+}
+
+async function ready(sessionId: string, capabilities: string[] = ['reviews']): Promise<FakeRunner> {
+  const runner = await connect(sessionId, capabilities);
+  const attach = await runner.nextCommand('session.attach');
+  expect(attach).toMatchObject({ sessionId, nextSeq: 2 });
+  await runner.emit(sessionId, 2, [
+    {
+      type: 'session.ready',
+      payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+    },
+  ]);
+  return runner;
+}
+
+function submit(
+  reviewId: string,
+  verdict: 'approved' | 'changes_requested' = 'changes_requested',
+  comments = verdict === 'approved' ? [] : [BLOCKING],
+  summary = 'One fix is needed.',
+): EventBody {
+  return {
+    type: 'review.submitted',
+    payload: { reviewId, turnId: 'review', verdict, summary, comments },
+  };
+}
+
+function endTurn(turnId = 'review'): EventBody {
+  return { type: 'turn.completed', payload: { turnId, stopReason: 'end_turn', usage: null } };
+}
+
+async function begin(run: ReviewRun): Promise<FakeRunner> {
+  const reviewerId = run.reviewerSessionId!;
+  const runner = await ready(reviewerId);
+  const command = await runner.nextCommand('session.prompt');
+  expect(command.source).toEqual({
+    kind: 'review_request',
+    reviewId: run.id,
+    pullRequestNumber: run.pullRequestNumber,
+    headCommit: run.headCommit,
+  });
+  expect(command.text).toContain(run.headCommit);
+  expect(command.text).toContain(SUBMIT_REVIEW_TOOL);
+  await runner.emit(reviewerId, 3, [
+    {
+      type: 'turn.started',
+      payload: { turnId: 'review', commandId: command.commandId },
+    },
+  ]);
+  expect((await status(run, 'running')).startedAt).not.toBeNull();
+  return runner;
+}
+
+async function finish(run: ReviewRun, result = submit(run.id)): Promise<ReviewRun> {
+  const runner = await begin(run);
+  await runner.emit(run.reviewerSessionId!, 4, [result, endTurn()]);
+  return status(run, 'completed');
+}
+
+async function restart(): Promise<void> {
+  const port = Number(new URL(server.url).port);
+  await server.close();
+  server = await startServer(
+    { ...config, listenPort: port },
+    provider,
+    new JsonLogger(config.logLevel),
+    inputs,
+  );
+}
+
+async function signalPullRequest(
+  sessionId: string,
+  change: ReviewPullRequestChange,
+): Promise<void> {
+  const notify = await db()
+    .transaction()
+    .execute((tx) => service().applyPullRequestChange(tx, sessionId, change));
+  notify?.();
+}
+
+async function notifyCount(run: ReviewRun): Promise<number> {
+  const { rows } = await sql<{ count: number }>`
+    select count(*)::int as count from review_notification_fixture where id = ${run.id}
+  `.execute(db());
+  return rows[0]!.count;
+}
+
+it('uses the request decision table, the project repository, and the active-run database fence', async () => {
+  const worker = await newWorker(null);
+  expect(worker.automation).toMatchObject({ fixReviewComments: true, autoReview: false });
+  await expectConflict(api.request('POST', requestPath(worker.id), {}), 'no_pull_request');
+  for (const state of ['closed', 'merged'] as const) {
+    snapshots.set(worker.id, { ...PR, state });
+    await expectConflict(api.request('POST', requestPath(worker.id), {}), 'pull_request_closed');
+  }
+  snapshots.set(worker.id, { ...PR, draft: true });
+  const first = await request(worker, {
+    rerun: true,
+    agent: { driver: 'fake', model: 'test-model', effort: 'high' },
+  });
+  expect(first).toMatchObject({
+    trigger: 'manual',
+    status: 'requested',
+    pullRequestTitle: PR.title,
+    agent: { driver: 'fake', model: 'test-model', effort: 'high' },
+  });
+  const reviewer = await api.json<SessionDetail>(
+    'GET',
+    `/api/sessions/${first.reviewerSessionId!}`,
+  );
+  expect(reviewer).toMatchObject({
+    role: 'reviewer',
+    parentSessionId: worker.id,
+    projectId: project.id,
+    branch: null,
+    repoUrl: REPO,
+    model: 'test-model',
+    effort: 'high',
+  });
+  expect(await history(reviewer.id)).toEqual([first]);
+  await expectConflict(api.request('POST', requestPath(reviewer.id), {}), 'no_pull_request');
+  await expectConflict(
+    api.request('POST', requestPath(worker.id), { rerun: true }),
+    'review_in_progress',
+  );
+  await expectConflict(api.request('PATCH', runPath(first), { archived: true }), 'not_finished');
+  await expectConflict(api.request('POST', runPath(first, '/deliver')), 'not_completed');
+  await expect(
+    sql`
+    insert into review_runs (id, session_id, pull_request_number, pull_request_title, head_commit, agent, trigger, status)
+    select ${randomUUID()}, session_id, pull_request_number, pull_request_title, head_commit, agent, trigger, 'running'
+    from review_runs where id = ${first.id}
+  `.execute(db()),
+  ).rejects.toMatchObject({ code: '23505', constraint: 'review_runs_one_active_worker_idx' });
+
+  const runner = await begin(first);
+  snapshots.set(worker.id, { ...PR, headCommit: NEW_HEAD });
+  await expectConflict(
+    api.request('POST', requestPath(worker.id), { rerun: true }),
+    'review_in_progress',
+  );
+  snapshots.set(worker.id, PR);
+  await runner.emit(reviewer.id, 4, [submit(first.id, 'approved'), endTurn()]);
+  const completed = await status(first, 'completed');
+  expect(completed.delivery).toBeNull();
+  expect(
+    await waitFor(
+      async () => ((await notifyCount(first)) === 1 ? true : undefined),
+      'review notice',
+    ),
+  ).toBe(true);
+  await expectConflict(api.request('POST', runPath(first, '/cancel')), 'already_finished');
+  await expectConflict(api.request('POST', runPath(first, '/deliver')), 'not_completed');
+  await expectConflict(api.request('POST', requestPath(worker.id), {}), 'already_reviewed');
+
+  const archived = ReviewRunSchema.parse(
+    await api.json('PATCH', runPath(first), { archived: true }),
+  );
+  expect(archived.archivedAt).not.toBeNull();
+  expect((await api.json<ReviewRun>('PATCH', runPath(first), { archived: true })).archivedAt).toBe(
+    archived.archivedAt,
+  );
+  expect(
+    (await api.json<ReviewRun>('PATCH', runPath(first), { archived: false })).archivedAt,
+  ).toBeNull();
+
+  const rerun = await request(worker, { rerun: true });
+  expect(rerun.trigger).toBe('rerun');
+  expect((await api.json<ReviewRun>('POST', runPath(rerun, '/cancel'))).status).toBe('cancelled');
+  snapshots.set(worker.id, { ...PR, headCommit: NEW_HEAD });
+  const next = await request(worker);
+  expect(next).toMatchObject({ trigger: 'manual', headCommit: NEW_HEAD });
+  const reviews = await service().builtInReviews(db(), worker.id, PR.number);
+  expect(reviews).toEqual([
+    expect.objectContaining({ id: first.id, source: 'built_in', commitSha: HEAD }),
+  ]);
+  expect(reviewStateOf(reviews, { headCommit: HEAD, required: true })).toBe('approved');
+  expect(reviewStateOf(reviews, { headCommit: NEW_HEAD, required: true })).toBe('required');
+});
+
+it('serializes competing requests and exposes snapshots on the worker and reviewer streams', async () => {
+  const worker = await newWorker();
+  const workerStream = new SseReader();
+  streams.add(workerStream);
+  await workerStream.open(`${server.url}/api/sessions/${worker.id}/stream`, api.cookieHeader);
+  const initial = await waitFor(() => workerStream.reviews.at(0), 'initial snapshot');
+  expect(initial).toEqual({ reviewer: { driver: 'fake', model: null, effort: null }, runs: [] });
+
+  const replies = await Promise.all(
+    Array.from({ length: 5 }, () => api.request('POST', requestPath(worker.id), {})),
+  );
+  expect(replies.map((reply) => reply.status).sort()).toEqual([201, 409, 409, 409, 409]);
+  for (const reply of replies.filter((reply) => reply.status === 409)) {
+    await expectConflict(Promise.resolve(reply), 'review_in_progress');
+  }
+  const run = ReviewRunSchema.parse(await replies.find((reply) => reply.status === 201)!.json());
+  const reviewerStream = new SseReader();
+  streams.add(reviewerStream);
+  await reviewerStream.open(
+    `${server.url}/api/sessions/${run.reviewerSessionId!}/stream`,
+    api.cookieHeader,
+  );
+  await begin(run);
+  for (const stream of [workerStream, reviewerStream]) {
+    expect(
+      await waitFor(
+        () => stream.reviews.find((frame) => frame.runs[0]?.status === 'running'),
+        'live review',
+      ),
+    ).toMatchObject({ runs: [{ id: run.id }] });
+  }
+});
+
+it('returns the newest fifty runs, including archived reviews', async () => {
+  const worker = await newWorker();
+  const ids = Array.from({ length: MAX_SESSION_REVIEW_RUNS + 2 }, () => randomUUID());
+  await db()
+    .insertInto('review_runs')
+    .values(
+      ids.map((id, index) => {
+        const timestamp = new Date(Date.UTC(2026, 11, 12, 8, index));
+        return {
+          id,
+          session_id: worker.id,
+          pull_request_number: PR.number,
+          pull_request_title: PR.title,
+          head_commit: HEAD,
+          agent: JSON.stringify({ driver: 'fake', model: null, effort: null }),
+          trigger: 'manual' as const,
+          status: 'failed' as const,
+          reason: 'Fixture review failure.',
+          requested_at: timestamp,
+          ended_at: timestamp,
+          archived_at: index === ids.length - 1 ? timestamp : null,
+          started_at: null,
+          delivered_at: null,
+          effects_at: timestamp,
+        };
+      }),
+    )
+    .execute();
+  const runs = await history(worker.id);
+  expect(runs.map(({ id }) => id)).toEqual(ids.slice(-MAX_SESSION_REVIEW_RUNS).reverse());
+  expect(runs[0]?.archivedAt).not.toBeNull();
+});
+
+it('ignores a worker, a foreign run, unrelated turns and further submissions after completion', async () => {
+  const worker = await newWorker();
+  const secondWorker = await newWorker();
+  const first = await request(worker);
+  const second = await request(secondWorker);
+  const workerRunner = await ready(worker.id);
+  await workerRunner.emit(worker.id, 3, [submit(first.id)]);
+  const reviewer = await ready(first.reviewerSessionId!);
+  await reviewer.nextCommand('session.prompt');
+  await reviewer.emit(first.reviewerSessionId!, 3, [
+    submit(second.id),
+    { type: 'turn.started', payload: { turnId: 'other', commandId: randomUUID() } },
+    endTurn('other'),
+  ]);
+  expect(await history(worker.id)).toEqual([first]);
+  expect(await history(secondWorker.id)).toEqual([second]);
+  const events = await reviewer.emit(first.reviewerSessionId!, 6, [
+    submit(first.id, 'approved', [], 'First result'),
+    submit(first.id),
+  ]);
+  reviewer.send({ type: 'events', sessionId: first.reviewerSessionId!, events });
+  const completed = await status(first, 'completed');
+  expect(completed).toMatchObject({
+    startedAt: null,
+    verdict: 'approved',
+    summary: 'First result',
+    comments: [],
+  });
+  expect(await notifyCount(second)).toBe(0);
+});
+
+it('fails a turn without submission, an incompatible runner, a crashing sandbox and provisioning failure', async () => {
+  const worker = await newWorker();
+  const none = await request(worker);
+  const empty = await begin(none);
+  await empty.emit(none.reviewerSessionId!, 4, [endTurn()]);
+  expect((await status(none, 'failed')).reason).toContain('without a submission');
+
+  const old = await request(worker, { rerun: true });
+  expect(old.trigger).toBe('manual');
+  const incompatible = await connect(old.reviewerSessionId!, ['prompt.source']);
+  expect((await status(old, 'failed')).reason).toContain('does not support reviews');
+  expect(
+    incompatible.received.some(
+      (message) => message.type === 'command' && message.command.kind === 'session.prompt',
+    ),
+  ).toBe(false);
+
+  const crash = await request(worker);
+  const crashed = await begin(crash);
+  provider.states.set(crashed.sandboxId, {
+    ...provider.states.get(crashed.sandboxId)!,
+    status: 'exited',
+    exitCode: 8,
+  });
+  expect((await status(crash, 'failed')).reason).toContain('exited with code 8');
+
+  provider.failCreateWith = new Error('No such image: review-test-fixture');
+  try {
+    const provision = await request(worker);
+    expect((await status(provision, 'failed')).reason).toContain(
+      'No such image: review-test-fixture',
+    );
+  } finally {
+    provider.failCreateWith = null;
+  }
+});
+
+it('cancels the reviewer turn on request, and settles requested and running reviews after restart', async () => {
+  const worker = await newWorker();
+  const queued = await request(worker);
+  await restart();
+  expect((await status(queued, 'requested')).id).toBe(queued.id);
+  await begin(queued);
+  await restart();
+  expect((await status(queued, 'running')).id).toBe(queued.id);
+  const runner = await connect(queued.reviewerSessionId!, ['reviews'], 3);
+  const cancelled = await api.json<ReviewRun>('POST', runPath(queued, '/cancel'), undefined, [200]);
+  expect(cancelled).toMatchObject({ status: 'cancelled', verdict: null });
+  const detach = await runner.nextCommand('session.detach');
+  expect(detach.sessionId).toBe(queued.reviewerSessionId);
+  await runner.emit(queued.reviewerSessionId!, 4, [
+    submit(queued.id),
+    endTurn(),
+    { type: 'session.detached', payload: { reason: 'stop_requested' } },
+  ]);
+  await restart();
+  expect((await status(cancelled, 'cancelled')).verdict).toBeNull();
+
+  const orphan = await request(worker);
+  expect(orphan.trigger).toBe('manual');
+  await db().deleteFrom('sessions').where('id', '=', orphan.reviewerSessionId!).execute();
+  await restart();
+  const settled = await status(orphan, 'failed');
+  expect(settled).toMatchObject({
+    reviewerSessionId: null,
+    reason: 'The reviewer session is unavailable.',
+  });
+  await restart();
+  expect(await status(orphan, 'failed')).toEqual(settled);
+});
+
+it('delivers automatically once, with bounded text and a durable command and notification across restart', async () => {
+  const worker = await newWorker();
+  await ready(worker.id, ['prompt.source']);
+  const run = await request(worker);
+  const comments = Array.from({ length: 9 }, (_, i) => ({
+    ...BLOCKING,
+    line: i + 1,
+    body: 'x'.repeat(4000),
+  }));
+  await finish(run, submit(run.id, 'changes_requested', comments, 'A'.repeat(10_000)));
+  const delivered = await waitFor(async () => {
+    const [current] = await history(worker.id);
+    return current?.delivery ?? undefined;
+  }, 'durable delivery');
+  await restart();
+  const receiving = await connect(worker.id, ['prompt.source'], 2);
+  const prompt = await receiving.nextCommand('session.prompt');
+  expect(prompt.commandId).toBe(delivered.commandId);
+  expect(prompt.text.length).toBeLessThanOrEqual(MAX_PROMPT_LENGTH);
+  expect(prompt.text).toContain('src/parser.ts:1 [blocking]');
+  expect(prompt.text).toContain('7 left out');
+  expect(prompt.source).toMatchObject({
+    kind: 'review_comments',
+    origin: 'built_in',
+    reviewId: run.id,
+    commentCount: 2,
+  });
+  await expectConflict(api.request('POST', runPath(run, '/deliver')), 'already_delivered');
+  expect((await status(run, 'completed')).delivery).toEqual(delivered);
+  const prompts = await db()
+    .selectFrom('runner_commands')
+    .select('id')
+    .where('session_id', '=', worker.id)
+    .where('kind', '=', 'session.prompt')
+    .execute();
+  expect(prompts).toEqual([{ id: delivered.commandId }]);
+  expect(await notifyCount(run)).toBe(1);
+});
+
+it('delivers approved comments on request, deduplicates concurrent deliveries and refuses closed workers', async () => {
+  const worker = await newWorker();
+  const runner = await ready(worker.id, ['prompt.source']);
+  const first = await request(worker);
+  await finish(first, submit(first.id, 'approved', [{ ...BLOCKING, severity: 'nit', line: null }]));
+  expect((await status(first, 'completed')).delivery).toBeNull();
+  const replies = await Promise.all(
+    [0, 1, 2].map(() => api.request('POST', runPath(first, '/deliver'))),
+  );
+  expect(replies.map((reply) => reply.status).sort()).toEqual([202, 409, 409]);
+  const prompt = await runner.nextCommand('session.prompt');
+  expect(prompt.text).toContain('src/parser.ts [nit]');
+  expect(await replies.find((reply) => reply.status === 202)!.json()).toEqual({
+    commandId: prompt.commandId,
+  });
+  for (const reply of replies.filter((reply) => reply.status === 409)) {
+    await expectConflict(Promise.resolve(reply), 'already_delivered');
+  }
+
+  await api.json('PATCH', `/api/sessions/${worker.id}`, {
+    automation: { fixReviewComments: false },
+  });
+  const second = await request(worker, { rerun: true });
+  await finish(second);
+  await api.json('PATCH', `/api/sessions/${worker.id}`, { archived: true });
+  await expectConflict(api.request('POST', runPath(second, '/deliver')), 'session_closed');
+  await api.json('PATCH', `/api/sessions/${worker.id}`, { archived: false });
+  await api.json('POST', `/api/sessions/${worker.id}/stop`);
+  await expectConflict(api.request('POST', runPath(second, '/deliver')), 'session_closed');
+});
+
+it('auto-reviews a ready or new head only once and cancels superseded, closed and merged runs', async () => {
+  const worker = await newWorker({ ...PR, draft: true });
+  const options = { automation: { autoReview: true, fixReviewComments: false } };
+  expect(
+    (await api.json<SessionDetail>('PATCH', `/api/sessions/${worker.id}`, options)).automation,
+  ).toMatchObject(options.automation);
+  await signalPullRequest(worker.id, 'linked');
+  expect(await history(worker.id)).toEqual([]);
+  snapshots.set(worker.id, PR);
+  const rollback = new Error('Cancel the pull request transaction');
+  await expect(
+    db()
+      .transaction()
+      .execute(async (tx) => {
+        await service().applyPullRequestChange(tx, worker.id, 'ready');
+        throw rollback;
+      }),
+  ).rejects.toBe(rollback);
+  expect(await history(worker.id)).toEqual([]);
+  await signalPullRequest(worker.id, 'ready');
+  const [first] = await history(worker.id);
+  expect(first).toMatchObject({ status: 'requested', trigger: 'auto', headCommit: HEAD });
+  const running = await begin(first!);
+  snapshots.set(worker.id, { ...PR, headCommit: NEW_HEAD });
+  await Promise.all([0, 1, 2].map(() => signalPullRequest(worker.id, 'head_changed')));
+  const [second, old] = await history(worker.id);
+  expect(old).toMatchObject({ status: 'cancelled', reason: 'The pull request head changed.' });
+  expect(second).toMatchObject({ trigger: 'auto', headCommit: NEW_HEAD });
+  expect((await running.nextCommand('session.detach')).sessionId).toBe(first!.reviewerSessionId);
+  snapshots.set(worker.id, { ...PR, state: 'closed', headCommit: NEW_HEAD });
+  await signalPullRequest(worker.id, 'closed');
+  expect((await status(second!, 'cancelled')).reason).toContain('closed');
+
+  snapshots.set(worker.id, { ...PR, headCommit: NEW_HEAD });
+  await signalPullRequest(worker.id, 'linked');
+  expect(await history(worker.id)).toHaveLength(2);
+  const manual = await request(worker);
+  snapshots.set(worker.id, { ...PR, state: 'merged', headCommit: NEW_HEAD });
+  await signalPullRequest(worker.id, 'merged');
+  expect((await status(manual, 'cancelled')).reason).toContain('merged');
+
+  const failedWorker = await newWorker();
+  await api.json('PATCH', `/api/sessions/${failedWorker.id}`, options);
+  await signalPullRequest(failedWorker.id, 'linked');
+  const [failed] = await history(failedWorker.id);
+  const missing = await begin(failed!);
+  await missing.emit(failed!.reviewerSessionId!, 4, [endTurn()]);
+  await status(failed!, 'failed');
+  await signalPullRequest(failedWorker.id, 'head_changed');
+  expect(await history(failedWorker.id)).toHaveLength(1);
+  const deliberate = await request(failedWorker);
+  await finish(deliberate, submit(deliberate.id, 'approved'));
+  await signalPullRequest(failedWorker.id, 'ready');
+  expect(await history(failedWorker.id)).toHaveLength(2);
+  snapshots.set(failedWorker.id, { ...PR, headCommit: NEW_HEAD });
+  await signalPullRequest(failedWorker.id, 'head_changed');
+  expect((await history(failedWorker.id))[0]).toMatchObject({
+    trigger: 'auto',
+    headCommit: NEW_HEAD,
+  });
+});
+
+it('scopes every review route and stream to the worker or reviewer owner', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const other = new ApiClient(server.url);
+  const email = 'other-review-owner@example.test';
+  const password = 'other-review-password';
+  await db()
+    .insertInto('users')
+    .values({
+      id: randomUUID(),
+      email,
+      password_hash: await hashPassword(password),
+    })
+    .execute();
+  expect((await other.login(email, password)).status).toBe(200);
+  const routes: [string, string, unknown?][] = [
+    ['GET', requestPath(worker.id)],
+    ['GET', requestPath(run.reviewerSessionId!)],
+    ['POST', requestPath(worker.id), {}],
+    ['POST', runPath(run, '/cancel')],
+    ['POST', runPath(run, '/deliver')],
+    ['PATCH', runPath(run), { archived: true }],
+    ['GET', `/api/sessions/${worker.id}/stream`],
+    ['GET', `/api/sessions/${run.reviewerSessionId!}/stream`],
+  ];
+  for (const [method, path, body] of routes) {
+    expect((await other.request(method, path, body)).status).toBe(404);
+  }
+  expect(await history(worker.id)).toEqual([run]);
+});

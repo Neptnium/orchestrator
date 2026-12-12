@@ -29,6 +29,17 @@ import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
+import {
+  noReviewNotifications,
+  noReviewPullRequests,
+  REVIEW_NOTIFICATIONS,
+  REVIEW_PULL_REQUESTS,
+  type ReviewInputs,
+} from './reviews/review-inputs.js';
+import { ReviewProjection } from './reviews/review-projection.js';
+import { ReviewReconciler } from './reviews/review-reconciler.js';
+import { ReviewsController } from './reviews/reviews.controller.js';
+import { ReviewsService } from './reviews/reviews.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesController } from './sandboxes/sandboxes.controller.js';
@@ -49,6 +60,8 @@ export interface AppModuleOptions {
   logger: JsonLogger;
   /** The sandbox provider selected by `config.sandbox.provider` (or a test double). */
   sandboxProvider: SandboxProvider;
+  /** Optional adapters supplied by pull request sync and notifications. */
+  reviewInputs?: ReviewInputs;
 }
 
 /**
@@ -69,7 +82,7 @@ export class AppModule {
    * @returns The dynamic module.
    */
   static forRoot(options: AppModuleOptions): DynamicModule {
-    const { config, logger, sandboxProvider } = options;
+    const { config, logger, sandboxProvider, reviewInputs } = options;
     return {
       module: AppModule,
       controllers: [
@@ -85,6 +98,7 @@ export class AppModule {
         UsageController,
         NotificationsController,
         PushController,
+        ReviewsController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -120,6 +134,17 @@ export class AppModule {
         DefaultBranchResolver,
         ProjectsService,
         ProjectStreamService,
+        {
+          provide: REVIEW_PULL_REQUESTS,
+          useValue: reviewInputs?.pullRequests ?? noReviewPullRequests,
+        },
+        {
+          provide: REVIEW_NOTIFICATIONS,
+          useValue: reviewInputs?.notifications ?? noReviewNotifications,
+        },
+        ReviewProjection,
+        ReviewReconciler,
+        ReviewsService,
         RunnerGateway,
       ],
     };

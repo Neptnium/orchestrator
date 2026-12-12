@@ -18,6 +18,8 @@ import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
+import type { ReviewInputs } from './reviews/review-inputs.js';
+import { ReviewReconciler } from './reviews/review-reconciler.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
@@ -43,6 +45,7 @@ export interface RunningServer {
  * @param config - Validated configuration.
  * @param sandboxProvider - Implementation selected for `config.sandbox.provider`.
  * @param logger - Root logger.
+ * @param reviewInputs - Optional pull request and notification adapters.
  * @returns The running server.
  * @throws Error when the database is unreachable or a migration fails.
  */
@@ -50,13 +53,22 @@ export async function startServer(
   config: AppConfig,
   sandboxProvider: SandboxProvider,
   logger = new JsonLogger(config.logLevel),
+  reviewInputs?: ReviewInputs,
 ): Promise<RunningServer> {
   registerConfigSecrets(config);
-  const app = await NestFactory.create(AppModule.forRoot({ config, logger, sandboxProvider }), {
-    logger,
-    abortOnError: false,
-    bodyParser: false,
-  });
+  const app = await NestFactory.create(
+    AppModule.forRoot({
+      config,
+      logger,
+      sandboxProvider,
+      ...(reviewInputs === undefined ? {} : { reviewInputs }),
+    }),
+    {
+      logger,
+      abortOnError: false,
+      bodyParser: false,
+    },
+  );
   app.use(cookieParser());
   serveWebApp(app, config.webDist, logger);
   const parseJson = express.json();
@@ -75,6 +87,8 @@ export async function startServer(
   await app.get(PushService).start();
   const sandboxes = app.get(SandboxesService);
   await sandboxes.start();
+  const reviews = app.get(ReviewReconciler);
+  await reviews.start();
 
   await app.listen(config.listenPort, config.listenHost);
   const server = app.getHttpServer() as Server;
@@ -96,6 +110,7 @@ export async function startServer(
         gateway.close();
         sandboxes.stop();
         await blobCleanup.stop();
+        await reviews.stop();
         await jobs.stop();
         // SSE responses never end on their own.
         server.closeAllConnections();

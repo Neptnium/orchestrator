@@ -5,7 +5,8 @@ import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { EventLogService } from '../events/event-log.service.js';
-import { SessionsService } from './sessions.service.js';
+import { ReviewsService } from '../reviews/reviews.service.js';
+import { type Actor, SessionsService } from './sessions.service.js';
 
 /** Interval of keep-alive comments, so proxies do not close idle streams. */
 const HEARTBEAT_MS = 15_000;
@@ -42,6 +43,7 @@ export class SessionStreamService {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(ReviewsService) private readonly reviews: ReviewsService,
   ) {
     this.logger = logger.child('sse');
   }
@@ -55,6 +57,7 @@ export class SessionStreamService {
    * @param response - Express response, written directly.
    * @param sessionId - Session to stream.
    * @param after - Replay events with seq greater than this.
+   * @param actor - Owner of the session.
    * @throws UnauthorizedException when the session cookie is absent.
    */
   async serve(
@@ -62,6 +65,7 @@ export class SessionStreamService {
     response: Response,
     sessionId: string,
     after: number,
+    actor: Actor,
   ): Promise<void> {
     const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
     if (token === undefined || token === '') throw new UnauthorizedException();
@@ -73,11 +77,13 @@ export class SessionStreamService {
     response.setHeader('X-Accel-Buffering', 'no');
 
     let cursor = after;
-    const state = { closed: false, eventsPending: true, statusPending: true };
+    const state = { closed: false, eventsPending: true, statusPending: true, reviewsPending: true };
     let started = false;
     let pumping = false;
     let finishDrain: (() => void) | null = null;
     let statusTimer: NodeJS.Timeout | null = null;
+    let reviewsTimer: NodeJS.Timeout | null = null;
+    let lastReviews: string | null = null;
     // Close callbacks can run while the pump awaits a read or drain.
     const isClosed = (): boolean => state.closed;
 
@@ -116,6 +122,15 @@ export class SessionStreamService {
         await write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${JSON.stringify(detail)}\n\n`);
     };
 
+    const sendReviews = async (): Promise<void> => {
+      const snapshot = await this.reviews.read(actor, sessionId);
+      if (snapshot === null) return;
+      const data = JSON.stringify(snapshot);
+      if (data === lastReviews || !(await checkAuth())) return;
+      await write(`event: ${SSE_EVENT_NAMES.reviews}\ndata: ${data}\n\n`);
+      lastReviews = data;
+    };
+
     const pump = async (keepAlive = false): Promise<void> => {
       if (pumping || isClosed()) return;
       pumping = true;
@@ -126,10 +141,17 @@ export class SessionStreamService {
           await write('retry: 2000\n\n');
         }
         if (keepAlive) await write(': keep-alive\n\n');
-        while (!isClosed() && (state.statusPending || state.eventsPending)) {
+        while (
+          !isClosed() &&
+          (state.statusPending || state.reviewsPending || state.eventsPending)
+        ) {
           if (state.statusPending) {
             state.statusPending = false;
             await sendStatus();
+          }
+          if (state.reviewsPending && !isClosed()) {
+            state.reviewsPending = false;
+            await sendReviews();
           }
           if (isClosed() || !state.eventsPending) continue;
           state.eventsPending = false;
@@ -172,8 +194,25 @@ export class SessionStreamService {
         void pump();
       }, STATUS_DEBOUNCE_MS);
     });
+    const unsubscribeReviews = this.bus.subscribe('session.reviews', (message) => {
+      if (
+        message.sessionId !== sessionId ||
+        state.closed ||
+        state.reviewsPending ||
+        reviewsTimer !== null
+      )
+        return;
+      reviewsTimer = setTimeout(() => {
+        reviewsTimer = null;
+        state.reviewsPending = true;
+        void pump();
+      }, STATUS_DEBOUNCE_MS);
+    });
     const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
-    const safety = setInterval(requestReplay, SAFETY_POLL_MS);
+    const safety = setInterval(() => {
+      state.reviewsPending = true;
+      requestReplay();
+    }, SAFETY_POLL_MS);
     let authPending = false;
     const authPoll = setInterval(() => {
       if (authPending) {
@@ -194,10 +233,12 @@ export class SessionStreamService {
       finishDrain?.();
       unsubscribeEvents();
       unsubscribeChanged();
+      unsubscribeReviews();
       clearInterval(heartbeat);
       clearInterval(safety);
       clearInterval(authPoll);
       if (statusTimer !== null) clearTimeout(statusTimer);
+      if (reviewsTimer !== null) clearTimeout(reviewsTimer);
     };
     const closeStream = (abort = false): void => {
       if (state.closed) return;

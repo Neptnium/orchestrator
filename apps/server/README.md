@@ -19,6 +19,7 @@ through the socket proxy.
 |                         | `SetupService` (first-run setup token, first admin)                     |
 | `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands    |
 | `src/projects/`         | Projects API, board, project stream, default branch lookup              |
+| `src/reviews/`          | Built-in review runs, review history, runner prompts and recovery       |
 | `src/events/`           | Append-only event log, ingest, status and activity projection           |
 | `src/usage/`            | Usage projection and authenticated account usage API                    |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
@@ -110,6 +111,36 @@ After migration a reading survives deletion of its source session, including
 its provenance ID. Deleting the owner removes the projection rows. The
 route returns expired windows as reported. The existing session stream
 carries live `usage.updated` events.
+
+## Built-in review runs
+
+A review request commits the run, its reviewer session, and the attach and
+review commands together. The reviewer has the worker as its parent, with
+the same project and repository. It has no branch. The runner must announce
+`reviews` (which implies `prompt.source`), fetch and check out the pinned
+`review_request.headCommit`, and expose the `submit_review` tool. A hello
+without `reviews` fails the assigned run and the prompt is withheld. The
+git credential contract permits the reviewer to fetch only.
+
+The event-log transaction records the review's first matching turn start and
+submission. A submission must name the active run owned by that reviewer
+session. Ending its turn without a submission fails the run. Review history
+and its `reviews` stream frame include finished and archived runs.
+
+Review completion schedules the notification and automatic comment delivery
+in Postgres. Automatic and manual delivery share the same transaction and
+receipt. The worker's runner must support sourced prompts, and archived or
+closed workers cannot receive them. A finished review's isolated sandbox is
+stopped through the normal detach and cleanup path, which preserves the
+review session's history. A fenced recovery job also settles runs whose
+reviewer or prompt disappeared during an interruption.
+
+Pull request sync supplies the `ReviewPullRequests` snapshot adapter, then
+calls `ReviewsService.applyPullRequestChange` in the same transaction for
+link, ready, head, close and merge changes. It can combine `builtInReviews` with host reviews using
+`reviewStateOf`. The current default reports no linked pull request. The
+`ReviewNotifications` adapter writes one `review_completed` notification
+per run in the job transaction. Its current default is a no-op.
 
 ## Runner and blob budgets
 

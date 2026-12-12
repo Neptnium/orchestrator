@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import {
   choosePermissionOption,
+  DEFAULT_WORKER_AUTOMATION,
   type CommandAccepted,
   type CreateSessionRequestSchema,
   type EventPayload,
@@ -29,6 +30,7 @@ import {
   type SessionDetail,
   type SessionListQuerySchema,
   sessionSlug,
+  SESSION_AUTOMATION_OFF,
   type SessionSummary,
   type UpdateSessionRequestSchema,
   workerBranchName,
@@ -133,6 +135,36 @@ export class SessionsService {
     request: z.output<typeof CreateSessionRequestSchema>,
     choseApprovalMode: boolean,
   ): Promise<SessionDetail> {
+    const session = await this.db.transaction().execute(async (tx) => {
+      await this.lockCreation(tx);
+      return this.createIn(tx, actor, request, choseApprovalMode);
+    });
+    this.notifyCreated(session);
+    return this.get(actor, session.sessionId);
+  }
+
+  /**
+   * Serializes creations so the sandbox limit and worker branch cannot race.
+   * @param tx - Creation transaction, before taking project or session locks.
+   */
+  async lockCreation(tx: Tx): Promise<void> {
+    await sql`select pg_advisory_xact_lock(hashtext('orch.sandbox.create'))`.execute(tx);
+  }
+
+  /**
+   * Creates and queues a session inside a caller's transaction.
+   * @param tx - Transaction holding the creation lock.
+   * @param actor - Owner.
+   * @param request - Validated creation request.
+   * @param choseApprovalMode - Whether the approval mode was set explicitly.
+   * @returns Ids for after-commit notifications.
+   */
+  async createIn(
+    tx: Tx,
+    actor: Actor,
+    request: z.output<typeof CreateSessionRequestSchema>,
+    choseApprovalMode: boolean,
+  ): Promise<{ sessionId: string; sandboxId: string; projectId: string | null }> {
     const driver = driverAvailability(this.config).find((d) => d.id === request.driver);
     if (driver?.available !== true) {
       throw new ConflictException(driver?.reason ?? `Driver ${request.driver} is not available`);
@@ -144,113 +176,116 @@ export class SessionsService {
     };
     const sessionId = randomUUID();
     const sandboxId = randomUUID();
-    let repoUrl = request.repoUrl;
-    await this.db.transaction().execute(async (tx) => {
-      // Serialise creations so the limit check and the branch choice cannot race.
-      await sql`select pg_advisory_xact_lock(hashtext('orch.sandbox.create'))`.execute(tx);
-      const project =
-        request.projectId === null ? null : await this.lockProject(tx, actor, request.projectId);
-      if (project !== null && request.repoUrl !== null && request.repoUrl !== project.repo_url) {
-        throw new BadRequestException(
-          "repoUrl must be absent or equal to the project's repository",
-        );
+    const project =
+      request.projectId === null ? null : await this.lockProject(tx, actor, request.projectId);
+    if (project !== null && request.repoUrl !== null && request.repoUrl !== project.repo_url) {
+      throw new BadRequestException("repoUrl must be absent or equal to the project's repository");
+    }
+    if (request.parentSessionId !== null) {
+      // Key-share lock: a concurrent delete of the parent either commits
+      // first (not found: 404) or waits for this creation (the child's
+      // reference is then cleared by `on delete set null`).
+      const parent = await tx
+        .selectFrom('sessions')
+        .select('project_id')
+        .where('id', '=', request.parentSessionId)
+        .where('owner_id', '=', actor.id)
+        .forKeyShare()
+        .executeTakeFirst();
+      if (parent === undefined) throw new NotFoundException('Parent session not found');
+      if (parent.project_id !== request.projectId) {
+        throw new BadRequestException('The parent session belongs to another project');
       }
-      if (request.parentSessionId !== null) {
-        // Key-share lock: a concurrent delete of the parent either commits
-        // first (not found: 404) or waits for this creation (the child's
-        // reference is then cleared by `on delete set null`).
-        const parent = await tx
-          .selectFrom('sessions')
-          .select('project_id')
-          .where('id', '=', request.parentSessionId)
-          .where('owner_id', '=', actor.id)
-          .forKeyShare()
-          .executeTakeFirst();
-        if (parent === undefined) throw new NotFoundException('Parent session not found');
-        if (parent.project_id !== request.projectId) {
-          throw new BadRequestException('The parent session belongs to another project');
-        }
-      }
-      repoUrl = project?.repo_url ?? request.repoUrl;
-      const branch =
-        project !== null && request.role === 'worker'
-          ? await this.uniqueBranch(tx, project, request.name)
-          : null;
-      if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
-        throw new HttpException(
-          `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
-      await tx
-        .insertInto('sandboxes')
-        .values({
-          id: sandboxId,
-          owner_id: actor.id,
-          status: 'provisioning',
-          provider: this.provider.name,
-          image:
-            request.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
-          provider_ref: null,
-          volume_ref: null,
-          runner_token_hash: null,
-          runner_last_seen_at: null,
-          status_reason: null,
-          exit_code: null,
-          oom_killed: null,
-          started_at: null,
-          ended_at: null,
-        })
-        .execute();
-      await tx
-        .insertInto('sessions')
-        .values({
-          id: sessionId,
-          owner_id: actor.id,
-          sandbox_id: sandboxId,
-          name: request.name,
-          driver: request.driver,
-          repo_url: repoUrl,
-          model: request.model,
-          effort: request.effort,
-          approval_mode: request.approvalMode,
-          status: 'provisioning',
-          ended_at: null,
-          project_id: project?.id ?? null,
-          role: request.role,
-          title: request.title,
-          branch,
-          parent_session_id: request.parentSessionId,
-          pinned_at: null,
-          archived_at: null,
-          activity: INITIAL_SESSION_ACTIVITY,
-        })
-        .execute();
-      const created = await this.eventLog.appendServerEvent(tx, sessionId, {
-        type: 'session.created',
-        payload: {
-          name: request.name,
-          repoUrl,
-          driver: request.driver,
-          sandboxId,
-          ...settings,
-        },
-      });
-      await this.commands.enqueue(tx, sandboxId, {
-        kind: 'session.attach',
-        sessionId,
+    }
+    const repoUrl = project?.repo_url ?? request.repoUrl;
+    const branch =
+      project !== null && request.role === 'worker'
+        ? await this.uniqueBranch(tx, project, request.name)
+        : null;
+    if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
+      throw new HttpException(
+        `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    await tx
+      .insertInto('sandboxes')
+      .values({
+        id: sandboxId,
+        owner_id: actor.id,
+        status: 'provisioning',
+        provider: this.provider.name,
+        image:
+          request.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
+        provider_ref: null,
+        volume_ref: null,
+        runner_token_hash: null,
+        runner_last_seen_at: null,
+        status_reason: null,
+        exit_code: null,
+        oom_killed: null,
+        started_at: null,
+        ended_at: null,
+      })
+      .execute();
+    await tx
+      .insertInto('sessions')
+      .values({
+        id: sessionId,
+        owner_id: actor.id,
+        sandbox_id: sandboxId,
         name: request.name,
         driver: request.driver,
+        repo_url: repoUrl,
+        model: request.model,
+        effort: request.effort,
+        approval_mode: request.approvalMode,
+        automation: JSON.stringify(
+          request.role === 'worker' ? DEFAULT_WORKER_AUTOMATION : SESSION_AUTOMATION_OFF,
+        ),
+        status: 'provisioning',
+        ended_at: null,
+        project_id: project?.id ?? null,
+        role: request.role,
+        title: request.title,
+        branch,
+        parent_session_id: request.parentSessionId,
+        pinned_at: null,
+        archived_at: null,
+        activity: INITIAL_SESSION_ACTIVITY,
+      })
+      .execute();
+    const created = await this.eventLog.appendServerEvent(tx, sessionId, {
+      type: 'session.created',
+      payload: {
+        name: request.name,
         repoUrl,
-        nextSeq: (created?.seq ?? 1) + 1,
+        driver: request.driver,
+        sandboxId,
         ...settings,
-      });
-      await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
+      },
     });
-    this.eventLog.notifyAppended(sessionId);
-    this.bus.publish('project.changed', { projectId: request.projectId });
-    this.commands.notify(sandboxId);
-    return this.get(actor, sessionId);
+    await this.commands.enqueue(tx, sandboxId, {
+      kind: 'session.attach',
+      sessionId,
+      name: request.name,
+      driver: request.driver,
+      repoUrl,
+      nextSeq: (created?.seq ?? 1) + 1,
+      ...settings,
+    });
+    await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
+    return { sessionId, sandboxId, projectId: request.projectId };
+  }
+
+  /**
+   * Wakes project and session streams and the runner after creation commits.
+   * @param session - Ids returned by the creation transaction.
+   */
+  notifyCreated(session: { sessionId: string; sandboxId: string; projectId: string | null }): void {
+    this.eventLog.notifyAppended(session.sessionId);
+    this.bus.publish('project.changed', { projectId: session.projectId });
+    this.commands.notify(session.sandboxId);
   }
 
   /**
@@ -361,6 +396,9 @@ export class SessionsService {
   ): Promise<SessionDetail> {
     const changes: UpdateObject<Database, 'sessions'> = { updated_at: sql<Date>`now()` };
     if (request.title !== undefined) changes.title = request.title;
+    if (request.automation !== undefined) {
+      changes.automation = sql`automation || ${JSON.stringify(request.automation)}::jsonb`;
+    }
     if (request.pinned !== undefined) {
       changes.pinned_at = request.pinned ? sql<Date>`coalesce(pinned_at, now())` : null;
     }
@@ -670,37 +708,73 @@ export class SessionsService {
    */
   async stop(actor: Actor, sessionId: string): Promise<SessionDetail> {
     const session = await this.requireOwned(actor, sessionId);
-    const sandboxId = session.sandbox_id;
     if (
       isTerminalSessionStatus(session.status) ||
       session.status === 'stopping' ||
-      sandboxId === null
+      session.sandbox_id === null
     ) {
       return this.detailOf(session);
     }
-    await this.db.transaction().execute(async (tx) => {
-      const locked = await tx
-        .selectFrom('sessions')
-        .selectAll()
-        .where('id', '=', sessionId)
-        .forUpdate()
-        .executeTakeFirstOrThrow();
-      if (isTerminalSessionStatus(locked.status) || locked.status === 'stopping') return;
-      await this.eventLog.setStatusWithoutEvent(tx, locked, 'stopping');
-      await this.commands.enqueue(tx, sandboxId, {
-        kind: 'session.detach',
-        sessionId,
-        reason: 'stop_requested',
-      });
-      await this.jobs.send(
-        'sandbox.stop',
-        { sandboxId, sessionId, reason: 'user' },
-        { db: tx, singletonKey: `stop:${sessionId}` },
-      );
+    const sandboxId = await this.db.transaction().execute((tx) => this.stopIn(tx, session.id));
+    if (sandboxId !== null) this.notifyStopping(sessionId, sandboxId);
+    return this.get(actor, sessionId);
+  }
+
+  /**
+   * Stops a session and enqueues its detach and cleanup in the caller's transaction.
+   * @param tx - Lifecycle transaction.
+   * @param sessionId - Session to stop.
+   * @returns Sandbox to signal after commit, or null if nothing changed.
+   */
+  async stopIn(tx: Tx, sessionId: string): Promise<string | null> {
+    const target = await tx
+      .selectFrom('sessions')
+      .select('sandbox_id')
+      .where('id', '=', sessionId)
+      .executeTakeFirst();
+    if (target?.sandbox_id == null) return null;
+    const sandboxId = target.sandbox_id;
+    // Match the monitor's sandbox-before-session lock order.
+    await tx
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('id', '=', sandboxId)
+      .forKeyShare()
+      .executeTakeFirst();
+    const locked = await tx
+      .selectFrom('sessions')
+      .selectAll()
+      .where('id', '=', sessionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (
+      locked?.sandbox_id !== sandboxId ||
+      isTerminalSessionStatus(locked.status) ||
+      locked.status === 'stopping'
+    )
+      return null;
+    await this.eventLog.setStatusWithoutEvent(tx, locked, 'stopping');
+    await this.commands.enqueue(tx, sandboxId, {
+      kind: 'session.detach',
+      sessionId,
+      reason: 'stop_requested',
     });
+    await this.jobs.send(
+      'sandbox.stop',
+      { sandboxId, sessionId, reason: 'user' },
+      { db: tx, singletonKey: `stop:${sessionId}` },
+    );
+    return sandboxId;
+  }
+
+  /**
+   * Wakes the runner and session streams after a stop commits.
+   * @param sessionId - Stopping session.
+   * @param sandboxId - Sandbox with a queued detach.
+   */
+  notifyStopping(sessionId: string, sandboxId: string): void {
     this.commands.notify(sandboxId);
     this.eventLog.notifyAppended(sessionId);
-    return this.get(actor, sessionId);
   }
 
   /**
