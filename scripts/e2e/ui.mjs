@@ -92,13 +92,17 @@ async function desktop() {
   await login(page, password);
   const main = page.getByRole('main');
   const nav = page.getByRole('navigation', { name: 'Main', exact: true });
-  await expect(main.getByRole('heading', { name: 'What should an agent work on?' })).toBeVisible();
-  await expect(text(nav, 'No sessions yet.')).toBeVisible();
+  const sessions = nav.locator('section').filter({
+    has: page.getByRole('heading', { name: 'Sessions', exact: true }),
+  });
+  const emptySessions = sessions.getByText(/^No sessions\b/);
+  await expect(button(main, 'New task')).toBeVisible();
+  await expect(emptySessions).toBeVisible();
 
   step('create a fake task and see startup and readiness');
   await createTask(page, main, desktopTask);
   const sessionUrl = page.url();
-  const row = sessionLink(nav, desktopTask);
+  const row = sessionLink(sessions, desktopTask);
   await expect(row).toBeVisible();
   const lifecycle = main.getByRole('listitem').filter({ hasText: /Session created|Agent ready/ });
   await expect(lifecycle).toHaveText(['Session created (driver fake)', /^Agent ready/], {
@@ -108,10 +112,13 @@ async function desktop() {
 
   step('send a prompt, see streaming text and expand tool output');
   const first = 'Inspect the workspace';
-  await prompt(main, first);
+  // The sidebar polls independently of the timeline stream.
+  await Promise.all([
+    expect(row).toHaveAccessibleName(/\bWorking\b/),
+    expect(main.getByText(/^You asked:(?!.*workspace first\.$)/)).toBeVisible(),
+    prompt(main, first),
+  ]);
   await expect(userBubble(main, first)).toBeVisible();
-  await expect(row).toHaveAccessibleName(/\bWorking\b/);
-  await expect(main.getByText(/^You asked:(?!.*workspace first\.$)/)).toBeVisible();
   await expect(text(main, `You asked: ${first}. I'll look at the workspace first.`)).toBeVisible();
   const listing = main.getByRole('button', { name: /List files in the workspace/ });
   await expect(listing).toHaveAttribute('aria-expanded', 'false');
@@ -160,7 +167,9 @@ async function desktop() {
   await prompt(main, 'Cancel this turn');
   await expect(button(permission(main), 'Allow')).toBeVisible();
   await button(main, 'Stop').click();
-  await expect(main.getByText(/^Worked for .* · cancelled$/)).toBeVisible();
+  await expect(
+    main.getByRole('button', { name: /^Worked for .+ · cancelled\b/, expanded: false }),
+  ).toBeVisible();
   await expect(permission(main)).toHaveCount(0);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
 
@@ -201,9 +210,24 @@ async function desktop() {
     'Delete session',
   ).click();
   await expect(row).toHaveCount(0);
-  await expect(text(nav, 'No sessions yet.')).toBeVisible();
+  await expect(emptySessions).toBeVisible();
   await expect(page).toHaveURL(new URL('/', baseUrl).href);
   if (documents.length !== 0) throw new Error('Stopping or deleting reloaded the page');
+
+  step('create a project from the empty Projects sidebar');
+  const projectName = 'Browser smoke project';
+  const newProject = button(nav, 'New project');
+  await expect(button(nav, 'Projects')).toHaveAttribute('aria-expanded', 'true');
+  await newProject.click();
+  const projectDialog = page.getByRole('dialog', { name: 'New project', exact: true });
+  await projectDialog.getByRole('textbox', { name: 'Name', exact: true }).fill(projectName);
+  await projectDialog
+    .getByRole('textbox', { name: 'Repository', exact: true })
+    .fill('https://github.com/octocat/Hello-World.git');
+  await projectDialog.getByRole('textbox', { name: /^Default branch/ }).fill('master');
+  await button(projectDialog, 'Create project').click();
+  await expect(nav.getByRole('link', { name: projectName, exact: true })).toBeVisible();
+  await expect(newProject).toBeHidden();
 
   step('log out and visit a protected URL');
   await button(nav, 'Log out').click();
@@ -235,8 +259,10 @@ async function mobile() {
   step('open the mobile Info sheet and send a prompt');
   await button(page, 'Show the session panel').click();
   const sheet = page.getByRole('dialog', { name: 'Session panel' });
-  await expect(sheet.getByRole('tab', { name: 'Info', selected: true })).toBeVisible();
-  await expect(text(sheet, 'Idle')).toBeVisible();
+  await sheet.getByRole('tab', { name: 'Info', exact: true }).click();
+  await expect(
+    text(sheet.getByRole('tabpanel', { name: 'Info', exact: true }), 'Idle'),
+  ).toBeVisible();
   await button(sheet, 'Close').click();
   await expect(sheet).toBeHidden();
   const message = 'Send a message from mobile';
