@@ -398,6 +398,22 @@ async function main() {
   assert(me.email === EMAIL, 'me');
   log('1. logged in');
 
+  // The admin is seeded from the environment: first-run setup stays closed
+  // and no setup token was printed.
+  const setup = await (await fetch(`${BASE}/api/setup`)).json();
+  assert(JSON.stringify(setup) === '{"needed":false}', `setup status ${JSON.stringify(setup)}`);
+  const setupAttempt = await new Client().request('POST', '/api/setup', {
+    token: 'e2e-not-a-setup-token',
+    email: 'second@example.com',
+    password: 'e2e-second-password',
+  });
+  assert(
+    setupAttempt.status === 409,
+    `setup refused once an account exists (${setupAttempt.status})`,
+  );
+  assert(!compose('logs', '--no-color', 'server').includes('FIRST-RUN SETUP'), 'no setup token');
+  log('1b. first-run setup closed (environment seeding)');
+
   // The SPA and the PWA manifest are served.
   const index = await fetch(`${BASE}/sessions/anything`);
   assert(

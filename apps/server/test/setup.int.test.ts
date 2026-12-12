@@ -208,7 +208,10 @@ describe('first-run setup token', () => {
       email: OWNER_EMAIL,
       password: OWNER_PASSWORD,
     });
-    expect(wrong).toMatchObject({ status: 403, body: { message: expect.stringMatching(/^Invalid setup token\./) as unknown } });
+    expect(wrong).toMatchObject({
+      status: 403,
+      body: { message: expect.stringMatching(/^Invalid setup token\./) as unknown },
+    });
 
     // A restart while setup is needed replaces the token.
     const second = printedToken(await start());
@@ -218,7 +221,10 @@ describe('first-run setup token', () => {
       email: OWNER_EMAIL,
       password: OWNER_PASSWORD,
     });
-    expect(replaced).toMatchObject({ status: 403, body: { message: expect.stringMatching(/^Invalid setup token\./) as unknown } });
+    expect(replaced).toMatchObject({
+      status: 403,
+      body: { message: expect.stringMatching(/^Invalid setup token\./) as unknown },
+    });
 
     await db()
       .updateTable('setup_tokens')

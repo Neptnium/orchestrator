@@ -15,7 +15,8 @@ through the socket proxy.
 | `src/app.module.ts`     | Nest module wiring; selects EventBus and BlobStore implementations      |
 | `src/config/`           | `ORCH_*` environment variables, validated with zod                      |
 | `src/db/`               | Kysely schema types, migrations, pg-boss transaction adapter            |
-| `src/auth/`             | `AuthService` (seeded admin, scrypt, cookie sessions), global guard     |
+| `src/auth/`             | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,    |
+|                         | `SetupService` (first-run setup token, first admin)                     |
 | `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands    |
 | `src/projects/`         | Projects API, board, project stream, default branch lookup              |
 | `src/events/`           | Append-only event log, ingest, status and activity projection           |
@@ -151,8 +152,9 @@ proxy terminates TLS or rewrites `Host`. With this setting, browser mutations
 use that one origin. The server ignores forwarded host and scheme headers.
 Set `ORCH_COOKIE_SECURE=true` when serving the application over HTTPS.
 
-Login, project creation and updates, session creation and updates, prompts
-and permission answers require `Content-Type: application/json`. Logout, cancel, stop and delete also accept
+Login, first-run setup, project creation and updates, session creation and
+updates, prompts and permission answers require `Content-Type: application/json`.
+Logout, cancel, stop and delete also accept
 an empty request without a content type. A body sent to any mutation must use
 `application/json` or the server responds with 415.
 
@@ -162,6 +164,28 @@ Every admitted attempt counts, including successful logins and unknown
 emails. Requests over the quota receive `429 Too Many Requests` with
 `Retry-After: 60`. Each server also allows four password checks in flight.
 Busy servers return `429` with `Retry-After: 1` before charging the email quota.
+
+First-run setup (`POST /api/setup`) uses the same mechanism with one quota
+for every caller instead of one per email: the secret is the token, so the
+quota caps guesses globally. A request whose password breaks the rules
+(400) or that comes once an account exists (409) is answered before the
+quota is charged; a wrong or expired token is answered (403) before the
+password is hashed.
+
+## First-run setup
+
+Without `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` (both unset or empty;
+setting only one is a configuration error), `SetupService.prepare` runs at
+start: while the `users` table is empty it stores the SHA-256 of a new
+random token in `setup_tokens` (migration `0090-setup`, one row, one-hour
+expiry) and prints the token once, in a warning line containing
+`FIRST-RUN SETUP`. That line bypasses the redactor and the log level
+(`JsonLogger.unredactedSetupNotice`); the token is registered with the
+redactor, so it cannot appear in any other line. With both variables set,
+`seedAdmin` creates the admin as before and `prepare` deletes any leftover
+token. The web app shows the setup page while `GET /api/setup` answers
+`{ "needed": true }`; a successful `POST /api/setup` sets the session
+cookie like a login. Tests: `test/setup.int.test.ts`.
 
 Open SSE streams recheck the login session in Postgres before sending event
 pages or status snapshots and every second while idle. The server ends the
@@ -175,6 +199,9 @@ disconnects a reader after 30 seconds without drain, and the client can
 resume from its last received event id.
 
 ## Running outside Docker
+
+Leave out the two `ORCH_ADMIN_*` variables to try the first-run setup page
+instead (the token is printed at start).
 
 ```bash
 docker run -d --name orch-dev-pg --label orch.managed=dev -e POSTGRES_PASSWORD=orch -p 127.0.0.1:5432:5432 postgres:17.12-alpine3.25

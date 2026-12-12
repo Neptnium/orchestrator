@@ -29,7 +29,8 @@ for people and coding agents changing the code. Wire formats are in
 
 ## Domain model
 
-- **User**: tonight a single admin seeded from the environment.
+- **User**: tonight a single admin, created on the first-run setup page or
+  seeded from the environment.
 - **Project**: a repository and its settings, owned by one user (`projects`
   table): name, repository URL (never changes), default branch (read from
   the repository's `HEAD` at creation, else `main`), branch prefix, colour,
@@ -219,6 +220,32 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   the only place that knows how users are authenticated (OIDC later). The
   admin password is changed with the `reset-admin-password` command, which
   also revokes every login session.
+- **First admin**: set `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` together
+  (automated installs, the e2e) and the admin is seeded on the first start.
+  Leave both unset (the compose default) for the first-run setup: while no
+  account exists ("setup needed", always read from Postgres), each start
+  issues a random 256-bit token, stores only its SHA-256 with a one-hour
+  expiry (`setup_tokens`, one row, replaced by the next start) and prints it
+  once in the logs. That log line is the one place a secret is logged on
+  purpose: the token is registered with the redactor and only that line
+  skips redaction (and the log level). `POST /api/setup` with the token, an
+  email and a password creates the admin and logs it in. The token is
+  compared in constant time after the password rules of a reset (8
+  characters, not the placeholder); attempts go through the login throttle
+  with one global quota (five per 60 s, four checks in flight per server).
+  One transaction locks `users` against inserts, checks that no account
+  exists and that the locked token row still matches and is live, inserts
+  the admin, deletes the token and opens the login session, so concurrent
+  requests create one admin, never two. Once any account exists the route
+  answers 409 and no token is printed again; `GET /api/setup` says only
+  whether setup is needed. Threat model: the token protects the window
+  between the first start and the setup. Whoever can read the server's logs
+  in that hour (the host's Docker users, `docker compose logs`, any log
+  shipping or backup) can create the admin before the owner; nothing else
+  can, short of guessing 256 bits. Anyone who can reach the server in that
+  window can spend the global quota and delay the setup a minute at a time,
+  not take it over. Several server instances starting together each print a
+  token; only the last one stored works.
 - **Runners**: one random token per sandbox, only its hash stored, presented
   as a bearer token on the WebSocket upgrade. A runner can only write to
   sessions attached to its sandbox.
@@ -272,8 +299,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   docs/github.md.
 - **Redaction**: the exact values of known secrets (runner token, credential
   environment variables, the admin and database passwords, the GitHub App key
-  and webhook secret, and every git host token from the moment it is issued
-  until a day after it expires) are replaced by `[redacted]` in runner and
+  and webhook secret, every git host token from the moment it is issued
+  until a day after it expires, and the first-run setup token, except in
+  the one line that prints it) are replaced by `[redacted]` in runner and
   server log lines, in every stored event and in frames the runner sends. In
   events, only free-form content is rewritten
   (text, titles, outputs, tool inputs with their property names): enum
@@ -303,8 +331,8 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
 ## Planned next (not built tonight)
 
-- First-run setup page that creates the first admin, protected by a one-time
-  token printed in the server logs; then invitations for other accounts.
+- Invitations for other accounts (the first admin comes from the first-run
+  setup page, or from the environment).
 - "Agent accounts" settings page: paste a Claude token, start a Codex
   device-code login; credentials encrypted at rest, one set per user.
 - Several sessions per sandbox, one session using several sandboxes, stopping

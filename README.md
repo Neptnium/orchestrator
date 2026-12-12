@@ -22,9 +22,27 @@ cp deploy/compose/.env.example deploy/compose/.env
 docker compose -f deploy/compose/docker-compose.yml up --build
 ```
 
-Open http://localhost:8080 and log in with `ORCH_ADMIN_EMAIL` /
-`ORCH_ADMIN_PASSWORD` from `deploy/compose/.env`. Change the placeholder
-password and secrets before exposing the server anywhere.
+On its first start the server has no account, so it prints a one-time
+setup token in its logs, on the line marked `*** FIRST-RUN SETUP`. Open
+http://localhost:8080: the app asks for that token, an email and a password
+(8 characters or more), creates the admin account and logs you in. The token
+is valid for one hour; a restart prints a new one while no account exists.
+Once the account exists, no token is printed and the setup page is gone.
+With `up -d`, find the token with:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml logs server | grep 'FIRST-RUN SETUP'
+```
+
+Anyone who can read these logs before you use the token can create the
+admin: do the setup right after the first start, and change the secrets in
+`deploy/compose/.env` (the Postgres password) before exposing the server
+anywhere.
+
+**Automated installs** (CI, scripted deployments) can skip the setup page:
+set both `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` in
+`deploy/compose/.env`. The admin is then created on the first start and no
+setup token is printed.
 
 For an HTTPS reverse proxy, set `ORCH_PUBLIC_ORIGIN` to the browser-facing
 origin (for example `https://app.example.com`) and `ORCH_COOKIE_SECURE=true`
@@ -33,15 +51,24 @@ on the published port. See the [server's request policy](apps/server/README.md#h
 
 `ORCH_ADMIN_PASSWORD` only seeds the account on the first boot of a database;
 changing it later has no effect. To change the admin password of an existing
-installation (this also logs out every browser), run:
+installation, however the account was created (this also logs out every
+browser), run:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml exec -T server node dist/cli/reset-admin-password.js admin@example.com
 ```
 
 and type the new password followed by Enter (it is read from stdin, never
-from the command line). While the stored password is still the placeholder,
-the server logs a warning at every start and every login.
+from the command line). While the stored password is still the placeholder
+`change-me-now` (which `.env.example` used to set), the server logs a warning
+at every start and every login.
+
+Upgrading an installation created before the setup page: nothing changes.
+If your `.env` sets both admin variables, the account is seeded as before.
+If it relied on the former compose defaults (`admin@example.com` /
+`change-me-now`), the account already exists, so no setup token is printed,
+the same login works, and the placeholder warning stays until you reset the
+password.
 
 ### Real agents
 
