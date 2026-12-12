@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { IdSchema } from './common.js';
+import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-tokens.js';
 
 /*
  * Files attached to a prompt. The bytes live in the BlobStore; the protocol
@@ -109,7 +110,9 @@ export const MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS = 3;
  * Error codes of the attachment download route.
  *
  * @remarks
- * `unauthorized`: missing or invalid runner token. `not_found`: no such
+ * `unauthorized`, `token_superseded`, `insufficient_scope`: the runner token
+ * is refused (see {@link RUNNER_AUTH_ERROR_CODES}); the route needs the
+ * `events` scope. `not_found`: no such
  * session or attachment, the session is not attached to the token's
  * sandbox, or none of its `session.prompt` commands references the
  * attachment (one code for all, so a runner learns nothing about other
@@ -117,7 +120,7 @@ export const MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS = 3;
  * failed). `internal`: the bytes cannot be read.
  */
 export const ATTACHMENT_DOWNLOAD_ERROR_CODES = [
-  'unauthorized',
+  ...RUNNER_AUTH_ERROR_CODES,
   'not_found',
   'session_closed',
   'internal',
@@ -133,7 +136,7 @@ export type AttachmentDownloadErrorCode = z.infer<typeof AttachmentDownloadError
 export const ATTACHMENT_DOWNLOAD_HTTP_STATUS: Readonly<
   Record<AttachmentDownloadErrorCode, number>
 > = {
-  unauthorized: 401,
+  ...RUNNER_AUTH_HTTP_STATUS,
   not_found: 404,
   session_closed: 410,
   internal: 500,

@@ -2,7 +2,6 @@ import { STATUS_CODES } from 'node:http';
 import {
   Body,
   Controller,
-  Headers,
   HttpCode,
   HttpException,
   Inject,
@@ -30,7 +29,8 @@ import { EnvironmentService, RunnerEnvironmentRefusal } from './environment.serv
  *
  * @remarks
  * `POST /api/runner/sessions/:sessionId/environment` (`runnerEnvironmentPath`),
- * see docs/protocol.md, "Environment". Only a runner token opens it: the
+ * see docs/protocol.md, "Environment". Only a runner token with the
+ * `events` scope, of its sandbox's current generation, opens it: the
  * route ignores login cookies, so its answer cannot reach a browser, and
  * every answer says `Cache-Control: no-store`. The only route whose answer
  * carries environment values; nothing here logs or stores the answer, only
@@ -53,9 +53,8 @@ export class RunnerEnvironmentController {
    * Answers the set variables of a session of the calling runner's sandbox.
    *
    * @param sessionId - Session the runner starts.
-   * @param authorization - `Bearer <runner token>`.
    * @param body - `RunnerEnvironmentRequest`.
-   * @param incoming - HTTP request carrying the runner's socket address.
+   * @param incoming - HTTP request carrying `Bearer <runner token>` and the runner's socket address.
    * @param response - Receives `Cache-Control: no-store`, whatever the answer.
    * @returns The variables with their values (200).
    * @throws HttpException with a `RunnerEnvironmentError` body and the status
@@ -65,7 +64,6 @@ export class RunnerEnvironmentController {
   @HttpCode(200)
   async environmentOf(
     @Param('sessionId') sessionId: string,
-    @Headers('authorization') authorization: string | undefined,
     @Body() body: unknown,
     @Req() incoming: Request,
     @Res({ passthrough: true }) response: Response,
@@ -76,16 +74,10 @@ export class RunnerEnvironmentController {
     const fail = (code: RunnerEnvironmentErrorCode): HttpException =>
       runnerEnvironmentError(code, requestId.success ? requestId.data : null);
 
-    const header = authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
-    const sandbox =
-      token === ''
-        ? undefined
-        : await this.sandboxes
-            .authenticateRunner(token, incoming.socket.remoteAddress)
-            .catch(() => null);
-    if (sandbox === null) throw fail('internal');
-    if (sandbox === undefined) throw fail('unauthorized');
+    const auth = await this.sandboxes.authorizeRunner(incoming, 'events').catch(() => null);
+    if (auth === null) throw fail('internal');
+    if (!auth.ok) throw fail(auth.code);
+    const { sandbox } = auth;
 
     const session = IdSchema.safeParse(sessionId);
     if (!session.success) throw fail('not_found');

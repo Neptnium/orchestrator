@@ -8,6 +8,7 @@ import {
   nextSessionActivity,
   nextSessionStatus,
   parseSessionEvent,
+  type RunnerAuthErrorCode,
   type SessionActivity,
   type SessionEvent,
   type SessionStatus,
@@ -28,6 +29,7 @@ import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { openSessionPermissions } from './pending-permissions.js';
 
@@ -47,6 +49,12 @@ export interface IngestResult {
   conflictSeq: number | null;
   /** True when the connection was superseded before writing (nothing was stored). */
   superseded: boolean;
+  /**
+   * Set when the writer's token no longer holds (nothing was stored): its
+   * sandbox moved to another generation (`token_superseded`), ended or was
+   * deleted (`unauthorized`).
+   */
+  refused: RunnerAuthErrorCode | null;
 }
 
 /** What a session row projects from its history: status, activity and last activity. */
@@ -158,6 +166,11 @@ export class EventLogService {
    * @param events - Validated events, in seq order.
    * @param isCurrentWriter - Checked under the session lock before writing and again just
    *   before commit; a connection superseded by then writes nothing (its transaction rolls back).
+   * @param grant - The grant of the sending connection's token, or null for
+   *   a caller that is no connection (tests). Checked in Postgres before
+   *   anything is written, with the sandbox row locked until commit
+   *   (`checkRunnerGrant`): a batch of a token whose sandbox moved to
+   *   another generation writes nothing (`refused`).
    * @returns What to ack and whether the session is closed for this runner.
    */
   async ingestRunnerEvents(
@@ -165,6 +178,7 @@ export class EventLogService {
     sessionId: string,
     events: SessionEvent[],
     isCurrentWriter: () => boolean = () => true,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'> | null = null,
   ): Promise<IngestResult> {
     // The server alone sets output blob keys. Artifact references are verified
     // against their upload under the session lock below.
@@ -182,6 +196,7 @@ export class EventLogService {
         rejected: 'Runners may not supply blob references',
         conflictSeq: null,
         superseded: false,
+        refused: null,
       };
     }
     // SEC-09: a runner's `ts` becomes the stored event time, `last_activity_at`
@@ -197,6 +212,7 @@ export class EventLogService {
       reviewWorkerId: null as string | null,
       conflictSeq: null,
       superseded: false,
+      refused: null as RunnerAuthErrorCode | null,
       notificationOwner: null as string | null,
       rejected: null as string | null,
       stopRequested: false,
@@ -216,6 +232,12 @@ export class EventLogService {
     );
     const write = (prefix: string | null) =>
       this.db.transaction().execute(async (tx) => {
+        // First, before any session lock: lifecycle code locks the sandbox
+        // first. Held until commit, so the end of the sandbox waits for this batch.
+        if (grant !== null) {
+          const refused = await checkRunnerGrant(tx, grant, true);
+          if (refused !== null) return { ...nothing, upToSeq: 0, closedReason: null, refused };
+        }
         if (prefix !== null) await this.blobCleanup.keepOnCommit(tx, prefix);
         if (clean.some((event) => event.type === 'review.submitted')) {
           await this.reviews.lockSubmissionWorker(tx, sessionId, sandboxId);
@@ -461,6 +483,7 @@ export class EventLogService {
       rejected: result.rejected,
       conflictSeq: result.conflictSeq,
       superseded: result.superseded,
+      refused: result.refused,
     };
   }
 

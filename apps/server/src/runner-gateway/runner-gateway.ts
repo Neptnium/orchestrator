@@ -1,4 +1,4 @@
-import type { IncomingMessage, Server } from 'node:http';
+import { type IncomingMessage, type Server, STATUS_CODES } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -10,7 +10,10 @@ import {
   parseRunnerMessage,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
+  RUNNER_AUTH_HTTP_STATUS,
   RUNNER_CAPABILITIES,
+  type RunnerAuthError,
+  type RunnerAuthErrorCode,
   type RunnerCapability,
   type RunnerCommand,
   type RunnerMessage,
@@ -30,6 +33,7 @@ import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
 import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
 import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
 import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
+import type { RunnerGrant } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -46,6 +50,13 @@ const HELLO_TIMEOUT_MS = 10_000;
 const COMMAND_POLL_MS = 2_000;
 const COMMAND_ACK_TIMEOUT_MS = 10_000;
 
+/** What a runner is told when its token is refused. */
+const REFUSAL_MESSAGES: Readonly<Record<RunnerAuthErrorCode, string>> = {
+  unauthorized: 'The sandbox no longer accepts runners',
+  token_superseded: 'The runner token belongs to an earlier generation of its sandbox',
+  insufficient_scope: 'The runner token lacks the events scope',
+};
+
 /** A text frame received from a runner and not handled yet. */
 interface HeldFrame {
   /** The frame; null once taken or dropped, so a waiting task does not keep it in memory. */
@@ -57,6 +68,8 @@ interface HeldFrame {
 /** State of one runner connection. Connection-scoped only: losing it loses nothing. */
 interface Connection {
   sandboxId: string;
+  /** What its token was issued for, checked again in Postgres at each frame. */
+  grant: RunnerGrant;
   socket: WebSocket;
   ready: boolean;
   capabilities: Set<string>;
@@ -97,6 +110,13 @@ interface Connection {
  * Runners always dial out, authenticated by their per-sandbox bearer token;
  * the server never opens connections to sandboxes nor execs into them. All
  * durable state is in Postgres: this class only holds open sockets.
+ *
+ * A token is bound to its sandbox's generation. Each text frame, command
+ * delivery and liveness pass checks in Postgres that the sandbox is still
+ * at that generation, and events and acknowledgements check it again under
+ * the sandbox row's lock as they are written: a connection whose sandbox
+ * was stopped or provisioned again, on any server instance, writes nothing
+ * more and is closed with `token_superseded`.
  */
 @Injectable()
 export class RunnerGateway {
@@ -267,25 +287,21 @@ export class RunnerGateway {
       else socket.destroy();
       return;
     }
-    const header = request.headers.authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
-    const sandbox =
-      token === ''
-        ? undefined
-        : await this.sandboxes
-            .authenticateRunner(token, request.socket.remoteAddress)
-            .catch(() => undefined);
-    if (sandbox === undefined) {
-      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    const auth = await this.sandboxes
+      .authorizeRunner(request, 'events')
+      .catch(() => ({ ok: false, code: 'unauthorized' }) as const);
+    if (!auth.ok) {
+      refuseUpgrade(socket, auth.code);
       return;
     }
     this.wss.handleUpgrade(request, socket, head, (ws) => {
       socket.off('error', onError);
-      this.onConnection(ws, sandbox.id);
+      this.onConnection(ws, auth.grant);
     });
   }
 
-  private onConnection(socket: WebSocket, sandboxId: string): void {
+  private onConnection(socket: WebSocket, grant: RunnerGrant): void {
+    const { sandboxId } = grant;
     const previous = this.connections.get(sandboxId);
     if (previous !== undefined) {
       // Fence the old writer first: its queued messages are dropped (F10).
@@ -295,6 +311,7 @@ export class RunnerGateway {
     }
     const connection: Connection = {
       sandboxId,
+      grant,
       socket,
       ready: false,
       capabilities: new Set(),
@@ -360,7 +377,7 @@ export class RunnerGateway {
       this.retire(connection);
       if (this.connections.get(sandboxId) === connection) {
         this.connections.delete(sandboxId);
-        void this.sandboxes.runnerDisconnected(sandboxId).catch((error: unknown) => {
+        void this.sandboxes.runnerDisconnected(grant).catch((error: unknown) => {
           this.logger.warn('failed to record disconnect', { sandboxId, error: String(error) });
         });
       }
@@ -513,6 +530,14 @@ export class RunnerGateway {
       });
       return;
     }
+    // Every frame: the sandbox may have moved to another generation, here
+    // or on another server instance, since the last one.
+    const refused = await this.sandboxes.runnerGrantRefusal(connection.grant);
+    if (refused !== null) {
+      this.refuse(connection, refused);
+      return;
+    }
+    if (!this.isCurrent(connection)) return;
     let message: RunnerMessage;
     try {
       message = parseRunnerMessage(raw);
@@ -585,13 +610,18 @@ export class RunnerGateway {
       case 'browser.response':
         this.listener?.message?.(connection.link, message);
         return;
-      case 'command.ack':
-        await this.trackWrite(
+      case 'command.ack': {
+        const refusal = await this.trackWrite(
           connection.sandboxId,
-          this.commands.settle(connection.sandboxId, message.commandId, null),
+          this.commands.settleFromRunner(connection.grant, message.commandId, null),
         );
+        if (refusal !== null) {
+          this.refuse(connection, refusal);
+          return;
+        }
         await this.confirmReceipts(connection, [message.commandId]);
         return;
+      }
       case 'command.receipts':
         await this.confirmReceipts(connection, message.commandIds);
         return;
@@ -621,11 +651,19 @@ export class RunnerGateway {
   ): Promise<void> {
     const result = await this.trackWrite(
       connection.sandboxId,
-      this.eventLog.ingestRunnerEvents(connection.sandboxId, sessionId, events, () =>
-        this.isCurrent(connection),
+      this.eventLog.ingestRunnerEvents(
+        connection.sandboxId,
+        sessionId,
+        events,
+        () => this.isCurrent(connection),
+        connection.grant,
       ),
     );
     if (result.superseded || !this.isCurrent(connection)) return;
+    if (result.refused !== null) {
+      this.refuse(connection, result.refused);
+      return;
+    }
     if (result.conflictSeq !== null) {
       this.logger.error('two different events at the same seq; the runner must resynchronise', {
         sandboxId: connection.sandboxId,
@@ -735,11 +773,12 @@ export class RunnerGateway {
     );
     const connected = await this.trackWrite(
       connection.sandboxId,
-      this.sandboxes.runnerConnected(connection.sandboxId, capabilities),
+      this.sandboxes.runnerConnected(connection.grant, capabilities),
     );
     if (!this.isCurrent(connection)) return;
     if (!connected) {
-      this.closeWithError(connection, 'unauthorized', 'The sandbox no longer accepts runners');
+      const refusal = await this.sandboxes.runnerGrantRefusal(connection.grant);
+      this.refuse(connection, refusal ?? 'unauthorized');
       return;
     }
     connection.capabilities = new Set(capabilities);
@@ -790,6 +829,12 @@ export class RunnerGateway {
   private async deliverCommands(connection: Connection): Promise<void> {
     if (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
       return;
+    // Commands carry prompts: none goes to a connection of an earlier generation.
+    const refused = await this.sandboxes.runnerGrantRefusal(connection.grant);
+    if (refused !== null) {
+      if (this.isCurrent(connection)) this.refuse(connection, refused);
+      return;
+    }
     const pending = await this.commands.pending(connection.sandboxId);
     if (!this.isCurrent(connection)) return;
     const supports = (capability: RunnerCapability): boolean =>
@@ -933,7 +978,7 @@ export class RunnerGateway {
             });
             await this.trackWrite(
               connection.sandboxId,
-              this.sandboxes.failUnsupported(connection.sandboxId, refusal, () =>
+              this.sandboxes.failUnsupported(connection.grant, refusal, () =>
                 this.isCurrent(connection),
               ),
             );
@@ -994,7 +1039,7 @@ export class RunnerGateway {
   ): Promise<boolean> {
     const ended = await this.trackWrite(
       connection.sandboxId,
-      this.sandboxes.failWorkerStart(connection.sandboxId, commandId, reason, () =>
+      this.sandboxes.failWorkerStart(connection.grant, commandId, reason, () =>
         this.isCurrent(connection),
       ),
     );
@@ -1002,7 +1047,13 @@ export class RunnerGateway {
       if (ended) {
         this.closeWithError(connection, 'protocol_error', 'The worker’s initial prompt failed');
       } else {
-        await this.commands.settle(connection.sandboxId, commandId, secrets.redact(reason));
+        const refusal = await this.commands.settleFromRunner(
+          connection.grant,
+          commandId,
+          secrets.redact(reason),
+        );
+        // Its caller sees the connection is no longer current.
+        if (refusal !== null) this.refuse(connection, refusal);
       }
     }
     return ended;
@@ -1024,6 +1075,16 @@ export class RunnerGateway {
     if (connection.socket.readyState === connection.socket.OPEN) {
       connection.socket.send(JSON.stringify(message));
     }
+  }
+
+  /**
+   * Closes a connection whose token no longer holds, telling the runner why.
+   *
+   * @param connection - The connection.
+   * @param code - The refusal.
+   */
+  private refuse(connection: Connection, code: RunnerAuthErrorCode): void {
+    this.closeWithError(connection, code, REFUSAL_MESSAGES[code]);
   }
 
   private closeWithError(connection: Connection, code: string, message: string): void {
@@ -1050,30 +1111,30 @@ export class RunnerGateway {
     // Persist liveness at most every few seconds per runner.
     if (now - connection.lastPersistedAt > 5_000) {
       connection.lastPersistedAt = now;
-      void this.sandboxes.runnerSeen(connection.sandboxId).catch(() => undefined);
+      void this.sandboxes.runnerSeen(connection.grant).catch(() => undefined);
     }
   }
 
   /**
-   * Closes the connections whose sandbox ended (SEC-15): its token is
-   * refused from then on, so what holds it keeps nothing open either.
+   * Closes the connections whose token no longer holds: their sandbox ended
+   * (SEC-15) or moved to another generation. The token is refused from then
+   * on, so what holds it keeps nothing open either. Also covers a silent
+   * connection, which no frame check would reach.
    *
    * @param connections - Connections to check against their sandbox rows.
    */
   private async revalidate(connections: Connection[]): Promise<void> {
-    let allowed: Set<string>;
+    let refusals: Map<string, RunnerAuthErrorCode>;
     try {
-      allowed = await this.sandboxes.runnersAllowed(connections.map(({ sandboxId }) => sandboxId));
+      refusals = await this.sandboxes.runnerRefusals(connections.map(({ grant }) => grant));
     } catch (error) {
       // The next liveness pass checks again.
       this.logger.warn('could not check runner sandboxes', { error: String(error) });
       return;
     }
     for (const connection of connections) {
-      // An ended sandbox never runs again, so a newer connection is refused too.
-      if (!allowed.has(connection.sandboxId) && this.isCurrent(connection)) {
-        this.closeWithError(connection, 'unauthorized', 'The sandbox no longer accepts runners');
-      }
+      const refusal = refusals.get(connection.sandboxId);
+      if (refusal !== undefined && this.isCurrent(connection)) this.refuse(connection, refusal);
     }
   }
 
@@ -1092,4 +1153,27 @@ export class RunnerGateway {
       connection.socket.ping();
     }
   }
+}
+
+/**
+ * Answers a refused runner upgrade with its status and a `RunnerAuthError`
+ * body, then closes the socket.
+ *
+ * @param socket - The raw socket of the upgrade request.
+ * @param code - Why the token is refused.
+ */
+function refuseUpgrade(socket: Duplex, code: RunnerAuthErrorCode): void {
+  const statusCode = RUNNER_AUTH_HTTP_STATUS[code];
+  const reason = STATUS_CODES[statusCode] ?? 'Refused';
+  const body: RunnerAuthError = {
+    statusCode,
+    error: reason,
+    message: code === 'unauthorized' ? 'Missing or invalid runner token' : REFUSAL_MESSAGES[code],
+    code,
+  };
+  const text = JSON.stringify(body);
+  socket.end(
+    `HTTP/1.1 ${String(statusCode)} ${reason}\r\nConnection: close\r\n` +
+      `Content-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(text))}\r\n\r\n${text}`,
+  );
 }

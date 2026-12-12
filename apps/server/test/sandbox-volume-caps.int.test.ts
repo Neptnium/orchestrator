@@ -838,7 +838,6 @@ it('SEC-09: after the migration, the oldest unread alert still stands for a requ
         image: 'orch-sandbox:local',
         provider_ref: `stub-${sandboxId}`,
         volume_ref: `stub-${sandboxId}-data`,
-        runner_token_hash: null,
         runner_last_seen_at: null,
         status_reason: null,
         exit_code: null,

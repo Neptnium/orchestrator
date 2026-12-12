@@ -18,7 +18,7 @@ if (process.argv[2] === 'upgrade') {
   const gateway = new RunnerGateway(
     null,
     { subscribe: () => () => undefined },
-    { authenticateRunner: async () => undefined },
+    { authorizeRunner: async () => ({ ok: false, code: 'unauthorized' }) },
     null,
     null,
     { runnerChunks: { maxEventBytes: 4096, maxTotalBytes: 8192 } },

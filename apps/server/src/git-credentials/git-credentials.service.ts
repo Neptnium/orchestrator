@@ -47,6 +47,8 @@ export const GIT_CREDENTIAL_ISSUE_TIMEOUT_MS = 25_000;
 /** What the runner is told for each error code. Never host detail, never a credential. */
 const MESSAGES: Readonly<Record<GitCredentialErrorCode, string>> = {
   unauthorized: 'Missing or invalid runner token',
+  token_superseded: 'The runner token belongs to an earlier generation of its sandbox',
+  insufficient_scope: 'The runner token lacks the git scope',
   not_found: 'No such session for this runner',
   session_closed: 'The session ended',
   repository_mismatch: "The request is not about the session's repository",

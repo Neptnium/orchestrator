@@ -1,4 +1,5 @@
 import { rm } from 'node:fs/promises';
+import type { Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
@@ -119,9 +120,55 @@ it('F13: overlapping provision attempts cannot both create or replace the runner
     await Promise.all([firstRun, secondRun]);
   }
   expect(spy).toHaveBeenCalledTimes(1);
+  const auth = await sandboxes.authorizeRunner(
+    {
+      headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+      socket: { remoteAddress: provider.runnerAddress } as Socket,
+    },
+    'events',
+  );
+  expect(auth.ok && auth.sandbox.id).toBe(sandboxId);
+  // One attempt issued one token, at the sandbox's first generation.
   expect(
-    (await sandboxes.authenticateRunner(provider.tokenOf(sandboxId), provider.runnerAddress))?.id,
-  ).toBe(sandboxId);
+    await server.app
+      .get<Db>(DATABASE)
+      .selectFrom('runner_tokens')
+      .select('generation')
+      .where('sandbox_id', '=', sandboxId)
+      .execute(),
+  ).toEqual([{ generation: 1 }]);
+});
+
+it('S8: provisioning a sandbox again supersedes the token of its earlier container', async () => {
+  const { sandboxId } = await createSession();
+  const first = await claim('sandbox.provision');
+  await sandboxes.provision(first.data, first);
+  const earlier = provider.tokenOf(sandboxId);
+  // A sandbox provisioned again on its volume (planned: restarting a crashed one).
+  const db = server.app.get<Db>(DATABASE);
+  await db
+    .updateTable('sandboxes')
+    .set({ status: 'provisioning' })
+    .where('id', '=', sandboxId)
+    .execute();
+  await jobs.send('sandbox.provision', { sandboxId });
+  const second = await claim('sandbox.provision');
+  await sandboxes.provision(second.data, second);
+
+  const current = provider.tokenOf(sandboxId);
+  expect(current).not.toBe(earlier);
+  expect((await sandboxes.find(sandboxId))?.generation).toBe(2);
+  const as = (token: string) =>
+    sandboxes.authorizeRunner(
+      {
+        headers: { authorization: `Bearer ${token}` },
+        socket: { remoteAddress: provider.runnerAddress } as Socket,
+      },
+      'events',
+    );
+  expect(await as(earlier)).toEqual({ ok: false, code: 'token_superseded' });
+  const auth = await as(current);
+  expect(auth.ok && auth.grant.generation).toBe(2);
 });
 
 it('F13: an expired claim cannot start a container or commit its runner token', async () => {
@@ -139,8 +186,16 @@ it('F13: an expired claim cannot start a container or commit its runner token', 
   expect(start).not.toHaveBeenCalled();
   expect(await sandboxes.find(sandboxId)).toMatchObject({
     status: 'provisioning',
-    runner_token_hash: null,
+    generation: 0,
   });
+  expect(
+    await server.app
+      .get<Db>(DATABASE)
+      .selectFrom('runner_tokens')
+      .select('token_hash')
+      .where('sandbox_id', '=', sandboxId)
+      .execute(),
+  ).toEqual([]);
 });
 
 it('F13: a cancelled database claim is fenced before making any Docker call', async () => {

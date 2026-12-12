@@ -1,9 +1,13 @@
+import type { IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   isTerminalSessionStatus,
+  RUNNER_TOKEN_SCOPES,
   SERVER_EVENT_TYPES,
+  type RunnerAuthErrorCode,
+  type RunnerTokenScope,
   type SandboxStatus,
   type SessionEvent,
 } from '@app/protocol';
@@ -26,15 +30,21 @@ import {
   type SandboxProvider,
   type SandboxState,
 } from '../sandbox/sandbox-provider.js';
+import {
+  bearerToken,
+  checkRunnerGrant,
+  grantRefusal,
+  parseScopes,
+  RUNNER_STATUSES,
+  type RunnerAuthorization,
+  type RunnerGrant,
+} from './runner-tokens.js';
 
 /** Sandbox statuses in which a container is expected to be alive. */
 const LIVE_STATUSES = ['starting', 'running'] as const;
 
 /** Sandbox statuses that have no remaining lifecycle work except cleanup. */
 const TERMINAL_STATUSES = ['stopped', 'crashed', 'failed'] as const;
-
-/** Sandbox statuses in which a runner may authenticate. */
-const RUNNER_STATUSES = ['starting', 'running', 'stopping'] as const;
 
 /**
  * Sandbox lifecycle: provisioning, stopping, crash detection and runner
@@ -120,7 +130,10 @@ export class SandboxesService {
   ): Promise<void> {
     const { sandboxId } = data;
     const outcome = await this.db.transaction().execute(async (tx) => {
-      const sandbox = await this.lock(tx, sandboxId);
+      // No token holds while the sandbox is provisioning (its status refuses
+      // every one), so the new generation needs no stronger lock, and the
+      // commands stored meanwhile (prompts) do not wait for Docker.
+      const sandbox = await this.lock(tx, sandboxId, 'no key update');
       if (sandbox?.status !== 'provisioning') return;
       const signal = await this.jobs.attemptSignal(tx, job);
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
@@ -167,17 +180,28 @@ export class SandboxesService {
         return { ended };
       }
       // A runner that dials before this commits reconnects with the same token.
-      await tx
+      // The new container is a new generation: no earlier token holds for it.
+      const { generation } = await tx
         .updateTable('sandboxes')
         .set({
           status: 'starting',
           started_at: sql<Date>`clock_timestamp()`,
           provider_ref: handle.providerRef,
           volume_ref: handle.volumeRef,
-          runner_token_hash: hashToken(token),
+          generation: nextGeneration(),
           updated_at: sql<Date>`clock_timestamp()`,
         })
         .where('id', '=', sandboxId)
+        .returning('generation')
+        .executeTakeFirstOrThrow();
+      await tx
+        .insertInto('runner_tokens')
+        .values({
+          token_hash: hashToken(token),
+          sandbox_id: sandboxId,
+          generation,
+          scopes: [...RUNNER_TOKEN_SCOPES],
+        })
         .execute();
       await this.jobs.complete(tx, job, signal);
       return { providerRef: handle.providerRef };
@@ -234,18 +258,19 @@ export class SandboxesService {
 
   /**
    * Settles a rejected initial orchestrator prompt and fails its worker atomically.
-   * @param sandboxId - Sandbox that received the command.
+   * @param grant - The grant of the connection that received the command.
    * @param commandId - Rejected command.
    * @param reason - Why the first prompt was rejected.
    * @param isCurrent - Whether the runner connection still owns the sandbox.
    * @returns True when the worker and sandbox were failed.
    */
   async failWorkerStart(
-    sandboxId: string,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
     commandId: string,
     reason: string,
     isCurrent: () => boolean,
   ): Promise<boolean> {
+    const { sandboxId } = grant;
     const message = `The worker's initial prompt failed: ${secrets.redact(reason).slice(0, 1000)}`;
     const ended = await this.db.transaction().execute(async (tx) => {
       const command = await tx
@@ -259,7 +284,7 @@ export class SandboxesService {
         .executeTakeFirst();
       if (command === undefined) return null;
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox?.status !== 'running') return null;
+      if (sandbox?.status !== 'running' || sandbox.generation !== grant.generation) return null;
       const worker = await tx
         .selectFrom('sessions')
         .select('status')
@@ -291,19 +316,24 @@ export class SandboxesService {
    * end with `session.failed` (`provision_failed`, with the reason) and its
    * container is removed, as after a provisioning failure.
    *
-   * @param sandboxId - Sandbox.
+   * @param grant - The grant of the connection the runner announced its capabilities on.
    * @param message - Why, for the user (names the capability).
    * @param isCurrent - Whether the runner connection still owns the sandbox.
    * @returns True when the sandbox was failed by this call.
    */
   async failUnsupported(
-    sandboxId: string,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
     message: string,
     isCurrent: () => boolean,
   ): Promise<boolean> {
+    const { sandboxId } = grant;
     const ended = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox?.status !== 'running' || !isCurrent()) {
+      if (
+        sandbox?.status !== 'running' ||
+        sandbox.generation !== grant.generation ||
+        !isCurrent()
+      ) {
         return null;
       }
       return this.markFailed(tx, sandboxId, 'provision_failed', message);
@@ -336,6 +366,7 @@ export class SandboxesService {
         status_reason: message,
         runner_connected: false,
         cleanup_pending: true,
+        generation: nextGeneration(),
         ...this.endedNow(),
       })
       .where('id', '=', sandboxId)
@@ -353,7 +384,7 @@ export class SandboxesService {
   private async cleanupFailed(sandboxId: string): Promise<void> {
     try {
       await this.db.transaction().execute(async (tx) => {
-        const sandbox = await this.lock(tx, sandboxId);
+        const sandbox = await this.lock(tx, sandboxId, 'no key update');
         if (sandbox?.status !== 'failed' || !sandbox.cleanup_pending) return;
         await this.provider.remove(sandboxId, { removeVolume: false });
         await tx
@@ -448,7 +479,12 @@ export class SandboxesService {
         }
         await tx
           .updateTable('sandboxes')
-          .set({ status: 'stopped', runner_connected: false, ...this.endedNow() })
+          .set({
+            status: 'stopped',
+            runner_connected: false,
+            generation: nextGeneration(),
+            ...this.endedNow(),
+          })
           .where('id', '=', sandboxId)
           .execute();
       }
@@ -614,27 +650,45 @@ export class SandboxesService {
   }
 
   /**
-   * Authenticates a runner using its bearer token and direct socket peer.
+   * Checks a runner's token for one use: the WebSocket upgrade or a request
+   * to a runner route.
    *
-   * @param token - Bearer token presented by the runner.
-   * @param remoteAddress - TCP peer observed by Node, never a forwarding header.
-   * @returns The sandbox row when the token and its live address match, otherwise undefined.
+   * @remarks
+   * In order: the token must be known; issued for its sandbox's current
+   * generation (else `token_superseded`); its sandbox must accept runners;
+   * the request must come from that sandbox's address, the direct socket
+   * peer, never a forwarding header; and the token must carry `scope`
+   * (else `insufficient_scope`). Every other refusal is `unauthorized`. The
+   * generation is checked before the address: the container of an earlier
+   * generation is gone, so its address could not tell why.
+   *
+   * @param request - The request: its `Authorization` header and socket.
+   * @param scope - The scope this use needs.
+   * @returns The sandbox and the token's grant, or the refusal.
    * @throws Error if the database or provider lookup fails.
    */
-  async authenticateRunner(
-    token: string,
-    remoteAddress: string | undefined,
-  ): Promise<SandboxRow | undefined> {
-    if (remoteAddress === undefined) return undefined;
-    const remoteFamily = isIP(remoteAddress);
-    if (remoteFamily === 0) return undefined;
-    const sandbox = await this.db
-      .selectFrom('sandboxes')
-      .selectAll()
-      .where('runner_token_hash', '=', hashToken(token))
-      .where('status', 'in', RUNNER_STATUSES)
+  async authorizeRunner(
+    request: Pick<IncomingMessage, 'headers' | 'socket'>,
+    scope: RunnerTokenScope,
+  ): Promise<RunnerAuthorization> {
+    const token = bearerToken(request.headers.authorization);
+    const remoteAddress = request.socket.remoteAddress;
+    const remoteFamily = remoteAddress === undefined ? 0 : isIP(remoteAddress);
+    if (token === '' || remoteAddress === undefined || remoteFamily === 0) {
+      return { ok: false, code: 'unauthorized' };
+    }
+    const row = await this.db
+      .selectFrom('runner_tokens as token')
+      .innerJoin('sandboxes', 'sandboxes.id', 'token.sandbox_id')
+      .selectAll('sandboxes')
+      .select(['token.generation as token_generation', 'token.scopes as token_scopes'])
+      .where('token.token_hash', '=', hashToken(token))
       .executeTakeFirst();
-    if (sandbox === undefined) return undefined;
+    if (row === undefined) return { ok: false, code: 'unauthorized' };
+    const { token_generation: generation, token_scopes: scopes, ...sandbox } = row;
+    const grant: RunnerGrant = { sandboxId: sandbox.id, generation, scopes: parseScopes(scopes) };
+    const refusal = grantRefusal(sandbox, grant);
+    if (refusal !== null) return { ok: false, code: refusal };
     const addresses = await this.provider.runnerAddresses(sandbox.id, token);
     // Node's IP matcher also handles IPv4-mapped IPv6 peers on dual-stack listeners.
     const peers = new BlockList();
@@ -642,35 +696,64 @@ export class SandboxesService {
       const family = isIP(address);
       if (family !== 0) peers.addAddress(address, family === 4 ? 'ipv4' : 'ipv6');
     }
-    return peers.check(remoteAddress, remoteFamily === 4 ? 'ipv4' : 'ipv6') ? sandbox : undefined;
+    if (!peers.check(remoteAddress, remoteFamily === 4 ? 'ipv4' : 'ipv6')) {
+      return { ok: false, code: 'unauthorized' };
+    }
+    if (!grant.scopes.includes(scope)) return { ok: false, code: 'insufficient_scope' };
+    return { ok: true, sandbox, grant };
   }
 
   /**
-   * Tells which sandboxes a runner may still be connected for.
+   * Checks that a grant still holds, for a connection opened with it: its
+   * sandbox is at the same generation and accepts runners.
    *
-   * @param sandboxIds - Sandboxes with an open runner connection.
-   * @returns Those whose row exists and is in a status where a runner may
-   *   authenticate; the others ended (SEC-15).
+   * @param grant - The grant of the connection's token.
+   * @returns The refusal, or null when the grant holds.
    */
-  async runnersAllowed(sandboxIds: readonly string[]): Promise<Set<string>> {
-    if (sandboxIds.length === 0) return new Set();
+  runnerGrantRefusal(grant: RunnerGrant): Promise<RunnerAuthErrorCode | null> {
+    return checkRunnerGrant(this.db, grant);
+  }
+
+  /**
+   * Tells which open runner connections no longer hold (SEC-15, F10).
+   *
+   * @param grants - The grants of the open connections.
+   * @returns The refusal of each sandbox whose grant no longer holds: the
+   *   sandbox ended or was deleted, or moved to another generation.
+   */
+  async runnerRefusals(grants: readonly RunnerGrant[]): Promise<Map<string, RunnerAuthErrorCode>> {
+    const refusals = new Map<string, RunnerAuthErrorCode>();
+    if (grants.length === 0) return refusals;
     const rows = await this.db
       .selectFrom('sandboxes')
-      .select('id')
-      .where('id', 'in', sandboxIds)
-      .where('status', 'in', RUNNER_STATUSES)
+      .select(['id', 'generation', 'status'])
+      .where(
+        'id',
+        'in',
+        grants.map(({ sandboxId }) => sandboxId),
+      )
       .execute();
-    return new Set(rows.map((row) => row.id));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const grant of grants) {
+      const refusal = grantRefusal(byId.get(grant.sandboxId), grant);
+      if (refusal !== null) refusals.set(grant.sandboxId, refusal);
+    }
+    return refusals;
   }
 
   /**
    * Records that a sandbox's runner connected (and completed its hello).
    *
-   * @param sandboxId - Sandbox.
+   * @param grant - The grant of the connection's token.
    * @param capabilities - Features announced by this connection.
-   * @returns Whether the sandbox still accepts runner connections.
+   * @returns Whether the sandbox still accepts runner connections with that
+   *   grant (same generation, a status that accepts runners).
    */
-  async runnerConnected(sandboxId: string, capabilities: string[] = []): Promise<boolean> {
+  async runnerConnected(
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    capabilities: string[] = [],
+  ): Promise<boolean> {
+    const { sandboxId } = grant;
     const connected = await this.db.transaction().execute(async (tx) => {
       const sandbox = await tx
         .updateTable('sandboxes')
@@ -682,6 +765,7 @@ export class SandboxesService {
           status: sql<SandboxStatus>`case when status = 'starting' then 'running' else status end`,
         })
         .where('id', '=', sandboxId)
+        .where('generation', '=', grant.generation)
         .where('status', 'in', RUNNER_STATUSES)
         .returning('id')
         .executeTakeFirst();
@@ -705,26 +789,31 @@ export class SandboxesService {
   /**
    * Records that a connected runner is alive (pong or message).
    *
-   * @param sandboxId - Sandbox.
+   * @param grant - The grant of the connection's token: a connection of an
+   *   earlier generation records nothing.
    */
-  async runnerSeen(sandboxId: string): Promise<void> {
+  async runnerSeen(grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>): Promise<void> {
     await this.db
       .updateTable('sandboxes')
       .set({ runner_last_seen_at: sql<Date>`now()` })
-      .where('id', '=', sandboxId)
+      .where('id', '=', grant.sandboxId)
+      .where('generation', '=', grant.generation)
       .execute();
   }
 
   /**
    * Records that a sandbox's runner disconnected.
    *
-   * @param sandboxId - Sandbox.
+   * @param grant - The grant of the connection's token: a connection of an
+   *   earlier generation closing says nothing about the current runner.
    */
-  async runnerDisconnected(sandboxId: string): Promise<void> {
+  async runnerDisconnected(grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>): Promise<void> {
+    const { sandboxId } = grant;
     await this.db
       .updateTable('sandboxes')
       .set({ runner_connected: false, updated_at: sql<Date>`now()` })
       .where('id', '=', sandboxId)
+      .where('generation', '=', grant.generation)
       .execute();
     await this.notifySessions(sandboxId);
   }
@@ -772,6 +861,7 @@ export class SandboxesService {
           exit_code: state.exitCode,
           oom_killed: state.oomKilled,
           runner_connected: false,
+          generation: nextGeneration(),
           ...this.endedNow(),
         })
         .where('id', '=', sandboxId)
@@ -966,13 +1056,29 @@ export class SandboxesService {
     return Date.now() - started > this.config.sandbox.runnerConnectTimeoutSeconds * 1000;
   }
 
-  private lock(tx: Tx, sandboxId: string): Promise<SandboxRow | undefined> {
-    return tx
-      .selectFrom('sandboxes')
-      .selectAll()
-      .where('id', '=', sandboxId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
+  /**
+   * Locks a sandbox row for a lifecycle change, before any session lock.
+   *
+   * @remarks
+   * `update` (`FOR UPDATE`) for a change that can end the sandbox, so move
+   * it to a new generation: it conflicts with the `FOR KEY SHARE` lock the
+   * runner's writes take (`checkRunnerGrant`), so it waits for those in
+   * progress, and those that come after see the new generation. Ordinary
+   * updates of the row (liveness) do not wait for those writes.
+   *
+   * @param tx - Open transaction.
+   * @param sandboxId - Sandbox.
+   * @param strength - `update` for a change that can end the sandbox;
+   *   `no key update` for one that cannot supersede a token in use.
+   * @returns The locked row, or undefined.
+   */
+  private lock(
+    tx: Tx,
+    sandboxId: string,
+    strength: 'update' | 'no key update' = 'update',
+  ): Promise<SandboxRow | undefined> {
+    const query = tx.selectFrom('sandboxes').selectAll().where('id', '=', sandboxId);
+    return (strength === 'update' ? query.forUpdate() : query.forNoKeyUpdate()).executeTakeFirst();
   }
 
   private endedNow(): {
@@ -990,4 +1096,14 @@ export class SandboxesService {
       .execute();
     for (const session of sessions) this.bus.publish('session.changed', { sessionId: session.id });
   }
+}
+
+/**
+ * The value that moves a sandbox to its next generation, for an update of
+ * its row: every token issued before is superseded once it commits.
+ *
+ * @returns The SQL expression `generation + 1`.
+ */
+function nextGeneration() {
+  return sql<number>`generation + 1`;
 }

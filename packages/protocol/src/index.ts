@@ -5,8 +5,8 @@
  * rich timeline, the workspace RPC, usage meters, git credentials, pull
  * requests, session automation, the activity timeline, reviews,
  * notifications, the orchestrator agent's tools, the live browser, project
- * settings, scripts, environment variables, cues, scheduled automations and
- * artifacts.
+ * settings, scripts, environment variables, cues, scheduled automations,
+ * artifacts and runner token scopes.
  *
  * @packageDocumentation
  */
@@ -37,6 +37,7 @@ export * from './pull-requests.js';
 export * from './redaction.js';
 export * from './reviews.js';
 export * from './runner.js';
+export * from './runner-tokens.js';
 export * from './scheduled-automations.js';
 export * from './scripts.js';
 export * from './session-meta.js';

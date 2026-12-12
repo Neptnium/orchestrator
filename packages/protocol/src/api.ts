@@ -35,6 +35,7 @@ import { AgentSettingProblemSchema } from './project-settings.js';
 import { ProjectScopeSchema } from './projects.js';
 import { PullRequestErrorCodeSchema } from './pull-requests.js';
 import { ReviewErrorCodeSchema } from './reviews.js';
+import { RunnerAuthErrorCodeSchema } from './runner-tokens.js';
 import { AutomationErrorCodeSchema } from './scheduled-automations.js';
 import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
@@ -316,6 +317,16 @@ export const AttachmentDownloadErrorSchema = ApiErrorSchema.extend({
 
 /** Error body of the attachment download route. */
 export type AttachmentDownloadError = z.infer<typeof AttachmentDownloadErrorSchema>;
+
+/**
+ * Schema of the body of a refused runner WebSocket upgrade
+ * (`RUNNER_WS_PATH`): the usual API error, plus the refusal code (its HTTP
+ * status is `RUNNER_AUTH_HTTP_STATUS`). The upgrade needs the `events` scope.
+ */
+export const RunnerAuthErrorSchema = ApiErrorSchema.extend({ code: RunnerAuthErrorCodeSchema });
+
+/** Body of a refused runner WebSocket upgrade. */
+export type RunnerAuthError = z.infer<typeof RunnerAuthErrorSchema>;
 
 /**
  * Schema of the error body of the runner's git credential route

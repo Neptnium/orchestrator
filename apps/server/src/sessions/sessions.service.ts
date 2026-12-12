@@ -298,7 +298,6 @@ export class SessionsService {
         image: sandboxImageForDriver(this.config, agent.driver),
         provider_ref: null,
         volume_ref: null,
-        runner_token_hash: null,
         runner_last_seen_at: null,
         status_reason: null,
         exit_code: null,
