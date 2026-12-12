@@ -513,6 +513,22 @@ describe('ChatTimeline', () => {
     expect(document.body.textContent).toContain('Worked for 7s');
   });
 
+  it('keeps the token usage on the plain "Worked for" line of a turn without steps', () => {
+    chat([
+      ...opening.slice(0, 3),
+      makeEvent(4, 'tool.updated', { turnId: 't-1', toolCallId: 'x' }),
+      makeEvent(9, 'assistant.delta', { turnId: 't-1', messageId: 'm', text: 'Oui.' }),
+      makeEvent(10, 'turn.completed', {
+        turnId: 't-1',
+        stopReason: 'max_tokens',
+        usage: { inputTokens: 18_420, outputTokens: 1_310 },
+      }),
+    ]);
+    expect(document.body.textContent).toContain(
+      'Worked for 7s · max tokens · 18,420 in · 1,310 out tokens',
+    );
+  });
+
   it('keeps logs without rich data as they were: every call, then the turn end line', () => {
     chat([
       ...opening.slice(0, 4),

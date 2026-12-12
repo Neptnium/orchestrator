@@ -138,7 +138,8 @@ interface TurnHeadProps {
 /**
  * Head of a completed turn (rich timelines): "Worked for 52s" with the stop
  * reason when unusual, a disclosure that shows the turn's steps, and the
- * token usage once open. Draws nothing until the turn completed.
+ * token usage once open (always, on the plain line of a turn without steps).
+ * Draws nothing until the turn completed.
  *
  * @param props - The turn and its fold.
  * @returns The line, or nothing.
@@ -149,7 +150,9 @@ function TurnHead({ item, steps, expanded, onToggle }: TurnHeadProps) {
   if (item.stopReason !== null && item.stopReason !== 'end_turn') {
     parts.push(item.stopReason.replaceAll('_', ' '));
   }
+  // Without steps to open, the line keeps the usage; with steps, it shows once opened.
   if (steps === 0 || onToggle === undefined) {
+    if (item.usage !== null) parts.push(formatUsage(item.usage));
     return <CollapsedLine className="num">{parts.join(' · ')}</CollapsedLine>;
   }
   if (expanded && item.usage !== null) parts.push(formatUsage(item.usage));
