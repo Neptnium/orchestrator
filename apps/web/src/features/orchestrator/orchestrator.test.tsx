@@ -20,6 +20,7 @@ import {
   project,
   projectSnapshot,
   projectStreams,
+  sessionStreams,
   workerBySlug,
 } from '../../../test/fixtures/v2';
 import {
@@ -358,6 +359,39 @@ describe('orchestrator chat', () => {
         request.path === `/api/sessions/${workerBySlug('gift-wrap').summary.id}`,
     );
     expect(lookups).toHaveLength(2);
+  });
+
+  it('asks about no listed worker while the project of the orchestrator is unknown', async () => {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fixtures = sessionStreams();
+    const own = fixtures[ORCHESTRATOR_SESSION_ID]!;
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      // The sidebar polls the project-less sessions (their stream sends nothing)...
+      projectStreams: { [project.id]: projectSnapshot(project.id)! },
+      // ...and the chat draws its rows before the session's project is known.
+      streams: {
+        ...fixtures,
+        [ORCHESTRATOR_SESSION_ID]: { ...own, status: { ...own.status, projectId: null } },
+      },
+      respond: async (request) => {
+        if (request.pathname === `/api/sessions/${ORCHESTRATOR_SESSION_ID}`) await held;
+        return undefined;
+      },
+    });
+    await waitFor(() => spawnLists().length === 2);
+    await settle();
+    release();
+    await waitFor(() => hasText('Awaiting review'));
+    await waitFor(() => hasText('Removed'));
+    const listed = ['toy-debug-port', 'star-trails', 'christmas-bauble', 'elf-run'].map(
+      (slug) => `/api/sessions/${workerBySlug(slug).summary.id}`,
+    );
+    expect(app.requests.filter((request) => listed.includes(request.path))).toEqual([]);
   });
 
   it('folds a group to its header and opens it again', async () => {
