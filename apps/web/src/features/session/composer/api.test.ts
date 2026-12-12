@@ -1,3 +1,4 @@
+import { AttachmentRefSchema } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixtureId, uploadedAttachment } from '../../../../test/fixtures/v2';
 import { ApiRequestError } from '../../../lib/http';
@@ -6,6 +7,7 @@ import {
   configureSession,
   sendComposedPrompt,
   uploadAttachment,
+  uploadFileName,
   uploadMediaType,
 } from './api';
 
@@ -128,6 +130,19 @@ describe('attachment upload', () => {
   it('types files the browser cannot type as octet-stream', () => {
     expect(uploadMediaType('')).toBe('application/octet-stream');
     expect(uploadMediaType('text/plain; charset=utf-8')).toBe('text/plain');
+    // The server refuses a type MediaTypeSchema rejects (415).
+    expect(uploadMediaType('Text/X Weird')).toBe('application/octet-stream');
+    expect(uploadMediaType('image/svg+xml')).toBe('image/svg+xml');
+  });
+
+  it('names files the way the server accepts them', () => {
+    expect(uploadFileName('relevé été.gpx')).toBe('relevé été.gpx');
+    expect(uploadFileName('  ')).toBe('attachment');
+    expect(uploadFileName('a\u0007b\nc.txt')).toBe('abc.txt');
+    const long = uploadFileName(`${'x'.repeat(300)}.gpx`);
+    expect(long).toHaveLength(255);
+    expect(long.endsWith('.gpx')).toBe(true);
+    AttachmentRefSchema.shape.name.parse(long);
   });
 });
 

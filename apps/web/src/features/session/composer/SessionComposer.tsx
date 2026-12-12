@@ -150,7 +150,15 @@ export function SessionComposer({
   );
   const enabled = canSendPrompt(status);
   const running = isTurnRunning(status);
-  const configurable = !terminal && status !== 'stopping';
+  // The runner applies settings once it has started and announced them (the
+  // server answers 409 before); after the session ended there is nothing to change.
+  const configurable = enabled;
+  const settingsReason =
+    status === 'provisioning'
+      ? 'Available once the agent has started.'
+      : status === 'stopping'
+        ? 'The session is stopping.'
+        : 'This session has ended.';
   const parsed = PromptRequestSchema.safeParse({ text });
   const filesReady = draftsReady(drafts.drafts);
   // A prompt sent before the runner applied a settings change could start its
@@ -188,7 +196,6 @@ export function SessionComposer({
     ...(settings.error === null ? [] : [failure('The setting was not changed', settings.error)]),
   ];
 
-  const endedReason = 'This session has ended.';
   return (
     <Composer
       text={text}
@@ -240,7 +247,7 @@ export function SessionComposer({
               settings.change({ model: next.model, effort: next.effort });
             }}
             disabled={!configurable}
-            disabledReason={endedReason}
+            disabledReason={settingsReason}
             pending={settings.pending.model || settings.pending.effort}
             onRetry={() => {
               void drivers.refetch();
@@ -257,7 +264,7 @@ export function SessionComposer({
             }}
             pending={settings.pending.approvalMode}
             disabled={!configurable}
-            disabledReason={endedReason}
+            disabledReason={settingsReason}
           />
         )
       }

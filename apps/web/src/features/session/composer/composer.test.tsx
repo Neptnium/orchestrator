@@ -314,6 +314,19 @@ describe('composer attachments', () => {
     expect(hasText('slow.bin')).toBe(false);
   });
 
+  it('keeps the settings for when the agent has started (the runner announces them)', async () => {
+    const { upload } = manualUploader();
+    renderComposer(upload, 'provisioning');
+    await waitFor(() => hasText('GPT-6.2-Sol'));
+    const pill = document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]')!;
+    expect(pill.disabled).toBe(true);
+    expect(pill.title).toBe('Available once the agent has started.');
+    const approval = named<HTMLButtonElement>('button', 'Approval mode: Auto')!;
+    expect(approval.disabled).toBe(true);
+    expect(approval.title).toBe('Available once the agent has started.');
+    expect(messageBox().placeholder).toBe('The sandbox is starting…');
+  });
+
   it('disables everything once the session ended', async () => {
     const { upload } = manualUploader();
     renderComposer(upload, 'stopped');
@@ -570,7 +583,7 @@ describe('composer on a session page', () => {
               body: JSON.stringify({
                 statusCode: 409,
                 error: 'Conflict',
-                message: 'The prompt is not queued',
+                message: 'Prompt is not queued',
               }),
             }
           : undefined,

@@ -2,6 +2,8 @@ import {
   ApiErrorSchema,
   AttachmentRefSchema,
   CommandAcceptedSchema,
+  MAX_ATTACHMENT_NAME_LENGTH,
+  MediaTypeSchema,
   PromptRequestSchema,
   SessionConfigRequestSchema,
   type AttachmentRef,
@@ -92,14 +94,45 @@ export function sendComposedPrompt(
 
 /**
  * Media type to send for a file: the browser's, lowercased and without
- * parameters, or `application/octet-stream` when it has none.
+ * parameters, or `application/octet-stream` when it has none or one the
+ * server would refuse (it checks `MediaTypeSchema` and answers 415).
  *
  * @param type - `File.type`.
  * @returns The `Content-Type` value.
  */
 export function uploadMediaType(type: string): string {
-  const bare = type.split(';')[0]?.trim().toLowerCase() ?? '';
-  return bare.includes('/') ? bare : UNKNOWN_MEDIA_TYPE;
+  const bare = MediaTypeSchema.safeParse(type.split(';')[0]?.trim().toLowerCase());
+  return bare.success ? bare.data : UNKNOWN_MEDIA_TYPE;
+}
+
+/** Name sent for a file without a usable one. */
+const UNNAMED_ATTACHMENT = 'attachment';
+
+/** Longest extension kept when a name is shortened, in characters. */
+const MAX_KEPT_EXTENSION = 16;
+
+/**
+ * File name to send: what the server's `AttachmentRefSchema` accepts (it
+ * answers 400 otherwise): no control or path characters, trimmed, not empty,
+ * at most `MAX_ATTACHMENT_NAME_LENGTH` characters, shortened before the
+ * extension.
+ *
+ * @param name - `File.name`.
+ * @returns The name.
+ */
+export function uploadFileName(name: string): string {
+  const clean = name
+    .replace(/\p{Cc}/gu, '')
+    .replace(/[/\\]/g, '_')
+    .trim();
+  if (clean === '') return UNNAMED_ATTACHMENT;
+  if (clean.length <= MAX_ATTACHMENT_NAME_LENGTH) return clean;
+  const dot = clean.lastIndexOf('.');
+  const extension = dot > 0 && clean.length - dot <= MAX_KEPT_EXTENSION ? clean.slice(dot) : '';
+  // By code points, so a character outside the BMP is never cut in half.
+  const base = Array.from(clean.slice(0, clean.length - extension.length));
+  while (base.join('').length + extension.length > MAX_ATTACHMENT_NAME_LENGTH) base.pop();
+  return `${base.join('').trimEnd()}${extension}`;
 }
 
 /** Options of {@link uploadAttachment}. */
@@ -160,7 +193,7 @@ export function uploadAttachment(file: File, options: UploadOptions = {}): Promi
     xhr.withCredentials = true;
     xhr.setRequestHeader('Accept', 'application/json');
     xhr.setRequestHeader('Content-Type', uploadMediaType(file.type));
-    xhr.setRequestHeader(ATTACHMENT_NAME_HEADER, encodeURIComponent(file.name));
+    xhr.setRequestHeader(ATTACHMENT_NAME_HEADER, encodeURIComponent(uploadFileName(file.name)));
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total);
     });

@@ -263,7 +263,7 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
     // Like the server: 409 when the event log shows the prompt is not queued.
     const commandId = decodeURIComponent(suffix.slice('/prompts/'.length));
     if (!queuedPrompts(session.events).some((prompt) => prompt.commandId === commandId)) {
-      return error(409, 'Conflict', 'The prompt is not queued');
+      return error(409, 'Conflict', 'Prompt is not queued');
     }
     const accepted: CommandAccepted = { commandId: fixtureId(4, 96) };
     return json(202, accepted);
