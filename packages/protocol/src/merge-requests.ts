@@ -197,3 +197,48 @@ export function gitLabReviewState(state: string): PullRequestReviewState | null 
       return null;
   }
 }
+
+/**
+ * First GitLab version whose commit status list filters by pipeline
+ * (`pipeline_id` of `GET /projects/:id/repository/commits/:sha/statuses`,
+ * "introduced in GitLab 17.9").
+ */
+export const GITLAB_STATUS_PIPELINE_FILTER_VERSION = { major: 17, minor: 9 } as const;
+
+/**
+ * Where the checks of a GitLab merge request are read: always its head
+ * pipeline (`head_pipeline.id`, in the project `head_pipeline.project_id`),
+ * never every status of a commit. A branch pipeline and a merge request
+ * pipeline can run the same commit with the same job names and different
+ * results; only the head pipeline is the merge request's.
+ *
+ * - `pipeline_statuses`: GitLab 17.9 and later,
+ *   `GET /projects/:project_id/repository/commits/:sha/statuses?pipeline_id=:id`
+ *   (the latest of each name): the pipeline's jobs, trigger jobs and the
+ *   statuses other tools posted to it.
+ * - `pipeline_jobs`: an older or unknown version,
+ *   `GET /projects/:project_id/pipelines/:id/jobs` (retried jobs left out)
+ *   and its trigger jobs (`…/bridges`, `…/trigger_jobs` from GitLab 19.2).
+ *   Statuses posted by other tools cannot be scoped to the pipeline there,
+ *   and are left out.
+ */
+export type GitLabCheckSource = 'pipeline_statuses' | 'pipeline_jobs';
+
+/**
+ * Chooses where the checks of a GitLab merge request are read, from
+ * GitLab's version.
+ *
+ * @param version - GitLab's version (`GET /version`), for example
+ *   `17.9.2-ee`; null when unknown.
+ * @returns `pipeline_statuses` from 17.9, else `pipeline_jobs`.
+ */
+export function gitLabCheckSource(version: string | null): GitLabCheckSource {
+  const match = version === null ? null : /^(\d+)\.(\d+)/.exec(version);
+  if (match === null) return 'pipeline_jobs';
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const { major: needMajor, minor: needMinor } = GITLAB_STATUS_PIPELINE_FILTER_VERSION;
+  return major > needMajor || (major === needMajor && minor >= needMinor)
+    ? 'pipeline_statuses'
+    : 'pipeline_jobs';
+}

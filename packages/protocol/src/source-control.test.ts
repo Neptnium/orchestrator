@@ -5,6 +5,9 @@ import {
   buildGitHubAppManifest,
   defaultGitHubAppName,
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+  GITLAB_EXTERNAL_BOT_OAUTH_SCOPES,
+  GITLAB_PUSH_CONFINEMENTS,
+  gitLabPushConfinement,
   grantableRepositoryAccess,
   GIT_HOST_LABELS,
   GIT_HOSTS,
@@ -44,6 +47,7 @@ import {
   ProjectSchema,
   RegisterGitLabRequestSchema,
   repositoryHostOf,
+  rankSourceControlConnections,
   selectSourceControlConnection,
   SOURCE_CONTROL_API_PATH,
   SOURCE_CONTROL_CALLBACK_ERROR_CODES,
@@ -51,6 +55,7 @@ import {
   SOURCE_CONTROL_CONNECTIONS_PATH,
   SOURCE_CONTROL_ERROR_CODES,
   SOURCE_CONTROL_ERROR_HTTP_STATUS,
+  SOURCE_CONTROL_LIMITATION_REASONS,
   SOURCE_CONTROL_OPTIONS_PATH,
   SOURCE_CONTROL_PROVIDER_PROFILES,
   SOURCE_CONTROL_PROVIDERS,
@@ -58,10 +63,12 @@ import {
   SOURCE_CONTROL_STATUS_REASONS,
   SourceControlApiErrorSchema,
   SourceControlBaseUrlSchema,
+  type SourceControlAccountReach,
   type SourceControlCandidate,
   sourceControlCheckPath,
   type SourceControlConnection,
   sourceControlConnectionPath,
+  sourceControlCoverage,
   SourceControlConnectionListSchema,
   SourceControlConnectionSchema,
   SourceControlOptionsSchema,
@@ -83,6 +90,7 @@ const github: SourceControlConnection = {
   provider: 'github',
   vcs: 'git',
   capabilities: [...SOURCE_CONTROL_CAPABILITIES],
+  limitations: [],
   source: 'settings',
   displayName: 'Orchestrator-k3v9q2xa',
   baseUrl: 'https://github.com',
@@ -118,7 +126,11 @@ const gitlab: SourceControlConnection = {
   id: OTHER_ID,
   provider: 'gitlab',
   vcs: 'git',
-  capabilities: [...SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities],
+  // A self-managed GitLab without push through External bots: fetch only.
+  capabilities: SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities.filter(
+    (capability) => capability !== 'repository_push',
+  ),
+  limitations: [{ capability: 'repository_push', reason: 'push_not_confined', message: null }],
   source: 'settings',
   displayName: 'gitlab.example.com',
   baseUrl: 'https://gitlab.example.com',
@@ -138,6 +150,9 @@ const gitlab: SourceControlConnection = {
       webUrl: 'https://gitlab.example.com/maintainer',
     },
     authorizedAt: TS,
+    version: '18.4.1-ee',
+    pushThroughExternalBots: false,
+    pushConfinement: null,
   },
   createdAt: TS,
   updatedAt: TS,
@@ -157,7 +172,7 @@ describe('source control providers', () => {
     expect(isKnownSourceControlProvider('bitbucket')).toBe(false);
   });
 
-  it('declare what each provider can do: GitLab has no push and no webhooks', () => {
+  it('declare what each provider can do: GitLab push only when confined, no webhooks', () => {
     expect([...SOURCE_CONTROL_PROVIDER_PROFILES.github.capabilities]).toEqual([
       'repository_fetch',
       'repository_push',
@@ -168,9 +183,18 @@ describe('source control providers', () => {
       'webhooks',
     ]);
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).not.toContain('webhooks');
-    // A GitLab project access token can clone every Internal project: no push.
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).toContain('repository_fetch');
-    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).not.toContain('repository_push');
+    // Possible for a GitLab connection, declared only under a verified confinement.
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).toContain('repository_push');
+    expect(gitlab.capabilities).not.toContain('repository_push');
+    expect(gitlab.limitations).toEqual([
+      { capability: 'repository_push', reason: 'push_not_confined', message: null },
+    ]);
+    expect(SOURCE_CONTROL_LIMITATION_REASONS).toEqual([
+      'push_not_confined',
+      'admin_required',
+      'webhook_secret_missing',
+    ]);
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.github.connectMethod).toBe('app_manifest');
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.connectMethod).toBe('oauth_application');
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.defaultBaseUrl).toBe(GITLAB_COM_BASE_URL);
@@ -180,6 +204,44 @@ describe('source control providers', () => {
     expect(hasSourceControlCapability(github, 'webhooks')).toBe(true);
     expect(hasSourceControlCapability(gitlab, 'webhooks')).toBe(false);
     expect(hasSourceControlCapability({ capabilities: ['something_new'] }, 'checks')).toBe(false);
+  });
+
+  it('confine GitLab push on gitlab.com, or through External bots with an admin opt-in', () => {
+    const base = { pushThroughExternalBots: false, isAdmin: false, scopes: ['api'] };
+    expect(gitLabPushConfinement({ ...base, baseUrl: GITLAB_COM_BASE_URL })).toEqual({
+      confinement: 'no_internal_visibility',
+      reason: null,
+    });
+    const selfManaged = { ...base, baseUrl: 'https://gitlab.example.com' };
+    expect(gitLabPushConfinement(selfManaged)).toEqual({
+      confinement: null,
+      reason: 'push_not_confined',
+    });
+    const optedIn = { ...selfManaged, pushThroughExternalBots: true };
+    expect(gitLabPushConfinement(optedIn)).toEqual({ confinement: null, reason: 'admin_required' });
+    expect(gitLabPushConfinement({ ...optedIn, isAdmin: true })).toEqual({
+      confinement: null,
+      reason: 'admin_required',
+    });
+    expect(
+      gitLabPushConfinement({ ...optedIn, isAdmin: null, scopes: ['api', 'admin_mode'] }),
+    ).toEqual({ confinement: null, reason: 'admin_required' });
+    expect(
+      gitLabPushConfinement({
+        ...optedIn,
+        isAdmin: true,
+        scopes: [...GITLAB_EXTERNAL_BOT_OAUTH_SCOPES],
+      }),
+    ).toEqual({ confinement: 'external_bot', reason: null });
+    // Every confinement has a value the connection's details accept.
+    for (const confinement of GITLAB_PUSH_CONFINEMENTS) {
+      const details = {
+        ...gitlab.details,
+        pushThroughExternalBots: true,
+        pushConfinement: confinement,
+      };
+      expect(SourceControlConnectionSchema.safeParse({ ...gitlab, details }).success).toBe(true);
+    }
   });
 
   it('never grant a write credential without repository_push', () => {
@@ -393,6 +455,7 @@ describe('source control connections', () => {
       gitlab: {
         redirectUri: `https://app.example.com${GITLAB_OAUTH_CALLBACK_PATH}`,
         scopes: [...GITLAB_OAUTH_SCOPES],
+        externalBotScopes: [...GITLAB_EXTERNAL_BOT_OAUTH_SCOPES],
       },
     };
     expect(SourceControlOptionsSchema.parse(options)).toEqual(options);
@@ -652,7 +715,12 @@ describe('GitLab OAuth', () => {
       ...body,
       baseUrl: GITLAB_COM_BASE_URL,
       displayName: null,
+      pushThroughExternalBots: false,
     });
+    expect(
+      RegisterGitLabRequestSchema.parse({ ...body, pushThroughExternalBots: true })
+        .pushThroughExternalBots,
+    ).toBe(true);
     expect(
       RegisterGitLabRequestSchema.parse({ ...body, baseUrl: 'https://GitLab.example.com/' })
         .baseUrl,
@@ -669,8 +737,22 @@ describe('GitLab OAuth', () => {
     }
   });
 
-  it('asks the api scope only', () => {
+  it('asks the api scope, and admin_mode too for push through External bots', () => {
     expect(GITLAB_OAUTH_SCOPES).toEqual(['api']);
+    expect(GITLAB_EXTERNAL_BOT_OAUTH_SCOPES).toEqual(['api', 'admin_mode']);
+    const scopeOf = (pushThroughExternalBots: boolean) =>
+      new URL(
+        gitLabAuthorizeUrl({
+          baseUrl: 'https://gitlab.example.com',
+          applicationId: 'app-id',
+          redirectUri: `https://app.example.com${GITLAB_OAUTH_CALLBACK_PATH}`,
+          state: STATE,
+          codeChallenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+          pushThroughExternalBots,
+        }),
+      ).searchParams.get('scope');
+    expect(scopeOf(false)).toBe('api');
+    expect(scopeOf(true)).toBe('api admin_mode');
   });
 
   it('builds the authorization URL with PKCE', () => {
@@ -772,33 +854,51 @@ describe('which connection serves a repository', () => {
     source: 'settings',
     repositoryHost: 'github.com',
     createdAt: TS,
-    accounts: [],
+    reach: [],
     ...overrides,
   });
+  const all = (account: string): SourceControlAccountReach => ({ account, repositories: 'all' });
 
   it('is not configured when no connection is on the host', () => {
     expect(selectSourceControlConnection('https://github.com/example/cctf-2', [])).toBeNull();
     expect(
-      selectSourceControlConnection('https://elsewhere.example/example/cctf-2', [
-        candidate({ accounts: ['example'] }),
+      rankSourceControlConnections('https://elsewhere.example/example/cctf-2', [
+        candidate({ reach: [all('example')] }),
       ]),
-    ).toBeNull();
+    ).toEqual([]);
     expect(
       selectSourceControlConnection('https://gitlab.com/example/cctf-2', [
-        candidate({ accounts: ['example'] }),
+        candidate({ reach: [all('example')] }),
       ]),
     ).toBeNull();
     // A provider this version does not know never serves a repository.
     expect(
       selectSourceControlConnection('https://github.com/example/cctf-2', [
-        candidate({ provider: 'heptapod', accounts: null }),
+        candidate({ provider: 'heptapod', reach: null }),
       ]),
     ).toBeNull();
   });
 
-  it('prefers the App installed on the owner, whatever the order', () => {
-    const elsewhere = candidate({ id: ID, accounts: ['someone-else'] });
-    const installed = candidate({ id: OTHER_ID, accounts: ['Example'], createdAt: TS });
+  it('tell how well an App reaches the repository itself', () => {
+    const repository = { owner: 'example', name: 'cctf-2' };
+    expect(sourceControlCoverage(null, repository)).toBe('repository');
+    expect(sourceControlCoverage([all('Example')], repository)).toBe('repository');
+    expect(
+      sourceControlCoverage([{ account: 'example', repositories: ['CCTF-2'] }], repository),
+    ).toBe('repository');
+    expect(sourceControlCoverage([{ account: 'example', repositories: null }], repository)).toBe(
+      'account',
+    );
+    expect(
+      sourceControlCoverage([{ account: 'example', repositories: ['other'] }], repository),
+    ).toBe('none');
+    expect(sourceControlCoverage([all('someone-else')], repository)).toBe('none');
+    expect(sourceControlCoverage([], repository)).toBe('none');
+  });
+
+  it('prefer the App installed on the repository, whatever the order', () => {
+    const elsewhere = candidate({ id: ID, reach: [all('someone-else')] });
+    const installed = candidate({ id: OTHER_ID, reach: [all('Example')] });
     for (const list of [
       [elsewhere, installed],
       [installed, elsewhere],
@@ -806,60 +906,102 @@ describe('which connection serves a repository', () => {
       expect(selectSourceControlConnection('https://github.com/example/cctf-2', list)).toEqual({
         connection: installed,
         repository: { owner: 'example', name: 'cctf-2' },
+        coverage: 'repository',
       });
     }
   });
 
-  it('uses the environment App as a fallback', () => {
-    const stored = candidate({ id: OTHER_ID, accounts: ['example'] });
+  it('keep the environment App for the repositories a settings App does not include', () => {
+    // The organisation keeps its environment App on every repository and
+    // installs a new settings App on one repository only.
     const environment = candidate({
       id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
       source: 'environment',
-      accounts: ['example', 'legacy'],
+      reach: [all('example'), all('legacy')],
       createdAt: '2026-01-01T00:00:00.000Z',
     });
+    const settings = candidate({
+      id: OTHER_ID,
+      reach: [{ account: 'example', repositories: ['new-one'] }],
+    });
     const pick = (url: string) =>
-      selectSourceControlConnection(url, [environment, stored])?.connection;
-    expect(pick('https://github.com/example/cctf-2')).toBe(stored);
+      selectSourceControlConnection(url, [settings, environment])?.connection;
+    expect(pick('https://github.com/example/new-one')).toBe(settings);
+    expect(pick('https://github.com/example/older-private')).toBe(environment);
     expect(pick('https://github.com/legacy/tool')).toBe(environment);
   });
 
-  it('breaks ties by age, then by id', () => {
-    const older = candidate({ id: OTHER_ID, accounts: ['example'], createdAt: TS });
+  it('list every same-host connection in order, for the fallback to the next', () => {
+    const unknownSelection = candidate({
+      id: ID,
+      reach: [{ account: 'example', repositories: null }],
+    });
+    const environment = candidate({
+      id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+      source: 'environment',
+      reach: [{ account: 'example', repositories: null }],
+    });
+    const nowhere = candidate({ id: OTHER_ID, reach: [] });
+    const elsewhere = candidate({
+      id: OTHER_ID,
+      provider: 'gitlab',
+      repositoryHost: 'gitlab.com',
+      reach: null,
+    });
+    const ranked = rankSourceControlConnections('https://github.com/example/cctf-2', [
+      nowhere,
+      environment,
+      elsewhere,
+      unknownSelection,
+    ]);
+    expect(ranked.map((match) => [match.connection, match.coverage])).toEqual([
+      [unknownSelection, 'account'],
+      [environment, 'account'],
+      [nowhere, 'none'],
+    ]);
+  });
+
+  it('break ties by age, then by id', () => {
+    const older = candidate({ id: OTHER_ID, reach: [all('example')], createdAt: TS });
     const newer = candidate({
       id: ID,
-      accounts: ['example'],
+      reach: [all('example')],
       createdAt: '2026-12-12T22:00:00.000Z',
     });
     expect(
       selectSourceControlConnection('https://github.com/example/x', [newer, older])?.connection,
     ).toBe(older);
-    const twin = candidate({ id: OTHER_ID, accounts: ['example'] });
-    const first = candidate({ id: ID, accounts: ['example'] });
+    const twin = candidate({ id: OTHER_ID, reach: [all('example')] });
+    const first = candidate({ id: ID, reach: [all('example')] });
     expect(
       selectSourceControlConnection('https://github.com/example/x', [twin, first])?.connection,
     ).toBe(first);
   });
 
-  it('still chooses an App installed nowhere when it is the host only one', () => {
-    const lonely = candidate({ accounts: [] });
-    expect(
-      selectSourceControlConnection('https://github.com/example/x', [lonely])?.connection,
-    ).toBe(lonely);
+  it('still choose an App installed nowhere when it is the host only one', () => {
+    const lonely = candidate({ reach: [] });
+    expect(selectSourceControlConnection('https://github.com/example/x', [lonely])).toMatchObject({
+      connection: lonely,
+      coverage: 'none',
+    });
   });
 
-  it('lets a GitLab connection serve whatever its user reaches on its host', () => {
+  it('let a GitLab connection serve whatever its user reaches on its host', () => {
     const lab = candidate({
       provider: 'gitlab',
       repositoryHost: 'gitlab.example.com',
-      accounts: null,
+      reach: null,
     });
     expect(
       selectSourceControlConnection('https://gitlab.example.com/group/sub/project', [
-        candidate({ accounts: ['group'] }),
+        candidate({ reach: [all('group')] }),
         lab,
       ]),
-    ).toEqual({ connection: lab, repository: { owner: 'group/sub', name: 'project' } });
+    ).toEqual({
+      connection: lab,
+      repository: { owner: 'group/sub', name: 'project' },
+      coverage: 'repository',
+    });
   });
 });
 
@@ -893,6 +1035,9 @@ describe('compatibility of the bodies this change extends', () => {
         displayName: 'gitlab.example.com',
         status: 'connected',
         capabilities: ['repository_fetch', 'change_requests'],
+        limitations: [
+          { capability: 'repository_push', reason: 'push_not_confined', message: null },
+        ],
       },
     };
     expect(ProjectSchema.parse(served).sourceControl).toEqual(served.sourceControl);

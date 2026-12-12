@@ -113,9 +113,10 @@ export type VersionControlSystem = z.infer<typeof VersionControlSystemSchema>;
  *   confines them to that repository.
  * - `repository_push`: the same, to write it (push). Declared only when the
  *   provider confines a write credential to the one repository for reads
- *   too: a credential that could also clone the instance's other
- *   repositories is never issued (GitLab's project access tokens can read
- *   every Internal project, so GitLab does not declare it).
+ *   too, and the server verified how when it checked the connection: a
+ *   credential that could also clone the instance's other repositories is
+ *   never issued. A GitLab connection declares it only under a
+ *   {@link GITLAB_PUSH_CONFINEMENTS} confinement.
  * - `branches`: read the branches of a repository.
  * - `change_requests`: open and follow change requests (GitHub's pull
  *   requests, GitLab's merge requests): state, commits, mergeability.
@@ -126,7 +127,9 @@ export type VersionControlSystem = z.infer<typeof VersionControlSystemSchema>;
  *
  * A connection declares the ones it offers now: those of its provider
  * ({@link SOURCE_CONTROL_PROVIDER_PROFILES}) that its configuration allows
- * (no `webhooks` for a GitHub App without a webhook secret).
+ * (no `webhooks` for a GitHub App without a webhook secret). Each one of its
+ * provider's that it does not declare is a limitation, with its reason
+ * ({@link SourceControlLimitationSchema}).
  */
 export const SOURCE_CONTROL_CAPABILITIES = [
   'repository_fetch',
@@ -221,11 +224,11 @@ export const GITLAB_COM_BASE_URL = 'https://gitlab.com';
  * The providers this protocol version knows.
  *
  * @remarks
- * GitLab has no `repository_push`: no credential GitLab issues over its API
- * is confined to one project for reads (a project access token is an
- * internal user, which can clone every Internal project of the instance),
- * so its sandboxes fetch only (docs/gitlab.md, "Credentials for
- * sandboxes"). No `webhooks` yet either: the server polls it.
+ * A GitLab connection declares `repository_push` only under a verified
+ * confinement ({@link GITLAB_PUSH_CONFINEMENTS}): a project access token is
+ * an internal user, which can clone every Internal project of its instance
+ * (docs/gitlab.md, "Credentials for sandboxes"). GitLab has no `webhooks`
+ * yet: the server polls it.
  */
 export const SOURCE_CONTROL_PROVIDER_PROFILES: Readonly<
   Record<SourceControlProviderKind, SourceControlProviderProfile>
@@ -240,7 +243,14 @@ export const SOURCE_CONTROL_PROVIDER_PROFILES: Readonly<
   gitlab: {
     label: 'GitLab',
     vcs: 'git',
-    capabilities: ['repository_fetch', 'branches', 'change_requests', 'checks', 'reviews'],
+    capabilities: [
+      'repository_fetch',
+      'repository_push',
+      'branches',
+      'change_requests',
+      'checks',
+      'reviews',
+    ],
     defaultBaseUrl: GITLAB_COM_BASE_URL,
     connectMethod: 'oauth_application',
   },
@@ -459,6 +469,49 @@ export const SOURCE_CONTROL_STATUS_REASONS = [
 /** A status reason this protocol version knows, see {@link SOURCE_CONTROL_STATUS_REASONS}. */
 export type SourceControlStatusReason = (typeof SOURCE_CONTROL_STATUS_REASONS)[number];
 
+/**
+ * Why a connection does not declare a capability its provider can offer,
+ * for the reasons this protocol version knows (a newer server may send
+ * others: show its message).
+ *
+ * @remarks
+ * - `push_not_confined`: the server could not verify that the provider
+ *   confines a write credential to one repository for this connection (a
+ *   self-managed GitLab without push through External bots,
+ *   {@link gitLabPushConfinement}). Sandboxes of its projects fetch only.
+ * - `admin_required`: push through External bots was asked, but the
+ *   connected GitLab user is not an administrator, or the authorization
+ *   lacks the `admin_mode` scope.
+ * - `webhook_secret_missing`: the server holds no webhook secret for the
+ *   App (an App of the environment without `ORCH_GITHUB_WEBHOOK_SECRET`, an
+ *   App created on a plain `http` origin); the server polls.
+ */
+export const SOURCE_CONTROL_LIMITATION_REASONS = [
+  'push_not_confined',
+  'admin_required',
+  'webhook_secret_missing',
+] as const;
+
+/** A limitation reason this protocol version knows, see {@link SOURCE_CONTROL_LIMITATION_REASONS}. */
+export type SourceControlLimitationReason = (typeof SOURCE_CONTROL_LIMITATION_REASONS)[number];
+
+/**
+ * Schema of a limitation of a connection: a capability its provider can
+ * offer ({@link SOURCE_CONTROL_PROVIDER_PROFILES}) that it does not
+ * declare, and why. What a client shows next to the connection, and next to
+ * a project it serves ("Workers cannot push to this GitLab").
+ */
+export const SourceControlLimitationSchema = z.strictObject({
+  capability: SourceControlNameSchema,
+  /** Why ({@link SOURCE_CONTROL_LIMITATION_REASONS}). */
+  reason: SourceControlNameSchema,
+  /** Details for the admin, redacted; null when none. */
+  message: z.string().max(500).nullable(),
+});
+
+/** A limitation of a connection, see {@link SourceControlLimitationSchema}. */
+export type SourceControlLimitation = z.infer<typeof SourceControlLimitationSchema>;
+
 /** Longest display name of a connection, in characters. */
 export const MAX_SOURCE_CONTROL_DISPLAY_NAME_LENGTH = 100;
 
@@ -552,6 +605,16 @@ export const GitLabConnectionDetailsSchema = z.strictObject({
   user: GitLabUserSchema.nullable(),
   /** When the user authorized, or null. */
   authorizedAt: TimestampSchema.nullable(),
+  /** GitLab's version (`GET /version`) at the last check, for example `17.9.2-ee`; null when unknown. */
+  version: z.string().min(1).max(50).nullable(),
+  /** True when the admin asked for push through External bots at registration. */
+  pushThroughExternalBots: z.boolean(),
+  /**
+   * How GitLab confines the connection's push credentials to one project
+   * ({@link GITLAB_PUSH_CONFINEMENTS}), as verified at the last check; null:
+   * none, and the connection does not declare `repository_push`.
+   */
+  pushConfinement: z.enum(['no_internal_visibility', 'external_bot']).nullable(),
 });
 
 /** What a GitLab connection is and reaches. */
@@ -607,6 +670,8 @@ export const SourceControlConnectionSchema = z
     vcs: SourceControlNameSchema,
     /** What it offers now ({@link SOURCE_CONTROL_CAPABILITIES}). */
     capabilities: z.array(SourceControlNameSchema).max(50),
+    /** Capabilities of its provider it does not offer, and why. */
+    limitations: z.array(SourceControlLimitationSchema).max(50),
     source: SourceControlConnectionSourceSchema,
     displayName: z.string().min(1).max(MAX_SOURCE_CONTROL_DISPLAY_NAME_LENGTH),
     /** Origin of the provider's pages ({@link normalizeSourceControlBaseUrl}). */
@@ -684,6 +749,8 @@ export const SourceControlOptionsSchema = z.object({
     redirectUri: z.string().min(1).max(MAX_SOURCE_CONTROL_BASE_URL_LENGTH),
     /** The scopes to tick in that application ({@link GITLAB_OAUTH_SCOPES}). */
     scopes: z.array(z.string().min(1)),
+    /** The scopes for push through External bots ({@link GITLAB_EXTERNAL_BOT_OAUTH_SCOPES}). */
+    externalBotScopes: z.array(z.string().min(1)),
   }),
 });
 
@@ -1207,6 +1274,90 @@ export type GitHubAppSetupQuery = z.infer<typeof GitHubAppSetupQuerySchema>;
  */
 export const GITLAB_OAUTH_SCOPES = ['api'] as const;
 
+/**
+ * Scopes the server asks GitLab for when the admin chose push through
+ * External bots: `api`, and `admin_mode`, without which an administrator's
+ * token cannot use the admin API on an instance with Admin Mode (GitLab:
+ * "administrators must create a personal access token or OAuth token with
+ * the `admin_mode` scope").
+ */
+export const GITLAB_EXTERNAL_BOT_OAUTH_SCOPES = ['api', 'admin_mode'] as const;
+
+/**
+ * How GitLab can confine a push credential (a project access token) to the
+ * session's project, for reads too.
+ *
+ * @remarks
+ * A project access token belongs to a bot user that GitLab treats as an
+ * internal user: "If an internal user creates a project access token, that
+ * token can access all projects that have visibility level set to
+ * Internal" (docs.gitlab.com, project access tokens). Its
+ * `write_repository` scope includes clone, so without a confinement a
+ * sandbox could clone every Internal project of the instance.
+ *
+ * - `no_internal_visibility`: gitlab.com, which does not offer Internal
+ *   visibility (it is a Self-Managed and Dedicated feature): the token can
+ *   read its project and public projects, which anyone can.
+ * - `external_bot`: the server marks the token's bot user External with the
+ *   admin API (`PUT /users/:id`, `external=true`) and reads it back before it
+ *   hands the token out. An External user "can access internal or private
+ *   groups and projects where they are members" only (docs.gitlab.com,
+ *   external users), and the bot is a member of its project alone. Needs a
+ *   connection whose user is an administrator, with `admin_mode`: opt-in.
+ */
+export const GITLAB_PUSH_CONFINEMENTS = ['no_internal_visibility', 'external_bot'] as const;
+
+/** How GitLab confines a push credential, see {@link GITLAB_PUSH_CONFINEMENTS}. */
+export type GitLabPushConfinement = (typeof GITLAB_PUSH_CONFINEMENTS)[number];
+
+/** Outcome of {@link gitLabPushConfinement}. */
+export type GitLabPushConfinementDecision =
+  | {
+      /** How GitLab confines the connection's push credentials. */
+      confinement: GitLabPushConfinement;
+      /** No limitation. */
+      reason: null;
+    }
+  | {
+      /** None: the connection does not declare `repository_push`. */
+      confinement: null;
+      /** The limitation's reason. */
+      reason: 'push_not_confined' | 'admin_required';
+    };
+
+/**
+ * Decides, at each check of a GitLab connection, whether it may declare
+ * `repository_push`, and under which confinement.
+ *
+ * @remarks
+ * gitlab.com: `no_internal_visibility`. Elsewhere, only with the admin's
+ * opt-in (`pushThroughExternalBots`) and a connection that can use the
+ * admin API: the user is an administrator (`GET /user`: `is_admin: true`)
+ * and the authorization granted `admin_mode`; then `external_bot`,
+ * otherwise `admin_required`. Without the opt-in: `push_not_confined`. The
+ * `external_bot` confinement is verified again for each token: a bot the
+ * server cannot mark and read back as External gets its token revoked, and
+ * the request answers `forbidden`.
+ *
+ * @param input - The connection's base URL, the opt-in, whether its user
+ *   is an administrator (null when unknown) and the scopes granted.
+ * @returns The confinement, or the reason push is unavailable.
+ */
+export function gitLabPushConfinement(input: {
+  baseUrl: string;
+  pushThroughExternalBots: boolean;
+  isAdmin: boolean | null;
+  scopes: readonly string[];
+}): GitLabPushConfinementDecision {
+  if (input.baseUrl === GITLAB_COM_BASE_URL) {
+    return { confinement: 'no_internal_visibility', reason: null };
+  }
+  if (!input.pushThroughExternalBots) return { confinement: null, reason: 'push_not_confined' };
+  return input.isAdmin === true && input.scopes.includes('admin_mode')
+    ? { confinement: 'external_bot', reason: null }
+    : { confinement: null, reason: 'admin_required' };
+}
+
 /** Path that registers a GitLab OAuth application (`POST`, {@link RegisterGitLabRequestSchema}). */
 export const GITLAB_APPLICATIONS_PATH = `${SOURCE_CONTROL_API_PATH}/gitlab/applications`;
 
@@ -1260,6 +1411,12 @@ export const GitLabApplicationSecretSchema = z
  * @remarks
  * The application is created on GitLab by the admin with the redirect URI
  * and scopes of {@link SourceControlOptionsSchema}. `secret` is write-only.
+ * `pushThroughExternalBots` (default false): on a GitLab that is not
+ * gitlab.com, let workers push through project access tokens whose bot the
+ * server makes External ({@link GITLAB_PUSH_CONFINEMENTS}); the user who
+ * authorizes must then be an administrator, the authorization asks
+ * {@link GITLAB_EXTERNAL_BOT_OAUTH_SCOPES}, and the server holds an
+ * administrator's token.
  * `displayName` defaults to the host of the base URL.
  */
 export const RegisterGitLabRequestSchema = z.object({
@@ -1267,6 +1424,7 @@ export const RegisterGitLabRequestSchema = z.object({
   applicationId: GitLabApplicationIdSchema,
   secret: GitLabApplicationSecretSchema,
   displayName: SourceControlDisplayNameSchema.nullish().transform(orNull),
+  pushThroughExternalBots: z.boolean().default(false),
 });
 
 /** Body of `POST /api/source-control/gitlab/applications`. */
@@ -1276,10 +1434,13 @@ export type RegisterGitLabRequest = z.input<typeof RegisterGitLabRequestSchema>;
  * Builds the authorization URL of a GitLab connection.
  *
  * @param input - `baseUrl` of the GitLab, the `applicationId`, the
- *   `redirectUri` registered in the application, the flow's `state`, and the
- *   PKCE `codeChallenge` (base64url SHA-256 of the verifier the server keeps).
+ *   `redirectUri` registered in the application, the flow's `state`, the
+ *   PKCE `codeChallenge` (base64url SHA-256 of the verifier the server
+ *   keeps), and `pushThroughExternalBots`, the connection's opt-in.
  * @returns `<baseUrl>/oauth/authorize?…` with `response_type=code`, the
- *   scopes of {@link GITLAB_OAUTH_SCOPES} and `code_challenge_method=S256`.
+ *   scopes of {@link GITLAB_OAUTH_SCOPES} (or
+ *   {@link GITLAB_EXTERNAL_BOT_OAUTH_SCOPES} with the opt-in) and
+ *   `code_challenge_method=S256`.
  */
 export function gitLabAuthorizeUrl(input: {
   baseUrl: string;
@@ -1287,13 +1448,16 @@ export function gitLabAuthorizeUrl(input: {
   redirectUri: string;
   state: string;
   codeChallenge: string;
+  pushThroughExternalBots?: boolean;
 }): string {
+  const scopes =
+    input.pushThroughExternalBots === true ? GITLAB_EXTERNAL_BOT_OAUTH_SCOPES : GITLAB_OAUTH_SCOPES;
   const params = new URLSearchParams({
     client_id: input.applicationId,
     redirect_uri: input.redirectUri,
     response_type: 'code',
     state: input.state,
-    scope: GITLAB_OAUTH_SCOPES.join(' '),
+    scope: scopes.join(' '),
     code_challenge: input.codeChallenge,
     code_challenge_method: 'S256',
   });
@@ -1414,7 +1578,22 @@ export function sourceControlRepositoryOf(
   return { owner: segments.slice(0, -1).join('/'), name };
 }
 
-/** What {@link selectSourceControlConnection} knows of a connection. */
+/**
+ * What a connection reaches of one account: an installation of a GitHub
+ * App on a user or organisation.
+ */
+export interface SourceControlAccountReach {
+  /** Login of the account, compared without case. */
+  account: string;
+  /**
+   * Its repositories the connection reaches: `all` of them, the names of the
+   * selected ones (compared without case), or null when the selection is
+   * not known (the server could not list it).
+   */
+  repositories: 'all' | readonly string[] | null;
+}
+
+/** What {@link rankSourceControlConnections} knows of a connection. */
 export interface SourceControlCandidate {
   /** Connection id. */
   id: string;
@@ -1427,50 +1606,104 @@ export interface SourceControlCandidate {
   /** Creation time (ISO 8601); the environment's connection uses the server's start. */
   createdAt: string;
   /**
-   * Accounts whose repositories it reaches, compared without case: the
-   * accounts of a GitHub App's installations (suspended ones left out).
-   * Null when it reaches whatever its user can (GitLab).
+   * What it reaches: the installations of a GitHub App (suspended ones left
+   * out), or null when it reaches whatever its user can (GitLab).
    */
-  accounts: readonly string[] | null;
+  reach: readonly SourceControlAccountReach[] | null;
 }
 
-/** A repository and the connection that serves it, from {@link selectSourceControlConnection}. */
+/**
+ * How well a connection is known to reach a repository.
+ *
+ * @remarks
+ * `repository`: an installation on the owner includes it (all repositories,
+ * or the repository among the selected ones), or the connection reaches
+ * what its user can. `account`: an installation on the owner whose
+ * selection is not known. `none`: no installation on the owner, or one whose
+ * known selection leaves the repository out.
+ */
+export const SOURCE_CONTROL_COVERAGES = ['repository', 'account', 'none'] as const;
+
+/** How well a connection reaches a repository, see {@link SOURCE_CONTROL_COVERAGES}. */
+export type SourceControlCoverage = (typeof SOURCE_CONTROL_COVERAGES)[number];
+
+/**
+ * Tells how well a connection is known to reach a repository.
+ *
+ * @param reach - The connection's reach ({@link SourceControlCandidate}).
+ * @param repository - The repository, as {@link sourceControlRepositoryOf} named it.
+ * @returns Its coverage, see {@link SOURCE_CONTROL_COVERAGES}.
+ */
+export function sourceControlCoverage(
+  reach: readonly SourceControlAccountReach[] | null,
+  repository: SourceControlRepository,
+): SourceControlCoverage {
+  if (reach === null) return 'repository';
+  const owner = repository.owner.toLowerCase();
+  const name = repository.name.toLowerCase();
+  let best: SourceControlCoverage = 'none';
+  for (const installation of reach) {
+    if (installation.account.toLowerCase() !== owner) continue;
+    if (installation.repositories === 'all') return 'repository';
+    if (installation.repositories === null) {
+      best = 'account';
+    } else if (installation.repositories.some((selected) => selected.toLowerCase() === name)) {
+      return 'repository';
+    }
+  }
+  return best;
+}
+
+/** A repository and a connection that may serve it, from {@link rankSourceControlConnections}. */
 export interface SourceControlMatch<T extends SourceControlCandidate> {
   /** The connection. */
   connection: T;
   /** The repository on its provider. */
   repository: SourceControlRepository;
+  /** How well the connection is known to reach it. */
+  coverage: SourceControlCoverage;
 }
 
+/** Order of the coverages, best first. */
+const COVERAGE_RANK: Readonly<Record<SourceControlCoverage, number>> = {
+  repository: 0,
+  account: 1,
+  none: 2,
+};
+
 /**
- * Chooses the connection that serves a repository URL.
+ * Orders the connections that may serve a repository URL, best first.
  *
  * @remarks
  * Replaces the `ORCH_GITHUB_HOST`-only rule, and stays a security boundary:
  * a VCS client sends a credential to the host of the URL it asked about, so
- * a connection only ever serves URLs on its own host
- * ({@link sourceControlRepositoryOf}). Among the connections of that host:
- * 1. one whose installations cover the repository's owner (or a GitLab
- *    connection, which covers what its user reaches) before one that does
- *    not;
+ * only connections on the URL's own host are listed
+ * ({@link sourceControlRepositoryOf}); the others never serve it. Among
+ * them:
+ * 1. by coverage of the repository itself ({@link sourceControlCoverage}):
+ *    an App installed on the repository before one installed on its owner
+ *    with an unknown selection, before one that does not reach it;
  * 2. then a connection of the settings before the environment's one: the
  *    `ORCH_GITHUB_*` App is the fallback;
- * 3. then the oldest, then the smallest id, so the choice never depends on
+ * 3. then the oldest, then the smallest id, so the order never depends on
  *    the order of the list.
  *
- * A host's connection that covers nothing (an App installed nowhere) is
- * still chosen when it is the only one: its operations then fail with
- * `repository_unavailable`, which says more than `not_configured`. Null,
- * that is `not_configured`, only when no connection is on that host.
+ * The server uses the first, and moves to the next only when the provider
+ * says that the connection is not installed on the repository (GitHub's 404
+ * to `GET /repos/{owner}/{repo}/installation`); any other failure is that
+ * connection's answer. When every one is refused, the first one's refusal
+ * is the answer (`repository_unavailable`, which says more than
+ * `not_configured`). An empty list, that is `not_configured`, only when no
+ * connection is on that host.
  *
  * @param repoUrl - Repository URL of the project or session.
  * @param candidates - Every connection of the server, any status.
- * @returns The connection and the repository, or null.
+ * @returns The connections of the URL's host, best first.
  */
-export function selectSourceControlConnection<T extends SourceControlCandidate>(
+export function rankSourceControlConnections<T extends SourceControlCandidate>(
   repoUrl: string,
   candidates: readonly T[],
-): SourceControlMatch<T> | null {
+): SourceControlMatch<T>[] {
   const matches = candidates.flatMap((connection) => {
     const repository = sourceControlRepositoryOf(
       connection.provider,
@@ -1478,22 +1711,34 @@ export function selectSourceControlConnection<T extends SourceControlCandidate>(
       repoUrl,
     );
     if (repository === null) return [];
-    const owner = repository.owner.toLowerCase();
-    const covers =
-      connection.accounts === null ||
-      connection.accounts.some((account) => account.toLowerCase() === owner);
-    return [{ connection, repository, covers }];
+    return [
+      { connection, repository, coverage: sourceControlCoverage(connection.reach, repository) },
+    ];
   });
-  matches.sort(
+  return matches.sort(
     (a, b) =>
-      Number(b.covers) - Number(a.covers) ||
+      COVERAGE_RANK[a.coverage] - COVERAGE_RANK[b.coverage] ||
       Number(a.connection.source === 'environment') -
         Number(b.connection.source === 'environment') ||
       Date.parse(a.connection.createdAt) - Date.parse(b.connection.createdAt) ||
       (a.connection.id < b.connection.id ? -1 : a.connection.id > b.connection.id ? 1 : 0),
   );
-  const best = matches[0];
-  return best === undefined ? null : { connection: best.connection, repository: best.repository };
+}
+
+/**
+ * Chooses the connection that serves a repository URL first: the head of
+ * {@link rankSourceControlConnections}.
+ *
+ * @param repoUrl - Repository URL of the project or session.
+ * @param candidates - Every connection of the server, any status.
+ * @returns The best connection and the repository, or null when no
+ *   connection is on the URL's host (`not_configured`).
+ */
+export function selectSourceControlConnection<T extends SourceControlCandidate>(
+  repoUrl: string,
+  candidates: readonly T[],
+): SourceControlMatch<T> | null {
+  return rankSourceControlConnections(repoUrl, candidates)[0] ?? null;
 }
 
 /**
@@ -1510,6 +1755,8 @@ export const ProjectSourceControlSchema = z.object({
   status: SourceControlConnectionStatusSchema,
   /** The connection's capabilities ({@link SOURCE_CONTROL_CAPABILITIES}). */
   capabilities: z.array(SourceControlNameSchema).max(50),
+  /** The connection's limitations ("Workers cannot push to this GitLab"). */
+  limitations: z.array(SourceControlLimitationSchema).max(50),
 });
 
 /** The connection that serves a project's repository. */

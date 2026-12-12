@@ -5,6 +5,7 @@ import {
   CHANGE_REQUEST_TERMS,
   changeRequestTerms,
   GENERIC_CHANGE_REQUEST_TERMS,
+  gitLabCheckSource,
   gitLabJobCheckRun,
   gitLabMergeability,
   gitLabMergeRequestState,
@@ -176,5 +177,17 @@ describe('the words of each provider', () => {
     expect(changeRequestTerms('gitlab')).toBe(CHANGE_REQUEST_TERMS.gitlab);
     expect(changeRequestTerms('bitbucket')).toBe(GENERIC_CHANGE_REQUEST_TERMS);
     expect(GENERIC_CHANGE_REQUEST_TERMS.noun).toBe('change request');
+  });
+});
+
+describe('where GitLab checks are read', () => {
+  it('scope commit statuses to the head pipeline from 17.9, else read its jobs', () => {
+    expect(gitLabCheckSource('17.9.0')).toBe('pipeline_statuses');
+    expect(gitLabCheckSource('17.10.3-ee')).toBe('pipeline_statuses');
+    expect(gitLabCheckSource('18.0.0-pre')).toBe('pipeline_statuses');
+    expect(gitLabCheckSource('17.8.7-ee')).toBe('pipeline_jobs');
+    expect(gitLabCheckSource('16.11.0')).toBe('pipeline_jobs');
+    expect(gitLabCheckSource(null)).toBe('pipeline_jobs');
+    expect(gitLabCheckSource('unknown')).toBe('pipeline_jobs');
   });
 });

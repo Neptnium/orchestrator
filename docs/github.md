@@ -75,9 +75,14 @@ statuses and pushes (`GITHUB_APP_EVENTS`), each covered by one of these
 permissions; GitHub adds installation events to every App.
 
 **Several Apps.** Connect one App per account or organisation, or per GitHub
-Enterprise Server. Which one serves a repository: the one installed on the
-repository's owner ([protocol.md](protocol.md), "Which connection serves a
-repository").
+Enterprise Server. The App that serves a repository is the one installed on
+that repository itself (all repositories of its owner, or this one among
+the selected). The server keeps each installation's selected repositories
+for this. Between two such Apps, the one connected from the app comes before
+the environment's. When GitHub says the App is not installed on the
+repository, the next App on the same host is tried ([protocol.md](protocol.md),
+"Which connection serves a repository"). So adding an App on a few
+repositories leaves the others to the App that already served them.
 
 **What a connection declares.** A GitHub connection is a source control
 connection of provider `github` and VCS `git`, with every capability
