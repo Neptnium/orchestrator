@@ -181,6 +181,30 @@ describe('a review turn', () => {
     expectCompleteLog(h.storage, sessionId);
   });
 
+  it('gives the agent the pull request diff, also when main moved on and the pull request is long', async () => {
+    const { repo } = await makeRepo();
+    // 60 more commits on the pull request branch, then main moves on.
+    const head = await host.commitOn(repo, PR_BRANCH, 60);
+    await host.commitOn(repo, 'main', 3);
+    const { sessionId, workdir } = await attach(repo);
+    h.server.sendCommand(reviewPrompt(sessionId, head, `Diff ${FAKE_REVIEW_SKIP_MARKER}`));
+    await h.nth(sessionId, 'turn.completed');
+    expect((await agentGit(workdir, 'rev-parse', 'HEAD')).stdout.trim()).toBe(head);
+    // The change of the pull request: its 61 files, none of main's later ones.
+    const diff = await agentGit(workdir, 'diff', '--name-only', 'origin/main...HEAD');
+    expect(diff.code).toBe(0);
+    const files = diff.stdout.trim().split('\n');
+    expect(files).toHaveLength(61);
+    expect(files).toContain('branch.txt');
+    expect(files.some((file) => file.startsWith('main-'))).toBe(false);
+    // The last commit shows its own change, not the whole tree.
+    const show = await agentGit(workdir, 'show', '--name-only', '--format=', 'HEAD');
+    expect(show.stdout.trim().split('\n')).toHaveLength(1);
+    expect(
+      (await agentGit(workdir, 'log', '--oneline', 'origin/main..HEAD')).stdout.trim().split('\n'),
+    ).toHaveLength(61);
+  });
+
   it('cannot push from a reviewer session: its credential only reads', async () => {
     const { repo, head } = await makeRepo();
     const { sessionId, workdir } = await attach(repo);

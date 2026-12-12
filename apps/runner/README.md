@@ -138,9 +138,14 @@ protocol gives the runner no session role: a session with a `branch` (a
 worker) never runs a review turn.
 
 **Before the turn.** The runner fetches `headCommit` from `origin` when the
-clone does not have it (git asks the credential helper; a session without a
-branch only gets a `fetch` credential), checks it out detached, forced, and
-runs `git clean -ffd`, so nothing of an earlier review checkout stays.
+clone does not have it (50 commits deep in a shallow clone; git asks the
+credential helper, and a session without a branch only gets a `fetch`
+credential), deepens the history of that commit and of the default branch
+(`origin/HEAD`) until they have a merge base (by 50 commits, up to 4 times,
+then the whole history), so `git diff origin/<default>...HEAD`, `git show`
+and `git log` show the pull request's change, checks it out detached,
+forced, and runs `git clean -ffd`, so nothing of an earlier review checkout
+stays. The whole checkout has a 5 minute deadline.
 Every git call has a deadline and cannot prompt. If this fails (commit not
 on the remote, fetch refused, deadline), the turn ends with a non-fatal
 `agent.error` (`review_checkout_failed`) and `turn.completed` with `error`,
