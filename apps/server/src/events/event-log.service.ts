@@ -158,7 +158,7 @@ export class EventLogService {
   ): Promise<IngestResult> {
     // Blob references are created by the server only: a runner-supplied key
     // could point at another session's blob.
-    if (events.some((event) => event.type === 'tool.result' && event.payload.blobKey !== null)) {
+    if (events.some((event) => hasOutput(event) && event.payload.blobKey !== null)) {
       return {
         upToSeq: 0,
         closedReason: null,
@@ -184,7 +184,7 @@ export class EventLogService {
     );
     const needsBlobs = clean.some(
       (event) =>
-        event.type === 'tool.result' &&
+        hasOutput(event) &&
         Buffer.byteLength(event.payload.output) > this.config.blob.toolOutputInlineBytes,
     );
     const write = (prefix: string | null) =>
@@ -395,7 +395,7 @@ export class EventLogService {
 
   /**
    * Tells whether a stored row is the same event as an incoming one: same type,
-   * same timestamp and same payload. A tool output moved to the blob store is
+   * same timestamp and same payload. A tool or script output moved to the blob store is
    * compared byte for byte with the blob: the inline copy is only a prefix.
    * When a quota prevented offloading, a private digest checks the discarded bytes.
    *
@@ -422,7 +422,7 @@ export class EventLogService {
     const blobKey = kept.blobKey;
     const digest = row.discarded_output_digest;
     if (
-      type === 'tool.result' &&
+      (OUTPUT_EVENT_TYPES as readonly string[]).includes(type) &&
       kept.truncated === true &&
       (typeof blobKey === 'string' || digest !== null)
     ) {
@@ -496,9 +496,9 @@ export class EventLogService {
   }
 
   /**
-   * Moves a large tool output to the blob store and keeps a truncated copy
-   * inline. Called only for an event being inserted for the first time, so
-   * the blob of a committed event is never rewritten.
+   * Moves a large tool or script output to the blob store and keeps a
+   * truncated copy inline. Called only for an event being inserted for the
+   * first time, so the blob of a committed event is never rewritten.
    *
    * @param prefix - Blob namespace of this ingest attempt, if one is needed.
    * @param event - Event to inspect.
@@ -508,7 +508,7 @@ export class EventLogService {
     prefix: string | null,
     event: SessionEvent,
   ): Promise<{ event: SessionEvent; discardedOutputDigest?: string }> {
-    if (event.type !== 'tool.result' || prefix === null) return { event };
+    if (!hasOutput(event) || prefix === null) return { event };
     const limit = this.config.blob.toolOutputInlineBytes;
     const bytes = Buffer.from(event.payload.output, 'utf8');
     if (bytes.length <= limit) return { event };
@@ -517,10 +517,9 @@ export class EventLogService {
     const inline = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, limit), {
       stream: true,
     });
-    const payload = { ...event.payload, output: inline, truncated: true };
     try {
       await this.blobs.put(blobKey, bytes);
-      return { event: { ...event, payload: { ...payload, blobKey } } };
+      return { event: withPreview(event, inline, blobKey) };
     } catch (error) {
       if (!(error instanceof BlobLimitError)) throw error;
       this.logger.warn('keeping tool output preview after blob quota breach', {
@@ -529,7 +528,7 @@ export class EventLogService {
         reason: error.message,
       });
       return {
-        event: { ...event, payload: { ...payload, blobKey: null } },
+        event: withPreview(event, inline, null),
         discardedOutputDigest: outputDigest(bytes, event.payload.truncated),
       };
     }
@@ -547,6 +546,41 @@ function outputDigest(bytes: Buffer, truncated: boolean): string {
     .update(truncated ? '1' : '0')
     .update(bytes)
     .digest('hex');
+}
+
+/**
+ * Event types whose `output` the server moves to the blob store when it is
+ * long (`blobKey`, set by the server only): tool results and script runs.
+ */
+const OUTPUT_EVENT_TYPES = ['tool.result', 'script.finished'] as const;
+
+/** An event with an `output` the server may move to the blob store. */
+type OutputEvent = Extract<SessionEvent, { type: (typeof OUTPUT_EVENT_TYPES)[number] }>;
+
+/**
+ * Tells whether an event carries an output the blob store may hold.
+ *
+ * @param event - An event.
+ * @returns True for a `tool.result` or a `script.finished`.
+ */
+function hasOutput(event: SessionEvent): event is OutputEvent {
+  return (OUTPUT_EVENT_TYPES as readonly string[]).includes(event.type);
+}
+
+/**
+ * Replaces the output of an event with its inline preview.
+ *
+ * @param event - A tool result or script run.
+ * @param preview - The start of the output kept inline.
+ * @param blobKey - Blob holding the whole output, or null when it was discarded.
+ * @returns The event, marked truncated.
+ */
+function withPreview(event: OutputEvent, preview: string, blobKey: string | null): SessionEvent {
+  // The spread keeps the event's own type: only the three output fields change.
+  return {
+    ...event,
+    payload: { ...event.payload, output: preview, truncated: true, blobKey },
+  } as SessionEvent;
 }
 
 /** Thrown inside an ingest transaction to roll it back when its connection was superseded. */

@@ -21,6 +21,7 @@ import {
   type PermissionAnswerRequestSchema,
   type PromptRequestSchema,
   type RunnerCapability,
+  type SessionAgentChoice,
   type SessionConfigRequest,
   parseSessionEvent,
   queuedPrompts,
@@ -41,7 +42,11 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
-import { JobsService } from '../jobs/jobs.service.js';
+import { JobsService, SANDBOX_STOP_EXPIRE_IN_SECONDS } from '../jobs/jobs.service.js';
+import {
+  cleanupAllowanceMs,
+  ProjectSettingsService,
+} from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
@@ -105,6 +110,7 @@ export class SessionsService {
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
+    @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
   ) {}
 
   /**
@@ -113,13 +119,17 @@ export class SessionsService {
    * @remarks
    * Inside a project, the session clones the project's repository, and a
    * worker gets the branch `<prefix>/<slug>/root`, its slug made unique in
-   * the project (`fix-login`, `fix-login-2`). The agent settings are
-   * stored; those the request chose are also written in `session.created`
-   * and in the attach command.
+   * the project (`fix-login`, `fix-login-2`); a project that follows its
+   * remote reads the remote's default branch first. The agent is resolved
+   * from the request's choices and the project's agent for the role
+   * (`ProjectSettingsService.prepareSession`; without project, what a
+   * session got before project settings). It is stored, and written in
+   * `session.created` and in the attach command, with the project's
+   * enabled Setup and Cleanup steps frozen in it.
    *
    * @param actor - Owner.
    * @param request - Validated creation request.
-   * @param choseApprovalMode - Whether the request selected an approval mode explicitly.
+   * @param choice - The agent fields the request chose (`chosenAgentFields`).
    * @returns The new session.
    * @throws NotFoundException when the project or the parent session is not the actor's.
    * @throws ConflictException when the driver is unavailable or the project archived.
@@ -130,17 +140,11 @@ export class SessionsService {
   async create(
     actor: Actor,
     request: z.output<typeof CreateSessionRequestSchema>,
-    choseApprovalMode: boolean,
+    choice: SessionAgentChoice,
   ): Promise<SessionDetail> {
-    const driver = driverAvailability(this.config).find((d) => d.id === request.driver);
-    if (driver?.available !== true) {
-      throw new ConflictException(driver?.reason ?? `Driver ${request.driver} is not available`);
+    if (request.projectId !== null && request.role === 'worker') {
+      await this.projectSettings.refreshDefaultBranch(actor.id, request.projectId);
     }
-    const settings = {
-      ...(request.model === null ? {} : { model: request.model }),
-      ...(request.effort === null ? {} : { effort: request.effort }),
-      ...(choseApprovalMode ? { approvalMode: request.approvalMode } : {}),
-    };
     const sessionId = randomUUID();
     const sandboxId = randomUUID();
     let repoUrl = request.repoUrl;
@@ -171,6 +175,15 @@ export class SessionsService {
         }
       }
       repoUrl = project?.repo_url ?? request.repoUrl;
+      const { agent, fields, scripts } = this.projectSettings.prepareSession(
+        project,
+        request.role,
+        choice,
+      );
+      const driver = driverAvailability(this.config).find((d) => d.id === agent.driver);
+      if (driver?.available !== true) {
+        throw new ConflictException(driver?.reason ?? `Driver ${agent.driver} is not available`);
+      }
       const branch =
         project !== null && request.role === 'worker'
           ? await this.uniqueBranch(tx, project, request.name)
@@ -189,7 +202,7 @@ export class SessionsService {
           status: 'provisioning',
           provider: this.provider.name,
           image:
-            request.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
+            agent.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
           provider_ref: null,
           volume_ref: null,
           runner_token_hash: null,
@@ -208,11 +221,11 @@ export class SessionsService {
           owner_id: actor.id,
           sandbox_id: sandboxId,
           name: request.name,
-          driver: request.driver,
+          driver: agent.driver,
           repo_url: repoUrl,
-          model: request.model,
-          effort: request.effort,
-          approval_mode: request.approvalMode,
+          model: agent.model,
+          effort: agent.effort,
+          approval_mode: agent.approvalMode,
           status: 'provisioning',
           ended_at: null,
           project_id: project?.id ?? null,
@@ -230,19 +243,20 @@ export class SessionsService {
         payload: {
           name: request.name,
           repoUrl,
-          driver: request.driver,
+          driver: agent.driver,
           sandboxId,
-          ...settings,
+          ...fields,
         },
       });
       await this.commands.enqueue(tx, sandboxId, {
         kind: 'session.attach',
         sessionId,
         name: request.name,
-        driver: request.driver,
+        driver: agent.driver,
         repoUrl,
         nextSeq: (created?.seq ?? 1) + 1,
-        ...settings,
+        ...fields,
+        ...(scripts === null ? {} : { scripts }),
       });
       await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
     });
@@ -423,18 +437,20 @@ export class SessionsService {
   }
 
   /**
-   * Reads the full output of a truncated tool result.
+   * Reads the full output of a truncated tool result or script run.
    *
    * @param actor - Owner.
    * @param sessionId - Session id.
-   * @param seq - Seq of the `tool.result` event.
+   * @param seq - Seq of the `tool.result` or `script.finished` event.
    * @returns Inline text or a stream of the full output.
    * @throws NotFoundException when the event or its blob does not exist.
    */
   async toolOutput(actor: Actor, sessionId: string, seq: number): Promise<string | Readable> {
     await this.requireOwned(actor, sessionId);
     const event = await this.eventLog.getEvent(sessionId, seq);
-    if (event?.type !== 'tool.result') throw new NotFoundException('No tool result at this seq');
+    if (event?.type !== 'tool.result' && event?.type !== 'script.finished') {
+      throw new NotFoundException('No tool result or script output at this seq');
+    }
     if (event.payload.blobKey === null) return event.payload.output;
     // Only this session's own objects: a key from another namespace (older
     // data, a forged reference) is never followed.
@@ -644,10 +660,18 @@ export class SessionsService {
         sessionId,
         reason: 'stop_requested',
       });
+      // The stop waits longer for a session with cleanup steps: so does its job.
+      const cleanupMs = await cleanupAllowanceMs(tx, sessionId);
       await this.jobs.send(
         'sandbox.stop',
         { sandboxId, sessionId, reason: 'user' },
-        { db: tx, singletonKey: `stop:${sessionId}` },
+        {
+          db: tx,
+          singletonKey: `stop:${sessionId}`,
+          ...(cleanupMs > 0
+            ? { expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS + Math.ceil(cleanupMs / 1000) }
+            : {}),
+        },
       );
     });
     this.commands.notify(sandboxId);

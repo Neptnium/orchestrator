@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { type EnvironmentKeys, readEnvironmentKeys } from '../environment/environment-cipher.js';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 
 /** Injection token of the validated {@link AppConfig}. */
@@ -127,6 +128,9 @@ const ConfigSchema = z.object({
   ORCH_GITHUB_APP_PRIVATE_KEY_FILE: optional(z.string()),
   ORCH_GITHUB_API_URL: optional(z.string()),
   ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string()),
+  // Checked by readEnvironmentKeys, whose errors name the variable, never the key.
+  ORCH_ENVIRONMENT_KEY: optional(z.string()),
+  ORCH_ENVIRONMENT_PREVIOUS_KEYS: optional(z.string()),
 });
 
 /**
@@ -228,6 +232,12 @@ export interface AppConfig {
   webDist: string;
   /** Git host integration. */
   gitHost: GitHostConfig;
+  /**
+   * Keys of the project environment values (`ORCH_ENVIRONMENT_KEY`,
+   * `ORCH_ENVIRONMENT_PREVIOUS_KEYS`); without a current key no value can be
+   * stored. Secrets: never logged.
+   */
+  environmentKeys: EnvironmentKeys;
   /** Project settings. */
   projects: {
     /**
@@ -262,6 +272,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     );
   }
   const gitHost = resolveGitHost(c);
+  let environmentKeys: EnvironmentKeys;
+  try {
+    environmentKeys = readEnvironmentKeys(c.ORCH_ENVIRONMENT_KEY, c.ORCH_ENVIRONMENT_PREVIOUS_KEYS);
+  } catch (error) {
+    throw new Error(`Invalid configuration: ${(error as Error).message}`, { cause: error });
+  }
   const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
   for (const key of [
     'ORCH_FAKE_SPEED',
@@ -322,6 +338,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
+    environmentKeys,
     projects: { repoHeadLookup: c.ORCH_REPO_HEAD_LOOKUP },
   };
 }

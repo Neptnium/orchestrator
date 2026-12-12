@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
 import {
@@ -152,5 +152,20 @@ describe('registerConfigSecrets: git host', () => {
       }
     }
     expect(secrets.redact('hook synthetic-webhook-secret-for-tests')).toBe('hook [redacted]');
+  });
+});
+
+describe('registerConfigSecrets: environment keys', () => {
+  it('registers the current and former environment keys as configured', () => {
+    const current = randomBytes(32).toString('base64');
+    const former = randomBytes(32).toString('base64');
+    registerConfigSecrets(
+      loadConfig({
+        ORCH_DATABASE_URL: 'postgres://x',
+        ORCH_ENVIRONMENT_KEY: current,
+        ORCH_ENVIRONMENT_PREVIOUS_KEYS: ` ${former} `,
+      }),
+    );
+    expect(secrets.redact(`key ${current} and ${former}`)).toBe('key [redacted] and [redacted]');
   });
 });

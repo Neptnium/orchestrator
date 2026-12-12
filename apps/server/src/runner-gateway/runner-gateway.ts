@@ -23,6 +23,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { WorkspaceRequests } from './workspace-requests.js';
@@ -88,6 +89,7 @@ export class RunnerGateway {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
   ) {
     this.logger = logger.child('runner-gateway');
   }
@@ -519,13 +521,39 @@ export class RunnerGateway {
             continue;
           }
           break;
-        case 'session.attach':
+        case 'session.attach': {
           if (!supports('session.configure')) {
             delete command.model;
             delete command.effort;
             delete command.approvalMode;
           } else if (!supports('approval_modes')) {
             delete command.approvalMode;
+          }
+          // A session that needs scripts or an environment is never started
+          // without them: it fails instead (docs/protocol.md, "Capabilities").
+          const refusal = await this.projectSettings.attachRefusal(command, supports);
+          if (refusal !== null) {
+            this.logger.warn('runner cannot attach the session', {
+              sandboxId: connection.sandboxId,
+              sessionId: command.sessionId,
+              reason: refusal,
+            });
+            await this.sandboxes.failUnsupported(connection.sandboxId, refusal);
+            return;
+          }
+          break;
+        }
+        case 'session.run_script':
+        case 'session.stop_script':
+          // Stored for a runner that announced `scripts`; another one (an
+          // older image after a restart) would never ack them.
+          if (!supports('scripts')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support scripts',
+            );
+            continue;
           }
           break;
       }

@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -276,5 +276,43 @@ describe('config: git host', () => {
     expect(weak).not.toContain('short-secret');
     expect(problem({ ...app, ORCH_GIT_HOST: 'gitlab' })).toContain('ORCH_GIT_HOST');
     expect(problem({ ...app, ORCH_GITHUB_APP_ID: 'a b/c' })).toContain('ORCH_GITHUB_APP_ID');
+  });
+});
+
+describe('config: environment keys', () => {
+  it('has no key by default, and treats empty variables as unset', () => {
+    expect(loadConfig(base).environmentKeys).toEqual({ current: null, previous: [], texts: [] });
+    expect(
+      loadConfig({ ...base, ORCH_ENVIRONMENT_KEY: '', ORCH_ENVIRONMENT_PREVIOUS_KEYS: '' })
+        .environmentKeys.current,
+    ).toBeNull();
+  });
+
+  it('reads the current and former keys', () => {
+    const current = randomBytes(32).toString('base64');
+    const former = randomBytes(32).toString('base64url');
+    const keys = loadConfig({
+      ...base,
+      ORCH_ENVIRONMENT_KEY: current,
+      ORCH_ENVIRONMENT_PREVIOUS_KEYS: former,
+    }).environmentKeys;
+    expect(keys.current?.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(keys.previous).toHaveLength(1);
+    expect(keys.texts).toEqual([current, former]);
+  });
+
+  it('refuses a malformed key, naming the variable and never the key', () => {
+    const short = randomBytes(16).toString('base64');
+    expect(() => loadConfig({ ...base, ORCH_ENVIRONMENT_KEY: short })).toThrow(
+      /^Invalid configuration: ORCH_ENVIRONMENT_KEY: /,
+    );
+    try {
+      loadConfig({ ...base, ORCH_ENVIRONMENT_KEY: short });
+    } catch (error) {
+      expect((error as Error).message).not.toContain(short);
+    }
+    expect(() =>
+      loadConfig({ ...base, ORCH_ENVIRONMENT_PREVIOUS_KEYS: randomBytes(32).toString('base64') }),
+    ).toThrow(/ORCH_ENVIRONMENT_PREVIOUS_KEYS/);
   });
 });

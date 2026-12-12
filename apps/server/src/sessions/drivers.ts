@@ -1,5 +1,6 @@
 import { AGENT_DRIVER_IDS, type DriverInfo } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
+import type { DbOrTx } from '../db/database.js';
 
 /**
  * Tells which agent drivers sessions can use on this server, and why not.
@@ -27,5 +28,23 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
       };
     }
     return { id, available: true, reason: null, models: [], modelsSource: 'static' };
+  });
+}
+
+/**
+ * Reads the driver catalog `GET /api/drivers` answers: each driver's
+ * availability, with the last model list a runner reported for it
+ * (`reported`), else the static one.
+ *
+ * @param db - Connection or transaction.
+ * @param config - Server configuration.
+ * @returns One entry per known driver.
+ */
+export async function readDriverCatalog(db: DbOrTx, config: AppConfig): Promise<DriverInfo[]> {
+  const reports = await db.selectFrom('driver_model_catalogs').selectAll().execute();
+  const catalogs = new Map(reports.map(({ driver, models }) => [driver, models]));
+  return driverAvailability(config).map((driver) => {
+    const models = catalogs.get(driver.id);
+    return models === undefined ? driver : { ...driver, models, modelsSource: 'reported' };
   });
 }

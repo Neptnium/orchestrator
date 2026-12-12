@@ -13,12 +13,18 @@ import { InMemoryEventBus } from './bus/in-memory-event-bus.js';
 import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
 import { createDatabase, DATABASE } from './db/database.js';
+import { CuesController } from './cues/cues.controller.js';
+import { CuesService } from './cues/cues.service.js';
+import { EnvironmentController } from './environment/environment.controller.js';
+import { EnvironmentService } from './environment/environment.service.js';
+import { RunnerEnvironmentController } from './environment/runner-environment.controller.js';
 import { EventLogService } from './events/event-log.service.js';
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
+import { ProjectSettingsService } from './project-settings/project-settings.service.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
@@ -75,6 +81,9 @@ export class AppModule {
         DriversController,
         SandboxesController,
         HealthController,
+        EnvironmentController,
+        RunnerEnvironmentController,
+        CuesController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -107,6 +116,9 @@ export class AppModule {
         ProjectsService,
         ProjectStreamService,
         RunnerGateway,
+        ProjectSettingsService,
+        EnvironmentService,
+        CuesService,
       ],
     };
   }

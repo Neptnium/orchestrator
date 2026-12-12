@@ -13,8 +13,7 @@ export function toProject(row: ProjectRow): Project {
     name: row.name,
     repoUrl: row.repo_url,
     defaultBranch: row.default_branch,
-    // No column yet: a project keeps the branch it was created with.
-    defaultBranchAuto: false,
+    defaultBranchAuto: row.default_branch_auto,
     branchPrefix: row.branch_prefix,
     color: row.color,
     initial: row.initial,

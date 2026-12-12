@@ -16,10 +16,16 @@ export interface JobPayloads {
 /** Name of a job queue. */
 export type JobName = keyof JobPayloads;
 
+/**
+ * Seconds an attempt of `sandbox.stop` may run; a session with cleanup
+ * steps gets their time limits on top (`SessionsService.stop`).
+ */
+export const SANDBOX_STOP_EXPIRE_IN_SECONDS = 300;
+
 /** Queue settings: retries cover server crashes in the middle of a job. */
 const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> = {
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
-  'sandbox.stop': { retryLimit: 5, expireInSeconds: 300 },
+  'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
 };
 
 /**

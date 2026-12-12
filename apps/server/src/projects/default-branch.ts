@@ -264,19 +264,31 @@ export class DefaultBranchResolver {
    * @returns Its `HEAD` branch, or {@link FALLBACK_DEFAULT_BRANCH}.
    */
   async resolve(repoUrl: string): Promise<string> {
-    if (!this.config.projects.repoHeadLookup) return FALLBACK_DEFAULT_BRANCH;
+    return (await this.lookup(repoUrl)) ?? FALLBACK_DEFAULT_BRANCH;
+  }
+
+  /**
+   * Reads the branch a repository's `HEAD` points to, without a fallback.
+   *
+   * @remarks
+   * Used by projects that follow the remote (`defaultBranchAuto`): when the
+   * remote cannot be read they keep the branch they have.
+   *
+   * @param repoUrl - Repository URL (validated).
+   * @returns Its `HEAD` branch, or null when the lookup is off or fails.
+   */
+  async lookup(repoUrl: string): Promise<string | null> {
+    if (!this.config.projects.repoHeadLookup) return null;
     try {
       const branch = await readDefaultBranch(repoUrl);
       if (branch !== null) return branch;
-      this.logger.info('repository did not name its default branch; using the fallback', {
-        repoUrl,
-      });
+      this.logger.info('repository did not name its default branch', { repoUrl });
     } catch (error) {
-      this.logger.warn('reading the repository default branch failed; using the fallback', {
+      this.logger.warn('reading the repository default branch failed', {
         repoUrl,
         error: String(error),
       });
     }
-    return FALLBACK_DEFAULT_BRANCH;
+    return null;
   }
 }

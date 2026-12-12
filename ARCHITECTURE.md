@@ -299,11 +299,21 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   lasts one hour, is checked against the request before use, and is never
   written to Postgres, a log or an error. No sandbox receives one yet. See
   docs/github.md.
+- **Project environment variables**: values are write-only. The browser
+  sends them and only ever gets names back; they are sealed in Postgres with
+  AES-256-GCM under a key derived from `ORCH_ENVIRONMENT_KEY` (no key: no
+  value is stored), bound to their project and name. Only a runner token
+  reads them, for a session of its sandbox, over HTTP with `no-store`, never
+  in a runner command, an event or a WebSocket frame. Every value is
+  registered with the redactor before the server stores or serves it. A
+  value shorter than 8 characters cannot be redacted. See
+  apps/server/README.md for rotating or losing the key.
 - **Redaction**: the exact values of known secrets (runner token, credential
   environment variables, the admin and database passwords, the GitHub App key
   and webhook secret, every git host token from the moment it is issued
-  until a day after it expires, and the first-run setup token, except in
-  the one line that prints it) are replaced by `[redacted]` in runner and
+  until a day after it expires, the environment keys and every project
+  environment value the server stores or serves, and the first-run setup
+  token, except in the one line that prints it) are replaced by `[redacted]` in runner and
   server log lines, in every stored event and in frames the runner sends. In
   events, only free-form content is rewritten
   (text, titles, outputs, tool inputs with their property names): enum
