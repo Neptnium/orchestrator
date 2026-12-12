@@ -1457,28 +1457,23 @@ describe('cost and failures', () => {
         .slice(requests)
         .map((request) => request.status),
     ).toEqual([403]);
+    const asked = fake.requests.length;
     expect((await sessionOf(session.id)).pullRequest?.checks).toBe('passing');
 
     // Not due: passes dispatch nothing, the host is left alone.
-    await stack.db
-      .updateTable('pull_requests')
-      .set({ next_sync_at: limited.next_sync_at })
-      .where('session_id', '=', session.id)
-      .execute();
     await pass(session.id);
     await pass(session.id);
-    expect(callsAbout(pull)).toHaveLength(requests + 1);
+    expect(fake.requests).toHaveLength(asked);
     expect((await existingRow(session.id)).updated_at).toEqual(limited.updated_at);
 
     // The backoff is a row: a restarted server still waits.
     await restart();
     await pass(session.id);
-    expect(callsAbout(pull)).toHaveLength(requests + 1);
+    expect(fake.requests).toHaveLength(asked);
 
     // A signed delivery about it arrives before the deadline. This server never
     // saw the limit itself: only the row can keep it from asking. The request
     // is remembered, the deadline stays.
-    const asked = fake.requests.length;
     const delivery = await deliver('pull_request', {
       number: pull.number,
       repository: { name: 'widgets', owner: { login: 'acme' } },
@@ -1496,11 +1491,11 @@ describe('cost and failures', () => {
       limited.sync_requested_at?.getTime() ?? 0,
     );
 
-    // The limit ends, and with it the deadline (ten minutes, not waited for here).
+    // Simulate the limit ending. Make the row due on the dispatcher's clock.
     fake.rateLimit.remaining = fake.rateLimit.limit;
     await stack.db
       .updateTable('pull_requests')
-      .set({ not_before: new Date(), next_sync_at: new Date() })
+      .set({ not_before: sql<Date>`now()`, next_sync_at: sql<Date>`now()` })
       .where('session_id', '=', session.id)
       .execute();
     await pass(session.id);
