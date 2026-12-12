@@ -113,7 +113,7 @@ export class Harness {
   private readonly runners = new Set<Runner>();
 
   static async create(
-    options: { pingIntervalMs?: number; silent?: boolean } = {},
+    options: { pingIntervalMs?: number; silent?: boolean; pathPrefix?: string } = {},
   ): Promise<Harness> {
     const harness = new Harness();
     harness.dataDir = await mkdtemp(join(tmpdir(), 'orch-runner-test-'));
@@ -121,6 +121,7 @@ export class Harness {
       storage: harness.storage,
       token: TOKEN,
       sandboxId: harness.sandboxId,
+      pathPrefix: options.pathPrefix ?? '',
       pingIntervalMs: options.pingIntervalMs ?? 0,
       silent: options.silent ?? false,
     });
@@ -130,7 +131,7 @@ export class Harness {
 
   config(overrides: Partial<RunnerConfig> = {}): RunnerConfig {
     return {
-      serverUrl: `ws://127.0.0.1:${this.port}`,
+      serverUrl: `ws://127.0.0.1:${this.port}${this.server.pathPrefix}`,
       sandboxId: this.sandboxId,
       runnerToken: TOKEN,
       dataDir: this.dataDir,
@@ -187,6 +188,7 @@ export class Harness {
 
   // Stops the server, waits, and starts a new one on the same port with the same storage.
   async restartServer(downMs: number, options: { commitEvents?: boolean } = {}): Promise<void> {
+    const { pathPrefix } = this.server;
     await this.server.close();
     await delay(downMs);
     this.server = await FakeServer.start({
@@ -194,6 +196,7 @@ export class Harness {
       token: TOKEN,
       sandboxId: this.sandboxId,
       port: this.port,
+      pathPrefix,
       pingIntervalMs: 0,
       commitEvents: options.commitEvents ?? true,
     });

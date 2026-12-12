@@ -148,15 +148,13 @@ export class ArtifactUploads {
     try {
       signal.throwIfAborted();
       snapshot = await snapshotArtifact(this.dataDir, workdir, path, signal);
-      const url = new URL(
-        runnerArtifactUploadPath(sessionId, {
-          requestId: randomUUID(),
-          name: name.data,
-          mediaType: MEDIA_TYPES[extname(name.data).toLowerCase()] ?? 'application/octet-stream',
-          sha256: snapshot.sha256,
-        }),
-        this.serverUrl,
-      );
+      const route = runnerArtifactUploadPath(sessionId, {
+        requestId: randomUUID(),
+        name: name.data,
+        mediaType: MEDIA_TYPES[extname(name.data).toLowerCase()] ?? 'application/octet-stream',
+        sha256: snapshot.sha256,
+      });
+      const url = new URL(`${this.serverUrl}${route}`);
       let attempts = 0;
       let result: Attempt;
       do {

@@ -147,6 +147,8 @@ export interface FakeServerOptions {
   sandboxId: string;
   // Listen on this port (restart on the same port); random when absent.
   port?: number;
+  // Mount the runner routes under this prefix, as a reverse proxy would.
+  pathPrefix?: string;
   // Ping interval; 0 disables pings.
   pingIntervalMs?: number;
   // When false, events are received but neither stored nor acked.
@@ -193,7 +195,10 @@ export class FakeServer {
     http.on('upgrade', (req, socket, head) => {
       // A refused client may reset the connection: never leave the error unhandled.
       socket.on('error', () => socket.destroy());
-      if (req.url !== RUNNER_WS_PATH || req.headers.authorization !== `Bearer ${options.token}`) {
+      if (
+        req.url !== `${server.pathPrefix}${RUNNER_WS_PATH}` ||
+        req.headers.authorization !== `Bearer ${options.token}`
+      ) {
         server.unauthorized += 1;
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         return;
@@ -226,7 +231,11 @@ export class FakeServer {
   }
 
   get url(): string {
-    return `ws://127.0.0.1:${this.port}`;
+    return `ws://127.0.0.1:${this.port}${this.pathPrefix}`;
+  }
+
+  get pathPrefix(): string {
+    return this.options.pathPrefix ?? '';
   }
 
   // Number of currently open sockets that received a welcome.
@@ -292,9 +301,11 @@ export class FakeServer {
   }
 
   private async onHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = req.url ?? '';
+    const route = url.startsWith(`${this.pathPrefix}/`) ? url.slice(this.pathPrefix.length) : '';
     if (
       req.method === 'POST' &&
-      /^\/api\/runner\/sessions\/[^/]+\/artifacts\?/.test(req.url ?? '') &&
+      /^\/api\/runner\/sessions\/[^/]+\/artifacts\?/.test(route) &&
       this.storage.artifactHandler !== undefined
     ) {
       try {
@@ -304,7 +315,7 @@ export class FakeServer {
       }
       return;
     }
-    const match = /^\/api\/runner\/sessions\/([^/]+)\/git-credential$/.exec(req.url ?? '');
+    const match = /^\/api\/runner\/sessions\/([^/]+)\/git-credential$/.exec(route);
     const handler = this.storage.credentialHandler;
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);

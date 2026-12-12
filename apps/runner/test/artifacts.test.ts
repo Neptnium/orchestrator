@@ -158,6 +158,29 @@ it('explains usage and uploads exact bytes before recording the server reference
   });
 });
 
+it('uploads under the configured server URL path prefix', async () => {
+  const pathPrefix = '/proxy/runner';
+  await harness.cleanup();
+  harness = await Harness.create({ pathPrefix });
+  await attach();
+  await writeFile(join(workdir, 'report.txt'), 'report');
+  const received = deferred<Awaited<ReturnType<typeof receive>>>();
+  harness.storage.artifactHandler = async (req, res) => {
+    const upload = await receive(req);
+    received.resolve(upload);
+    respond(res, 201, artifactFor(upload));
+  };
+
+  const result = await command('report.txt');
+  expect(result).toMatchObject({ exitCode: 0, stderr: '' });
+  expect(await received.promise).toMatchObject({
+    path: `${pathPrefix}/api/runner/sessions/${sessionId}/artifacts`,
+    authorized: true,
+  });
+  const { payload } = await harness.nth(sessionId, 'artifact.created');
+  expect(result.stdout.trim()).toBe(payload.artifact.id);
+});
+
 it('advertises artifacts only when its tool bundle is available', async () => {
   await harness.startRunner({
     git: { tools: { toolsPath: join(harness.dataDir, 'missing.mjs') } },
