@@ -226,6 +226,29 @@ export function applyLocalSession(
 }
 
 /**
+ * Tells whether a mutation's answer is older than what the stream already
+ * sent for that session, so applying it would undo a newer change (another
+ * client archived the session while this client's pin was in flight).
+ *
+ * @param sessions - Active sessions held.
+ * @param gone - Version (`updatedAt`, in ms) of the sessions the stream
+ *   archived, `Infinity` for deleted ones.
+ * @param session - The answer.
+ * @returns True when the held row, or the archived or deleted record, is newer.
+ */
+export function isStaleAnswer(
+  sessions: readonly SessionSummary[],
+  gone: ReadonlyMap<string, number>,
+  session: SessionSummary,
+): boolean {
+  const version = Date.parse(session.updatedAt);
+  const held = sessions.find((entry) => entry.id === session.id);
+  if (held !== undefined) return Date.parse(held.updatedAt) > version;
+  const goneAt = gone.get(session.id);
+  return goneAt !== undefined && goneAt >= version;
+}
+
+/**
  * The scope a session belongs to.
  *
  * @param session - The session's project.

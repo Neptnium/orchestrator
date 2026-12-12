@@ -44,9 +44,9 @@ export interface SessionsSectionProps {
 
 /**
  * Sidebar section: the "Sessions" group, the sessions that belong to no
- * project (followed live over the `none` project stream), then the
- * "Archived sessions" entry. On a server without the projects API it is the
- * plain polled list of every session, without pin, archive or stream.
+ * project (polled every 5 s), then the "Archived sessions" entry. On a
+ * server without the projects API it is the plain list of every session,
+ * without pin or archive.
  *
  * @param props - The header's action.
  * @returns The section.
@@ -54,7 +54,8 @@ export interface SessionsSectionProps {
 export function SessionsSection({ action }: SessionsSectionProps) {
   const { sessionId } = useSidebarSelection();
   const api = useProjectsApi();
-  const { sessions, error } = useScopeSessions(NO_PROJECT, api === 'available');
+  // Polled: the sidebar opens no stream of its own (see `useSidebarSelection`).
+  const { sessions, error } = useScopeSessions(NO_PROJECT, false);
   return (
     <SidebarGroup id="sessions" title="Sessions" action={action}>
       <ScopeSessionList

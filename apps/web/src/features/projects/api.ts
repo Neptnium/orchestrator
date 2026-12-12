@@ -118,17 +118,6 @@ export function fetchScopeSessions(
 }
 
 /**
- * `GET /api/sessions/:id`: one session (the sidebar reads its project).
- *
- * @param sessionId - Session id.
- * @returns The session.
- * @throws ApiRequestError with status 404 when the session does not exist.
- */
-export function fetchSession(sessionId: string): Promise<SessionDetail> {
-  return apiJson('GET', `/api/sessions/${encodeURIComponent(sessionId)}`, SessionDetailSchema);
-}
-
-/**
  * `POST /api/sessions`: creates a session, here a worker in a project.
  *
  * @param request - Name, project, role, title, driver.

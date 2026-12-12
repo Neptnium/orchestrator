@@ -1,6 +1,6 @@
 import type { ProjectScope } from '@app/protocol';
 import { queryOptions } from '@tanstack/react-query';
-import { fetchDrivers, fetchProject, fetchProjects, fetchScopeSessions, fetchSession } from './api';
+import { fetchDrivers, fetchProject, fetchProjects, fetchScopeSessions } from './api';
 import { sessionScope } from './project-stream';
 
 /**
@@ -13,6 +13,13 @@ export const SCOPE_SESSIONS_REFRESH_MS = 5000;
 /** Refresh interval of the archived session list, in milliseconds (streams also refresh it). */
 export const ARCHIVED_SESSIONS_REFRESH_MS = 30_000;
 
+/**
+ * Refresh interval of the project list, in milliseconds: picks up projects
+ * created, renamed or archived elsewhere (a project page's stream also
+ * writes its project into the list at once).
+ */
+export const PROJECTS_REFRESH_MS = 30_000;
+
 /** Query keys of the projects feature, in one place so cache updates and invalidations agree. */
 export const projectKeys = {
   all: ['projects'] as const,
@@ -20,17 +27,21 @@ export const projectKeys = {
   project: (projectId: string) => ['projects', 'detail', projectId] as const,
   sessions: (scope: ProjectScope) => ['projects', 'sessions', scope] as const,
   archived: ['projects', 'archived'] as const,
-  sessionProject: (sessionId: string) => ['projects', 'session-project', sessionId] as const,
   drivers: ['projects', 'drivers'] as const,
 };
 
 /**
- * Query of the user's projects (archived ones included, by name).
+ * Query of the user's projects (archived ones included, by name), refreshed
+ * every 30 s and on focus.
  *
  * @returns Query options for `GET /api/projects`.
  */
 export function projectsQuery() {
-  return queryOptions({ queryKey: projectKeys.list, queryFn: fetchProjects });
+  return queryOptions({
+    queryKey: projectKeys.list,
+    queryFn: fetchProjects,
+    refetchInterval: PROJECTS_REFRESH_MS,
+  });
 }
 
 /**
@@ -77,21 +88,6 @@ export function archivedSessionsQuery() {
     queryFn: async () =>
       (await fetchScopeSessions(null, true)).filter((session) => session.archivedAt !== null),
     refetchInterval: ARCHIVED_SESSIONS_REFRESH_MS,
-  });
-}
-
-/**
- * Query of the project a session belongs to, which never changes: the
- * sidebar uses it to select (and stream) the project of the open session.
- *
- * @param sessionId - Session id.
- * @returns Query options resolving to the project id, or null.
- */
-export function sessionProjectQuery(sessionId: string) {
-  return queryOptions({
-    queryKey: projectKeys.sessionProject(sessionId),
-    queryFn: async () => (await fetchSession(sessionId)).projectId,
-    staleTime: Infinity,
   });
 }
 

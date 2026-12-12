@@ -2,13 +2,13 @@ import type { ProjectScope, SessionSummary } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useParams, useRouter } from '@tanstack/react-router';
 import { ApiRequestError } from '../../lib/http';
-import { projectsQuery, scopeSessionsQuery, sessionProjectQuery } from './queries';
+import { projectsQuery, scopeSessionsQuery } from './queries';
 import { useProjectStream } from './use-project-stream';
 
 /*
- * Where the sidebar's data comes from. It streams the selected project and
- * the project-less sessions only (docs/protocol.md "Project stream": each
- * stream holds a connection); the other projects' lists are polled.
+ * Where the sidebar's data comes from. It follows the project stream of the
+ * project page or board on screen (opened by the page, shared), and polls
+ * every other list, so a tab holds at most one SSE connection.
  */
 
 /**
@@ -42,34 +42,26 @@ interface SidebarParams {
 
 /** What {@link useSidebarSelection} returns. */
 export interface SidebarSelection {
-  /** Project of the current route (`/projects/:projectId...`), drawn selected. */
+  /** Project of the current route (`/projects/:projectId...`), drawn selected and followed live. */
   routeProjectId: string | null;
   /** Session of the current route, drawn selected. */
   sessionId: string | null;
-  /** The project the sidebar streams: the route's, or the open session's. */
-  liveProjectId: string | null;
 }
 
 /**
- * Reads what the current page selects: a project, a session, and so the
- * project whose stream the sidebar opens.
+ * Reads what the current page selects: a project, or a session.
  *
  * @remarks
- * A session page's URL has no project; the session's project, which never
- * changes, is read once (`GET /api/sessions/:id`, cached for good).
+ * The sidebar opens no stream of its own: a tab keeps at most one SSE
+ * connection (browsers allow six per origin over HTTP/1.1, and API requests
+ * queue behind them). On a project's pages it follows the project stream
+ * the page holds (the same connection); everything else is polled.
  *
  * @returns The selection.
  */
 export function useSidebarSelection(): SidebarSelection {
   const params: SidebarParams = useParams({ strict: false });
-  const routeProjectId = params.projectId ?? null;
-  const sessionId = params.sessionId ?? null;
-  const lookup = useQuery({
-    ...sessionProjectQuery(sessionId ?? ''),
-    enabled: routeProjectId === null && sessionId !== null,
-  });
-  const liveProjectId = routeProjectId ?? (sessionId === null ? null : (lookup.data ?? null));
-  return { routeProjectId, sessionId, liveProjectId };
+  return { routeProjectId: params.projectId ?? null, sessionId: params.sessionId ?? null };
 }
 
 /**

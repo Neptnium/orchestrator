@@ -153,22 +153,26 @@ drawer), and no second form can be opened meanwhile.
 - The sidebar has two groups (`features/projects`): "Sessions", the sessions
   of no project plus the "Archived sessions" entry, and "Projects", each
   project that is not archived with its sessions nested under it.
-- The project stream (`GET /api/projects/:scope/stream`, docs/protocol.md
-  "Project stream") is opened for `none` and for the selected project only:
-  the project of the current page, or of the open session (read once with
-  `GET /api/sessions/:id`). The other projects' lists are polled every 5 s
-  while expanded. One `ProjectStreamHub` per query client keeps one
-  `EventSource` per scope, shared by every subscriber (sidebar, project page,
-  board): it folds the frames (`project-stream.ts`), reconnects with backoff
-  (1 s doubling to 30 s, ±20%), keeps the last data meanwhile, re-checks the
-  login after an error (fetching `/api/auth/me`, observed or not), and closes
-  1 s after the last subscriber leaves.
+- A tab holds at most one SSE connection (browsers allow six per origin over
+  HTTP/1.1, and API requests queue behind open streams): the sidebar opens
+  no stream of its own. On a project's pages (its sessions, its board) it
+  follows the project stream the page holds (`GET /api/projects/:scope/stream`,
+  docs/protocol.md "Project stream"); every other list is polled every 5 s
+  while shown (the project list every 30 s). One `ProjectStreamHub` per query
+  client keeps one `EventSource` per scope, shared by every subscriber: it
+  folds the frames (`project-stream.ts`), reconnects with backoff (1 s
+  doubling to 30 s, ±20%), keeps the last data meanwhile, re-checks the login
+  after an error (fetching `/api/auth/me`, observed or not), writes the
+  project of each frame into the project queries, and closes 1 s after the
+  last subscriber leaves.
 - A row shows the board state of a worker on the board (pink spinner while
   fixing CI, orange circle awaiting review, green check once ready) and the
   activity otherwise (`session-state.ts`). Pinned sessions come first, then
   newest first; six rows and the open session show until "Show more".
 - Pin, archive and unarchive answers are applied to the stream and the polled
-  lists at once (`use-session-update.ts`); the stream's own frame follows.
+  lists at once (`use-session-update.ts`), unless the stream already sent
+  something newer for that session (`isStaleAnswer`: another client archived
+  it meanwhile); the stream's own frame follows.
   Archived sessions are listed at `/archived`.
 - "New project" and a project's "+ Task" are mounted once next to "New task"
   (`project-dialogs.tsx`, in `app/shell-route.tsx`) and opened with
@@ -177,7 +181,7 @@ drawer), and no second form can be opened meanwhile.
   request runs.
 - A server without the projects API (`GET /api/projects` answers 404) gets
   the plain polled session list: no Projects group, no "Archived sessions",
-  no pin or archive, no project stream. Lists keep only what they asked for
+  no pin or archive. Lists keep only what they asked for
   (the scope's sessions, archived ones), since such a server ignores the
   `projectId` and `archived` filters.
 - `/projects/:projectId` opens the board when a route is registered at

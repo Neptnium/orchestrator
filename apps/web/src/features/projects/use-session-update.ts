@@ -1,9 +1,12 @@
 import type { SessionDetail, SessionSummary, UpdateSessionRequest } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { updateSession } from './api';
-import { sessionScope, upsertActiveSession } from './project-stream';
+import { isStaleAnswer, sessionScope, upsertActiveSession } from './project-stream';
 import { projectKeys } from './queries';
 import { useProjectStreamHub } from './use-project-stream';
+
+/** No archived-session versions: a polled list knows only its rows. */
+const NOTHING_GONE: ReadonlyMap<string, number> = new Map();
 
 /**
  * Drops the sandbox of a session detail.
@@ -19,7 +22,8 @@ function summaryOf(detail: SessionDetail): SessionSummary {
 /**
  * Changes a session's pin, archive state or title (`PATCH /api/sessions/:id`)
  * and shows the answer at once: in its scope's stream, in its scope's polled
- * list, and in the archived list. The stream's own frame follows within a
+ * list, and in the archived list, unless what they hold is newer (another
+ * client changed it meanwhile). The stream's own frame follows within a
  * second and agrees.
  *
  * @param sessionId - Session to change.
@@ -35,7 +39,10 @@ export function useSessionUpdate(sessionId: string) {
       hub.applySession(summary);
       queryClient.setQueryData<readonly SessionSummary[]>(
         projectKeys.sessions(sessionScope(summary)),
-        (list) => (list === undefined ? list : upsertActiveSession(list, summary)),
+        (list) =>
+          list === undefined || isStaleAnswer(list, NOTHING_GONE, summary)
+            ? list
+            : upsertActiveSession(list, summary),
       );
       if (request.archived !== undefined) {
         queryClient.setQueryData<readonly SessionSummary[]>(projectKeys.archived, (list) =>

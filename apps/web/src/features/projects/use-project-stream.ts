@@ -1,4 +1,4 @@
-import type { Board, BoardSessionSource, ProjectScope } from '@app/protocol';
+import type { Board, BoardSessionSource, Project, ProjectScope } from '@app/protocol';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { meQuery } from '../auth/queries';
@@ -26,7 +26,9 @@ const hubs = new WeakMap<QueryClient, ProjectStreamHub>();
  * @remarks
  * After a stream error the hub re-checks the login (a 401 sends the app to
  * the login page, which unmounts every subscriber and so closes the
- * streams); a changed archived count refreshes the archived session list.
+ * streams); a changed archived count refreshes the archived session list;
+ * the project of each snapshot and `project` frame replaces the cached
+ * project list entry and detail.
  *
  * @param queryClient - The app's query client.
  * @param options - Hub options, used only when the hub is created (tests).
@@ -47,6 +49,14 @@ export function projectStreamHub(
       },
       onArchivedCount: () => {
         void queryClient.invalidateQueries({ queryKey: projectKeys.archived });
+      },
+      onProject: (project) => {
+        // One project, one truth: the page's banner, the sidebar's list and
+        // the top bar's "+ Task" read different queries.
+        queryClient.setQueryData(projectKeys.project(project.id), project);
+        queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
+          list?.map((entry) => (entry.id === project.id ? project : entry)),
+        );
       },
       ...options,
     });

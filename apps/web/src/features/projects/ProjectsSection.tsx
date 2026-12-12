@@ -15,15 +15,15 @@ const ADD_PROJECT_LABEL = 'Add project';
 /**
  * Sidebar section: the "Projects" group (SPEC.md "Sidebar") with its `+`
  * (new project) and each project that is not archived, with its sessions.
- * The selected project (the current page's, or the open session's) is
- * followed live over its project stream; the others are polled. Nothing is
+ * The project of the page on screen is followed live over the stream its
+ * page holds; the others are polled (one SSE connection per tab at most). Nothing is
  * drawn when the server has no projects API yet.
  *
  * @returns The section.
  */
 export function ProjectsSection() {
   const { data, error, isPending } = useQuery(projectsQuery());
-  const { routeProjectId, sessionId, liveProjectId } = useSidebarSelection();
+  const { routeProjectId, sessionId } = useSidebarSelection();
   const show = openCreateProject;
   const projects = data?.filter((project) => project.archivedAt === null) ?? [];
   // A server without the projects API (404): no group at all, as before projects.
@@ -55,7 +55,7 @@ export function ProjectsSection() {
         key={project.id}
         project={project}
         selected={routeProjectId === project.id}
-        live={liveProjectId === project.id}
+        live={routeProjectId === project.id}
         selectedSessionId={sessionId}
       />
     ));

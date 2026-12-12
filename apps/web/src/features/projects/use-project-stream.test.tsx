@@ -7,6 +7,7 @@ import { cleanup, render } from '../../../test/dom';
 import {
   FIXTURE_NOW,
   board,
+  fixtureTime,
   project,
   projectSnapshot,
   workerBySlug,
@@ -297,6 +298,61 @@ describe('useProjectStream', () => {
       hub.removeSession(project.id, workerBySlug('star-trails').summary.id);
     });
     expect(probe('a').dataset.ids?.split(',')).toHaveLength(7);
+  });
+
+  it('ignores a mutation answer older than what the stream sent', () => {
+    renderWithClient(<Probe scope={project.id} name="a" />);
+    last().snapshot();
+    const hub = projectStreamHub(client);
+    const elf = workerBySlug('elf-run').summary;
+    const at = (minutes: number): string => fixtureTime(120 + minutes);
+    // Another client archived it (T+2); this client's pin answer (T+1) arrives later.
+    last().frame('session', {
+      session: { ...elf, archivedAt: at(2), updatedAt: at(2) },
+      archivedSessionCount: 2,
+    });
+    act(() => {
+      hub.applySession(SessionSummarySchema.parse({ ...elf, pinnedAt: at(1), updatedAt: at(1) }));
+    });
+    expect(probe('a').dataset.ids).not.toContain(elf.id);
+    // A newer answer (an unarchive made after it) does apply.
+    act(() => {
+      hub.applySession(SessionSummarySchema.parse({ ...elf, updatedAt: at(3) }));
+    });
+    expect(probe('a').dataset.ids).toContain(elf.id);
+
+    // Older than the row the stream holds: ignored too.
+    const star = workerBySlug('star-trails').summary;
+    last().frame('session', {
+      session: { ...star, title: 'Renamed', updatedAt: at(5) },
+      archivedSessionCount: 2,
+    });
+    act(() => {
+      hub.applySession(
+        SessionSummarySchema.parse({ ...star, archivedAt: at(4), updatedAt: at(4) }),
+      );
+    });
+    expect(probe('a').dataset.ids).toContain(star.id);
+
+    // A deleted session never comes back.
+    last().frame('session-removed', { sessionId: star.id, archivedSessionCount: 2 });
+    act(() => {
+      hub.applySession(SessionSummarySchema.parse({ ...star, updatedAt: at(9) }));
+    });
+    expect(probe('a').dataset.ids).not.toContain(star.id);
+  });
+
+  it('writes the project of snapshots and project frames into the project queries', () => {
+    client.setQueryData(projectKeys.list, [projectSnapshot(project.id)?.project]);
+    renderWithClient(<Probe scope={project.id} name="a" />);
+    last().snapshot();
+    expect(client.getQueryData(projectKeys.project(project.id))).toEqual(
+      projectSnapshot(project.id)?.project,
+    );
+    const archived = { ...projectSnapshot(project.id)?.project, archivedAt: FIXTURE_NOW };
+    last().frame('project', archived);
+    expect(client.getQueryData(projectKeys.project(project.id))).toEqual(archived);
+    expect(client.getQueryData(projectKeys.list)).toEqual([archived]);
   });
 
   it('opens nothing for a null scope', () => {

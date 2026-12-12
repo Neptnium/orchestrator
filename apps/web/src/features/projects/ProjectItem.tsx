@@ -41,7 +41,7 @@ export interface ProjectItemProps {
   project: Project;
   /** The current page is this project's: the row gets the selected fill. */
   selected: boolean;
-  /** Follow its sessions live (the selected project); polled otherwise. */
+  /** Follow its sessions over the stream of its page on screen; polled otherwise. */
   live: boolean;
   /** Session of the current page. */
   selectedSessionId: string | null;

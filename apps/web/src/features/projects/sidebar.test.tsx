@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { NO_PROJECT, SessionSummarySchema, sessionDisplayTitle } from '@app/protocol';
+import { SessionSummarySchema, sessionDisplayTitle } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,6 +17,7 @@ import {
   CREATED_PROJECT_ID,
   CREATED_SESSION_ID,
   FIXTURE_NOW,
+  createdSession,
   project,
   projectRecord,
   workerBySlug,
@@ -157,20 +158,44 @@ describe('projects in the sidebar', () => {
     expect(hasText('Show 3 more', projects)).toBe(true);
   });
 
-  it('streams the selected project and the project-less sessions, and polls the others', async () => {
+  it('opens at most one stream per tab: none of its own, the page project stream shared', async () => {
+    // Home: nothing streams; every list is polled.
     const app = await renderApp({ route: '/' });
     await waitFor(() => row('sleigh-bus'));
-    expect(app.projectStreams.map((stream) => stream.url)).toEqual([
-      `/api/projects/${NO_PROJECT}/stream`,
-    ]);
+    await settle();
+    expect(app.projectStreams).toHaveLength(0);
     expect(
       app.requests.some((request) => request.path === '/api/sessions' && request.method === 'GET'),
     ).toBe(true);
 
-    // Opening one of its sessions selects the project: its stream opens.
+    // A session page holds its session stream: the sidebar keeps polling.
+    click(row('sleigh-bus')!.querySelector('a')!);
+    await waitFor(() => app.streams.length === 1);
+    await settle();
+    expect(app.projectStreams).toHaveLength(0);
+
+    // The project page opens the project's stream; the sidebar follows the same one.
     click(named<HTMLAnchorElement>('nav a', 'cctf-2')!);
-    await waitFor(() => app.projectStreams.some((s) => s.url.includes(project.id)));
-    expect(projectStream(app, project.id).closed()).toBe(false);
+    await waitFor(() => app.projectStreams.length === 1);
+    await settle();
+    expect(app.projectStreams.map((stream) => stream.url)).toEqual([
+      `/api/projects/${project.id}/stream`,
+    ]);
+    expect(app.streams.every((stream) => stream.closed())).toBe(true);
+  });
+
+  it('applies project frames to the project queries: an archived project leaves the sidebar', async () => {
+    const app = await renderApp({ route: PROJECT_ROUTE });
+    await waitFor(() => named<HTMLButtonElement>('header button', 'New task')?.disabled === false);
+    act(() => {
+      projectStream(app, project.id).send('project', {
+        ...projectRecord(),
+        archivedAt: FIXTURE_NOW,
+      });
+    });
+    await waitFor(() => named('nav a', 'cctf-2') === null);
+    expect(named<HTMLButtonElement>('header button', 'New task')?.disabled).toBe(true);
+    expect(hasText('This project is archived', document.querySelector('main')!)).toBe(true);
   });
 
   it('follows the project stream: upserts, archives, removals and new sessions', async () => {
@@ -457,7 +482,22 @@ describe('creating', () => {
   });
 
   it('starts a worker in the project from "+ Task" and opens it', async () => {
-    const app = await renderApp({ route: PROJECT_ROUTE });
+    // Like the server: once created, the worker is in the project's list.
+    let created: unknown = null;
+    const app = await renderApp({
+      route: PROJECT_ROUTE,
+      respond: (request) => {
+        if (request.method === 'POST' && request.pathname === '/api/sessions') {
+          created = createdSession(request.body);
+          return undefined;
+        }
+        if (created !== null && request.searchParams.get('projectId') === project.id) {
+          const listed = workers.map((fixture) => fixture.summary);
+          return json([created, ...listed.filter((summary) => summary.projectId === project.id)]);
+        }
+        return undefined;
+      },
+    });
     const add = await waitFor(() => {
       const button = named<HTMLButtonElement>('header button', 'New task');
       return button !== null && !button.disabled ? button : null;

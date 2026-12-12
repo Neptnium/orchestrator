@@ -9,6 +9,7 @@ import {
   type DriverInfo,
   type Project,
   type SessionDetail,
+  type SessionSummary,
 } from '@app/protocol';
 import {
   useMutation,
@@ -26,6 +27,7 @@ import { DropdownTrigger } from '../../ui/DropdownTrigger';
 import { Menu, type MenuItem } from '../../ui/Menu';
 import { TextField } from '../../ui/TextField';
 import { createProjectSession } from './api';
+import { upsertActiveSession } from './project-stream';
 import { ProjectAvatar } from './ProjectAvatar';
 import { projectDriversQuery, projectKeys } from './queries';
 import { useProjectStreamHub } from './use-project-stream';
@@ -87,7 +89,11 @@ export function useCreateProjectTask(
     onSuccess: async (detail) => {
       const { sandbox: _sandbox, ...summary } = detail;
       hub.applySession(summary);
-      queryClient.setQueryData(projectKeys.sessionProject(detail.id), detail.projectId);
+      // The sidebar polls this list on the session page it opens next.
+      queryClient.setQueryData<readonly SessionSummary[]>(
+        projectKeys.sessions(projectId),
+        (list) => (list === undefined ? list : upsertActiveSession(list, summary)),
+      );
       void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) });
       onCreated();
       await navigate({ to: '/sessions/$sessionId', params: { sessionId: detail.id } });

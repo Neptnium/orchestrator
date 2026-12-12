@@ -1,13 +1,15 @@
-import type { ProjectScope, SessionSummary } from '@app/protocol';
+import type { Project, ProjectScope, SessionSummary } from '@app/protocol';
 import { projectStreamPath } from './api';
 import {
   PROJECT_STREAM_EVENTS,
   applyLocalSession,
   applyProjectFrame,
   initialProjectStreamState,
+  isStaleAnswer,
   removeActiveSession,
   sessionScope,
   parseProjectFrame,
+  type ProjectStreamFrame,
   type ProjectStreamState,
 } from './project-stream';
 
@@ -53,6 +55,11 @@ export interface ProjectStreamHubOptions {
    * the first snapshot), so the caller can refresh its archived list.
    */
   onArchivedCount?: (scope: ProjectScope, count: number) => void;
+  /**
+   * Called with the project of every snapshot and `project` frame, so the
+   * caller can update its other copies of it (project list and detail).
+   */
+  onProject?: (project: Project) => void;
   /** Reconnection delays; {@link DEFAULT_PROJECT_STREAM_BACKOFF} by default. */
   backoff?: ProjectStreamBackoff;
   /** Time a connection outlives its last subscriber; {@link PROJECT_STREAM_LINGER_MS} by default. */
@@ -66,6 +73,8 @@ interface Entry {
   state: ProjectStreamState;
   listeners: Set<() => void>;
   source: EventSource | null;
+  /** Version (`updatedAt` in ms) of the sessions the stream archived; `Infinity` once deleted. */
+  gone: Map<string, number>;
   retryTimer: ReturnType<typeof setTimeout> | undefined;
   lingerTimer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -89,6 +98,34 @@ export function reconnectDelay(
 }
 
 /**
+ * Records the version of a session that leaves (archived) or rejoins the
+ * active list, for {@link isStaleAnswer}.
+ *
+ * @param gone - Versions of the archived and deleted sessions.
+ * @param session - The session's latest state.
+ */
+function noteVersion(gone: Map<string, number>, session: SessionSummary): void {
+  if (session.archivedAt === null) gone.delete(session.id);
+  else gone.set(session.id, Date.parse(session.updatedAt));
+}
+
+/**
+ * Records what a frame says about archived and deleted sessions.
+ *
+ * @param gone - Versions of the archived and deleted sessions.
+ * @param frame - The frame.
+ */
+function noteFrame(gone: Map<string, number>, frame: ProjectStreamFrame): void {
+  if (frame.type === 'snapshot') {
+    for (const session of frame.data.sessions) gone.delete(session.id);
+  } else if (frame.type === 'session') {
+    noteVersion(gone, frame.data.session);
+  } else if (frame.type === 'session-removed') {
+    gone.set(frame.data.sessionId, Infinity);
+  }
+}
+
+/**
  * Keeps one project stream connection per scope, shared by every
  * subscriber, and folds its frames into a {@link ProjectStreamState}.
  *
@@ -109,6 +146,7 @@ export class ProjectStreamHub {
   private readonly open: (url: string) => EventSource;
   private readonly onError: (scope: ProjectScope) => void;
   private readonly onArchivedCount: (scope: ProjectScope, count: number) => void;
+  private readonly onProject: (project: Project) => void;
   private readonly backoff: ProjectStreamBackoff;
   private readonly lingerMs: number;
   private readonly random: () => number;
@@ -122,6 +160,7 @@ export class ProjectStreamHub {
     this.open = options.open ?? ((url) => new EventSource(url));
     this.onError = options.onError ?? (() => undefined);
     this.onArchivedCount = options.onArchivedCount ?? (() => undefined);
+    this.onProject = options.onProject ?? (() => undefined);
     this.backoff = options.backoff ?? DEFAULT_PROJECT_STREAM_BACKOFF;
     this.lingerMs = options.lingerMs ?? PROJECT_STREAM_LINGER_MS;
     this.random = options.random ?? Math.random;
@@ -141,6 +180,7 @@ export class ProjectStreamHub {
         state: this.getState(scope),
         listeners: new Set(),
         source: null,
+        gone: new Map(),
         retryTimer: undefined,
         lingerTimer: undefined,
       };
@@ -179,15 +219,20 @@ export class ProjectStreamHub {
 
   /**
    * Applies a mutation's answer (pin, archive, title, create) to its scope,
-   * ahead of the stream's own frame.
+   * ahead of the stream's own frame. An answer older than what the stream
+   * already sent for that session (another client archived it meanwhile) is
+   * ignored, as is any answer for a deleted session.
    *
    * @param session - The session as the API returned it.
    */
   applySession(session: SessionSummary): void {
     const entry = this.entries.get(sessionScope(session));
-    if (entry === undefined) return;
-    const data = applyLocalSession(entry.state.data, session);
-    if (data !== entry.state.data) this.update(entry, { ...entry.state, data });
+    const current = entry?.state.data;
+    if (entry === undefined || current === null || current === undefined) return;
+    if (isStaleAnswer(current.sessions, entry.gone, session)) return;
+    noteVersion(entry.gone, session);
+    const data = applyLocalSession(current, session);
+    if (data !== current) this.update(entry, { ...entry.state, data });
   }
 
   /**
@@ -200,6 +245,7 @@ export class ProjectStreamHub {
     const entry = this.entries.get(scope);
     const data = entry?.state.data;
     if (entry === undefined || data === null || data === undefined) return;
+    entry.gone.set(sessionId, Infinity);
     const sessions = removeActiveSession(data.sessions, sessionId);
     if (sessions !== data.sessions)
       this.update(entry, { ...entry.state, data: { ...data, sessions } });
@@ -231,6 +277,10 @@ export class ProjectStreamHub {
         }
         const previous = entry.state.data;
         const data = applyProjectFrame(previous, frame);
+        noteFrame(entry.gone, frame);
+        const project = frame.type === 'snapshot' ? frame.data.project : null;
+        if (frame.type === 'project') this.onProject(frame.data);
+        else if (project !== null) this.onProject(project);
         if (frame.type === 'snapshot') {
           this.update(entry, { ...entry.state, connection: 'live', data, failures: 0 });
         } else if (data !== entry.state.data) {
