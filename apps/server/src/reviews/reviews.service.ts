@@ -264,7 +264,7 @@ export class ReviewsService {
         pr.number !== active.pull_request_number);
     const cancelled = expired ? await this.cancelIn(tx, active, reason) : null;
     const requested =
-      worker.automation.autoReview === true && change !== 'closed' && change !== 'merged'
+      worker.automation.autoReview && change !== 'closed' && change !== 'merged'
         ? await this.requestIn(tx, worker, pr, 'auto', { rerun: false, agent: null })
         : null;
     return () => {

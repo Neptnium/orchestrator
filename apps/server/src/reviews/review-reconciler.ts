@@ -244,10 +244,7 @@ export class ReviewReconciler {
       .executeTakeFirst();
     if (run === undefined) return;
     let sandboxId: string | null = null;
-    if (
-      run.verdict === 'changes_requested' &&
-      context.worker.automation.fixReviewComments === true
-    ) {
+    if (run.verdict === 'changes_requested' && context.worker.automation.fixReviewComments) {
       const delivery = await this.reviews.deliverIn(tx, run, context);
       if ('sandboxId' in delivery) sandboxId = delivery.sandboxId;
     }
