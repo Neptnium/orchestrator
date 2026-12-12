@@ -724,27 +724,32 @@ export interface WorkerOutputView {
  * Secrets: the output leaves the worker's sandbox for the orchestrator's,
  * which holds less (a worker may push to the repository, an orchestrator
  * may not). Stored events are redacted one at a time, and a secret that
- * spans two chunks of a message is in neither of them: joining the chunks
- * would rebuild it, and returning them apart would still hand over both
- * halves. So:
+ * spans two chunks is in neither of them: joining the chunks would rebuild
+ * it, and returning them apart would still hand over both parts. The unit
+ * is therefore the text of a turn, in the order the agent wrote it,
+ * whatever lies between two runs of it (a prompt queued meanwhile, a tool
+ * call, a new message id):
  * - every text is joined first, redacted next with `redactor`, and cut last
  *   (a cut made first could leave half of a secret);
- * - when another entry separates two runs of one message (a prompt queued
- *   while the agent writes) and a secret spans the gap, the message is
- *   returned whole, redacted, at its first run;
- * - after missing events, the first run of text is left out, unless the
- *   `turn.started` of its turn comes after them and before it: its first
- *   chunks may be among the missing ones, and a secret that started in them
- *   could not be recognised. An agent writes one message at a time, so the
- *   messages after that one began later;
- * - the run the agent may still be writing (the last one of a turn that has
- *   not completed, or the one before missing events) also loses an ending
- *   that is the start of a secret: the rest may be in the next chunk.
+ * - text that may have stopped in the middle of a secret loses an ending
+ *   that is the start of one (`redactPartialTail`). That is the last run of
+ *   text of a turn, unless the agent ended the turn itself (`end_turn`): it
+ *   may still be written, or its turn was cancelled, failed or cut off, or
+ *   the session was detached or ended, or the events after it are missing;
+ * - text whose beginning may be missing loses a beginning that is the end
+ *   of a secret (`redactPartialHead`). That is the first run of text after
+ *   missing events, unless the `turn.started` of its turn comes after them
+ *   and before it. An agent writes one message at a time, so the text after
+ *   that run began later;
+ * - all of this applies to the text of a turn as a whole: when a secret, or
+ *   such a beginning or ending, spans the gap between two runs, the runs go
+ *   out as one entry, at the first of them.
  *
  * What this cannot do: the redactor only knows the values it holds. The
  * server's registry holds its configuration secrets and the repository
  * tokens it issued since it started; a value only the worker's runner knew
- * is caught only where a single stored event held it whole.
+ * is caught only where a single stored event held it whole. And a part of
+ * a secret shorter than four characters is not recognised at either end.
  *
  * @param events - Consecutive events of the worker, in seq order (the
  *   server passes the last {@link MAX_ORCHESTRATOR_OUTPUT_EVENTS}).
@@ -756,7 +761,7 @@ export interface WorkerOutputView {
  */
 export function recentWorkerOutput(
   events: readonly SessionEvent[],
-  redactor: Pick<SecretRedactor, 'redact' | 'redactPartialTail'>,
+  redactor: Pick<SecretRedactor, 'redact' | 'redactPartialHead' | 'redactPartialTail'>,
   maxChars = DEFAULT_ORCHESTRATOR_OUTPUT_CHARS,
 ): WorkerOutputView {
   interface Draft {
@@ -764,14 +769,18 @@ export function recentWorkerOutput(
     ts: string;
     kind: OrchestratorOutputKind;
     text: string;
-    /** Message of an `assistant` draft, so its next chunks join it. */
+    /** Turn of a run of the agent's text; null for any other entry. */
+    turn: string | null;
+    /** Message of that run, so its next chunks join it. */
     message: string | null;
-    /** True for a run of text whose first chunks may be missing. */
+    /** True for a run of text whose beginning may be missing. */
     cut: boolean;
-    /** True for a run of text whose last chunks may be missing, or not written yet. */
+    /** True for a run of text that may have stopped in the middle of a secret. */
     open: boolean;
+    /** True once `text` went through the redactor. */
+    redacted: boolean;
   }
-  /** The run of text the agent may still be writing, and its turn. */
+  /** The last run of text of the turn that may still be writing. */
   interface Writing {
     run: Draft;
     turnId: string;
@@ -793,9 +802,11 @@ export function recentWorkerOutput(
       ts: event.ts,
       kind,
       text,
+      turn: null,
       message: null,
       cut: false,
       open: false,
+      redacted: false,
     };
     drafts.push(draft);
     return draft;
@@ -806,14 +817,17 @@ export function recentWorkerOutput(
     drafts = drafts.filter((draft) => !gone.has(draft));
     waiting.clear();
   };
+  // The text being written stops here without the agent having ended its turn.
+  const interrupt = (): void => {
+    if (writing !== null) writing.run.open = true;
+    writing = null;
+  };
   for (const event of events) {
     if (event.seq !== previousSeq + 1) {
       missing = true;
       doubtful = true;
       turnsStarted.clear();
-      // The end of the text being written may be among the missing events.
-      if (writing !== null) writing.run.open = true;
-      writing = null;
+      interrupt();
     }
     previousSeq = event.seq;
     switch (event.type) {
@@ -834,7 +848,10 @@ export function recentWorkerOutput(
         if (writing !== null && writing.run === drafts.at(-1) && writing.run.message === message) {
           writing.run.text += text;
         } else {
+          // Text of another turn: the turn before it did not say how it ended.
+          if (writing !== null && writing.turnId !== turnId) interrupt();
           const run = add(event, 'assistant', text);
+          run.turn = turnId;
           run.message = message;
           run.cut = doubtful && !turnsStarted.has(turnId);
           doubtful = false;
@@ -881,61 +898,74 @@ export function recentWorkerOutput(
         turnsStarted.add(event.payload.turnId);
         break;
       case 'turn.completed':
-        // No chunk of that turn can follow: its text is complete.
-        if (writing?.turnId === event.payload.turnId) writing = null;
+        if (writing?.turnId === event.payload.turnId) {
+          // Only an agent that ended its turn itself wrote all it meant to.
+          if (event.payload.stopReason === 'end_turn') writing = null;
+          else interrupt();
+        }
         dropWaiting();
         break;
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':
       case 'session.failed':
-        writing = null;
+        interrupt();
         dropWaiting();
         break;
       default:
         break;
     }
   }
-  if (writing !== null) writing.run.open = true;
+  // What is still being written may go on in an event that is not there yet.
+  interrupt();
 
-  // Runs of one message that another entry separates would be redacted apart.
-  // They are compared in groups of runs that follow one another in the
-  // message: a run whose start is missing does not continue the one before.
-  const messages = new Map<string, Draft[][]>();
+  // The text of each turn, in the order it was written, in stretches: text
+  // after missing events does not continue the text before them.
+  const stretches = new Map<string, Draft[][]>();
   for (const draft of drafts) {
-    if (draft.message === null) continue;
-    let groups = messages.get(draft.message);
-    if (groups === undefined) {
-      groups = [];
-      messages.set(draft.message, groups);
+    if (draft.turn === null) continue;
+    let ofTurn = stretches.get(draft.turn);
+    if (ofTurn === undefined) {
+      ofTurn = [];
+      stretches.set(draft.turn, ofTurn);
     }
-    const group = groups.at(-1);
-    if (group === undefined || draft.cut) groups.push([draft]);
-    else group.push(draft);
+    const stretch = ofTurn.at(-1);
+    if (stretch === undefined || draft.cut) ofTurn.push([draft]);
+    else stretch.push(draft);
   }
-  for (const groups of messages.values()) {
-    for (const runs of groups) {
-      const [first, ...later] = runs;
-      if (first === undefined || later.length === 0) continue;
-      const joined = runs.map((run) => run.text).join('');
-      const apart = runs.map((run) => redactor.redact(run.text)).join('');
-      if (redactor.redact(joined) === apart) continue;
-      // A secret spans a gap: the text goes out whole, or not at all when its start is missing.
-      first.text = joined;
-      first.open = runs.some((run) => run.open);
-      for (const run of later) run.text = '';
+  for (const ofTurn of stretches.values()) {
+    for (const runs of ofTurn) {
+      const beginningMissing = runs[0]?.cut === true;
+      const endMissing = runs.at(-1)?.open === true;
+      const redactText = (text: string, atStart: boolean, atEnd: boolean): string => {
+        let result = redactor.redact(text);
+        if (atStart && beginningMissing) result = redactor.redactPartialHead(result);
+        if (atEnd && endMissing) result = redactor.redactPartialTail(result);
+        return result;
+      };
+      const whole = redactText(runs.map((run) => run.text).join(''), true, true);
+      const apart = runs.map((run, index) =>
+        redactText(run.text, index === 0, index === runs.length - 1),
+      );
+      // Apart, the runs must say exactly what the whole says: otherwise a
+      // secret, or a part of one at an end, spans a gap between two of them.
+      const spanned = whole !== apart.join('');
+      runs.forEach((run, index) => {
+        if (spanned) run.text = index === 0 ? whole : '';
+        else run.text = apart[index] ?? '';
+        run.redacted = true;
+      });
     }
   }
 
-  const whole = drafts.filter((draft) => !draft.cut);
   const entries: OrchestratorOutputEntry[] = [];
   // NaN compares false with everything, so it would pass every limit below.
   let budget = Number.isNaN(maxChars)
     ? 0
     : Math.max(0, Math.min(Math.floor(maxChars), MAX_ORCHESTRATOR_OUTPUT_CHARS));
   let truncated = missing;
-  for (let index = whole.length - 1; index >= 0; index--) {
-    const draft = whole[index];
+  for (let index = drafts.length - 1; index >= 0; index--) {
+    const draft = drafts[index];
     if (draft === undefined || draft.text === '') continue;
     const limit =
       entries.length < MAX_ORCHESTRATOR_OUTPUT_ENTRIES
@@ -946,9 +976,7 @@ export function recentWorkerOutput(
       break;
     }
     // Joined, then redacted, then cut: in that order, see the remarks.
-    const redacted = draft.open
-      ? redactor.redactPartialTail(draft.text)
-      : redactor.redact(draft.text);
+    const redacted = draft.redacted ? draft.text : redactor.redact(draft.text);
     if (redacted === '') continue;
     const text = cutToTail(redacted, limit);
     if (text === '') {

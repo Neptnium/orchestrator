@@ -155,6 +155,28 @@ export class SecretRedactor {
   }
 
   /**
+   * Like {@link SecretRedactor.redact}, for text whose beginning may be
+   * missing (the end of a message whose first part is not at hand): a head
+   * that is the end of a registered secret (4 characters or more) is
+   * replaced too, since the rest of the secret would be in what came before.
+   * The mirror of {@link SecretRedactor.redactPartialTail}.
+   *
+   * @param text - Text that may begin in the middle of a secret.
+   * @returns The text with whole secrets and a partial leading one replaced.
+   */
+  redactPartialHead(text: string): string {
+    const result = this.redact(text);
+    for (const value of this.values) {
+      for (let length = Math.min(value.length - 1, result.length); length >= 4; length -= 1) {
+        if (result.startsWith(value.slice(value.length - length))) {
+          return `${REDACTED}${result.slice(length)}`;
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
    * Returns a copy of a JSON-like value with every string redacted, property
    * names included: in data without a schema (a tool's arguments) a key is
    * as free-form as a value.

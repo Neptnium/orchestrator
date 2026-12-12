@@ -1368,78 +1368,121 @@ describe('recentWorkerOutput', () => {
       type: 'usage.updated',
       payload: { driver: 'claude-code', accountLabel: null, planLabel: null, meters: [] },
     };
+    // The end of a token whose beginning is in an event before the window.
     const tail = `${SECRET.slice(14)} is the end of a token.`;
 
-    it('leaves out the first run of text when it begins the window: its start is missing', () => {
+    it('hides the end of a secret at the beginning of the first text: its start is missing', () => {
       const bodies = [
         delta('m-1', tail),
         delta('m-1', ' More.'),
         toolCall('c-1', 'Run it'),
         delta('m-2', 'Fait.'),
+        turnEnd,
       ];
-      expect(recentWorkerOutput(from(500, bodies), secrets())).toEqual({
+      const result = recentWorkerOutput(from(500, bodies), secrets());
+      expect(result).toEqual({
         entries: [
+          {
+            seq: 500,
+            ts: TS,
+            kind: 'assistant',
+            text: `${REDACTED} is the end of a token. More.`,
+            truncated: false,
+          },
           { seq: 502, ts: TS, kind: 'tool', text: 'Run it', truncated: false },
           { seq: 503, ts: TS, kind: 'assistant', text: 'Fait.', truncated: false },
         ],
         truncated: true,
       });
-      // The same events from seq 1 are a whole log: the run is complete, and kept.
-      expect(recentWorkerOutput(from(1, bodies), secrets()).entries).toHaveLength(3);
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
+      // The same events from seq 1 are a whole log: nothing came before that text.
+      expect(recentWorkerOutput(from(1, bodies), secrets()).entries[0]?.text).toBe(`${tail} More.`);
     });
 
-    it('leaves it out too when other events of its turn come before it in the window', () => {
-      // The chunk before these may hold the first half of a secret.
+    it('hides it too when other events of its turn come before it in the window', () => {
+      // The chunk before these may hold the first half of the secret.
       for (const before of [
         usage,
         toolResult('c-0', 'completed'),
         prompt('go'),
         toolCall('c-0', 'x'),
       ]) {
-        const result = recentWorkerOutput(from(500, [before, delta('m-1', tail)]), secrets());
-        expect(result.entries.map((item) => item.kind)).not.toContain('assistant');
+        const result = recentWorkerOutput(
+          from(500, [before, delta('m-1', tail), turnEnd]),
+          secrets(),
+        );
+        expect(result.entries.at(-1)?.text).toBe(`${REDACTED} is the end of a token.`);
         expect(result.truncated).toBe(true);
         expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
       }
     });
 
-    it('keeps the first run when the window holds the start of its turn', () => {
+    it('leaves the first text as it is when the window holds the start of its turn', () => {
       expect(
-        recentWorkerOutput(from(500, [prompt('go'), turnStart, delta('m-1', 'ok')]), secrets()),
+        recentWorkerOutput(
+          from(500, [prompt('go'), turnStart, delta('m-1', tail), turnEnd]),
+          secrets(),
+        ),
       ).toEqual({
         entries: [
           { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
-          { seq: 502, ts: TS, kind: 'assistant', text: 'ok', truncated: false },
+          // Nothing of that message can be before the window: this is not the end of a secret.
+          { seq: 502, ts: TS, kind: 'assistant', text: tail, truncated: false },
         ],
         truncated: true,
       });
     });
 
-    it('only doubts the first run: the messages after it began inside the window', () => {
+    it('only doubts the beginning of the first text: what follows began inside the window', () => {
       const result = recentWorkerOutput(
         from(500, [
           delta('m-1', tail),
-          delta('m-2', 'Deux.'),
+          delta('m-2', tail),
           toolCall('c-1', 'Run'),
           delta('m-3', 'Trois.'),
+          turnEnd,
         ]),
         secrets(),
       );
-      expect(result.entries.map((item) => item.text)).toEqual(['Deux.', 'Run', 'Trois.']);
-      expect(result.truncated).toBe(true);
+      expect(result.entries.map((item) => item.text)).toEqual([
+        `${REDACTED} is the end of a token.`,
+        tail,
+        'Run',
+        'Trois.',
+      ]);
     });
 
-    it('leaves the whole message out when a secret spans its cut run and a later one', () => {
-      // First half in the run whose start is missing, second half after a prompt.
+    it('returns the text whole when the end of a secret spans its first two runs', () => {
+      // Four characters of the token, a queued prompt, then the last six.
+      const result = recentWorkerOutput(
+        from(500, [
+          delta('m-1', SECRET.slice(14, 18)),
+          prompt('et ensuite ?'),
+          delta('m-1', `${SECRET.slice(18)} suite`),
+          turnEnd,
+        ]),
+        secrets(),
+      );
+      expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
+        [500, 'assistant', `${REDACTED} suite`],
+        [501, 'user_prompt', 'et ensuite ?'],
+      ]);
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(14, 18));
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(18));
+    });
+
+    it('returns the text whole when a whole secret spans the first run and a later one', () => {
       const result = recentWorkerOutput(
         from(500, [
           delta('m-1', `end of something. Token ${SECRET.slice(0, 14)}`),
           prompt('et ensuite ?'),
           delta('m-1', `${SECRET.slice(14)} done.`),
+          turnEnd,
         ]),
         secrets(),
       );
       expect(result.entries.map((item) => [item.kind, item.text])).toEqual([
+        ['assistant', `end of something. Token ${REDACTED} done.`],
         ['user_prompt', 'et ensuite ?'],
       ]);
       expect(result.truncated).toBe(true);
@@ -1473,7 +1516,7 @@ describe('recentWorkerOutput', () => {
       expect(result.truncated).toBe(true);
     });
 
-    it('does not join text across the hole, and doubts the run after it', () => {
+    it('does not join text across the hole: each side may have lost a part of a secret', () => {
       const result = recentWorkerOutput(
         [
           at(1, turnStart),
@@ -1481,31 +1524,159 @@ describe('recentWorkerOutput', () => {
           // seq 3, the middle of the token, is missing.
           at(4, delta('m-1', `${SECRET.slice(16)} done.`)),
           at(5, delta('m-2', 'Suite.')),
+          at(6, turnEnd),
         ],
         secrets(),
       );
-      // The run before the hole loses its end (the start of the token), the run after it is left out.
+      // Before the hole the text loses its end, after it its beginning.
       expect(result.entries.map((item) => [item.seq, item.text])).toEqual([
         [2, `Token ${REDACTED}`],
+        [4, `${REDACTED} done.`],
         [5, 'Suite.'],
       ]);
       expect(result.truncated).toBe(true);
     });
 
-    it('trusts a run after the hole when its turn starts after the hole', () => {
+    it('trusts the text after the hole when its turn starts after the hole', () => {
+      const end = `${SECRET.slice(14)} fin.`;
       const result = recentWorkerOutput(
-        [at(1, prompt('un')), at(7, turnStart), at(8, delta('m-1', 'ok'))],
+        [at(1, prompt('un')), at(7, turnStart), at(8, delta('m-1', end)), at(9, turnEnd)],
         secrets(),
       );
-      expect(result.entries.map((item) => item.text)).toEqual(['un', 'ok']);
+      expect(result.entries.map((item) => item.text)).toEqual(['un', end]);
     });
 
     it('forgets the turns that started before the hole', () => {
       const result = recentWorkerOutput(
-        [at(1, turnStart), at(2, prompt('un')), at(9, delta('m-1', `${SECRET.slice(14)} fin.`))],
+        [
+          at(1, turnStart),
+          at(2, prompt('un')),
+          at(9, delta('m-1', `${SECRET.slice(14)} fin.`)),
+          at(10, turnEnd),
+        ],
         secrets(),
       );
-      expect(result.entries.map((item) => item.text)).toEqual(['un']);
+      expect(result.entries.map((item) => item.text)).toEqual(['un', `${REDACTED} fin.`]);
+    });
+  });
+
+  describe('across the messages of one turn', () => {
+    const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
+
+    it('returns the text whole when a secret spans two messages that a tool call separates', () => {
+      // A driver starts a new message id when a tool call appears, also between two chunks.
+      const bodies = [
+        turnStart,
+        delta('m-1', `Token ${SECRET.slice(0, 14)}`),
+        toolCall('c-1', 'Run it'),
+        delta('m-2', `${SECRET.slice(14)} fin.`),
+        turnEnd,
+      ];
+      const result = recentWorkerOutput(numbered(bodies), secrets());
+      expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
+        [2, 'assistant', `Token ${REDACTED} fin.`],
+        [3, 'tool', 'Run it'],
+      ]);
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 14));
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
+    });
+
+    it('does so when the secret is still being written', () => {
+      expect(
+        output(
+          [
+            turnStart,
+            delta('m-1', `Token ${SECRET.slice(0, 8)}`),
+            toolCall('c-1', 'Run it'),
+            delta('m-2', SECRET.slice(8, 16)),
+          ],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', `Token ${REDACTED}`],
+        ['tool', 'Run it'],
+      ]);
+    });
+
+    it('does so when a secret spans three runs', () => {
+      expect(
+        output(
+          [
+            turnStart,
+            delta('m-1', `Token ${SECRET.slice(0, 8)}`),
+            prompt('un'),
+            delta('m-1', SECRET.slice(8, 16)),
+            toolCall('c-1', 'Run it'),
+            delta('m-2', `${SECRET.slice(16)}.`),
+            turnEnd,
+          ],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', `Token ${REDACTED}.`],
+        ['user_prompt', 'un'],
+        ['tool', 'Run it'],
+      ]);
+    });
+
+    it('keeps the messages apart when no secret spans them', () => {
+      expect(
+        output(
+          [
+            turnStart,
+            delta('m-1', `Token ${SECRET}. `),
+            toolCall('c-1', 'Run it'),
+            delta('m-2', 'Fait.'),
+            turnEnd,
+          ],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', `Token ${REDACTED}. `],
+        ['tool', 'Run it'],
+        ['assistant', 'Fait.'],
+      ]);
+    });
+
+    it('never joins the text of two turns: a turn does not continue the one before', () => {
+      const second: EventBody = { type: 'turn.started', payload: { turnId: 't-2' } };
+      expect(
+        output(
+          [
+            turnStart,
+            delta('m-1', `Token ${SECRET.slice(0, 14)}`),
+            turnEnd,
+            second,
+            delta('m-1', `${SECRET.slice(14)} fin.`, 't-2'),
+          ],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', `Token ${SECRET.slice(0, 14)}`],
+        ['assistant', `${SECRET.slice(14)} fin.`],
+      ]);
+    });
+
+    it('treats text as cut short when the next turn writes without the turn having ended', () => {
+      // No turn.completed for t-1 in the log: nothing says its agent finished.
+      expect(
+        output(
+          [
+            turnStart,
+            delta('m-1', `Token ${SECRET.slice(0, 14)}`),
+            delta('m-9', 'Autre tour.', 't-2'),
+          ],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', `Token ${REDACTED}`],
+        ['assistant', 'Autre tour.'],
+      ]);
     });
   });
 
@@ -1520,13 +1691,131 @@ describe('recentWorkerOutput', () => {
       expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 8));
     });
 
-    it('leaves the text as it is once its turn completed: nothing more can follow', () => {
+    it('leaves the text as it is once the agent ended its turn itself: it wrote all it meant to', () => {
       expect(output([turnStart, delta('m-1', head), turnEnd], undefined, secrets())).toEqual([
         ['assistant', head],
       ]);
+      // Also when the session ends afterwards.
       const detached: EventBody = { type: 'session.detached', payload: { reason: 'stop' } };
-      expect(output([turnStart, delta('m-1', head), detached], undefined, secrets())).toEqual([
-        ['assistant', head],
+      expect(
+        output([turnStart, delta('m-1', head), turnEnd, detached], undefined, secrets()),
+      ).toEqual([['assistant', head]]);
+    });
+
+    it.each(['cancelled', 'error', 'max_tokens', 'refusal'] as const)(
+      'keeps hiding it when the turn was cut short: %s (review of #37)',
+      (stopReason) => {
+        const cut: EventBody = {
+          type: 'turn.completed',
+          payload: { turnId: 't-1', stopReason, usage: null },
+        };
+        const result = recentWorkerOutput(
+          numbered([turnStart, delta('m-1', head), cut]),
+          secrets(),
+        );
+        expect(result.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}`]);
+        expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 8));
+      },
+    );
+
+    it.each([
+      ['detached', { type: 'session.detached', payload: { reason: 'stop_requested' } }],
+      ['stopped', { type: 'session.stopped', payload: { reason: 'user' } }],
+      [
+        'crashed',
+        {
+          type: 'session.crashed',
+          payload: { reason: 'oom_killed', exitCode: 137, oomKilled: true, message: 'm' },
+        },
+      ],
+      ['failed', { type: 'session.failed', payload: { reason: 'protocol_error', message: 'm' } }],
+    ] as [string, EventBody][])(
+      'keeps hiding it when the session was %s while the agent wrote',
+      (_name, end) => {
+        expect(output([turnStart, delta('m-1', head), end], undefined, secrets())).toEqual([
+          ['assistant', `The token is ${REDACTED}`],
+        ]);
+      },
+    );
+
+    it('leaves a turn that another turn completed around it alone', () => {
+      const other: EventBody = {
+        type: 'turn.completed',
+        payload: { turnId: 't-0', stopReason: 'end_turn', usage: null },
+      };
+      // t-1 is still being written: the end of another turn says nothing about it.
+      expect(output([turnStart, delta('m-1', head), other], undefined, secrets())).toEqual([
+        ['assistant', `The token is ${REDACTED}`],
+      ]);
+    });
+
+    it('returns a message whole when a secret still being written spans two runs of it (review of #37)', () => {
+      // A prompt is queued between two chunks, and the token is not complete yet.
+      const bodies = [
+        turnStart,
+        delta('m-1', `The token is ${SECRET.slice(0, 8)}`),
+        prompt('et ensuite ?'),
+        delta('m-1', SECRET.slice(8, 16)),
+      ];
+      const result = recentWorkerOutput(numbered(bodies), secrets());
+      expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
+        [2, 'assistant', `The token is ${REDACTED}`],
+        [3, 'user_prompt', 'et ensuite ?'],
+      ]);
+      // Neither part of the unfinished token is in the answer.
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 8));
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(8, 16));
+    });
+
+    it('does the same when the turn was cut short after the second run', () => {
+      const cancelled: EventBody = {
+        type: 'turn.completed',
+        payload: { turnId: 't-1', stopReason: 'cancelled', usage: null },
+      };
+      const result = recentWorkerOutput(
+        numbered([
+          turnStart,
+          delta('m-1', `The token is ${SECRET.slice(0, 8)}`),
+          prompt('et ensuite ?'),
+          delta('m-1', SECRET.slice(8, 16)),
+          cancelled,
+        ]),
+        secrets(),
+      );
+      expect(result.entries.map((item) => item.text)).toEqual([
+        `The token is ${REDACTED}`,
+        'et ensuite ?',
+      ]);
+    });
+
+    it('keeps the runs apart when the text still being written ends in no secret', () => {
+      expect(
+        output(
+          [turnStart, delta('m-1', 'Avant. '), prompt('et ensuite ?'), delta('m-1', 'Après')],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', 'Avant. '],
+        ['user_prompt', 'et ensuite ?'],
+        ['assistant', 'Après'],
+      ]);
+      // The start of a secret that only the last run holds is hidden there, runs apart.
+      expect(
+        output(
+          [
+            turnStart,
+            delta('m-1', 'Avant. '),
+            prompt('et ensuite ?'),
+            delta('m-1', `Token ${SECRET.slice(0, 12)}`),
+          ],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', 'Avant. '],
+        ['user_prompt', 'et ensuite ?'],
+        ['assistant', `Token ${REDACTED}`],
       ]);
     });
 

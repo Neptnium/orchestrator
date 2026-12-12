@@ -2648,22 +2648,26 @@ WebSocket, answered by one `orchestrator.response` with the same
 - **Secrets in the output.** The output leaves the worker's sandbox for the
   orchestrator's, which holds less: a worker may push to the repository, an
   orchestrator may not. Stored events are redacted one at a time, and a
-  secret that spans two chunks of a message is in neither of them: joining
-  the chunks would rebuild it, and returning them apart would still hand
-  over both halves. `recentWorkerOutput` therefore takes the server's secret
-  registry as a required argument, and:
-  - joins every text first, redacts it next and cuts it last (a cut made
+  secret that spans two chunks is in neither of them: joining the chunks
+  would rebuild it, and returning them apart would still hand over both
+  parts. `recentWorkerOutput` therefore takes the server's secret registry
+  as a required argument. Its unit is the text of a turn, in the order the
+  agent wrote it, whatever lies between two runs of it (a prompt queued
+  meanwhile, a tool call, a new message id):
+  - every text is joined first, redacted next and cut last (a cut made
     first could leave half of a secret);
-  - returns a message whole, redacted, at its first run, when another entry
-    separates two runs of it (a prompt queued while the agent writes) and a
-    secret spans the gap;
-  - after missing events (the start of a log it was given the end of),
-    leaves out the first run of text, unless the `turn.started` of its turn
-    comes after them and before it: its first chunks may be among the
-    missing ones, and a secret that started in them could not be recognised;
-  - replaces an ending that is the start of a secret in the run the agent
-    may still be writing (the last one of a turn that has not completed):
-    the rest may be in the next chunk (`redactPartialTail`).
+  - text that may have stopped in the middle of a secret loses an ending
+    that is the start of one (`redactPartialTail`): the last run of text of
+    a turn, unless the agent ended the turn itself (`end_turn`). It may
+    still be written, or its turn was cancelled, failed or cut off, or the
+    session was detached or ended, or the events after it are missing;
+  - text whose beginning may be missing loses a beginning that is the end
+    of a secret (`redactPartialHead`): the first run of text after missing
+    events (the start of a log the fold was given the end of), unless the
+    `turn.started` of its turn comes after them and before it;
+  - when a secret, or such a beginning or ending, spans the gap between two
+    runs of a turn's text, the runs go out as one entry, at the first of
+    them. Otherwise they stay apart, in the order of the conversation.
 - **Texts.** A first prompt and a message are 1 to 20,000 characters after
   trimming (`MAX_ORCHESTRATOR_MESSAGE_LENGTH`, the limit of a prompt of the
   user).
@@ -2750,7 +2754,8 @@ cause is upstream: a runner writes text in chunks and redacts each one, so
 it can store a secret in two halves. Closing it there (holding back the end
 of a chunk that could be the start of a secret, as `redactPartialTail` does
 for streams) is future work for the runner, and would also protect the chat
-itself.
+itself. At either end of a text, a part of a secret shorter than four
+characters is not recognised.
 
 ### Errors
 

@@ -73,6 +73,47 @@ describe('F07: SecretRedactor', () => {
     );
     expect(redactor.redactPartialTail('nothing here')).toBe('nothing here');
   });
+
+  it('also replaces a leading end of a secret in text whose beginning is missing', () => {
+    const redactor = new SecretRedactor();
+    redactor.add('synthetic-secret-value-1234');
+    expect(redactor.redactPartialHead('et-value-1234 is the key')).toBe('[redacted] is the key');
+    expect(redactor.redactPartialHead('key synthetic-secret-value-1234 ok')).toBe(
+      'key [redacted] ok',
+    );
+    expect(redactor.redactPartialHead('nothing here')).toBe('nothing here');
+    // The whole text is the end of the secret.
+    expect(redactor.redactPartialHead('-value-1234')).toBe('[redacted]');
+    // An end of the secret that is not at the head is not a missing beginning.
+    expect(redactor.redactPartialHead('x et-value-1234')).toBe('x et-value-1234');
+  });
+
+  it('leaves three characters or fewer alone at either end, like any short value', () => {
+    const redactor = new SecretRedactor();
+    redactor.add('synthetic-secret-value-1234');
+    expect(redactor.redactPartialHead('234 and so on')).toBe('234 and so on');
+    expect(redactor.redactPartialHead('1234 and so on')).toBe('[redacted] and so on');
+    expect(redactor.redactPartialTail('key syn')).toBe('key syn');
+    expect(redactor.redactPartialTail('key synt')).toBe('key [redacted]');
+  });
+
+  it('never treats a whole secret as a partial one, and prefers the longest match', () => {
+    const redactor = new SecretRedactor();
+    redactor.add('abcd-efgh-abcd');
+    // The whole value is redacted as such; what is left has no partial end.
+    expect(redactor.redactPartialHead('abcd-efgh-abcd')).toBe('[redacted]');
+    expect(redactor.redactPartialTail('abcd-efgh-abcd')).toBe('[redacted]');
+    // "abcd" is both an end and a start: the longest end at the head wins.
+    expect(redactor.redactPartialHead('efgh-abcd tail')).toBe('[redacted] tail');
+    expect(redactor.redactPartialHead('abcd tail')).toBe('[redacted] tail');
+  });
+
+  it('does nothing without secrets, and for empty text', () => {
+    const redactor = new SecretRedactor();
+    expect(redactor.redactPartialHead('abcdef')).toBe('abcdef');
+    redactor.add('synthetic-secret-value-1234');
+    expect(redactor.redactPartialHead('')).toBe('');
+  });
 });
 
 // Every enum value used by an event payload schema.
