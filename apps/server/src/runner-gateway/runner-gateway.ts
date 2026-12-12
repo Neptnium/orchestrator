@@ -32,6 +32,7 @@ import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { InboundBudget, type InboundHold } from './inbound-budget.js';
+import type { RunnerLink, RunnerLinkListener } from './runner-link.js';
 import { WorkspaceRequests } from './workspace-requests.js';
 
 /** The server pings every runner this often. */
@@ -79,6 +80,8 @@ interface Connection {
   chunkBytes: number;
   /** Last UTF-16 code unit, for a surrogate pair split across chunk boundaries. */
   lastChunkCodeUnit: number;
+  /** This connection, for the module that adds its own messages (see `runner-link.ts`). */
+  link: RunnerLink;
 }
 
 /**
@@ -110,6 +113,8 @@ export class RunnerGateway {
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: (() => void)[] = [];
+  /** The module that handles the live browser's messages, frames and viewer stream. */
+  private listener: RunnerLinkListener | null = null;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -155,6 +160,29 @@ export class RunnerGateway {
     this.pingTimer = setInterval(() => {
       this.pingAll();
     }, PING_INTERVAL_MS);
+  }
+
+  /**
+   * Registers the module told about what the gateway does not interpret
+   * itself: `browser.response`, binary frames, connections coming and going,
+   * and upgrades of other paths.
+   *
+   * @param listener - The module.
+   */
+  listen(listener: RunnerLinkListener): void {
+    this.listener = listener;
+  }
+
+  /**
+   * Returns the connection of a sandbox's runner on this server instance.
+   *
+   * @param sandboxId - Sandbox id, or null for a session without one.
+   * @returns The welcomed, open connection, or null: no runner is connected here.
+   */
+  linkOf(sandboxId: string | null): RunnerLink | null {
+    const connection = sandboxId === null ? undefined : this.connections.get(sandboxId);
+    if (!connection?.ready || connection.socket.readyState !== connection.socket.OPEN) return null;
+    return connection.link;
   }
 
   /**
@@ -221,7 +249,10 @@ export class RunnerGateway {
     socket.on('error', onError);
     const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname;
     if (path !== RUNNER_WS_PATH) {
-      socket.destroy();
+      // Another WebSocket of the server (the browser viewer stream): it added
+      // its own error listener before answering that it takes the socket.
+      if (this.listener?.upgrade?.(request, socket, head) === true) socket.off('error', onError);
+      else socket.destroy();
       return;
     }
     const header = request.headers.authorization ?? '';
@@ -268,6 +299,15 @@ export class RunnerGateway {
       chunks: new EventChunkAssembler(),
       chunkBytes: 0,
       lastChunkCodeUnit: 0,
+      link: {
+        sandboxId,
+        has: (capability) => connection.capabilities.has(capability),
+        send: (message) => {
+          if (!this.isCurrent(connection) || socket.readyState !== socket.OPEN) return false;
+          socket.send(JSON.stringify(message));
+          return true;
+        },
+      },
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
@@ -283,19 +323,26 @@ export class RunnerGateway {
     });
     socket.on('message', (data, isBinary) => {
       this.touch(connection);
+      const frame = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
       if (isBinary) {
-        // None is accepted yet. A binary frame the gateway (or a module it
-        // hands frames to) keeps, rather than relaying it at once, must be
-        // counted like a text frame in `receive`.
-        this.closeWithError(connection, 'protocol_error', 'Binary frames are not supported');
+        // Browser frames are valid only after a stream starts here. The relay
+        // forwards them immediately to viewers with space in their send buffers.
+        // Any frames retained for deferred handling must use the inbound budget.
+        const expected =
+          connection.ready &&
+          this.isCurrent(connection) &&
+          this.listener?.binary?.(connection.link, frame) === true;
+        if (!expected) {
+          this.closeWithError(connection, 'protocol_error', 'Binary frames are not supported');
+        }
         return;
       }
       // Decoded at once: a buffer can be a view that keeps a larger socket chunk alive.
-      const frame = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
       this.receive(connection, frame.toString('utf8'), frame.length);
     });
     socket.on('close', () => {
       connection.workspace.close();
+      this.listener?.closed?.(connection.link);
       clearTimeout(helloTimer);
       this.retire(connection);
       if (this.connections.get(sandboxId) === connection) {
@@ -522,6 +569,9 @@ export class RunnerGateway {
           this.send(connection, response);
         });
         return;
+      case 'browser.response':
+        this.listener?.message?.(connection.link, message);
+        return;
       case 'command.ack':
         await this.commands.settle(connection.sandboxId, message.commandId, null);
         return;
@@ -688,6 +738,7 @@ export class RunnerGateway {
       closed,
     });
     connection.ready = true;
+    this.listener?.ready?.(connection.link);
     await this.deliverCommands(connection);
   }
 

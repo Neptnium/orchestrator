@@ -6,23 +6,36 @@
 // Also bundles the runner's tools into dist/tools.mjs (`/opt/runner/tools.mjs`):
 // git's credential helper and the pull request command, which agents and git
 // run as separate processes. Node built-ins only, so it starts fast.
+// Also bundles the `orch-browser` command (src/browser/cli-main.ts) into
+// dist/orch-browser.cjs, which the image installs on the PATH.
+//
+// ORCH_BUNDLE_OUTDIR: write there and not in dist/ (the runner's tests build
+// the bundles into a temporary directory).
+import { statSync } from 'node:fs';
 import { build } from 'esbuild-wasm';
+
+const outdir = process.env.ORCH_BUNDLE_OUTDIR || 'dist';
+
+// esbuild-wasm's own summary crashes when stdout is a file (a redirected
+// build), after the first bundle: it logs warnings only, and this prints.
+const report = (file) => console.log(`${file}  ${Math.round(statSync(file).size / 1024)} kB`);
 
 await build({
   entryPoints: ['src/tools/main.ts'],
-  outfile: 'dist/tools.mjs',
+  outfile: `${outdir}/tools.mjs`,
   bundle: true,
   platform: 'node',
   target: 'node24',
   format: 'esm',
   sourcemap: false,
   legalComments: 'none',
-  logLevel: 'info',
+  logLevel: 'warning',
 });
+report(`${outdir}/tools.mjs`);
 
 await build({
   entryPoints: ['src/main.ts'],
-  outfile: 'dist/runner.mjs',
+  outfile: `${outdir}/runner.mjs`,
   bundle: true,
   platform: 'node',
   target: 'node24',
@@ -36,5 +49,22 @@ await build({
   },
   sourcemap: false,
   legalComments: 'none',
-  logLevel: 'info',
+  logLevel: 'warning',
 });
+report(`${outdir}/runner.mjs`);
+
+// CommonJS with a shebang: installed without an extension, and Node reads an
+// extensionless file as CommonJS. It only uses Node built-ins.
+await build({
+  entryPoints: ['src/browser/cli-main.ts'],
+  outfile: `${outdir}/orch-browser.cjs`,
+  bundle: true,
+  platform: 'node',
+  target: 'node24',
+  format: 'cjs',
+  banner: { js: '#!/usr/bin/env node' },
+  sourcemap: false,
+  legalComments: 'none',
+  logLevel: 'warning',
+});
+report(`${outdir}/orch-browser.cjs`);

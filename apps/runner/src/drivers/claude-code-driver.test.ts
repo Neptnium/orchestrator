@@ -56,6 +56,7 @@ interface AgentOptions {
   modelSettings?: boolean;
   stopWithOpenTool?: acp.StopReason;
   timeline?: boolean;
+  systemPrompt?: boolean;
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -65,6 +66,7 @@ function scriptedAgent(options: AgentOptions = {}) {
     prompts: [] as string[],
     cwd: '',
     capabilities: undefined as acp.ClientCapabilities | undefined,
+    systemPrompt: undefined as acp.SystemPrompt | null | undefined,
     stopped: [] as string[],
     modes: [] as string[],
     settings: [] as string[],
@@ -105,7 +107,10 @@ function scriptedAgent(options: AgentOptions = {}) {
       seen.capabilities = params.clientCapabilities ?? undefined;
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
-        agentCapabilities: options.timeline === true ? { auth: { status: {} }, quota: {} } : {},
+        agentCapabilities: {
+          ...(options.timeline === true ? { auth: { status: {} }, quota: {} } : {}),
+          ...(options.systemPrompt === true ? { sessionCapabilities: { systemPrompt: {} } } : {}),
+        },
         authMethods: [],
       };
     })
@@ -146,6 +151,7 @@ function scriptedAgent(options: AgentOptions = {}) {
         throw acp.RequestError.authRequired();
       }
       seen.cwd = params.cwd;
+      seen.systemPrompt = params.systemPrompt;
       const catalog = options.modes ?? 'auto-with-manual';
       if (catalog === 'absent') return { sessionId: 'acp-1' };
       if (catalog === 'adapter') {
@@ -539,6 +545,32 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       await run.session.close();
     }
   });
+
+  it.each([true, false])(
+    'appends browser instructions only when ACP supports them (%s)',
+    async (systemPrompt) => {
+      const agent = scriptedAgent({ systemPrompt });
+      const driver = new ClaudeCodeDriver({
+        connect: () => ({ target: agent.app, process: null }),
+      });
+      const browserInstructions = 'Run orch-browser --help for the live browser.';
+      const session = await driver.startSession({
+        sessionId: 's',
+        workdir: '/w',
+        log: createLogger('silent'),
+        browserInstructions,
+      });
+      try {
+        expect(agent.seen.systemPrompt).toEqual(
+          systemPrompt
+            ? { mode: 'append', content: [{ type: 'text', text: browserInstructions }] }
+            : undefined,
+        );
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it('uses the ACP model and thought-level selects while keeping Manual mode', async () => {
     const agent = scriptedAgent({ modelSettings: true });

@@ -7,9 +7,12 @@
  * acked. It can also misbehave on purpose: receive events without committing
  * them (crash before commit), stay silent (no pings), forget acks.
  */
+import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  type BrowserRequest,
+  type BrowserRpcResult,
   EventChunkAssembler,
   MAX_FRAME_BYTES,
   parseRunnerMessage,
@@ -181,6 +184,10 @@ export class FakeServer {
   connections = 0;
   // Upgrade requests refused for a bad token.
   unauthorized = 0;
+  // Binary frames received (browser frames), in arrival order.
+  readonly binaryFrames: Uint8Array[] = [];
+  // Results of browser requests, by request id.
+  readonly browserResponses = new Map<string, BrowserRpcResult>();
   private readonly sockets = new Set<WebSocket>();
   private readonly welcomed = new Set<WebSocket>();
   private readonly assemblers = new Map<WebSocket, EventChunkAssembler>();
@@ -271,6 +278,31 @@ export class FakeServer {
       this.storage.createSession(command.sessionId, this.options.sandboxId);
     }
     for (const ws of this.welcomed) this.deliver(ws, record);
+  }
+
+  // Sends a browser request to every welcomed runner; returns its request id.
+  sendBrowserRequest(sessionId: string, request: BrowserRequest): string {
+    const requestId = randomUUID();
+    for (const ws of this.welcomed) {
+      this.sendTo(ws, { type: 'browser.request', requestId, sessionId, request });
+    }
+    return requestId;
+  }
+
+  // Sends a browser request and waits for the runner's response.
+  async browser(
+    sessionId: string,
+    request: BrowserRequest,
+    timeoutMs = 20_000,
+  ): Promise<BrowserRpcResult> {
+    const requestId = this.sendBrowserRequest(sessionId, request);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const result = this.browserResponses.get(requestId);
+      if (result !== undefined) return result;
+      if (Date.now() > deadline) throw new Error(`No browser.response for ${request.op}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   // Sends the same command frame again, regardless of its status (duplicate delivery).
@@ -394,7 +426,11 @@ export class FakeServer {
       this.sockets.delete(ws);
       this.welcomed.delete(ws);
     });
-    ws.on('message', (data) => {
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        this.binaryFrames.push(new Uint8Array(data as Buffer));
+        return;
+      }
       let message: RunnerMessage;
       try {
         message = parseRunnerMessage((data as Buffer).toString('utf8'));
@@ -513,6 +549,9 @@ export class FakeServer {
         }
         return;
       }
+      case 'browser.response':
+        this.browserResponses.set(message.requestId, message.result);
+        return;
     }
   }
 

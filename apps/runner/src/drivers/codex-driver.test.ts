@@ -268,6 +268,7 @@ async function runTurn(
     process?: AgentProcess;
     onFatal?: DriverSessionContext['onFatal'];
     emit?: DriverSessionContext['emit'];
+    browserInstructions?: string;
   } = {},
 ) {
   const driver = new CodexDriver(dataDir, {
@@ -281,6 +282,7 @@ async function runTurn(
     sessionId: 's',
     workdir: '/w',
     log: createLogger('silent'),
+    browserInstructions: options.browserInstructions,
     onFatal: options.onFatal,
     emit: options.emit,
   });
@@ -563,6 +565,25 @@ describe('CodexDriver (app-server, scripted)', () => {
       input: [{ type: 'text', text: 'create hello.txt containing hello' }],
     });
     await run.session.close();
+  });
+
+  it('sends browser instructions with thread/start when the tool is available', async () => {
+    const server = new FakeAppServer();
+    const browserInstructions = 'Run orch-browser --help for the live browser.';
+    const run = await runTurn(
+      server,
+      () => Promise.resolve({ decision: 'allow', optionId: null }),
+      undefined,
+      { browserInstructions },
+    );
+    try {
+      await run.result;
+      expect(
+        server.received.find((message) => message.method === 'thread/start')?.params,
+      ).toMatchObject({ developerInstructions: browserInstructions });
+    } finally {
+      await run.session.close();
+    }
   });
 
   it.each(['error', 'empty'] as const)(

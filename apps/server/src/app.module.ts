@@ -8,6 +8,8 @@ import { SetupService } from './auth/setup.service.js';
 import { AttachmentsController } from './blob/attachments.controller.js';
 import { BLOB_STORE } from './blob/blob-store.js';
 import { LocalDiskBlobStore } from './blob/local-disk-blob-store.js';
+import { BrowserRelay } from './browser/browser-relay.service.js';
+import { BrowserController } from './browser/browser.controller.js';
 import { EVENT_BUS } from './bus/event-bus.js';
 import { InMemoryEventBus } from './bus/in-memory-event-bus.js';
 import { JsonLogger, LOGGER } from './common/logger.js';
@@ -107,6 +109,7 @@ export class AppModule {
         WorkspaceController,
         ProjectsController,
         OrchestratorController,
+        BrowserController,
         DriversController,
         SandboxesController,
         RunnerGitController,
@@ -172,6 +175,7 @@ export class AppModule {
         SessionActivityService,
         PullRequestSyncService,
         RunnerGateway,
+        BrowserRelay,
       ],
     };
   }

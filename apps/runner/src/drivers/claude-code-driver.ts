@@ -278,9 +278,19 @@ class ClaudeCodeSession implements AgentSession {
       },
       clientInfo: { name: 'orch-runner', version: RUNNER_VERSION },
     });
+    const browserInstructions = this.ctx.browserInstructions;
+    const supportsInstructions = initialized.agentCapabilities?.sessionCapabilities?.systemPrompt;
     const created = await connection.agent.request(acp.methods.agent.session.new, {
       cwd: this.ctx.workdir,
       mcpServers: [],
+      ...(browserInstructions === undefined || supportsInstructions == null
+        ? {}
+        : {
+            systemPrompt: {
+              mode: 'append',
+              content: [{ type: 'text', text: browserInstructions }],
+            },
+          }),
     });
     this.acpSessionId = created.sessionId;
     this.updateConfigOptions(created.configOptions ?? []);

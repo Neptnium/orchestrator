@@ -25,6 +25,7 @@ describe('loadConfigFromEnv', () => {
       agentStopGraceMs: 3000,
       eventLogMaxBytes: 256 * 1024 ** 2,
       chunkMaxBytes: 32 * 1024 ** 2,
+      browser: { executable: null, noSandbox: false, idleCloseMs: 600_000 },
     });
   });
 

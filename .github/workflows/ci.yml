@@ -41,6 +41,9 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
       - run: pnpm typecheck
       - run: pnpm test
+        env:
+          # Run the headless Chromium fixtures with the same flag as the Docker e2e.
+          ORCH_TEST_BROWSER_NO_SANDBOX: '1'
       - run: pnpm build
       - run: pnpm test:integration
         env:

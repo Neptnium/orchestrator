@@ -455,6 +455,247 @@ async function orchestratorFlow(client) {
   log('orchestrator: attached by the real runner, on the stream and off the board, then removed');
 }
 
+/**
+ * A viewer of a session's browser: the WebSocket the Browser panel opens,
+ * with the login cookie. Records the server's text messages and decodes the
+ * binary frames by the layout of docs/protocol.md, "Frames".
+ */
+class Viewer {
+  texts = [];
+  frames = [];
+  closed = false;
+
+  constructor(client, sessionId) {
+    this.socket = new WebSocket(
+      `${BASE.replace(/^http/, 'ws')}/api/sessions/${sessionId}/browser/stream`,
+      { headers: { cookie: client.cookie } },
+    );
+    this.socket.binaryType = 'arraybuffer';
+    this.socket.onmessage = (event) => {
+      if (typeof event.data === 'string') this.texts.push(JSON.parse(event.data));
+      else this.frames.push(decodeFrame(new Uint8Array(event.data)));
+    };
+    this.socket.onclose = () => {
+      this.closed = true;
+    };
+  }
+
+  get ready() {
+    return this.texts.find((text) => text.type === 'ready');
+  }
+
+  close() {
+    this.socket.close();
+  }
+}
+
+/** Reads a browser frame: kind, version, metadata length, JSON metadata, then the picture. */
+function decodeFrame(bytes) {
+  assert(bytes[0] === 0x01 && bytes[1] === 1, 'browser frame kind and version');
+  const length = (bytes[2] << 8) | bytes[3];
+  const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length)));
+  const image = bytes.subarray(4 + length);
+  assert(image.length === meta.size, `frame picture has the announced size (${meta.size})`);
+  return { meta, image };
+}
+
+/**
+ * Live browser: the fake agent drives the sandbox's Chromium on a page served
+ * inside the sandbox, the user navigates from the "URL bar", and a viewer
+ * receives the pictures. Also what the browser must not reach.
+ */
+async function liveBrowser(client) {
+  const created = await client.json('POST', '/api/sessions', { name: 'e2e browser' });
+  const sessionId = created.id;
+  const container = `orch-sbx-${created.sandboxId}`;
+  const path = `/api/sessions/${sessionId}`;
+  const stream = new Stream(client, sessionId);
+  // agent.models is the last event of the attach: the session can have a browser from then on.
+  await waitFor(
+    () => stream.find((e) => e.type === 'agent.models'),
+    'browser session ready',
+    180_000,
+  );
+  const types = (type) => stream.events.filter((e) => e.type === type);
+  const lastNavigated = () => types('browser.navigated').at(-1)?.payload;
+  const command = (body) => client.request('POST', `${path}/browser/commands`, body);
+
+  // A viewer attaches before any browser exists: accepted, no picture yet.
+  const viewer = new Viewer(client, sessionId);
+  await waitFor(() => viewer.ready, 'viewer stream ready');
+  assert(viewer.ready.sessionId === sessionId && viewer.frames.length === 0, 'ready, no frame yet');
+  // Only the owner, with a login: no cookie, no stream.
+  const anonymous = new WebSocket(`${BASE.replace(/^http/, 'ws')}${path}/browser/stream`);
+  const refused = await new Promise((resolve) => {
+    anonymous.onopen = () => resolve(false);
+    anonymous.onerror = () => resolve(true);
+  });
+  assert(refused, 'viewer stream refuses a client without a login');
+
+  // The agent opens a page it serves inside the sandbox, types, clicks, follows a link.
+  const { commandId } = await client.json('POST', `${path}/prompts`, { text: 'browse' });
+  const completed = await waitFor(
+    () => stream.find((e) => e.type === 'turn.completed'),
+    'browsing turn completed',
+    180_000,
+  );
+  assert(
+    completed.payload.stopReason === 'end_turn',
+    `browsing turn ${completed.payload.stopReason}`,
+  );
+  assert(
+    stream.find((e) => e.type === 'user.message' && e.payload.commandId === commandId),
+    'prompt',
+  );
+  const opened = types('browser.opened')[0];
+  assert(opened?.payload.viewport.width === 1280, 'browser.opened with its viewport');
+  const calls = types('tool.call').map((e) => e.payload.input.command);
+  const results = types('tool.result');
+  assert(
+    calls.length === 8 && calls[0].startsWith('orch-browser open http://127.0.0.1:'),
+    `tool calls ${calls}`,
+  );
+  assert(
+    results.every((e) => e.payload.status === 'completed'),
+    `every orch-browser command succeeded: ${results.map((e) => `${e.payload.status} ${e.payload.output}`).join(' | ')}`,
+  );
+  assert(
+    results[4].payload.output.includes('Hello, sandbox!'),
+    'the page answered the typed text and the click',
+  );
+  const browsing = types('browser.agent_browsing');
+  assert(
+    browsing.length === 2 && browsing[0].payload.active && !browsing[1].payload.active,
+    'agent browsing on, then off',
+  );
+  assert(browsing[1].seq < completed.seq, '"agent is browsing" turns off before the turn ends');
+  const agentPage = await waitFor(
+    () => (lastNavigated()?.title === 'Fake agent page: done' ? lastNavigated() : undefined),
+    'browser.navigated for the page the agent ended on',
+  );
+  assert(
+    agentPage.source === 'agent' && /^http:\/\/127\.0\.0\.1:\d+\/done$/.test(agentPage.url),
+    'navigated by the agent',
+  );
+
+  // At least one frame reached the viewer, through the runner and the server.
+  await waitFor(() => viewer.frames.length >= 1, 'a frame on the viewer stream');
+  const sizes = viewer.frames.map((frame) => frame.image.length);
+  for (const { meta, image } of viewer.frames) {
+    assert(
+      meta.sessionId === sessionId && meta.streamId === viewer.ready.streamId,
+      'frame of this stream',
+    );
+    assert(meta.format === 'jpeg' && image[0] === 0xff && image[1] === 0xd8, 'frame is a JPEG');
+    assert(meta.viewport.width === 1280 && meta.viewport.height === 800, 'frame viewport');
+    assert(image.length <= 512 * 1024, 'frame within the size limit');
+  }
+  assert(
+    viewer.frames.every(
+      (frame, index) => index === 0 || frame.meta.seq > viewer.frames[index - 1].meta.seq,
+    ),
+    'frame seq increases',
+  );
+  assert(
+    viewer.frames.some((frame) => frame.meta.url.endsWith('/done')),
+    'a frame of the last page',
+  );
+  log(
+    `9. agent browsed a page served in the sandbox; ${viewer.frames.length} frames on the viewer stream (${Math.min(...sizes)}-${Math.max(...sizes)} bytes)`,
+  );
+
+  // The user's URL bar: the stack's own server, as the sandbox reaches it.
+  const before = viewer.frames.length;
+  assert(
+    (await command({ op: 'navigate', url: 'http://server:3000/api/health' })).status === 204,
+    'navigate',
+  );
+  const userPage = await waitFor(
+    () => (lastNavigated()?.url === 'http://server:3000/api/health' ? lastNavigated() : undefined),
+    'browser.navigated for the user',
+  );
+  assert(userPage.source === 'user' && userPage.canGoBack, 'navigated by the user');
+  await waitFor(
+    () =>
+      viewer.frames
+        .slice(before)
+        .some((frame) => frame.meta.url === 'http://server:3000/api/health'),
+    'a frame of the page the user opened',
+  );
+  assert((await command({ op: 'back' })).status === 204, 'back');
+  await waitFor(
+    () => lastNavigated()?.url.endsWith('/done') && lastNavigated().canGoForward,
+    'back to the agent page',
+  );
+  // Refused, never repaired: nothing but http and https from the panel.
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'http://user:pw@server:3000/']) {
+    const response = await command({ op: 'navigate', url });
+    assert(
+      response.status === 400 && (await response.json()).code === 'invalid_request',
+      `refused ${url}`,
+    );
+  }
+  log('9a. user navigated, went back; file:, javascript: and credentials refused');
+
+  // What a page in the sandbox's browser must not reach: the Docker socket
+  // proxy and Postgres. Not by name (they are on other networks), and not by
+  // address either. "Failed" is not enough: an HTTP request to Postgres fails
+  // even when Postgres is reachable. The failure must be that of no route
+  // (no such name, no answer at all), never a refusal or an answer that is
+  // not HTTP, which would mean the host was reached.
+  const address = (service) =>
+    compose('ps', '-q', service)
+      .trim()
+      .split('\n')
+      .map((id) =>
+        docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}', id),
+      )
+      .join(' ')
+      .trim()
+      .split(/\s+/);
+  const unreachable = [
+    'http://socket-proxy:2375/version',
+    'http://postgres:5432/',
+    ...address('socket-proxy').map((ip) => `http://${ip}:2375/version`),
+    ...address('postgres').map((ip) => `http://${ip}:5432/`),
+  ];
+  assert(unreachable.length >= 4, `addresses of the proxy and the database (${unreachable})`);
+  for (const url of unreachable) {
+    const response = await command({ op: 'navigate', url });
+    const body = response.status === 204 ? {} : await response.json();
+    assert(
+      response.status === 422 &&
+        body.code === 'navigation_failed' &&
+        /did not answer within|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_TIMED_OUT|ERR_ADDRESS_UNREACHABLE|ERR_NETWORK_UNREACHABLE/.test(
+          body.message,
+        ),
+      `the sandbox's browser must not reach ${url} (got ${response.status} ${body.message ?? ''})`,
+    );
+  }
+  log(
+    `9b. the sandbox's browser cannot reach the socket proxy or Postgres (${unreachable.length} addresses)`,
+  );
+
+  // The last viewer leaves; the session stops; nothing of the browser is left.
+  viewer.close();
+  await client.json('POST', `${path}/stop`);
+  await waitFor(
+    async () => (await client.session(sessionId)).status === 'stopped',
+    'browser session stopped',
+    90_000,
+  );
+  const history = await client.allEvents(sessionId);
+  assertContiguous(history, 'browser session history');
+  assert(
+    !history.some((e) => e.type === 'browser.closed'),
+    'a session that ends closes its browser without an event',
+  );
+  assert(!dockerOk('container', 'inspect', container), 'browser session container removed');
+  assert((await client.request('DELETE', path)).status === 204, 'delete browser session');
+  stream.close();
+  log('9c. browser session stopped and deleted');
+}
+
 function assertContiguous(events, what) {
   events.forEach((event, index) => {
     assert(event.seq === index + 1, `${what}: expected seq ${index + 1}, got ${event.seq}`);
@@ -868,6 +1109,9 @@ async function main() {
   assert((await client.request('DELETE', `/api/sessions/${sessionId}`)).status === 204, 'delete');
   assert(!dockerOk('volume', 'inspect', volume), 'volume removed on delete');
   log('8. stopped: container removed; deleted: volume removed');
+
+  // 9. Live browser.
+  await liveBrowser(client);
 
   // Extra: a sandbox that dies is detected and the session shows as crashed.
   const crashing = await client.json('POST', '/api/sessions', { name: 'e2e crash' });

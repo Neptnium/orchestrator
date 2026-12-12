@@ -55,6 +55,18 @@ Container settings:
 - json-file logs capped at 3 × 10 MB;
 - not privileged, no published ports, no host mounts.
 
+The live browser changes none of this. Chromium runs inside the sandbox as
+the `agent` user with what the container already has: no added capability,
+no seccomp or AppArmor option, no larger `/dev/shm` (the browser is started
+with `--disable-dev-shm-usage`), no published port (its DevTools endpoint
+listens on the container's loopback interface). That is also why it runs
+with `--no-sandbox` there: see ARCHITECTURE.md, "Security model". The
+browser's network is the sandbox's: the configured sandbox network, on which
+it finds the server's alias and other sandboxes, and from which the socket
+proxy and Postgres cannot be reached (they are on other compose networks).
+The e2e checks that last point from inside a sandbox's browser, by service
+name and by container address (step 9b).
+
 Images are never pulled by the provider: the sandbox image must be present on
 the Docker host (built by `docker compose build` or pulled by the operator).
 Pulling through the proxy would need `POST /images/create`, which would let

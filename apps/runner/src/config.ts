@@ -1,4 +1,5 @@
 import { IdSchema } from '@app/protocol';
+import { loadBrowserConfig, type BrowserConfig } from './browser/config.js';
 import { LOG_LEVELS, type LogLevel } from './log.js';
 import { DEFAULT_EVENT_LOG_MAX_BYTES } from './store/session-store.js';
 
@@ -43,6 +44,8 @@ export interface RunnerConfig extends AgentDeadlines {
   eventLogMaxBytes?: number;
   /** Max UTF-8 bytes of a reassembled event; defaults to 32 MiB. */
   chunkMaxBytes?: number;
+  /** Settings of the sandbox's browser; `DEFAULT_BROWSER_CONFIG` when absent. */
+  browser?: BrowserConfig;
 }
 
 /** Default root of the persistent volume inside a sandbox. */
@@ -152,6 +155,8 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     DEFAULT_CHUNK_MAX_BYTES,
     problems,
   );
+  const browser = loadBrowserConfig(env, problems);
+
   if (problems.length > 0) throw new ConfigError(problems);
   return {
     serverUrl,
@@ -160,6 +165,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     dataDir,
     fakeSpeed,
     logLevel,
+    browser,
     agentStartupTimeoutMs,
     agentCancelGraceMs,
     agentDetachGraceMs,

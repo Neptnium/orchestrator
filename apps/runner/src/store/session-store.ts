@@ -129,6 +129,7 @@ export const SessionStateSchema = z.object({
       configuredCommandIds: z.array(z.string()).optional(),
       lastModelReport: EventPayloadSchemas['agent.models'].nullable().optional(),
       openTaskIds: z.array(z.string()).optional(),
+      browserOpen: z.boolean().optional(),
       stoppedTaskCommandIds: z.array(IdSchema).optional(),
       lastUsage: EventPayloadSchemas['usage.updated'].nullable().optional(),
       detachedEmitted: z.boolean(),
@@ -195,6 +196,8 @@ export interface LogSummary {
   lastModelReport: EventPayload<'agent.models'> | null;
   /** Background tasks with a start and no end in the log. */
   openTaskIds: Set<string>;
+  /** Whether the last browser lifecycle event left a browser open. */
+  browserOpen: boolean;
   /** Stop commands whose terminal event was already written. */
   stoppedTaskCommandIds: Set<string>;
   /** Most recent account usage snapshot, if any. */
@@ -563,6 +566,7 @@ export class SessionStore {
             : [],
         lastModelReport: summary.lastModelReport,
         openTaskIds: [...summary.openTaskIds],
+        ...(summary.browserOpen ? { browserOpen: true } : {}),
         stoppedTaskCommandIds: [...summary.stoppedTaskCommandIds].slice(-MAX_PROCESSED_COMMAND_IDS),
         lastUsage: summary.lastUsage,
         detachedEmitted: summary.detachedEmitted,
@@ -980,6 +984,7 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     configuredCommandIds: new Set(checkpoint?.configuredCommandIds),
     lastModelReport: checkpoint?.lastModelReport ?? null,
     openTaskIds: new Set(checkpoint?.openTaskIds),
+    browserOpen: checkpoint?.browserOpen ?? false,
     stoppedTaskCommandIds: new Set(checkpoint?.stoppedTaskCommandIds),
     lastUsage: checkpoint?.lastUsage ?? null,
     detachedEmitted: checkpoint?.detachedEmitted ?? false,
@@ -1041,8 +1046,15 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
       if (event.payload.commandId !== null)
         summary.stoppedTaskCommandIds.add(event.payload.commandId);
       break;
+    case 'browser.opened':
+      summary.browserOpen = true;
+      break;
+    case 'browser.closed':
+      summary.browserOpen = false;
+      break;
     case 'session.detached':
       summary.openTaskIds.clear();
+      summary.browserOpen = false;
       summary.detachedEmitted = true;
       break;
     case 'branch.created':

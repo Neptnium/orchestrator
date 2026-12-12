@@ -22,6 +22,8 @@ import {
   type RunnerCommand,
 } from '@app/protocol';
 import type { ArtifactUploads } from '../artifacts/uploads.js';
+import type { SessionBrowserHooks } from '../browser/browser-manager.js';
+import type { BrowserSessionPort } from '../browser/session-browser.js';
 import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
 import {
   DRIVER_EVENT_TYPES,
@@ -139,6 +141,8 @@ export interface SessionRuntimeDeps {
   git?: SessionGitDeps;
   /** HTTP route serving each session's project environment. */
   environmentEndpoint?: EnvironmentEndpoint;
+  /** The session's browser, when the sandbox has one (see `browser/`). */
+  browser?: SessionBrowserHooks;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -293,9 +297,24 @@ export class SessionRuntime {
   }
 
   /**
+   * Returns what the session's browser needs from this runtime: a way to
+   * write its `browser.*` events (redacted and ordered like every event), the
+   * running turn, and whether the session may have a browser.
+   *
+   * @returns The port.
+   */
+  browserPort(): BrowserSessionPort {
+    return {
+      emit: (body) => this.emit(body),
+      turnId: () => this.turn?.turnId ?? null,
+      attached: () => this.store.state.attached && !this.store.state.detached && !this.halted,
+    };
+  }
+
+  /**
    * Starts the session: after a runner restart, first closes what the
-   * previous process left unfinished (interrupted turn, unannounced prompts,
-   * pending detach); then prepares the workspace and starts the driver (new
+   * previous process left unfinished (browser, interrupted turn, unannounced
+   * prompts, pending detach); then prepares the workspace and starts the driver (new
    * session) or restarts the driver (attached session), in the background.
    *
    * @returns Resolves once recovery events are written; attach continues in the background.
@@ -303,6 +322,9 @@ export class SessionRuntime {
   async start(): Promise<void> {
     const { state, recovered } = this.store;
     this.lastUsage = recovered.lastUsage;
+    if (recovered.browserOpen && !state.detached) {
+      await this.emit({ type: 'browser.closed', payload: { reason: 'crashed' } });
+    }
     for (const taskId of recovered.openTaskIds) {
       await this.emit({
         type: 'task.ended',
@@ -858,6 +880,7 @@ export class SessionRuntime {
     await this.ready;
     await this.loop;
     await this.closeAgent();
+    await this.deps.browser?.sessionClosing();
     await this.cue?.finished;
     await this.detaching;
     this.projectEnvironment = null;
@@ -1337,6 +1360,7 @@ export class SessionRuntime {
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
+        browserInstructions: this.deps.browser?.toolInstructions,
         env: {
           ...this.projectEnvironment,
           ...(this.deps.git === undefined
@@ -1649,6 +1673,8 @@ export class SessionRuntime {
       }
     }
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
+    // "Agent is browsing" turns off before the turn ends, and names it.
+    await this.deps.browser?.turnEnding();
     this.turn = null;
     this.reviews.end(turnId);
     // A push of this turn is reported within it.
@@ -2088,6 +2114,8 @@ export class SessionRuntime {
     await this.ready;
     await this.loop;
     await this.closeAgent();
+    // Closed without an event: `session.detached` says the browser is gone.
+    await this.deps.browser?.sessionClosing();
     await this.cancelDetachedPrompts();
     await this.cue?.finished;
     const workspace = this.scriptWorkspace();
@@ -2200,6 +2228,7 @@ export class SessionRuntime {
     this.settlePullRequests({ kind: 'stopped' });
     this.credentials?.clear();
     void this.closeAgent();
+    void this.deps.browser?.sessionClosing();
     this.deps.onStorageFailed?.(this.sessionId);
   }
 }

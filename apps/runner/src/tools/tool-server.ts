@@ -57,6 +57,13 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     requestId: z.string().max(100),
     request: z.unknown(),
   }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('browser'),
+    sessionId: IdSchema,
+    command: z.string().min(1).max(80),
+    args: z.array(z.string().max(20_000)).max(16),
+  }),
 ]);
 
 /** A validated tool request. */

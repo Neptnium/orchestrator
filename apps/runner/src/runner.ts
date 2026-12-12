@@ -4,6 +4,7 @@ import {
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
   type RunnerCapability,
+  type BrowserRequestMessage,
   type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
@@ -13,6 +14,8 @@ import {
 import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ArtifactUploads } from './artifacts/uploads.js';
+import { BrowserManager, type BrowserOverrides } from './browser/browser-manager.js';
+import { DEFAULT_BROWSER_CONFIG } from './browser/config.js';
 import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
 import {
   DEFAULT_CONNECTION_TIMINGS,
@@ -103,6 +106,8 @@ export interface RunnerOptions {
     pullRequestTimeoutMs?: number;
     fetch?: typeof fetch;
   };
+  /** Browser launcher, binary and delays, for tests. */
+  browser?: BrowserOverrides;
 }
 
 /**
@@ -159,6 +164,8 @@ export class Runner {
   private readonly artifactUploads: ArtifactUploads;
   private orchestratorToolsReady = false;
   private readonly orchestratorRequests = new OrchestratorRequests();
+  /** The sessions' browsers (see `browser/`). */
+  private readonly browsers: BrowserManager;
 
   private get capabilities(): RunnerCapability[] {
     const capabilities = [...SUPPORTED_CAPABILITIES];
@@ -166,6 +173,7 @@ export class Runner {
     if (this.orchestratorToolsReady) capabilities.push('orchestrator.tools');
     // Only the built-in adapters are known to identify every ordered text writer.
     if (this.driverFactory === createDriver) capabilities.push('redaction.stream');
+    if (this.browsers.available) capabilities.push('browser');
     return capabilities;
   }
 
@@ -187,6 +195,18 @@ export class Runner {
       options.config.runnerToken,
       options.config.dataDir,
     );
+    this.browsers = new BrowserManager({
+      dataDir: options.config.dataDir,
+      config: options.config.browser ?? DEFAULT_BROWSER_CONFIG,
+      log: this.log.child({ component: 'browser' }),
+      // Frames only travel on a welcomed connection, and are never queued here.
+      sink: {
+        bufferedBytes: () =>
+          this.welcomed ? (this.connection?.bufferedBytes ?? Infinity) : Infinity,
+        send: (frame) => this.welcomed && (this.connection?.sendBinary(frame) ?? false),
+      },
+      ...options.browser,
+    });
   }
 
   /** Root of the session buffers. */
@@ -206,6 +226,7 @@ export class Runner {
     // Before any session: agents and git use the tools as soon as they run.
     await this.startTools();
     const stores = await SessionStore.loadAll(this.root, this.log, config.eventLogMaxBytes);
+    await this.browsers.start();
     for (const store of stores) {
       this.sessions.set(store.sessionId, this.createRuntime(store));
     }
@@ -232,6 +253,7 @@ export class Runner {
           this.epoch += 1;
           this.welcomed = false;
           this.orchestratorRequests.disconnect();
+          this.browsers.connectionClosed();
           this.cursors.clear();
           this.pendingFlushes.clear();
         },
@@ -265,6 +287,7 @@ export class Runner {
     );
     await Promise.all(this.closing);
     await this.toolServer?.close();
+    await this.browsers.close();
     this.log.info('Runner stopped');
   }
 
@@ -378,6 +401,7 @@ export class Runner {
       return runtime.saveArtifact(this.artifactUploads, request.path, signal);
     }
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
+    if (request.tool === 'browser') return this.browsers.handleTool(request.sessionId, request);
     return runtime.requestPullRequest(request, () => {
       progress('recorded');
     });
@@ -405,7 +429,7 @@ export class Runner {
    * @returns The runtime (not started).
    */
   private createRuntime(store: SessionStore): SessionRuntime {
-    return new SessionRuntime({
+    const runtime = new SessionRuntime({
       store,
       // Leave space for the seq, type and timestamp of the serialised event.
       eventPayloadBytes: Math.min(
@@ -431,7 +455,10 @@ export class Runner {
         serverUrl: serverHttpUrl(this.options.config.serverUrl),
         runnerToken: this.options.config.runnerToken,
       },
+      browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
     });
+    this.browsers.bind(store.sessionId, runtime.browserPort());
+    return runtime;
   }
 
   /**
@@ -544,6 +571,7 @@ export class Runner {
     this.welcomed = false;
     this.cursors.clear();
     this.pendingFlushes.clear();
+    this.browsers.connectionClosed();
     this.send({
       type: 'hello',
       protocolVersion: PROTOCOL_VERSION,
@@ -580,6 +608,11 @@ export class Runner {
         return;
       case 'orchestrator.response':
         this.orchestratorRequests.receive(message);
+        return;
+      case 'browser.request':
+        this.answerBrowser(message, this.epoch).catch((error: unknown) => {
+          this.log.error('Could not answer a browser request', { error: errorMessage(error) });
+        });
         return;
       case 'session.closed':
         this.closeSession(message.sessionId, message.reason);
@@ -622,6 +655,22 @@ export class Runner {
       return;
     }
     this.send({ type: 'workspace.response', requestId, sessionId, result });
+  }
+
+  /**
+   * Answers a browser request (a user's command, or the start or stop of the
+   * frame stream) on the socket that received it. Like a workspace request it
+   * is not a command: nothing is persisted, and a request whose connection
+   * closed gets no answer.
+   *
+   * @param message - The browser request.
+   * @param epoch - Connection epoch at receipt.
+   */
+  private async answerBrowser(message: BrowserRequestMessage, epoch: number): Promise<void> {
+    const result = await this.browsers.handle(message);
+    if (epoch !== this.epoch || this.stopping) return;
+    const { requestId, sessionId } = message;
+    this.send({ type: 'browser.response', requestId, sessionId, result });
   }
 
   /**
@@ -945,6 +994,7 @@ export class Runner {
     const reload = this.reloads.get(sessionId);
     if (reload !== undefined) clearTimeout(reload);
     this.reloads.delete(sessionId);
+    this.browsers.forget(sessionId);
     this.log.info('Session closed by the server', { sessionId, reason });
     const teardown = runtime
       .halt()

@@ -487,6 +487,29 @@ describe('SessionStore', () => {
     }
   });
 
+  it('recovers browser state even when its opening event was compacted', async () => {
+    const store = await newStore(2, 1024);
+    try {
+      await store.append({
+        type: 'browser.opened',
+        payload: { viewport: { width: 1280, height: 800 } },
+      });
+      await store.append(delta('a'.repeat(650)));
+      const last = store.lastSeq;
+      store.ack(last);
+      await store.append(delta('b'.repeat(650)));
+      expect(store.state.checkpoint?.throughSeq).toBe(last);
+    } finally {
+      await store.close();
+    }
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.recovered).toMatchObject({ browserOpen: true });
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('F21: waits for a substantial acknowledged prefix before rewriting a full log', async () => {
     const store = await newStore(2, 1024);
     const eventFile = join(store.dir, EVENTS_FILE);

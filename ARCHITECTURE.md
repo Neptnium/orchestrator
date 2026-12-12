@@ -11,6 +11,7 @@ for people and coding agents changing the code. Wire formats are in
  browser / PWA ──HTTPS──▶ server (NestJS, single container)
                           │  REST /api, SSE /api/sessions/:id/stream
                           │  and /api/projects/:scope/stream
+                          │  WebSocket /api/sessions/:id/browser/stream (browser frames)
                           │  serves the built SPA
                           │  WebSocket /api/runner  ◀──────────── runner (in each sandbox)
                           │
@@ -25,7 +26,7 @@ for people and coding agents changing the code. Wire formats are in
 | server        | `apps/server`       | Auth, sessions and sandboxes API, event log, SSE, runner WebSocket, background jobs, sandbox monitor, serves the SPA. |
 | web           | `apps/web`          | React SPA / PWA: login, session list, live session view.                                                              |
 | runner        | `apps/runner`       | Main process of every sandbox container. Drives an AgentDriver, numbers and buffers events, dials out to the server.  |
-| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle and a sudo-capable `agent` user.                                   |
+| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle, a headless Chromium and a sudo-capable `agent` user.              |
 | compose       | `deploy/compose`    | Server, Postgres, socket proxy, sandbox image build.                                                                  |
 
 ## Domain model
@@ -280,6 +281,65 @@ every connection until acked; the runner ignores ids it remembers having
 processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
 `?after=`): the server replays rows with `seq > id`, then follows live.
 
+## Live browser
+
+A session's agent can drive a Chromium inside its sandbox, and the user
+watches it live (wire format: docs/protocol.md, "Live browser"). Three
+channels, by what each carries:
+
+- **State** (opened, navigated, agent browsing, closed) is small and
+  durable: runner events in the session's log, like any other. The URL bar
+  and the "Agent is browsing" indicator work from the log alone.
+- **Commands** of the user (navigate, back, forward, reload) and the start
+  and stop of the frame stream are a request and a response on the runner
+  WebSocket: not stored, not resent, lost with their connection, like the
+  workspace RPC. `POST /api/sessions/:id/browser/commands` answers 204 once
+  the runner did it.
+- **Frames** are binary WebSocket frames: runner to server on the runner's
+  existing connection, then server to each viewer on
+  `GET /api/sessions/:id/browser/stream`. They never enter `session_events`,
+  Postgres, the BlobStore, the EventBus or a log line.
+
+**Runner** (`apps/runner/src/browser`). One browser per session, started at
+the agent's first `orch-browser` command or at a user's navigate, with an
+empty profile under `/data/runner/browser-profiles` that is removed when it
+stops. The runner attaches over the DevTools protocol on a random loopback
+port. `browser.navigated` is written at most once a second, with the latest
+state. The browser closes after ten minutes without use or viewer (`idle`),
+when its process dies (`crashed`), when the agent closes it, and without an
+event when the session is detached or ends. It never outlives the runner:
+the runner holds a pipe the browser exits on, so even a killed runner takes
+its browser with it. When a recovered session's log still shows an open
+browser, the new runner records `browser.closed` with reason `crashed`.
+
+**Frames only flow while somebody watches, and only the latest.** The first
+viewer of a session makes the server send `screencast_start`; the last one
+leaving, `screencast_stop`. The relay sends the stop for that stream even
+while other browser requests are pending, and cleans up a start whose
+reply timed out. The runner keeps one pending picture and
+acknowledges each picture to Chromium when it sends or drops it. A newer
+picture replaces the one still waiting. The runner sends when the socket has
+at most 256 KiB waiting and 100 ms have passed since the previous frame.
+A picture above 512 KiB is dropped and the stream lowers its
+JPEG quality, then its size. The server relays the bytes it checked,
+unchanged, to each viewer whose socket has room and skips the frame for the
+others, so a slow viewer delays nobody. It keeps one frame per watched
+session in memory, only while that session has a viewer.
+
+**The agent** drives the browser with the `orch-browser` command on the
+sandbox's `PATH` (open, click, type, press, text, wait, scroll, eval,
+screenshot, back, forward, reload, status, close). The runner owns the
+browser. The command uses `/data/runner/tools.sock` (mode 0600), shared with
+the Git credential helper, `orch-pr`, `submit_review`, and the orchestrator
+commands. Drivers pass `ORCH_RUNNER_SOCKET` and `ORCH_SESSION_ID` in the
+agent's environment.
+
+**Server** (`apps/server/src/browser`). `BrowserRelay` checks every binary
+frame (layout, a session watched through that very runner connection, the
+stream it started) and drops anything else, so a sandbox cannot show its
+pictures to the viewers of another session. At most four viewers per
+session and eight requests waiting per runner connection.
+
 ## Security model (tonight)
 
 - **Users**: one admin, password hashed with scrypt, opaque random session
@@ -428,6 +488,59 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
 - **GitHub webhooks**: `POST /api/webhooks/github` checks the HMAC of a
   request body up to 5 MB and schedules a fresh host read. Check output and
   review comments included in prompts go through secret redaction.
+- **Live browser**:
+  - **Who may watch and command.** The viewer stream is accepted for the
+    owner of the session only, with the login cookie, and only from the
+    server's own origin: a WebSocket handshake is not subject to the
+    same-origin policy, so the server checks `Origin` itself, with the rule
+    of mutating requests. The login is rechecked every second while the
+    stream is open. The command route is an ordinary mutating route.
+  - **Addresses.** A user may only open `http` and `https` addresses without
+    credentials (`isBrowserNavigateUrl`), checked by the server and again by
+    the runner: no `file:` (the sandbox's disk), no `javascript:` or `data:`.
+    The agent's own command is not bound by this list: it drives its own
+    browser in its own sandbox, where it already has a shell.
+  - **What a page can reach.** Exactly what the sandbox reaches, since the
+    browser is a process of the sandbox and uses its network alone: the
+    internet; what the agent serves inside the sandbox (`localhost`); the
+    server's port 3000 on the sandbox network (the runner's own way in: a
+    page without a login cookie gets the login page and the public API);
+    other sandboxes on the same network (the known risk below); and the
+    Docker host's own services where the engine gives containers a way to
+    them (see "Known limitations"). It cannot reach the Docker socket proxy
+    or Postgres, which are on other compose networks: the e2e checks both,
+    by name and by address. A page cannot
+    drive the browser either: the DevTools endpoint listens on a loopback
+    port, refuses a connection that carries an `Origin` and a request whose
+    `Host` is not local.
+  - **Chromium runs without its own sandbox** (`--no-sandbox`), in the
+    sandbox image only (`ORCH_BROWSER_NO_SANDBOX=1`; the runner's default
+    keeps the sandbox). The probes with Chromium 156 on Docker 29 used a
+    provider-shaped container with default seccomp and capabilities:
+
+    | Container                                        | Chromium's sandbox                                                             |
+    | ------------------------------------------------ | ------------------------------------------------------------------------------ |
+    | default seccomp profile and capabilities         | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
+    | plus `no-new-privileges` (the planned hardening) | fails: the setuid helper is no longer root                                     |
+    | `seccomp=unconfined`                             | starts                                                                         |
+    | `--cap-add SYS_ADMIN`                            | starts                                                                         |
+
+    The settings that allow Chromium's sandbox broaden the kernel surface
+    available to every container process. The image keeps the provider's
+    default seccomp profile and capabilities and uses the container as the
+    isolation boundary. A compromised renderer can access the workspace,
+    passwordless `sudo`, the runner token readable by the sandbox user, the
+    local tool socket, and any network services reachable from the sandbox.
+    The sandbox's agent credentials have the same exposure described above.
+    For a session with Git credentials, the same tool socket can request
+    the repository access described above.
+    Chromium starts with a temporary profile, a filtered environment, and
+    downloads disabled. The image pins Debian's security-supported build.
+
+  - **Pictures cannot be redacted.** The address and the title are redacted
+    like any event text, in events and in frame metadata. A secret a page
+    displays is in the picture: frames are shown to the session's owner and
+    never stored.
 - **Redaction**: the runner replaces known secret environment values,
   including its own token, in logs and outgoing frames. The server redacts
   configured secrets (including credential environment variables, admin and
@@ -451,6 +564,29 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   Another instance returns `runner_unavailable` (503). Pending requests are
   lost on restart and clients can retry. Preview data never goes through the
   EventBus or the event log.
+- The live browser has the same limit, for commands and for viewers: frames
+  are relayed by the instance that holds the runner's WebSocket, from its
+  memory. On another instance a command gets `runner_unavailable` (503), and
+  a viewer an `error` message with that code, then its socket closes; both
+  can retry. With several instances a viewer has to reach the right one
+  (routing, or a direct relay between instances): future work, and never
+  over the EventBus. A viewer whose session is still attaching also gets
+  `runner_unavailable` and can retry.
+- The sandbox's browser has the sandbox's reach, no less. Nothing blocks:
+  other sandboxes on the sandbox network; link-local and cloud metadata
+  addresses (`169.254.169.254`) when the Docker host is a cloud machine; and
+  the Docker host's own services. With Docker Desktop the name
+  `host.docker.internal` reaches them from a sandbox, including a service
+  bound to the host's loopback interface only (tested); on a Linux engine
+  the host is the network's gateway (not tested). The agent's own tools
+  reach the same, so this is not new with the browser, but a web page now
+  can too. A network policy on the sandbox network would cover all of it; a
+  filter in the browser alone would not.
+- Chromium runs without its own sandbox inside the sandbox container (see
+  "Security model", "Live browser").
+- The fake driver drives the browser in the tests. The Codex and Claude Code
+  handshakes are tested with scripted servers. Claude Code receives the
+  instructions when its adapter advertises support for appending them.
 
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
@@ -482,6 +618,6 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,
   and the trade-off between sudo and `no-new-privileges`.
 - Scheduled and event-triggered automations (pg-boss cron), session handoff,
-  browser and dev-server preview, team features (audit log, budgets,
+  dev-server preview, team features (audit log, budgets,
   policies), Redis EventBus for several server instances, S3 BlobStore,
   Kubernetes SandboxProvider, web push notifications.
