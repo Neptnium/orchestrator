@@ -60,10 +60,12 @@ import {
   REDACTED,
   RUNNER_CAPABILITIES,
   SecretRedactor,
+  SecretStream,
   SESSION_ROLE_LABELS,
   SESSION_ROLES,
   type SessionEvent,
   WORKER_WAITING_REASONS,
+  type WorkerOutputOptions,
   type WorkerOutputView,
   WorkerWaitingReasonSchema,
   type SessionStatus,
@@ -143,6 +145,10 @@ describe('capabilities and roles', () => {
   it('announce the tools and the prompt sources separately', () => {
     expect(RUNNER_CAPABILITIES).toContain('orchestrator.tools');
     expect(RUNNER_CAPABILITIES).toContain('orchestrator.prompts');
+  });
+
+  it('announce the redaction of text as a stream, which exporting a worker text needs', () => {
+    expect(RUNNER_CAPABILITIES).toContain('redaction.stream');
   });
 
   it('label every role', () => {
@@ -403,7 +409,8 @@ describe('tool responses', () => {
       { op: 'create_worker', worker },
       { op: 'message_worker', worker, commandId: COMMAND },
       { op: 'stop_worker', worker: { ...worker, status: 'stopping', activity: 'stopping' } },
-      { op: 'read_worker_output', worker, entries: [entry], truncated: true },
+      { op: 'read_worker_output', worker, entries: [entry], truncated: true, textOmitted: false },
+      { op: 'read_worker_output', worker, entries: [], truncated: false, textOmitted: true },
     ]) {
       expect(OrchestratorToolResponseSchema.parse(response)).toEqual(response);
     }
@@ -485,6 +492,7 @@ describe('tool responses', () => {
           worker,
           entries: Array.from({ length: count }, () => ({ ...entry, text })),
           truncated: true,
+          textOmitted: false,
         },
       },
     };
@@ -976,10 +984,30 @@ function output(
   maxChars?: number,
   redactor: SecretRedactor = NO_SECRETS,
 ): [string, string][] {
-  return recentWorkerOutput(numbered(bodies), redactor, maxChars).entries.map((item) => [
-    item.kind,
-    item.text,
-  ]);
+  return fold(numbered(bodies), redactor, maxChars).entries.map((item) => [item.kind, item.text]);
+}
+
+/**
+ * Reads the output of a worker whose runner redacts its text as a stream,
+ * and checks that none of its text was left out.
+ *
+ * @param events - The worker's events.
+ * @param redactor - The server's registry.
+ * @param maxChars - Most characters to return.
+ * @returns The entries and whether they are a part of the output.
+ */
+function fold(
+  events: readonly SessionEvent[],
+  redactor: SecretRedactor,
+  maxChars?: number,
+): Pick<WorkerOutputView, 'entries' | 'truncated'> {
+  const { textOmitted, ...view } = recentWorkerOutput(events, {
+    redactor,
+    streamRedacted: true,
+    maxChars,
+  });
+  expect(textOmitted).toBe(false);
+  return view;
 }
 
 /**
@@ -989,8 +1017,11 @@ function output(
  * @param maxChars - Most characters to return.
  * @returns The output.
  */
-function read(events: readonly SessionEvent[], maxChars?: number): WorkerOutputView {
-  return recentWorkerOutput(events, NO_SECRETS, maxChars);
+function read(
+  events: readonly SessionEvent[],
+  maxChars?: number,
+): Pick<WorkerOutputView, 'entries' | 'truncated'> {
+  return fold(events, NO_SECRETS, maxChars);
 }
 
 /** A value the server knows as a secret, for example a repository token of a worker. */
@@ -1255,7 +1286,7 @@ describe('recentWorkerOutput', () => {
     for (const chunk of chunks) {
       expect(redactor.redactEventPayload(chunk.type, chunk.payload)).toEqual(chunk.payload);
     }
-    const result = recentWorkerOutput(numbered(chunks), redactor);
+    const result = fold(numbered(chunks), redactor);
     expect(result.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}, keep it.`]);
     expect(JSON.stringify(result)).not.toContain(SECRET);
   });
@@ -1267,7 +1298,7 @@ describe('recentWorkerOutput', () => {
       delta('m-1', `${SECRET.slice(12)} is the token`),
     ];
     // Cut first, these 20 characters would start inside the secret.
-    const result = recentWorkerOutput(numbered(bodies), redactor, 20);
+    const result = fold(numbered(bodies), redactor, 20);
     expect(result.entries).toEqual([
       { seq: 1, ts: TS, kind: 'assistant', text: 'dacted] is the token', truncated: true },
     ]);
@@ -1280,11 +1311,7 @@ describe('recentWorkerOutput', () => {
     redactor.add(short);
     expect(REDACTED.length).toBeGreaterThan(short.length);
     const text = short.repeat(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS / short.length);
-    const result = recentWorkerOutput(
-      numbered([delta('m-1', text)]),
-      redactor,
-      MAX_ORCHESTRATOR_OUTPUT_CHARS,
-    );
+    const result = fold(numbered([delta('m-1', text)]), redactor, MAX_ORCHESTRATOR_OUTPUT_CHARS);
     expect(result.entries).toHaveLength(1);
     expect(result.entries[0]?.text).toHaveLength(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS);
     expect(result.entries[0]?.truncated).toBe(true);
@@ -1324,7 +1351,7 @@ describe('recentWorkerOutput', () => {
       prompt('et ensuite ?'),
       delta('m-1', `${SECRET.slice(14)}, keep it.`),
     ];
-    const result = recentWorkerOutput(numbered(bodies), redactor);
+    const result = fold(numbered(bodies), redactor);
     expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
       [1, 'assistant', `The token is ${REDACTED}, keep it.`],
       [2, 'user_prompt', 'et ensuite ?'],
@@ -1379,7 +1406,7 @@ describe('recentWorkerOutput', () => {
         delta('m-2', 'Fait.'),
         turnEnd,
       ];
-      const result = recentWorkerOutput(from(500, bodies), secrets());
+      const result = fold(from(500, bodies), secrets());
       expect(result).toEqual({
         entries: [
           {
@@ -1396,7 +1423,7 @@ describe('recentWorkerOutput', () => {
       });
       expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
       // The same events from seq 1 are a whole log: nothing came before that text.
-      expect(recentWorkerOutput(from(1, bodies), secrets()).entries[0]?.text).toBe(`${tail} More.`);
+      expect(fold(from(1, bodies), secrets()).entries[0]?.text).toBe(`${tail} More.`);
     });
 
     it('hides it too when other events of its turn come before it in the window', () => {
@@ -1407,10 +1434,7 @@ describe('recentWorkerOutput', () => {
         prompt('go'),
         toolCall('c-0', 'x'),
       ]) {
-        const result = recentWorkerOutput(
-          from(500, [before, delta('m-1', tail), turnEnd]),
-          secrets(),
-        );
+        const result = fold(from(500, [before, delta('m-1', tail), turnEnd]), secrets());
         expect(result.entries.at(-1)?.text).toBe(`${REDACTED} is the end of a token.`);
         expect(result.truncated).toBe(true);
         expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
@@ -1419,10 +1443,7 @@ describe('recentWorkerOutput', () => {
 
     it('leaves the first text as it is when the window holds the start of its turn', () => {
       expect(
-        recentWorkerOutput(
-          from(500, [prompt('go'), turnStart, delta('m-1', tail), turnEnd]),
-          secrets(),
-        ),
+        fold(from(500, [prompt('go'), turnStart, delta('m-1', tail), turnEnd]), secrets()),
       ).toEqual({
         entries: [
           { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
@@ -1434,7 +1455,7 @@ describe('recentWorkerOutput', () => {
     });
 
     it('only doubts the beginning of the first text: what follows began inside the window', () => {
-      const result = recentWorkerOutput(
+      const result = fold(
         from(500, [
           delta('m-1', tail),
           delta('m-2', tail),
@@ -1454,7 +1475,7 @@ describe('recentWorkerOutput', () => {
 
     it('returns the text whole when the end of a secret spans its first two runs', () => {
       // Four characters of the token, a queued prompt, then the last six.
-      const result = recentWorkerOutput(
+      const result = fold(
         from(500, [
           delta('m-1', SECRET.slice(14, 18)),
           prompt('et ensuite ?'),
@@ -1472,7 +1493,7 @@ describe('recentWorkerOutput', () => {
     });
 
     it('returns the text whole when a whole secret spans the first run and a later one', () => {
-      const result = recentWorkerOutput(
+      const result = fold(
         from(500, [
           delta('m-1', `end of something. Token ${SECRET.slice(0, 14)}`),
           prompt('et ensuite ?'),
@@ -1490,19 +1511,17 @@ describe('recentWorkerOutput', () => {
 
     it('says that older output was left out, even when everything it was given fits (review of #37)', () => {
       // The server passes the last events only: what came before seq 500 is not here.
-      expect(
-        recentWorkerOutput(from(500, [prompt('go'), toolCall('c-1', 'Run')]), secrets()),
-      ).toEqual({
+      expect(fold(from(500, [prompt('go'), toolCall('c-1', 'Run')]), secrets())).toEqual({
         entries: [
           { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
           { seq: 501, ts: TS, kind: 'tool', text: 'Run', truncated: false },
         ],
         truncated: true,
       });
-      expect(recentWorkerOutput(from(2, [prompt('go')]), secrets()).truncated).toBe(true);
+      expect(fold(from(2, [prompt('go')]), secrets()).truncated).toBe(true);
       // A whole log, from its first event, left nothing out.
-      expect(recentWorkerOutput(from(1, [prompt('go')]), secrets()).truncated).toBe(false);
-      expect(recentWorkerOutput([], secrets()).truncated).toBe(false);
+      expect(fold(from(1, [prompt('go')]), secrets()).truncated).toBe(false);
+      expect(fold([], secrets()).truncated).toBe(false);
     });
   });
 
@@ -1511,13 +1530,13 @@ describe('recentWorkerOutput', () => {
     const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
 
     it('says that output was left out', () => {
-      const result = recentWorkerOutput([at(1, prompt('un')), at(3, prompt('trois'))], secrets());
+      const result = fold([at(1, prompt('un')), at(3, prompt('trois'))], secrets());
       expect(result.entries.map((item) => item.text)).toEqual(['un', 'trois']);
       expect(result.truncated).toBe(true);
     });
 
     it('does not join text across the hole: each side may have lost a part of a secret', () => {
-      const result = recentWorkerOutput(
+      const result = fold(
         [
           at(1, turnStart),
           at(2, delta('m-1', `Token ${SECRET.slice(0, 8)}`)),
@@ -1539,7 +1558,7 @@ describe('recentWorkerOutput', () => {
 
     it('trusts the text after the hole when its turn starts after the hole', () => {
       const end = `${SECRET.slice(14)} fin.`;
-      const result = recentWorkerOutput(
+      const result = fold(
         [at(1, prompt('un')), at(7, turnStart), at(8, delta('m-1', end)), at(9, turnEnd)],
         secrets(),
       );
@@ -1547,7 +1566,7 @@ describe('recentWorkerOutput', () => {
     });
 
     it('forgets the turns that started before the hole', () => {
-      const result = recentWorkerOutput(
+      const result = fold(
         [
           at(1, turnStart),
           at(2, prompt('un')),
@@ -1564,7 +1583,8 @@ describe('recentWorkerOutput', () => {
     const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
 
     it('returns the text whole when a secret spans two messages that a tool call separates', () => {
-      // A driver starts a new message id when a tool call appears, also between two chunks.
+      // The Claude driver starts a new message id when a tool call first appears: should one
+      // ever arrive in the middle of a text, the two halves are two messages.
       const bodies = [
         turnStart,
         delta('m-1', `Token ${SECRET.slice(0, 14)}`),
@@ -1572,7 +1592,7 @@ describe('recentWorkerOutput', () => {
         delta('m-2', `${SECRET.slice(14)} fin.`),
         turnEnd,
       ];
-      const result = recentWorkerOutput(numbered(bodies), secrets());
+      const result = fold(numbered(bodies), secrets());
       expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
         [2, 'assistant', `Token ${REDACTED} fin.`],
         [3, 'tool', 'Run it'],
@@ -1686,7 +1706,7 @@ describe('recentWorkerOutput', () => {
 
     it('hides the start of a secret at the end of the text: the rest may come next', () => {
       // All but the last four characters of the token are stored; the next chunk is not yet.
-      const result = recentWorkerOutput(numbered([turnStart, delta('m-1', head)]), secrets());
+      const result = fold(numbered([turnStart, delta('m-1', head)]), secrets());
       expect(result.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}`]);
       expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 8));
     });
@@ -1709,10 +1729,7 @@ describe('recentWorkerOutput', () => {
           type: 'turn.completed',
           payload: { turnId: 't-1', stopReason, usage: null },
         };
-        const result = recentWorkerOutput(
-          numbered([turnStart, delta('m-1', head), cut]),
-          secrets(),
-        );
+        const result = fold(numbered([turnStart, delta('m-1', head), cut]), secrets());
         expect(result.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}`]);
         expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 8));
       },
@@ -1757,7 +1774,7 @@ describe('recentWorkerOutput', () => {
         prompt('et ensuite ?'),
         delta('m-1', SECRET.slice(8, 16)),
       ];
-      const result = recentWorkerOutput(numbered(bodies), secrets());
+      const result = fold(numbered(bodies), secrets());
       expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
         [2, 'assistant', `The token is ${REDACTED}`],
         [3, 'user_prompt', 'et ensuite ?'],
@@ -1772,7 +1789,7 @@ describe('recentWorkerOutput', () => {
         type: 'turn.completed',
         payload: { turnId: 't-1', stopReason: 'cancelled', usage: null },
       };
-      const result = recentWorkerOutput(
+      const result = fold(
         numbered([
           turnStart,
           delta('m-1', `The token is ${SECRET.slice(0, 8)}`),
@@ -1846,8 +1863,115 @@ describe('recentWorkerOutput', () => {
     const result = read(
       numbered([prompt('go'), delta('m-1', 'ok'), toolCall('c-1', 'Run'), asked('p-1', 'Allow?')]),
     );
-    const response = { op: 'read_worker_output', worker, ...result };
+    const response = { op: 'read_worker_output', worker, ...result, textOmitted: false };
     expect(OrchestratorToolResponseSchema.parse(response)).toEqual(response);
+  });
+
+  describe('for a worker whose runner does not redact its text as a stream (review of #37)', () => {
+    const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
+    const error: EventBody = {
+      type: 'agent.error',
+      payload: { turnId: 't-1', message: 'Clone failed', code: 'clone_failed', fatal: false },
+    };
+    const conversation = [
+      prompt('go'),
+      turnStart,
+      delta('m-1', 'Je lance.'),
+      toolCall('c-1', 'npm test'),
+      asked('p-1', 'Run `npm test`?'),
+      error,
+    ];
+
+    it('leaves the text of the agent out, and says so', () => {
+      expect(
+        recentWorkerOutput(numbered(conversation), { redactor: secrets(), streamRedacted: false }),
+      ).toEqual({
+        entries: [
+          { seq: 1, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
+          { seq: 4, ts: TS, kind: 'tool', text: 'npm test', truncated: false },
+          { seq: 5, ts: TS, kind: 'permission', text: 'Run `npm test`?', truncated: false },
+          { seq: 6, ts: TS, kind: 'error', text: 'Clone failed', truncated: false },
+        ],
+        truncated: false,
+        textOmitted: true,
+      });
+    });
+
+    it('returns it with the guarantee', () => {
+      const view = recentWorkerOutput(numbered(conversation), {
+        redactor: secrets(),
+        streamRedacted: true,
+      });
+      expect(view.entries.map((item) => item.kind)).toEqual([
+        'user_prompt',
+        'assistant',
+        'tool',
+        'permission',
+        'error',
+      ]);
+      expect(view.textOmitted).toBe(false);
+    });
+
+    it('says nothing was left out when the agent wrote nothing', () => {
+      const view = recentWorkerOutput(numbered([prompt('go'), toolCall('c-1', 'npm test')]), {
+        redactor: secrets(),
+        streamRedacted: false,
+      });
+      expect(view).toMatchObject({ truncated: false, textOmitted: false });
+      expect(view.entries).toHaveLength(2);
+      expect(
+        recentWorkerOutput(numbered([delta('m-1', '')]), {
+          redactor: secrets(),
+          streamRedacted: false,
+        }).textOmitted,
+      ).toBe(false);
+    });
+
+    it('does not return a token the server forgot at a restart', () => {
+      // The runner stored the token in two chunks, each of them redacted alone.
+      const stored = numbered([
+        turnStart,
+        delta('m-1', `The token is ${SECRET.slice(0, 14)}`),
+        delta('m-1', `${SECRET.slice(14)}, keep it.`),
+        turnEnd,
+      ]);
+      // The server restarted: its registry no longer knows the token, which is still valid.
+      const afterRestart = new SecretRedactor();
+      const view = recentWorkerOutput(stored, { redactor: afterRestart, streamRedacted: false });
+      expect(view).toEqual({ entries: [], truncated: false, textOmitted: true });
+      // That is the reason for the rule: with the same events, the fold alone cannot help.
+      const wrong = recentWorkerOutput(stored, { redactor: afterRestart, streamRedacted: true });
+      expect(JSON.stringify(wrong)).toContain(SECRET);
+    });
+
+    it('returns the text a stream-redacting runner stored, also after a server restart', () => {
+      // The worker's runner knows the token and writes the text through a stream.
+      const runner = secrets();
+      const stream = new SecretStream(runner);
+      const chunks = [
+        stream.push(`The token is ${SECRET.slice(0, 14)}`),
+        stream.push(`${SECRET.slice(14)}, keep it.`),
+        stream.end(),
+      ].filter((text) => text !== '');
+      const stored = numbered([turnStart, ...chunks.map((text) => delta('m-1', text)), turnEnd]);
+      expect(JSON.stringify(stored)).not.toContain(SECRET.slice(0, 8));
+      const view = recentWorkerOutput(stored, {
+        redactor: new SecretRedactor(),
+        streamRedacted: true,
+      });
+      expect(view.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}, keep it.`]);
+      expect(view.textOmitted).toBe(false);
+    });
+
+    it('asks for 12,000 characters when no size is given, and takes one', () => {
+      const chunk = 'z'.repeat(5000);
+      const bodies = [delta('m-1', chunk), delta('m-2', chunk), delta('m-3', chunk)];
+      const options: WorkerOutputOptions = { redactor: NO_SECRETS, streamRedacted: true };
+      const byDefault = recentWorkerOutput(numbered(bodies), options);
+      expect(byDefault.entries.map((item) => item.text.length)).toEqual([2000, 5000, 5000]);
+      const small = recentWorkerOutput(numbered(bodies), { ...options, maxChars: 10 });
+      expect(small.entries.map((item) => item.text.length)).toEqual([10]);
+    });
   });
 });
 

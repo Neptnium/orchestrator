@@ -91,6 +91,9 @@ const orchestratorBrowser = fixture('orchestrator-browser-v1.json') as {
   browserFrame: { meta: unknown; imageHex: string; frameHex: string };
 };
 
+/** How the server reads a worker whose runner redacts its text as a stream. */
+const streamRedacted = { redactor: new SecretRedactor(), streamRedacted: true };
+
 /** Event types of the git, pull request, review and notification additions. */
 const GIT_REVIEW_EVENT_TYPES: readonly string[] = [
   'branch.created',
@@ -566,7 +569,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       parseSessionEvent(e),
     );
     const kinds = new Set(
-      recentWorkerOutput(worker, new SecretRedactor()).entries.map((entry) => entry.kind),
+      recentWorkerOutput(worker, streamRedacted).entries.map((entry) => entry.kind),
     );
     expect(kinds).not.toContain('orchestrator_prompt');
     expect(kinds).toContain('automatic_prompt');
@@ -718,13 +721,13 @@ describe('events, messages and bodies of the orchestrator agent and live browser
       );
     expect(answer).toHaveLength(1);
     // The tool read while the worker's permission request (seq 9) still waited.
-    expect(recentWorkerOutput(worker.slice(0, 9), new SecretRedactor())).toEqual({
+    expect(recentWorkerOutput(worker.slice(0, 9), streamRedacted)).toEqual({
       entries: answer[0]?.entries,
       truncated: false,
+      textOmitted: false,
     });
-    expect(
-      recentWorkerOutput(worker, new SecretRedactor()).entries.map((entry) => entry.kind),
-    ).toEqual([
+    expect(answer[0]).toMatchObject({ truncated: false, textOmitted: false });
+    expect(recentWorkerOutput(worker, streamRedacted).entries.map((entry) => entry.kind)).toEqual([
       'orchestrator_prompt',
       'assistant',
       'tool',

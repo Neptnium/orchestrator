@@ -400,6 +400,7 @@ describe('capabilities', () => {
       'orchestrator.tools',
       'orchestrator.prompts',
       'browser',
+      'redaction.stream',
     ]);
   });
 

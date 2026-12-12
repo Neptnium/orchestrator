@@ -155,6 +155,39 @@ export class SecretRedactor {
   }
 
   /**
+   * Splits text that may go on into what can be written now and what must
+   * wait: the longest ending that is the start of a registered secret (one
+   * character or more) is held back, since the text that follows may
+   * complete the secret.
+   *
+   * @remarks
+   * Whole secrets in the text are replaced first. Unlike
+   * {@link SecretRedactor.redactPartialTail} it replaces nothing that may
+   * still turn out not to be a secret, and it holds back even one character:
+   * a secret cut after its first characters would otherwise be written in
+   * two pieces, each of them harmless to a redactor that sees one piece at a
+   * time. See {@link SecretStream}.
+   *
+   * @param text - Text that may be followed by more.
+   * @returns `ready`, which holds no registered secret and ends with the
+   *   start of none, and `held`, to put before the text that follows.
+   */
+  splitPartialTail(text: string): { ready: string; held: string } {
+    const result = this.redact(text);
+    let hold = 0;
+    for (const value of this.values) {
+      for (let length = Math.min(value.length - 1, result.length); length > hold; length -= 1) {
+        if (result.endsWith(value.slice(0, length))) {
+          hold = length;
+          break;
+        }
+      }
+    }
+    const cut = result.length - hold;
+    return { ready: result.slice(0, cut), held: result.slice(cut) };
+  }
+
+  /**
    * Like {@link SecretRedactor.redact}, for text whose beginning may be
    * missing (the end of a message whose first part is not at hand): a head
    * that is the end of a registered secret (4 characters or more) is
@@ -315,5 +348,81 @@ export class SecretRedactor {
         this.redact(item) !== item
       );
     });
+  }
+}
+
+/**
+ * Redacts a text that arrives in pieces (an agent's message, chunk by
+ * chunk), so that no registered secret is ever written in two pieces.
+ *
+ * @remarks
+ * What the `redaction.stream` capability of a runner means. Redacting each
+ * chunk on its own misses a secret that the agent's stream happens to cut:
+ * both halves are stored, and whoever joins the chunks reads the secret.
+ * A stream holds back the end of a chunk while it could be the start of a
+ * secret ({@link SecretRedactor.splitPartialTail}), so what it lets through
+ * never holds a secret, whole or begun, whatever the cuts.
+ *
+ * One stream per text (per message). Write what {@link SecretStream.push}
+ * returns, skipping empty results; then, when the text is over, what
+ * {@link SecretStream.end} or {@link SecretStream.cut} returns:
+ * - `end` when its writer ended it (the next message, a tool call, a turn
+ *   that completed with `end_turn`): what was held back was not a secret
+ *   after all;
+ * - `cut` when it was cut short (the turn was cancelled, failed or cut off,
+ *   the session detached): the text stopped in the middle of what may be a
+ *   secret, and that ending is replaced.
+ *
+ * A secret registered while the text arrives is known from the next piece
+ * on: nothing already written is taken back.
+ *
+ * A stream sees one text. A secret that an agent writes as the end of one
+ * message and the start of the next is whole in neither, and no stream
+ * recognises it: like any redaction by exact value, this guards against a
+ * secret cut by the way text travels, not against one written in parts.
+ */
+export class SecretStream {
+  private held = '';
+
+  /**
+   * Creates the stream of one text.
+   *
+   * @param redactor - The registry of the process that writes the text.
+   */
+  constructor(private readonly redactor: SecretRedactor) {}
+
+  /**
+   * Adds the next piece of the text.
+   *
+   * @param chunk - The piece.
+   * @returns The text to write now, redacted; empty when all of it must wait.
+   */
+  push(chunk: string): string {
+    const { ready, held } = this.redactor.splitPartialTail(this.held + chunk);
+    this.held = held;
+    return ready;
+  }
+
+  /**
+   * Ends a text its writer completed.
+   *
+   * @returns What was held back, as it is; empty when nothing was.
+   */
+  end(): string {
+    const rest = this.held;
+    this.held = '';
+    return rest;
+  }
+
+  /**
+   * Ends a text that was cut short.
+   *
+   * @returns What was held back, with an ending that is the start of a
+   *   secret replaced ({@link SecretRedactor.redactPartialTail}).
+   */
+  cut(): string {
+    const rest = this.redactor.redactPartialTail(this.held);
+    this.held = '';
+    return rest;
   }
 }

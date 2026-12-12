@@ -7,6 +7,7 @@ import {
   parseEventPayload,
   REDACTED,
   SecretRedactor,
+  SecretStream,
   SESSION_EVENT_TYPES,
   type SessionEventType,
 } from './index.js';
@@ -477,5 +478,170 @@ describe('redactEventPayload keeps bounded and patterned strings valid (review: 
     expect(kept.length).toBeLessThanOrEqual(MAX_ATTACHMENT_NAME_LENGTH);
     expect(kept).not.toMatch(/[\uD800-\uDBFF]$/);
     expect(kept).not.toMatch(/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+});
+
+describe('redaction.stream: a text that arrives in pieces', () => {
+  const SECRET = 'ghp_0123456789abcdefghij';
+  const registry = (...values: string[]): SecretRedactor => {
+    const redactor = new SecretRedactor();
+    for (const value of [SECRET, ...values]) redactor.add(value);
+    return redactor;
+  };
+
+  /**
+   * Writes a text through a stream, cut at the given positions.
+   *
+   * @param redactor - The registry.
+   * @param text - The whole text.
+   * @param cuts - Positions of the cuts, ascending.
+   * @param finish - How the text ends.
+   * @returns Every piece written, in order.
+   */
+  function write(
+    redactor: SecretRedactor,
+    text: string,
+    cuts: number[],
+    finish: 'end' | 'cut' = 'end',
+  ): string[] {
+    const stream = new SecretStream(redactor);
+    const written: string[] = [];
+    let from = 0;
+    for (const to of [...cuts, text.length]) {
+      written.push(stream.push(text.slice(from, to)));
+      from = to;
+    }
+    written.push(finish === 'end' ? stream.end() : stream.cut());
+    return written;
+  }
+
+  it('holds back an ending that is the start of a secret, even one character', () => {
+    const redactor = registry();
+    expect(redactor.splitPartialTail('token: ghp_01')).toEqual({
+      ready: 'token: ',
+      held: 'ghp_01',
+    });
+    expect(redactor.splitPartialTail('token: g')).toEqual({ ready: 'token: ', held: 'g' });
+    expect(redactor.splitPartialTail('nothing')).toEqual({ ready: 'nothin', held: 'g' });
+    expect(redactor.splitPartialTail('nothing here')).toEqual({ ready: 'nothing here', held: '' });
+    expect(redactor.splitPartialTail('')).toEqual({ ready: '', held: '' });
+  });
+
+  it('replaces a whole secret, and holds nothing back after it', () => {
+    const redactor = registry();
+    expect(redactor.splitPartialTail(`a ${SECRET}`)).toEqual({ ready: 'a [redacted]', held: '' });
+    expect(redactor.splitPartialTail(`a ${SECRET} then ghp_`)).toEqual({
+      ready: 'a [redacted] then ',
+      held: 'ghp_',
+    });
+  });
+
+  it('holds the longest such ending, over every secret', () => {
+    const redactor = registry('0123-other-secret');
+    // "ghp_0123" starts one secret and its end "0123" starts another: the longer one is held.
+    expect(redactor.splitPartialTail('x ghp_0123')).toEqual({ ready: 'x ', held: 'ghp_0123' });
+    expect(redactor.splitPartialTail('x 0123-oth')).toEqual({ ready: 'x ', held: '0123-oth' });
+  });
+
+  it('holds nothing without secrets', () => {
+    expect(new SecretRedactor().splitPartialTail('ghp_0123')).toEqual({
+      ready: 'ghp_0123',
+      held: '',
+    });
+  });
+
+  it('writes a secret as one replacement wherever the text is cut', () => {
+    const redactor = registry();
+    const text = `The token is ${SECRET}, keep it.`;
+    for (let cut = 0; cut <= text.length; cut++) {
+      const written = write(redactor, text, [cut]);
+      expect(written.join('')).toBe('The token is [redacted], keep it.');
+      for (const piece of written) expect(piece).not.toContain(SECRET.slice(0, 4));
+    }
+  });
+
+  it('does so for two cuts, and for one character at a time', () => {
+    const redactor = registry();
+    const text = `a ${SECRET} b ${SECRET}`;
+    for (let first = 0; first <= text.length; first += 3) {
+      for (let second = first; second <= text.length; second += 5) {
+        expect(write(redactor, text, [first, second]).join('')).toBe('a [redacted] b [redacted]');
+      }
+    }
+    const each = Array.from({ length: text.length - 1 }, (_item, index) => index + 1);
+    const written = write(redactor, text, each);
+    expect(written.join('')).toBe('a [redacted] b [redacted]');
+    // No piece on its own, and no run of pieces short of the whole, shows the secret begun.
+    for (const piece of written) expect(piece).not.toMatch(/ghp_/);
+  });
+
+  it('never lets a piece end with the start of a secret', () => {
+    const redactor = registry();
+    const text = `x ${SECRET.slice(0, 10)} y g gh ghp ${SECRET} z`;
+    for (let cut = 0; cut <= text.length; cut++) {
+      const stream = new SecretStream(redactor);
+      for (const piece of [stream.push(text.slice(0, cut)), stream.push(text.slice(cut))]) {
+        for (let length = 1; length < SECRET.length; length++) {
+          expect(piece.endsWith(SECRET.slice(0, length))).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('changes nothing in a text without secrets, whatever the cuts', () => {
+    const redactor = registry();
+    const text = 'Rien à cacher ici : github, ghost, g.';
+    for (let cut = 0; cut <= text.length; cut++) {
+      expect(write(redactor, text, [cut]).join('')).toBe(text);
+    }
+  });
+
+  it('writes what it held back as it is when the text ended by itself', () => {
+    const redactor = registry();
+    const stream = new SecretStream(redactor);
+    expect(stream.push(`It starts with ${SECRET.slice(0, 8)}`)).toBe('It starts with ');
+    // The secret never came: these characters were only text.
+    expect(stream.end()).toBe(SECRET.slice(0, 8));
+    expect(stream.end()).toBe('');
+  });
+
+  it('replaces what it held back when the text was cut short', () => {
+    const redactor = registry();
+    const stream = new SecretStream(redactor);
+    expect(stream.push(`The token is ${SECRET.slice(0, 20)}`)).toBe('The token is ');
+    expect(stream.cut()).toBe('[redacted]');
+    expect(stream.cut()).toBe('');
+    // Fewer than four characters are not taken for a secret, as everywhere.
+    const short = new SecretStream(redactor);
+    expect(short.push('ends with gh')).toBe('ends with ');
+    expect(short.cut()).toBe('gh');
+  });
+
+  it('knows a secret registered while the text arrives from the next piece on', () => {
+    const redactor = new SecretRedactor();
+    const stream = new SecretStream(redactor);
+    expect(stream.push('before ')).toBe('before ');
+    redactor.add(SECRET);
+    expect(stream.push(SECRET.slice(0, 12))).toBe('');
+    expect(stream.push(`${SECRET.slice(12)} after`)).toBe('[redacted] after');
+    expect(stream.end()).toBe('');
+  });
+
+  it('can be used again after a text ended', () => {
+    const redactor = registry();
+    const stream = new SecretStream(redactor);
+    stream.push('ghp_');
+    stream.end();
+    expect(stream.push('0123456789abcdefghij')).toBe('0123456789abcdefghij');
+  });
+
+  it('handles the form a secret takes inside JSON text', () => {
+    const quoted = 'pa"ss\\word-1234';
+    const redactor = new SecretRedactor();
+    redactor.add(quoted);
+    const text = `value: ${JSON.stringify(quoted)}.`;
+    for (let cut = 0; cut <= text.length; cut++) {
+      expect(write(redactor, text, [cut]).join('')).toBe('value: "[redacted]".');
+    }
   });
 });

@@ -710,7 +710,13 @@
           "lastSeq": 0
         }
       ],
-      "capabilities": ["prompt.source", "orchestrator.tools", "orchestrator.prompts", "browser"]
+      "capabilities": [
+        "prompt.source",
+        "orchestrator.tools",
+        "orchestrator.prompts",
+        "browser",
+        "redaction.stream"
+      ]
     },
     {
       "type": "orchestrator.request",
@@ -991,7 +997,8 @@
               "truncated": false
             }
           ],
-          "truncated": false
+          "truncated": false,
+          "textOmitted": false
         }
       }
     },

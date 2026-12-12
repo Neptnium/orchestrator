@@ -950,6 +950,7 @@ resent on every connection):
 | `orchestrator.tools`    | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`              |
 | `orchestrator.prompts`  | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                |
 | `browser`               | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started         |
+| `redaction.stream`      | never writes a secret it holds split over two chunks of text (`SecretStream`, see "Orchestrator agent")          |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`. It rejects
@@ -974,7 +975,10 @@ notice about a waiting worker is sent. The first prompt of a worker an
 orchestrator creates is stored before the worker's runner connects; a
 runner that turns out not to announce the capability gets that command
 rejected, and the worker stays idle. It answers `unsupported` to a browser
-command or viewer when the session's runner did not announce `browser`.
+command or viewer when the session's runner did not announce `browser`. It
+returns the agent's own text of a worker to an orchestrator
+(`read_worker_output`) only when the worker's runner announced
+`redaction.stream`, and leaves it out otherwise.
 
 Two additions go from the runner to the server, so the rule is the other
 way round: a runner sends them only once the server showed that it knows
@@ -2603,13 +2607,13 @@ the runner starts). Each call is one `orchestrator.request` on the runner
 WebSocket, answered by one `orchestrator.response` with the same
 `requestId`. They are not events and not stored commands.
 
-| `op`                 | Request                                                                | Response (`status: "ok"`)                                    |
-| -------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `list_workers`       | `includeArchived`                                                      | `workers` (newest first, at most 200), `truncated`           |
-| `create_worker`      | `title`, `name`, `prompt`, `driver`, `model`, `effort`, `approvalMode` | `worker`                                                     |
-| `message_worker`     | `workerSessionId`, `text`                                              | `worker`, `commandId` (the prompt queued for the worker)     |
-| `stop_worker`        | `workerSessionId`                                                      | `worker` (`stopping`, or already ended)                      |
-| `read_worker_output` | `workerSessionId`, `maxChars` (1 to 50,000)                            | `worker`, `entries` (oldest first, at most 200), `truncated` |
+| `op`                 | Request                                                                | Response (`status: "ok"`)                                                   |
+| -------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `list_workers`       | `includeArchived`                                                      | `workers` (newest first, at most 200), `truncated`                          |
+| `create_worker`      | `title`, `name`, `prompt`, `driver`, `model`, `effort`, `approvalMode` | `worker`                                                                    |
+| `message_worker`     | `workerSessionId`, `text`                                              | `worker`, `commandId` (the prompt queued for the worker)                    |
+| `stop_worker`        | `workerSessionId`                                                      | `worker` (`stopping`, or already ended)                                     |
+| `read_worker_output` | `workerSessionId`, `maxChars` (1 to 50,000)                            | `worker`, `entries` (oldest first, at most 200), `truncated`, `textOmitted` |
 
 - **A worker** (`OrchestratorWorker`, `toOrchestratorWorker`) is what the
   agent needs to follow it: `sessionId`, `name`, `title`, `driver`, `model`,
@@ -2645,15 +2649,26 @@ WebSocket, answered by one `orchestrator.response` with the same
   log, or its last 2,000) and sees the second case by itself, since `seq`
   starts at 1 and has no gaps: no caller has to pass a flag, and none can
   forget to.
-- **Secrets in the output.** The output leaves the worker's sandbox for the
-  orchestrator's, which holds less: a worker may push to the repository, an
-  orchestrator may not. Stored events are redacted one at a time, and a
-  secret that spans two chunks is in neither of them: joining the chunks
-  would rebuild it, and returning them apart would still hand over both
-  parts. `recentWorkerOutput` therefore takes the server's secret registry
-  as a required argument. Its unit is the text of a turn, in the order the
-  agent wrote it, whatever lies between two runs of it (a prompt queued
-  meanwhile, a tool call, a new message id):
+- **The agent's text needs its runner's guarantee.** The output leaves the
+  worker's sandbox for the orchestrator's, which holds less: a worker may
+  push to the repository, an orchestrator may not. Stored events are
+  redacted one at a time, and a secret that spans two chunks is in neither
+  of them: joining the chunks would rebuild it. Only the runner that wrote
+  the text can prevent that for good, by never writing a secret it holds in
+  two chunks (see "Text redacted as a stream"). The server cannot: its
+  registry lives in memory, and after a restart it no longer knows a token
+  it issued, which is still valid and still in the log in two pieces. So
+  `recentWorkerOutput` returns the agent's text only when the server says
+  that every event it passes was written by a runner that announced
+  `redaction.stream` (`streamRedacted`; when in doubt, false). Otherwise the
+  `assistant` entries are left out and `textOmitted` is true. Prompts, tool
+  titles, permission requests and errors are single events, redacted whole
+  when they were stored: they stay.
+- **Secrets in the output, second line.** For what the server knows and the
+  runner did not, `recentWorkerOutput` also takes the server's secret
+  registry as a required argument. Its unit is the text of a turn, in the
+  order the agent wrote it, whatever lies between two runs of it (a prompt
+  queued meanwhile, a tool call, a new message id):
   - every text is joined first, redacted next and cut last (a cut made
     first could leave half of a secret);
   - text that may have stopped in the middle of a secret loses an ending
@@ -2746,16 +2761,44 @@ checked. Text there can try to steer the orchestrator. The rules above
 bound what that can do: workers of the same project and owner, up to the
 limit, under the session's approval mode.
 
-The redaction of that output only catches what the server's registry holds:
-its configuration secrets and the repository tokens it issued since it
-started. A value only the worker's runner knew, or a token issued before a
-server restart, is caught only where one stored event held it whole. The
-cause is upstream: a runner writes text in chunks and redacts each one, so
-it can store a secret in two halves. Closing it there (holding back the end
-of a chunk that could be the start of a secret, as `redactPartialTail` does
-for streams) is future work for the runner, and would also protect the chat
-itself. At either end of a text, a part of a secret shorter than four
+A redactor only knows the values it holds. A secret that the worker's
+runner did not hold when it wrote the text, and that the server does not
+hold when it answers, is not recognised: for example one the agent read
+from a file. At either end of a text, a part of a secret shorter than four
 characters is not recognised.
+
+### Text redacted as a stream
+
+A runner that announces `redaction.stream` never writes a secret it holds in
+two chunks of text (`assistant.delta`, `reasoning.delta`). Redacting each
+chunk on its own is not enough: an agent's stream cuts where it likes, and a
+token cut in two is stored as two harmless pieces that any reader can join.
+`SecretStream` (`packages/protocol/src/redaction.ts`) is the rule, one per
+text:
+
+| Call          | When                                                                             | Returns                                                                   |
+| ------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `push(chunk)` | a piece of the text arrives                                                      | the text to write now, redacted; empty when all of it must wait           |
+| `end()`       | its writer ended the text: the next message, a tool call, a turn with `end_turn` | what was held back, as it is                                              |
+| `cut()`       | the text was cut short: the turn was cancelled, failed or cut off, a detach      | what was held back, with an ending that is the start of a secret replaced |
+
+`push` holds back the longest ending that is the start of a secret the
+runner holds, even one character (`splitPartialTail`), and puts it before
+the next piece. What it lets through therefore never holds a secret, whole
+or begun, wherever the stream cuts. A secret registered while the text
+arrives (a git credential) is known from the next piece on. The runner
+holds its git credentials, its token and the agent's credentials, so a
+worker's push token never reaches the log in two pieces, and no restart of
+the server changes that. A stream sees one text: a secret that an agent
+writes as the end of one message and the start of the next is whole in
+neither, and is not recognised by it. Like any redaction by exact value,
+this guards against a secret cut by the way text travels, not against one
+written in parts.
+
+The server keeps, per session, whether its runner announced the capability
+on every connection since the session was attached, and passes that to
+`recentWorkerOutput`. The current runner does not announce it: until it
+does, `read_worker_output` returns no text of the agent.
 
 ### Errors
 

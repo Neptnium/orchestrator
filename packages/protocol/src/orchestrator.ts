@@ -344,7 +344,8 @@ export type OrchestratorOutputEntry = z.infer<typeof OrchestratorOutputEntrySche
  * worker and the id of the prompt command it queued, `stop_worker` the
  * worker (`stopping`, or already ended: stopping twice is not an error),
  * `read_worker_output` the worker and its output, oldest entry first
- * ({@link recentWorkerOutput}); `truncated` says older output was left out.
+ * ({@link recentWorkerOutput}); `truncated` says older output was left out,
+ * `textOmitted` that the agent's own text was.
  */
 export const OrchestratorToolResponseSchema = z.discriminatedUnion('op', [
   z.object({
@@ -366,6 +367,11 @@ export const OrchestratorToolResponseSchema = z.discriminatedUnion('op', [
     worker: OrchestratorWorkerSchema,
     entries: z.array(OrchestratorOutputEntrySchema).max(MAX_ORCHESTRATOR_OUTPUT_ENTRIES),
     truncated: z.boolean(),
+    /**
+     * True when the agent's own text was left out, because the worker's
+     * runner did not announce `redaction.stream`.
+     */
+    textOmitted: z.boolean(),
   }),
 ]);
 
@@ -696,6 +702,29 @@ export interface WorkerOutputView {
    * not fit, or events were missing from what the fold was given.
    */
   truncated: boolean;
+  /**
+   * True when the agent's text was left out because the worker's runner
+   * does not redact it as a stream (`WorkerOutputOptions.streamRedacted`).
+   */
+  textOmitted: boolean;
+}
+
+/** What {@link recentWorkerOutput} needs besides the events. */
+export interface WorkerOutputOptions {
+  /**
+   * The caller's secret registry: the server's. Required, so that no caller
+   * returns output it did not redact.
+   */
+  redactor: Pick<SecretRedactor, 'redact' | 'redactPartialHead' | 'redactPartialTail'>;
+  /**
+   * Whether the agent's text in the events was redacted as a stream: true
+   * only when the server knows that every event it passes was written by a
+   * runner that announced `redaction.stream`. When in doubt, false: the
+   * agent's text is then left out.
+   */
+  streamRedacted: boolean;
+  /** Most characters to return in total; `DEFAULT_ORCHESTRATOR_OUTPUT_CHARS` when absent. */
+  maxChars?: number;
 }
 
 /**
@@ -725,10 +754,22 @@ export interface WorkerOutputView {
  * which holds less (a worker may push to the repository, an orchestrator
  * may not). Stored events are redacted one at a time, and a secret that
  * spans two chunks is in neither of them: joining the chunks would rebuild
- * it, and returning them apart would still hand over both parts. The unit
- * is therefore the text of a turn, in the order the agent wrote it,
- * whatever lies between two runs of it (a prompt queued meanwhile, a tool
- * call, a new message id):
+ * it, and returning them apart would still hand over both parts.
+ *
+ * Only the runner that wrote the text can prevent that for good, by never
+ * writing a secret it holds in two chunks ({@link SecretStream}, the
+ * `redaction.stream` capability). The server cannot: its registry lives in
+ * memory, and after a restart it no longer knows a token it issued, which
+ * is still valid and still in the log in two pieces. So the agent's text is
+ * returned only when `streamRedacted` says the runner gave that guarantee.
+ * Otherwise it is left out, and `textOmitted` says so; prompts, tool
+ * titles, permission requests and errors are single events, redacted whole
+ * when they were stored, and stay.
+ *
+ * What follows is the second line, for what the server knows and the
+ * runner did not. The unit is the text of a turn, in the order the agent
+ * wrote it, whatever lies between two runs of it (a prompt queued
+ * meanwhile, a tool call, a new message id):
  * - every text is joined first, redacted next with `redactor`, and cut last
  *   (a cut made first could leave half of a secret);
  * - text that may have stopped in the middle of a secret loses an ending
@@ -745,25 +786,24 @@ export interface WorkerOutputView {
  *   such a beginning or ending, spans the gap between two runs, the runs go
  *   out as one entry, at the first of them.
  *
- * What this cannot do: the redactor only knows the values it holds. The
- * server's registry holds its configuration secrets and the repository
- * tokens it issued since it started; a value only the worker's runner knew
- * is caught only where a single stored event held it whole. And a part of
- * a secret shorter than four characters is not recognised at either end.
+ * What neither line can do: a redactor only knows the values it holds. A
+ * secret the worker's runner did not hold when the text was written, and
+ * the server does not hold now, is not recognised. And at either end of a
+ * text, a part of a secret shorter than four characters is not.
  *
  * @param events - Consecutive events of the worker, in seq order (the
  *   server passes the last {@link MAX_ORCHESTRATOR_OUTPUT_EVENTS}).
- * @param redactor - The caller's secret registry: the server's. Required,
- *   so that no caller returns output it did not redact.
- * @param maxChars - Most characters to return in total.
- * @returns The entries, oldest first, and whether they are only a part of
- *   the worker's output.
+ * @param options - The secret registry, whether the worker's runner redacts
+ *   its text as a stream, and the size wanted.
+ * @returns The entries, oldest first, whether they are only a part of the
+ *   worker's output, and whether the agent's text was left out.
  */
 export function recentWorkerOutput(
   events: readonly SessionEvent[],
-  redactor: Pick<SecretRedactor, 'redact' | 'redactPartialHead' | 'redactPartialTail'>,
-  maxChars = DEFAULT_ORCHESTRATOR_OUTPUT_CHARS,
+  options: WorkerOutputOptions,
 ): WorkerOutputView {
+  const { redactor } = options;
+  const maxChars = options.maxChars ?? DEFAULT_ORCHESTRATOR_OUTPUT_CHARS;
   interface Draft {
     seq: number;
     ts: string;
@@ -919,6 +959,13 @@ export function recentWorkerOutput(
   // What is still being written may go on in an event that is not there yet.
   interrupt();
 
+  // Without the runner's guarantee, the agent's text does not leave.
+  let textOmitted = false;
+  if (!options.streamRedacted) {
+    textOmitted = drafts.some((draft) => draft.turn !== null && draft.text !== '');
+    drafts = drafts.filter((draft) => draft.turn === null);
+  }
+
   // The text of each turn, in the order it was written, in stretches: text
   // after missing events does not continue the text before them.
   const stretches = new Map<string, Draft[][]>();
@@ -992,7 +1039,7 @@ export function recentWorkerOutput(
     });
     budget -= text.length;
   }
-  return { entries: entries.reverse(), truncated };
+  return { entries: entries.reverse(), truncated, textOmitted };
 }
 
 /** A worker an orchestrator created, from a `worker.spawned` event. */
