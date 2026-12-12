@@ -85,6 +85,7 @@ it('F21: registers blob cleanup in the next sequential migration slot', async ()
   const previous = Number.parseInt(rows[index - 1]!.name, 10);
   const next = String(previous + 1).padStart(4, '0');
   expect(rows[index]?.name).toBe(`${next}-blob-deletions`);
+  expect(rows.filter(({ name }) => name.startsWith(`${next}-`))).toHaveLength(1);
 });
 
 it('F21: rejects a chunked event above the UTF-8 byte budget before ingest', async () => {

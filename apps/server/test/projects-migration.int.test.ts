@@ -105,7 +105,10 @@ it('backfills the activity of existing sessions, which keep working', async () =
     }
   }
 
-  expect(await migrateToLatest(db)).toEqual([name]);
+  const remaining = Object.keys(MIGRATIONS)
+    .filter((key) => key >= name)
+    .sort();
+  expect(await migrateToLatest(db)).toEqual(remaining);
   const rows = await db
     .selectFrom('sessions')
     .select(['id', 'activity', 'last_activity_at', 'updated_at', 'role', 'project_id'])

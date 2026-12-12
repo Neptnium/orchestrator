@@ -119,7 +119,7 @@ mutation, the next quota check rebuilds the totals from disk. One server owns
 the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
 
-Migration `0013-blob-deletions` adds a durable queue and the preview digest column. Ingest records a cleanup
+Migration `0006-blob-deletions` adds a durable queue and the preview digest column. Ingest records a cleanup
 intent for its unique blob prefix before creating files and cancels it in the
 transaction that commits the events. Deleting a session commits its blob cleanup
 intent with the database deletion. The server processes both kinds of intent in

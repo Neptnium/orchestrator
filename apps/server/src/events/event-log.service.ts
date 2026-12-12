@@ -256,10 +256,15 @@ export class EventLogService {
               .execute();
           }
           lastSeq = event.seq;
-          const status = nextSessionStatus(projection?.status ?? session.status, event.type);
+          const previous: SessionProjection = projection ?? {
+            status: session.status,
+            activity: session.activity,
+            lastActivityAt: event.ts,
+          };
+          const status = nextSessionStatus(previous.status, event.type);
           projection = {
             status,
-            activity: nextSessionActivity(projection?.activity ?? session.activity, status, event),
+            activity: nextSessionActivity(previous.activity, status, event),
             lastActivityAt: event.ts,
           };
         }
