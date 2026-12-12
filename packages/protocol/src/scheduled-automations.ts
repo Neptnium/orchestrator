@@ -360,29 +360,27 @@ export const AUTOMATION_RUN_REASON_STATUS: Readonly<
 };
 
 /**
- * Checks that a run's fields agree with each other.
+ * Checks that a run's status, reason and end agree with each other.
  *
- * @param run - Status, reason, session and end of a run.
+ * @remarks
+ * The session is not checked: a run that had one keeps parsing once the
+ * session is deleted and its `sessionId` becomes null.
+ *
+ * @param run - Status, reason and end of a run.
  * @returns False when a final status lacks its end or (but `succeeded`) its
- *   reason, a running one has either, a reason goes with another status, or
- *   a run that got a session (`running`, `succeeded`, `turn_failed`) has none.
+ *   reason, a running one has either, or a reason goes with another status.
  */
 export function consistentAutomationRun(run: {
   status: AutomationRunStatus;
   reason: AutomationRunReason | null;
-  sessionId: string | null;
   finishedAt: string | null;
 }): boolean {
   const final = run.status !== 'starting' && run.status !== 'running';
   if (final !== (run.finishedAt !== null)) return false;
   if (run.status === 'starting' || run.status === 'running' || run.status === 'succeeded') {
-    if (run.reason !== null) return false;
-  } else if (run.reason === null || AUTOMATION_RUN_REASON_STATUS[run.reason] !== run.status) {
-    return false;
+    return run.reason === null;
   }
-  const hadSession =
-    run.status === 'running' || run.status === 'succeeded' || run.reason === 'turn_failed';
-  return !hadSession || run.sessionId !== null;
+  return run.reason !== null && AUTOMATION_RUN_REASON_STATUS[run.reason] === run.status;
 }
 
 /** Schema of a run of an automation, as its history lists it. */

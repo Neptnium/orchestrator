@@ -259,16 +259,22 @@ describe('automation runs', () => {
       AutomationRunSchema.safeParse({ ...run, ...patch }).success;
     expect(refused({ finishedAt: TS })).toBe(false);
     expect(refused({ reason: 'stopped' })).toBe(false);
-    expect(refused({ sessionId: null })).toBe(false);
     expect(refused({ status: 'succeeded' })).toBe(false);
     expect(refused({ status: 'failed', finishedAt: TS })).toBe(false);
     expect(refused({ status: 'skipped', reason: 'stopped', finishedAt: TS })).toBe(false);
-    expect(
-      refused({ status: 'failed', reason: 'turn_failed', sessionId: null, finishedAt: TS }),
-    ).toBe(false);
     for (const reason of AUTOMATION_RUN_REASONS) {
       expect(['skipped', 'failed', 'cancelled']).toContain(AUTOMATION_RUN_REASON_STATUS[reason]);
     }
+  });
+
+  it('keep parsing once the session they created was deleted', () => {
+    // Deleting a session sets the run's sessionId to null; its history must still parse.
+    const done = { ...run, sessionId: null, finishedAt: TS };
+    expect(AutomationRunSchema.safeParse({ ...run, sessionId: null }).success).toBe(true);
+    expect(AutomationRunSchema.safeParse({ ...done, status: 'succeeded' }).success).toBe(true);
+    expect(
+      AutomationRunSchema.safeParse({ ...done, status: 'failed', reason: 'turn_failed' }).success,
+    ).toBe(true);
   });
 
   it('show on the automation and in pages', () => {
