@@ -53,26 +53,6 @@ export class CommandsService {
   }
 
   /**
-   * When cleanup stops waiting for the runner to detach: the stop request's
-   * time plus the stop timeout and the session's cleanup-script allowance.
-   * Until then the runner can still deliver events it recorded before the
-   * stop; after it, cleanup forces the stop and those events may be lost.
-   *
-   * @param db - Connection or transaction.
-   * @param sessionId - Session being stopped.
-   * @param stopTimeoutSeconds - The sandbox stop timeout from the configuration.
-   * @returns The deadline in epoch milliseconds, counted from now without a stop request.
-   */
-  async detachDeadline(db: DbOrTx, sessionId: string, stopTimeoutSeconds: number): Promise<number> {
-    const detach = await this.findDetach(db, sessionId);
-    return (
-      (detach?.created_at.getTime() ?? Date.now()) +
-      stopTimeoutSeconds * 1000 +
-      (await cleanupAllowanceMs(db, sessionId))
-    );
-  }
-
-  /**
    * Requests detach and schedules cleanup once, without taking the runner's event sequence.
    *
    * @param tx - Transaction holding the session row lock.

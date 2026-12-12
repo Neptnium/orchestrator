@@ -3,7 +3,6 @@ import { isTerminalReviewRunStatus, isTerminalSessionStatus } from '@app/protoco
 import { sql } from 'kysely';
 import type { Job } from 'pg-boss';
 import { JsonLogger, LOGGER } from '../common/logger.js';
-import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -28,7 +27,6 @@ export class ReviewReconciler {
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('reviews');
@@ -97,9 +95,6 @@ export class ReviewReconciler {
 
   private async scan(tx: Tx): Promise<undefined> {
     const live = ['provisioning', 'ready', 'running', 'waiting_permission'] as const;
-    // A detach deadline comes at least the stop timeout after the request;
-    // recovery checks the exact one (cleanup scripts extend it).
-    const drained = new Date(Date.now() - this.config.sandbox.stopTimeoutSeconds * 1000);
     const runs = await tx
       .selectFrom('review_runs as run')
       .leftJoin('sessions as reviewer', 'reviewer.id', 'run.reviewer_session_id')
@@ -117,14 +112,6 @@ export class ReviewReconciler {
               eb('sandbox.status', 'in', ['crashed', 'failed', 'stopped']),
               eb('prompt.status', '=', 'rejected'),
               eb('prompt.id', 'is', null),
-              eb.exists(
-                eb
-                  .selectFrom('runner_commands as detach')
-                  .select('detach.id')
-                  .whereRef('detach.session_id', '=', 'run.reviewer_session_id')
-                  .where('detach.kind', '=', 'session.detach')
-                  .where('detach.created_at', '<=', drained),
-              ),
             ]),
           ]),
           eb.and([
@@ -201,8 +188,7 @@ export class ReviewReconciler {
       reviewer?.sandbox_status == null ||
       isTerminalSessionStatus(reviewer.status) ||
       reviewer.status === 'stopping' ||
-      ['failed', 'crashed', 'stopped'].includes(reviewer.sandbox_status) ||
-      (reviewerId !== null && (await this.missedDetach(tx, reviewerId)))
+      ['failed', 'crashed', 'stopped'].includes(reviewer.sandbox_status)
     ) {
       return 'The reviewer session is unavailable.';
     }
@@ -218,26 +204,6 @@ export class ReviewReconciler {
       return prompt?.error ?? 'The review prompt is unavailable.';
     }
     return null;
-  }
-
-  /**
-   * Whether a stop was requested and the runner missed its detach deadline.
-   * Until then the session still projects a live status, and the runner can
-   * deliver a submission it recorded before the stop: the run stays open for
-   * it. After the deadline, cleanup forces the stop without those events.
-   *
-   * @param tx - Recovery transaction.
-   * @param sessionId - Reviewer session.
-   * @returns Whether the reviewer is gone although its status is still live.
-   */
-  private async missedDetach(tx: Tx, sessionId: string): Promise<boolean> {
-    if ((await this.commands.findDetach(tx, sessionId)) === undefined) return false;
-    const deadline = await this.commands.detachDeadline(
-      tx,
-      sessionId,
-      this.config.sandbox.stopTimeoutSeconds,
-    );
-    return Date.now() >= deadline;
   }
 
   private async stopReviewer(tx: Tx, runId: string): Promise<(() => void) | undefined> {

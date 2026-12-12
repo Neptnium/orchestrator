@@ -261,6 +261,67 @@ async function recoverNow(run: ReviewRun): Promise<void> {
   }, 'review recovery');
 }
 
+/**
+ * Makes the provider fail to stop a session's sandbox until allowed, like a
+ * Docker error: cleanup then leaves the sandbox `stopping` and retries.
+ *
+ * @param sessionId - Session whose sandbox cannot be stopped.
+ * @returns Waits for a failed attempt, allows stopping, restores the provider.
+ */
+function failStops(sessionId: string) {
+  let allowed = false;
+  const stop = provider.stop.bind(provider);
+  const spy = vi.spyOn(provider, 'stop').mockImplementation(async (sandboxId) => {
+    const session = await db()
+      .selectFrom('sessions')
+      .select('id')
+      .where('sandbox_id', '=', sandboxId)
+      .where('id', '=', sessionId)
+      .executeTakeFirst();
+    if (session !== undefined && !allowed) throw new Error('Docker is unavailable');
+    return stop(sandboxId);
+  });
+  return {
+    failed: () =>
+      waitFor(
+        async () => {
+          const sandbox = await db()
+            .selectFrom('sandboxes')
+            .innerJoin('sessions', 'sessions.sandbox_id', 'sandboxes.id')
+            .select('sandboxes.status')
+            .where('sessions.id', '=', sessionId)
+            .executeTakeFirst();
+          return sandbox?.status === 'stopping' ? sandbox : undefined;
+        },
+        'failed forced stop',
+        20_000,
+      ),
+    allow: () => {
+      allowed = true;
+    },
+    restore: () => {
+      spy.mockRestore();
+    },
+  };
+}
+
+/**
+ * Waits until a session has stopped.
+ *
+ * @param sessionId - Session.
+ * @returns The stopped session.
+ */
+function stoppedSession(sessionId: string): Promise<SessionDetail> {
+  return waitFor(
+    async () => {
+      const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
+      return session.status === 'stopped' ? session : undefined;
+    },
+    'stopped session',
+    30_000,
+  );
+}
+
 async function restart(): Promise<void> {
   const port = Number(new URL(server.url).port);
   await server.close();
@@ -650,14 +711,6 @@ it('completes a review from a submission buffered while the connection was down 
       return session.sandbox?.runnerConnected === false ? session : undefined;
     }, 'disconnected reviewer runner');
     await api.json('POST', `${reviewerPath}/stop`);
-    // Keep the drain window open whatever the machine load: the test decides
-    // when the runner comes back.
-    await db()
-      .updateTable('runner_commands')
-      .set({ created_at: sql<Date>`now() + interval '1 minute'` })
-      .where('session_id', '=', reviewerId)
-      .where('kind', '=', 'session.detach')
-      .execute();
     await recoverNow(run);
     expect((await status(run, 'running')).reason).toBeNull();
 
@@ -681,47 +734,52 @@ it('completes a review from a submission buffered while the connection was down 
   }
 });
 
-it('fails a review once its reviewer misses the detach deadline of a stop', async () => {
+it('accepts a submission while a forced stop of the reviewer retries', async () => {
   const worker = await newWorker();
   const run = await request(worker);
   const reviewerId = run.reviewerSessionId!;
-  const reviewerPath = `/api/sessions/${reviewerId}`;
   const runner = await begin(run);
-  const deferStop = deferCleanup(reviewerId);
+  const stops = failStops(reviewerId);
   try {
-    await api.json('POST', `${reviewerPath}/stop`);
+    await api.json('POST', `/api/sessions/${reviewerId}/stop`);
     expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
-    const detach = await db()
-      .selectFrom('runner_commands')
-      .select('created_at')
-      .where('session_id', '=', reviewerId)
-      .where('kind', '=', 'session.detach')
-      .executeTakeFirstOrThrow();
-    const failed = await waitFor(
-      async () => {
-        const current = (await history(worker.id)).find(({ id }) => id === run.id);
-        return current?.status === 'failed' ? current : undefined;
-      },
-      'review failed after the detach deadline',
-      20_000,
-    );
-    expect(failed.reason).toBe('The reviewer session is unavailable.');
-    expect(Date.parse(failed.endedAt!)).toBeGreaterThanOrEqual(
-      detach.created_at.getTime() + config.sandbox.stopTimeoutSeconds * 1000,
-    );
-    // The runner has not detached: the session still projects its live status.
-    expect((await api.json<SessionDetail>('GET', reviewerPath)).status).toBe('running');
+    // The runner misses the detach deadline and the forced stop fails: the
+    // sandbox stays `stopping` and the runner can still deliver events.
+    await stops.failed();
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
 
-    await runner.emit(reviewerId, 4, [
-      { type: 'session.detached', payload: { reason: 'stop_requested' } },
-    ]);
-    await waitFor(async () => {
-      const session = await api.json<SessionDetail>('GET', reviewerPath);
-      return session.status === 'stopping' ? session : undefined;
-    }, 'stopping reviewer');
-    expect(await status(run, 'failed')).toEqual(failed);
+    await runner.emit(reviewerId, 4, [submit(run.id)]);
+    const completed = await status(run, 'completed');
+    expect(completed).toMatchObject({ verdict: 'changes_requested', comments: [BLOCKING] });
+    stops.allow();
+    await stoppedSession(reviewerId);
+    expect(await status(run, 'completed')).toEqual(completed);
   } finally {
-    deferStop.mockRestore();
+    stops.restore();
+  }
+});
+
+it('fails a stopped review only once the forced stop fences its runner', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const runner = await begin(run);
+  const stops = failStops(reviewerId);
+  try {
+    await api.json('POST', `/api/sessions/${reviewerId}/stop`);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    await stops.failed();
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
+
+    stops.allow();
+    await stoppedSession(reviewerId);
+    expect((await status(run, 'failed')).reason).toBe(
+      'The reviewer session stopped without a submission.',
+    );
+  } finally {
+    stops.restore();
   }
 });
 
