@@ -137,7 +137,7 @@ async function connect(run: AutomationRun, supportsSource = true) {
   runners.push(runner);
   await runner.connect(
     [],
-    supportsSource ? ['automation.prompts', 'session.configure', 'approval_modes'] : [],
+    supportsSource ? ['automation.prompts', 'session.configure', 'approval_modes', 'scripts'] : [],
   );
   const attach = await runner.nextCommand('session.attach');
   const prompt = await runner.nextCommand('session.prompt');
@@ -307,7 +307,11 @@ it('checks project ownership on every scoped route and enforces the project limi
 it('removes schedules on archive and records a skipped firing for an archived project', async () => {
   const { id } = await project();
   const automation = await create(id);
-  await api.json('PATCH', `/api/projects/${id}`, { archived: true });
+  const archived = await api.json<Project>('PATCH', `/api/projects/${id}`, {
+    archived: true,
+    settings: { workerAutomation: { autoReview: true } },
+  });
+  expect(archived.settings.workerAutomation.autoReview).toBe(true);
   expect((await jobs().automationSchedules()).some((row) => row.key === automation.id)).toBe(false);
   expect(
     AutomationSchema.parse(await api.json('GET', `/api/automations/${automation.id}`)).nextRunAt,
@@ -533,30 +537,33 @@ it('reconciles schedules and resumes a reservation without creating a duplicate 
   expect((await history(automation.id)).runs).toHaveLength(1);
 });
 
-it('inherits the worker agent and retains a stopped run when its session is deleted', async () => {
+it('inherits worker settings and retains a stopped run when its session is deleted', async () => {
   const { id } = await project();
-  await db
-    .updateTable('projects')
-    .set({
-      settings: JSON.stringify({
-        agents: {
-          worker: {
-            driver: 'fake',
-            model: 'project-model',
-            effort: null,
-            approvalMode: 'auto',
-          },
+  await api.json('PATCH', `/api/projects/${id}`, {
+    settings: {
+      agents: {
+        worker: {
+          driver: 'fake',
+          model: 'project-model',
+          effort: null,
+          approvalMode: 'auto',
         },
-      }),
-    })
-    .where('id', '=', id)
-    .execute();
+      },
+      scripts: { setup: [{ command: 'echo setup' }] },
+      workerAutomation: { autoReview: true },
+    },
+  });
   const automation = await create(id, { enabled: false, agent: {} });
   const run = await manual(automation.id);
   const { session, runner, attach } = await connect(
     await runState(automation.id, run.id, 'running'),
   );
-  expect(attach).toMatchObject({ model: 'project-model', approvalMode: 'auto' });
+  expect(attach).toMatchObject({
+    model: 'project-model',
+    approvalMode: 'auto',
+    scripts: { setup: [expect.objectContaining({ command: 'echo setup' })] },
+  });
+  expect(session.automation.autoReview).toBe(true);
   await api.request('POST', `/api/sessions/${session.id}/stop`);
   await runner.nextCommand('session.detach');
   await runner.emit(session.id, 4, [
