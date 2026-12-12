@@ -6,6 +6,7 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 import type { SandboxRow } from '../db/schema.js';
+import { toSessionPullRequestSummary } from '../pull-requests/pull-request-mapping.js';
 import type { SessionSummaryRow } from './session-query.js';
 
 /**
@@ -41,8 +42,8 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  *
  * @remarks
  * `activity` and `lastActivityAt` are the stored projection (see
- * `EventLogService`). Pull requests are not synchronised yet: `pullRequest`
- * is null until the sync joins them in `selectSessions`.
+ * `EventLogService`). `pullRequest` comes from the session's row in
+ * `pull_requests`, joined by `selectSessions` (null while none is linked).
  *
  * @param row - Row read by `selectSessions`.
  * @returns The API representation.
@@ -70,7 +71,7 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
     approvalMode: row.approval_mode,
     activity: row.activity,
     lastActivityAt: row.last_activity_at.toISOString(),
-    pullRequest: null,
+    pullRequest: toSessionPullRequestSummary(row),
     automation: { ...SESSION_AUTOMATION_OFF, ...row.automation },
   };
 }

@@ -125,6 +125,19 @@ export interface GitHubResponse {
    * header: the host did not say whether a next page exists now.
    */
   nextUrlConfirmed: boolean;
+  /** `ETag` of the answer (of the cached copy after a 304); null when the host sent none. */
+  etag: string | null;
+}
+
+/** Every page of a list, with what identifies its content. */
+export interface GitHubList {
+  /** The body of each page, in order. */
+  pages: unknown[];
+  /**
+   * The `ETag` of every page, joined: it changes whenever a page does. Null
+   * when a page had none.
+   */
+  validator: string | null;
 }
 
 interface CachedResponse {
@@ -285,7 +298,24 @@ export class GitHubHttp {
    *   complete.
    */
   async requestAllPages(request: GitHubRequest): Promise<unknown[]> {
+    return (await this.requestList(request)).pages;
+  }
+
+  /**
+   * Reads every page of a list, as {@link GitHubHttp.requestAllPages}, and
+   * reports the validator of the whole list.
+   *
+   * @param request - The call for the first page.
+   * @returns The pages and their joined `ETag`s.
+   * @throws GitHostError as {@link GitHubHttp.requestAllPages}.
+   */
+  async requestList(request: GitHubRequest): Promise<GitHubList> {
     const pages: unknown[] = [];
+    const etags: (string | null)[] = [];
+    const list = (): GitHubList => ({
+      pages,
+      validator: etags.includes(null) ? null : etags.join(' '),
+    });
     let next = request;
     for (;;) {
       let response = await this.request(next);
@@ -301,7 +331,8 @@ export class GitHubHttp {
         if (doubtful) response = await this.request({ ...next, conditional: false });
       }
       pages.push(response.body);
-      if (response.nextUrl === null) return pages;
+      etags.push(response.etag);
+      if (response.nextUrl === null) return list();
       if (pages.length >= this.maxPages) {
         const path = this.resolve(request.path, undefined).pathname;
         throw new GitHostError(
@@ -506,6 +537,7 @@ export class GitHubHttp {
           notModified: true,
           nextUrl: nextPageUrl(link),
           nextUrlConfirmed: currentLink !== null,
+          etag: cached.etag,
         },
       };
     }
@@ -520,6 +552,7 @@ export class GitHubHttp {
           notModified: false,
           nextUrl: nextPageUrl(link),
           nextUrlConfirmed: true,
+          etag: responseHeaders.get('etag'),
         },
       };
     }

@@ -323,8 +323,10 @@ export class ReviewsService {
    */
   notifyChanged(row: ReviewRow): void {
     this.bus.publish('session.reviews', { sessionId: row.session_id });
-    if (row.status === 'completed')
+    if (row.status === 'completed') {
       this.bus.publish('session.changed', { sessionId: row.session_id });
+      this.bus.publish('session.review_completed', { sessionId: row.session_id });
+    }
     if (row.reviewer_session_id !== null) {
       this.bus.publish('session.reviews', { sessionId: row.reviewer_session_id });
     }

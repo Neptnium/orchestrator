@@ -1098,8 +1098,8 @@ or to a lost or corrupt runner volume.
 
 All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
-except login, first-run setup and health require the session cookie; the
-routes under `/api/runner` take a runner token instead, and ignore the cookie.
+except login, first-run setup, health and the git host webhook require the
+session cookie. Routes under `/api/runner` use a runner token.
 
 | Method and path                                  | Body                                | Response                                                                      |
 | ------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------------------- |
@@ -1122,6 +1122,8 @@ routes under `/api/runner` take a runner token instead, and ignore the cookie.
 | `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                           |
 | `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                               |
 | `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                               |
+| `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 without a git host    |
+| `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                             |
 | `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                  |
 | `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                           |
 | `GET /api/usage`                                 |                                     | `UsageReport[]` for the signed-in user, see "Usage meters"                    |
@@ -1136,6 +1138,7 @@ routes under `/api/runner` take a runner token instead, and ignore the cookie.
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
 | `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                           |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
+| `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the GitHub App only, see [github.md](github.md), "Webhook"           |
 
 Login returns `429 Too Many Requests` with `Retry-After: 60` after five
 admitted attempts per case-insensitive email in a fixed 60-second window.
@@ -1167,8 +1170,9 @@ Bodies extended with the projects, board and composer contracts:
   `modelsSource` (see "Driver catalog"): the last list a runner reported
   for the driver (`reported`), else the static list (`static`).
 - `SessionSummary` and `SessionDetail` also return the session metadata
-  (see "Session metadata"); `pullRequest` is null until pull requests are
-  synchronised.
+  (see "Session metadata"); `pullRequest` is the pull request the server
+  follows for the session, null while it has none (always null on a server
+  without a git host).
 - `SessionSummary` and `SessionDetail` also return `automation` (see
   "Session automation"); today every toggle off.
 - `PATCH /api/sessions/:id` (`UpdateSessionRequest`) also takes `automation`,
@@ -1179,6 +1183,12 @@ Bodies extended with the projects, board and composer contracts:
   `defaultBranchAuto` and `settings`. The live `PATCH /api/projects/:id`
   route rejects any request containing either field with 400 until project
   settings land (M1).
+- `GET /api/sessions/:id/pull-request` answers the stored copy, never a call
+  to the git host. Without a git host it answers 501 with a
+  `PullRequestApiError` body whose `code` is `not_configured`; another
+  user's session is 404, as everywhere.
+- `GET /api/sessions/:id/activity?limit=` answers the rows of the Activity
+  section (`ActivityEntry[]`, see "Activity"), with or without a git host.
 
 ### Planned routes
 
@@ -1192,7 +1202,6 @@ pull request.
 | `GET /api/sessions/:id/workspace/git`                     |                                          | `WorkspaceGitSummary`                                                       |
 | `POST /api/sessions/:id/tasks/:taskId/stop`               |                                          | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
 | `GET /api/runner/sessions/:id/attachments/:attachmentId`  | runner token (see "Attachments")         | the attachment's bytes, for runners only                                    |
-| `GET /api/sessions/:id/pull-request`                      |                                          | `PullRequestDetail`; 404 when the session has none                          |
 | `GET /api/sessions/:id/reviews`                           |                                          | `SessionReviews`, see "Review"                                              |
 | `POST /api/sessions/:id/reviews`                          | `RequestReviewRequest`                   | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
 | `POST /api/reviews/:id/cancel`                            |                                          | `ReviewRun` (cancelled); 409 `already_finished`                             |
@@ -2322,6 +2331,49 @@ Rules of the automatic prompts:
   `prompt.source`. Otherwise nothing is sent; the `ci_failed` notification
   still tells the user.
 
+How the server applies `fixCiFailures`, `fixReviewComments` and
+`archiveOnMerge`, at each reading of the git host (see
+[github.md](github.md), "Pull request sync"). It reads the toggles from the
+session row (`sessions.automation`), whoever stored them:
+
+- **When.** The toggles are read at each reading, not only when something
+  changes: a toggle switched on while the checks already fail, the pull
+  request already conflicts, comments already wait or the pull request is
+  already merged acts at the next reading. The server notices a session
+  whose toggles changed within a few seconds and reads its pull request
+  then, also one it no longer reads (closed or merged).
+- **Failing checks.** The prompt is sent once every check of the head commit
+  has ended and one failed, so it names them all: name, link, and what the
+  check says of itself (its title and summary, or the status description).
+  While a check still runs, nothing is sent.
+- **Conflicts.** One prompt per head commit and conflict episode; an episode
+  starts when the host reports a conflict after having reported none.
+- **Review comments on the git host.** Every review comment of the pull
+  request (a comment on a line of the diff, replies included) and the text
+  of every submitted review that asks for changes, each once; a comment
+  edited later is not sent again. They go in one prompt as far as they fit
+  in its 20,000 characters; the rest follows in the next prompt, after the
+  fix. The host does not say which threads are resolved.
+- **One at a time.** While an automatic fix prompt is on its way or its turn
+  runs, no other is sent.
+- **On a current reading only.** When something asks for a new reading
+  while the git host is being read (a push announced by a webhook, a toggle,
+  the end of a fix), the reading in progress is stored and acted on by
+  nothing: its head commit may no longer be the head, and a prompt cannot be
+  taken back. The next reading, made at once, decides.
+- **Runner capability.** Git host automation prompts and links generated
+  by sync wait for a runner that announces the
+  capability. Before a prompt has been reserved for delivery, a fresh sync
+  can retire it if its trigger has changed. A reserved prompt follows the
+  outbox's normal acknowledgement and replay behavior.
+- **Archive on merge** needs no runner. It archives once: a session the user
+  takes out of the archive stays out.
+- **Never** for an archived session (it is not read at all) nor for a
+  stopped one, the archive included.
+- **Once.** Each action is recorded in Postgres, under a unique key, in the
+  transaction that stores the prompt: a restart, a retried job or two server
+  instances cannot send it twice.
+
 ### Prompt sources
 
 What the server writes when it acts is a prompt: a `session.prompt` command
@@ -2366,7 +2418,11 @@ prompts carry their source too (`queuedPrompts`).
 The Activity section of the Info panel is derived, not stored:
 `sessionActivityEntries(events, session)` (`packages/protocol/src/activity.ts`)
 builds its rows from the session's events, which the web app already holds
-for the chat, and from the session for the first row. Each row has a `verb`
+for the chat, and from the session for the first row. The server offers the
+same rows ready-made, for a client that has not loaded the history:
+`GET /api/sessions/:id/activity?limit=` (1 to 50 rows, 50 by default)
+answers the `ActivityEntry[]` that function gives for the session's stored
+events. Each row has a `verb`
 (the label), a `detail` (muted, clipped; may be null) and a time `at`.
 
 | Row                                            | From                                                                          |

@@ -6,7 +6,6 @@ import type {
   ApprovalMode,
   GitCredentialOperation,
   ProjectSettingsInput,
-  PullRequestLinkOrigin,
   SandboxStatus,
   SessionActivity,
   SessionAutomation,
@@ -14,6 +13,10 @@ import type {
   SessionStatus,
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
+import type {
+  PullRequestActionsTable,
+  PullRequestsTable,
+} from '../pull-requests/pull-request-tables.js';
 
 import type { ReviewRunsTable } from '../reviews/review-row.js';
 import type {
@@ -172,6 +175,8 @@ export interface RunnerCommandsTable {
   error: string | null;
   created_at: GeneratedTimestamp;
   acked_at: NullableTimestamp;
+  /** When the gateway first reserved a pull request automation prompt for delivery. */
+  first_dispatched_at: NullableTimestamp;
 }
 
 /** Latest model catalog received for each driver. */
@@ -262,30 +267,6 @@ export interface SessionBranchesTable {
 }
 
 /**
- * Table `session_pull_request_links`: the pull request of a session, one per
- * session.
- *
- * @remarks
- * The link only (which pull request, how it came to be linked). Its state
- * on the git host is not stored here.
- */
-export interface SessionPullRequestLinksTable {
-  session_id: string;
-  /** Name of the git host provider, for example `github`. */
-  git_host: string;
-  repository_owner: string;
-  repository_name: string;
-  /** Number of the pull request in its repository. */
-  number: number;
-  /** Page of the pull request, as the git host gave it. */
-  url: string;
-  head_ref: string;
-  base_ref: string;
-  origin: PullRequestLinkOrigin;
-  linked_at: GeneratedTimestamp;
-}
-
-/**
  * Table `session_pull_request_admissions`: the requests of a session's agent
  * for a pull request that the server let through to the git host.
  *
@@ -321,10 +302,11 @@ export interface Database extends NotificationTables {
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
   session_branches: SessionBranchesTable;
-  session_pull_request_links: SessionPullRequestLinksTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
+  pull_requests: PullRequestsTable;
+  pull_request_actions: PullRequestActionsTable;
 }
 
 /** A selected `sessions` row. */

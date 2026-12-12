@@ -508,18 +508,19 @@ export class GitHubGitHostProvider implements GitHostProvider {
         signal: options?.signal,
       }),
     );
+    options?.onValidator?.(response.etag);
     return response.body;
   }
 
-  private list(
+  private async list(
     repository: RepositoryRef,
     permissions: GitHubPermissions,
     path: string,
     query: Record<string, string>,
     options: GitHostCallOptions | undefined,
   ): Promise<unknown[]> {
-    return this.call(repository, permissions, options, (auth, repositoryPath) =>
-      this.http.requestAllPages({
+    const list = await this.call(repository, permissions, options, (auth, repositoryPath) =>
+      this.http.requestList({
         method: 'GET',
         path: `${repositoryPath}${path}`,
         query: { ...query, per_page: PAGE_SIZE },
@@ -527,6 +528,8 @@ export class GitHubGitHostProvider implements GitHostProvider {
         signal: options?.signal,
       }),
     );
+    options?.onValidator?.(list.validator);
+    return list.pages;
   }
 
   /**

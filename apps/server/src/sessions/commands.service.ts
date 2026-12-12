@@ -123,6 +123,25 @@ export class CommandsService {
   }
 
   /**
+   * Reserves a pending automation prompt before sending it. A sync may retire
+   * it up to this point. Once reserved it can be replayed until the runner acks.
+   *
+   * @param sandboxId - Sandbox whose runner will receive the command.
+   * @param commandId - Pending automation command.
+   * @returns Whether the command was still pending and can be sent.
+   */
+  async reserveAutomationPrompt(sandboxId: string, commandId: string): Promise<boolean> {
+    const result = await this.db
+      .updateTable('runner_commands')
+      .set({ first_dispatched_at: sql<Date>`coalesce(first_dispatched_at, now())` })
+      .where('id', '=', commandId)
+      .where('sandbox_id', '=', sandboxId)
+      .where('status', '=', 'pending')
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
+
+  /**
    * Records a runner's ack or rejection. Ignores unknown ids and ids of other sandboxes.
    *
    * @param sandboxId - Sandbox of the runner that answered.

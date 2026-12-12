@@ -395,6 +395,8 @@ export class SseReader {
   readonly events: SessionEvent[] = [];
   readonly reviews: SessionReviews[] = [];
   readonly statuses: { status: string; sandbox: { runnerConnected: boolean } | null }[] = [];
+  /** Data of every `pull-request` frame: a `PullRequestDetail`, or null. */
+  readonly pullRequests: unknown[] = [];
   private readonly controller = new AbortController();
   private done: Promise<void> = Promise.resolve();
   private receivedEnd = false;
@@ -451,6 +453,7 @@ export class SseReader {
     if (event === 'session-event') this.events.push(JSON.parse(data) as SessionEvent);
     if (event === 'reviews') this.reviews.push(SessionReviewsSchema.parse(JSON.parse(data)));
     if (event === 'status') this.statuses.push(JSON.parse(data) as SseReader['statuses'][number]);
+    if (event === 'pull-request') this.pullRequests.push(JSON.parse(data));
   }
 
   async close(): Promise<void> {

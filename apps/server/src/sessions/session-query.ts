@@ -1,15 +1,15 @@
-import type { SelectQueryBuilder } from 'kysely';
 import type { DbOrTx } from '../db/database.js';
-import type { Database, SessionRow } from '../db/schema.js';
+import type { SessionRow } from '../db/schema.js';
+import type { PullRequestSummaryColumns } from '../pull-requests/pull-request-mapping.js';
 
 /**
  * A row read by {@link selectSessions}: everything `toSessionSummary` needs.
  *
  * @remarks
- * Today the `sessions` columns. The pull request sync adds the columns of
- * the session's pull request here (null when it has none).
+ * The `sessions` columns, and the columns of the session's pull request
+ * that the summary and the board read (`pr_*`, null when it has none).
  */
-export type SessionSummaryRow = SessionRow;
+export type SessionSummaryRow = SessionRow & PullRequestSummaryColumns;
 
 /**
  * Starts a read of sessions that become `SessionSummary` or `SessionDetail`
@@ -17,16 +17,27 @@ export type SessionSummaryRow = SessionRow;
  *
  * @remarks
  * The one place where those reads are built, so the inputs that live in
- * other tables (a session's pull request, added by a later change) are
- * joined here once, as a left join, and every reader gets them. Callers
- * filter with qualified column names (`sessions.owner_id`), which stay
- * unambiguous after such a join.
+ * other tables are joined here once, as a left join, and every reader gets
+ * them: today the session's pull request (`pull_requests`, one row per
+ * session at most). Callers filter with qualified column names
+ * (`sessions.owner_id`), which stay unambiguous after the join.
  *
  * @param db - Connection or transaction.
- * @returns A select query over `sessions`, without conditions.
+ * @returns A select query over `sessions` with its pull request columns,
+ *   without conditions; each row is a {@link SessionSummaryRow}.
  */
-export function selectSessions(
-  db: DbOrTx,
-): SelectQueryBuilder<Database, 'sessions', SessionSummaryRow> {
-  return db.selectFrom('sessions').selectAll('sessions');
+export function selectSessions(db: DbOrTx) {
+  return db
+    .selectFrom('sessions')
+    .leftJoin('pull_requests as pr', 'pr.session_id', 'sessions.id')
+    .selectAll('sessions')
+    .select([
+      'pr.number as pr_number',
+      'pr.url as pr_url',
+      'pr.state as pr_state',
+      'pr.checks_state as pr_checks_state',
+      'pr.review_state as pr_review_state',
+      'pr.mergeability as pr_mergeability',
+      'pr.auto_fix_in_progress as pr_auto_fix_in_progress',
+    ]);
 }

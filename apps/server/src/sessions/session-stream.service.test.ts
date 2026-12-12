@@ -7,6 +7,7 @@ import { type AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { InMemoryEventBus } from '../bus/in-memory-event-bus.js';
 import { JsonLogger } from '../common/logger.js';
 import type { EventLogService } from '../events/event-log.service.js';
+import type { PullRequestsService } from '../pull-requests/pull-requests.service.js';
 import { SessionStreamService } from './session-stream.service.js';
 import type { SessionsService } from './sessions.service.js';
 
@@ -53,6 +54,7 @@ function fixture() {
     } as unknown as AuthService,
     logger,
     { read: () => Promise.resolve(null) } as unknown as ReviewsService,
+    { configured: false, detail: () => Promise.resolve(null) } as unknown as PullRequestsService,
   );
   // Use Node's real writable queue and drain semantics with a reader that can be paused.
   const response = Object.assign(new PassThrough({ highWaterMark: 4 * 1024 }), {

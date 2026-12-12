@@ -41,6 +41,15 @@ export interface RepositoryPermissions {
 export interface GitHostCallOptions {
   /** Aborts the operation, including waits between retries. */
   signal?: AbortSignal;
+  /**
+   * Receives the validator of the answer a read operation returns: an opaque
+   * text that changes whenever the answer does (the host's ETags), or null
+   * when the host gave none. A caller that stores the answer keeps the
+   * validator with its copy: while a later read reports the same one, the
+   * copy is current. Called once, before the operation resolves; never for
+   * an operation that fails or writes.
+   */
+  onValidator?: (validator: string | null) => void;
 }
 
 /** Asks for a credential limited to one repository. */

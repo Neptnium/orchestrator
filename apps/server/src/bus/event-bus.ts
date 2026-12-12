@@ -12,15 +12,20 @@ export interface BusSignals {
   'session.events': { sessionId: string };
   /** The session's review snapshot changed. */
   'session.reviews': { sessionId: string };
+  /** A built-in review completed. Re-read the pull request projection. */
+  'session.review_completed': { sessionId: string };
   /** The session row or its sandbox row changed (status, activity, runner connection). */
   'session.changed': { sessionId: string };
   /**
    * Something in a project scope changed: the project itself, or a session
    * of it was created, removed, or had its metadata (title, pin, archive)
-   * changed. `projectId` null is the scope of project-less sessions.
+   * or its pull request changed. `projectId` null is the scope of
+   * project-less sessions.
    * Status and activity changes travel as `session.changed`.
    */
   'project.changed': { projectId: string | null };
+  /** The pull request of the session changed (`pull_requests`): its link, state, checks or reviews. */
+  'pull_request.changed': { sessionId: string };
   /** `runner_commands` has pending rows for the sandbox. */
   'sandbox.commands': { sandboxId: string };
 }

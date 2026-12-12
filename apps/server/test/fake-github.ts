@@ -331,14 +331,14 @@ export class FakeGitHub {
     return `http://127.0.0.1:${address.port}`;
   }
 
-  /** API base URL to configure on the server under test. */
-  get url(): string {
-    return `${this.origin}${this.basePath}`;
-  }
-
   /** Origin of the web pages and clone URLs it reports. */
   get web(): string {
     return this.webOrigin ?? this.origin;
+  }
+
+  /** API base URL to configure on the server under test. */
+  get url(): string {
+    return `${this.origin}${this.basePath}`;
   }
 
   async close(): Promise<void> {

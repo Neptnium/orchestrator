@@ -6,11 +6,10 @@ are each limited to one repository. Code: `apps/server/src/git-host/` (the
 `apps/server/src/github/` (the GitHub implementation). See also
 ARCHITECTURE.md, "Security model".
 
-**Status.** Two things use it: sandboxes get their git credentials from it
-("Credentials for sandboxes" below), and the server opens the pull request
-of a session through it ("Pull requests of sessions"). Following a pull
-request (checks, reviews, mergeability) and receiving webhooks come in later
-changes.
+**Status.** The server issues short-lived credentials for sandboxes, opens pull
+requests from sessions, and follows linked pull requests through this GitHub
+App integration. Postgres holds the pull request state, checks, reviews and
+mergeability used by the session automation and board.
 
 ## Without GitHub
 
@@ -49,7 +48,7 @@ a `GitHostError` of kind `not_configured`.
 | `ORCH_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` file, instead of the variable above. Set one of the two, not both.                                                |
 | `ORCH_GITHUB_API_URL`              | REST API base URL. Default `https://api.github.com`; GitHub Enterprise Server: `https://HOST/api/v3`.                                |
 | `ORCH_GITHUB_HOST`                 | Host of repository URLs (`https://HOST/owner/name`). Default `github.com`, or the host of the API URL when that is not github.com's. |
-| `ORCH_GITHUB_WEBHOOK_SECRET`       | Secret that signs webhook deliveries, 16 characters or more. Optional; no webhook route exists yet.                                  |
+| `ORCH_GITHUB_WEBHOOK_SECRET`       | Secret that signs webhook deliveries, 16 characters or more. Optional. Without it the server polls.                                  |
 
 The server refuses to start when the configuration is incomplete or the key
 does not parse; the message names the variable and never quotes its value.
@@ -258,11 +257,10 @@ Code: `apps/server/src/pull-requests/`.
   by the database, not by what events say. The user's route has no such
   limit, and still opens the pull request of a session that ended or whose
   runner is older.
-- **The link only.** `session_pull_request_links` says which pull request
-  belongs to a session (one per session), and how it came to be linked. The
-  state of the pull request is not stored: that is the pull request sync's.
-  The answer of the route is what GitHub said when the pull request was
-  opened or found; it lists no commit, check or review.
+- **The link and snapshot.** Opening and sync share one `pull_requests`
+  row per session. The opening transaction links the PR and writes an
+  initial snapshot for the Info panel. The POST response reflects the open
+  or lookup response from GitHub. Sync fills in commits, checks and reviews.
 
 | What happened                                                                 | Code                             |
 | ----------------------------------------------------------------------------- | -------------------------------- |
@@ -361,13 +359,144 @@ Every failure is a `GitHostError` with a `kind`:
   field. Request headers and response bodies never enter an error or a log
   line, and the underlying error is not attached as `cause`.
 
-## Webhook signature
+## Pull request sync
 
-`verifyWebhookSignature(secret, rawBody, header)` in
-`apps/server/src/github/github-webhook-signature.ts` checks the
-`X-Hub-Signature-256` header (HMAC SHA-256, constant-time comparison). It is
-a pure function; the route that will use it is not built yet. It needs the
-request body exactly as received, before any JSON parsing.
+Code: `apps/server/src/pull-requests/`. Tables: `pull_requests` (one row per
+followed session) and `pull_request_actions` (migration `pull-requests`).
+The contracts (`PullRequestDetail`, the board's inputs, the toggles, the
+prompt sources) are in [protocol.md](protocol.md), "Pull request" and
+"Session automation".
+
+**Which sessions.** A worker session with a branch and a repository URL of
+the form `https://HOST/OWNER/NAME`, not archived. The first read asks the
+git host for `OWNER/NAME` and compares the host of its answer with the
+session's URL: a repository that lives elsewhere (another forge with the
+same owner and name) is never read again (`sync_error_kind = unsupported`).
+
+**Discovery.** While no pull request is linked, the server lists the open
+pull requests whose head is the session's branch in that repository (forks
+excluded) and links the newest. The runner is told once
+(`session.link_pull_request`, origin `detected`) when it announced
+`pull_requests`; a command stored for a runner that comes back without the
+capability waits for one that has it. When a read first sees the linked pull
+request close or merge, the next pass searches the branch for a successor.
+A later sync request also searches that branch for a new pull request.
+
+**What one sync reads**, one call after the other:
+
+| Part                     | Call                                       | Token permission      |
+| ------------------------ | ------------------------------------------ | --------------------- |
+| the repository (once)    | `getRepository`                            | `metadata: read`      |
+| the pull request to link | `findPullRequestsByHead` (until linked)    | `pull_requests: read` |
+| state, mergeability      | `getPullRequest`                           | `pull_requests: read` |
+| commits                  | `listPullRequestCommits`                   | `pull_requests: read` |
+| check runs of the head   | `listCheckRuns`                            | `checks: read`        |
+| statuses of the head     | `getCombinedStatus`                        | `statuses: read`      |
+| reviews                  | `listReviews`                              | `pull_requests: read` |
+| review comments          | `listReviewComments`, only with the toggle | `pull_requests: read` |
+
+An App without `Checks` or `Commit statuses` permission still works: that
+part is left out (the checks then read `none`), logged once, and asked again
+after 30 minutes.
+
+**Scheduling.** Each row has a `next_sync_at`. Every 5 s a dispatcher pass
+claims the rows that are due (it pushes their time 3 minutes ahead, a lease)
+and enqueues one pg-boss job `pull_request.sync` per session, in the same
+transaction. Queue: 2 retries, an attempt expires after 120 s, a finished
+job is removed after an hour. The job reads
+GitHub outside any transaction, then stores everything in one transaction
+that also completes the job: an attempt whose claim was cancelled or expired
+commits nothing, so two attempts never both act. After a restart the rows
+say what is due; nothing is kept in memory.
+
+| Situation                                                                    | Next read |
+| ---------------------------------------------------------------------------- | --------- |
+| checks running, mergeability not computed yet, an automatic fix in flight    | 15 s      |
+| the pull request changed, or its session had an event, in the last 2 minutes | 15 s      |
+| a change or session activity in the last 30 minutes                          | 60 s      |
+| open and quiet                                                               | 5 min     |
+| no pull request yet, session active in the last 10 minutes                   | 30 s      |
+| no pull request yet, session idle                                            | 5 min     |
+| just closed or merged, session remains unarchived                            | next pass |
+| terminal after the branch search, ended without a pull request, or archived  | not read  |
+
+A session that is unarchived is due at once. A request (a webhook delivery,
+the end of an automatic fix) makes a row due now, also a closed or merged
+one, which is then read once. So does a change of the session's toggles,
+which a dispatcher pass notices by itself: the row remembers the toggles a
+sync was last asked for (`automation_seen`).
+
+A completed built-in review also makes the pull request due. Its verdict is
+combined with the host's reviews for the PR detail and board. A built-in
+verdict counts towards the review state while it belongs to the current head.
+
+A request that arrives while the git host is being read marks that reading
+as superseded: its copy is stored, no automatic action is taken on it (the
+push that caused the request may have replaced the head it read), and the
+pull request is read again at once.
+
+**Cost.** Every read is a conditional request (`If-None-Match`, from the
+client's cache); an unchanged answer is a 304, which GitHub does not count.
+The ETag of each answer is stored with the copy (`pull_requests.etags`):
+when a reading reports the same ETags, the copy is not written again and no
+signal is published. After a restart the client's cache is empty, so the
+first read of each pull request downloads its six answers once; their ETags
+equal the stored ones and nothing is written.
+
+**Failures** are recorded on the row (`sync_error`, `sync_error_kind`,
+`sync_failures`) and keep the last good copy:
+
+| Failure                                                          | Next read                                      |
+| ---------------------------------------------------------------- | ---------------------------------------------- |
+| rate limit                                                       | when GitHub says it ends, plus 2 s             |
+| GitHub fails or does not answer (5xx, network, timeout, 422)     | 30 s, doubling with each failure, up to 15 min |
+| the App cannot see the repository, or is refused (404, 401, 403) | 30 min                                         |
+| the pull request's page is not an `https` URL                    | 30 min; it is not linked                       |
+
+A rate limit is the host's deadline, stored on the row (`not_before`) until
+a read is answered again. A request for an immediate sync (a webhook
+delivery, a toggle, the end of a fix) is recorded but cannot make the row
+due before it: after a restart the client has forgotten the limit, and the
+row is what keeps the server from asking. The deadline is per row: after a
+restart, each other pull request of the same installation learns the limit
+from one refused request of its own.
+
+**Automation** (the toggles of a session, see protocol.md). Each action is
+recorded in `pull_request_actions` in the transaction that sends it, under a
+unique key: the head commit for a `ci_failure` prompt, the head commit and
+the conflict episode for a `merge_conflict` prompt, the comment or review id
+for review comments, the pull request number for "Archive on merge". A
+second record is refused by the unique index, which rolls the whole
+transaction back.
+
+## Webhook
+
+`POST /api/webhooks/github` receives the App's webhook deliveries. It is the
+one route besides login and health that needs no login session: each
+delivery is authenticated by its `X-Hub-Signature-256` header, the HMAC
+SHA-256 of the body keyed with `ORCH_GITHUB_WEBHOOK_SECRET`
+(`verifyWebhookSignature`, constant-time comparison, on the bytes exactly as
+received).
+
+Set it up on the GitHub App: webhook URL `https://YOUR-HOST/api/webhooks/github`,
+content type `application/json`, the secret, and the events "Pull requests",
+"Pull request reviews", "Pull request review comments", "Pull request review
+threads", "Check runs", "Check suites", "Statuses" and "Pushes".
+
+A delivery is a hint, never data: nothing of it is stored. The server
+selects the followed sessions of the delivery's repository by the pull
+request number, the head commit or the branch it names, makes them due now
+and runs a dispatcher pass. Replaying a delivery costs one read and changes
+nothing. Polling continues either way, so a lost delivery only costs time.
+
+| Answer | When                                                              |
+| ------ | ----------------------------------------------------------------- |
+| 202    | signed; the body says how many sessions will be read (`sessions`) |
+| 401    | signature missing or wrong                                        |
+| 400    | signed, but the body is not JSON                                  |
+| 413    | larger than 5 MB                                                  |
+| 415    | not `application/json`                                            |
+| 501    | no webhook secret is configured (or no git host)                  |
 
 ## Tests and the fake GitHub server
 
@@ -396,17 +525,25 @@ it issue tokens in either form GitHub has used (40 characters, or the
 its own process for the end-to-end test.
 
 The server's side of sandbox credentials and pull requests is tested in
-`apps/server/test/git-credentials.int.test.ts` and
-`apps/server/test/pull-requests.int.test.ts`: the real server, the fake
-GitHub and a scripted runner.
+`apps/server/test/git-credentials.int.test.ts`,
+`apps/server/test/pull-request-opening.int.test.ts` and
+`apps/server/test/pull-requests.int.test.ts` with the real server, fake
+GitHub and scripted runners.
 
 ## Not covered yet
 
-- The state of a pull request (checks, reviews, mergeability) is not read or
-  stored, and `SessionSummary.pullRequest` stays null: the pull request sync.
-- A pull request opened outside the product is linked when a request meets
-  it, not found on its own.
-- Webhook deliveries are not received (only the signature check exists).
+- The sync follows one pull request per session, on the session's own
+  branch, in the repository of its URL. Pull requests from forks, and a
+  second pull request of the same branch while the first is open, are not
+  followed.
+- After the final branch search, later changes to a terminal pull request or
+  a successor opened later need another sync request, such as a webhook.
+- GitHub does not say which checks a branch requires, nor whether a review
+  is required: every check counts, and a review is always expected.
+- Review threads cannot be told resolved through this API: "Automatically
+  fix review comments" sends every review comment it has not sent yet.
+- One sync job runs at a time per server instance: a few dozen pull requests
+  with running checks are fine, hundreds would queue.
 - Tokens are not revoked when a session ends; they expire after an hour.
 - The record of issued credentials has no API, and its rows are never
   removed.
@@ -420,4 +557,7 @@ GitHub and a scripted runner.
 - Not run against github.com or a GitHub Enterprise Server: every test uses
   the fake. In particular it is not known whether GitHub's ETag changes when
   only the pagination of a list changes, nor whether its 304 carries a `Link`
-  header; the client is correct in each case.
+  header; the client is correct in each case. Nor whether an ETag survives
+  the hourly change of token: if it does not, each pull request is
+  downloaded once an hour instead of answered 304, and the stored copy is
+  compared by content, so nothing else changes.
