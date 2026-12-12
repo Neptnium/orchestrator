@@ -7,6 +7,8 @@
  * Vite's module runner, which resolves `@app/protocol` like the app does.
  */
 export { account } from './account.ts';
+export { composerSessionBySlug, composerSessions, queuedAttachment } from './composer.ts';
+export type { ComposerSessionFixture } from './composer.ts';
 export { FIXTURE_NOW, fixtureId, fixtureTime } from './ids.ts';
 export {
   CREATED_SESSION_ID,
@@ -14,6 +16,7 @@ export {
   drivers,
   mockApiResponse,
   sessionStreams,
+  uploadedAttachment,
 } from './mock-api.ts';
 export type {
   MockApiOptions,

@@ -49,7 +49,7 @@ export function AttachmentChips({ drafts, onRemove, onRetry }: AttachmentChipsPr
                 ? `${percent}%`
                 : failed
                   ? 'Failed'
-                  : formatBytes(draft.size)}
+                  : formatBytes(draft.ref?.size ?? draft.size)}
             </span>
             {failed && <span className="v2-sr-only">{draft.error}</span>}
             {failed && (

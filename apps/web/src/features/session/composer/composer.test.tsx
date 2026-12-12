@@ -1,0 +1,441 @@
+// @vitest-environment jsdom
+import { MAX_ATTACHMENT_BYTES, type AttachmentRef, type SessionStatus } from '@app/protocol';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  hasText,
+  named,
+  renderApp,
+  settle,
+  typeInto,
+  waitFor,
+  type RecordedRequest,
+} from '../../../../test/app';
+import { cleanup, click, render } from '../../../../test/dom';
+import { makeEvent } from '../../../../test/fixtures';
+import {
+  composerSessionBySlug,
+  fixtureId,
+  mockApiResponse,
+  queuedAttachment,
+  type MockResponse,
+} from '../../../../test/fixtures/v2';
+import { SessionComposer } from './SessionComposer';
+import type { Uploader } from './use-attachment-drafts';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+/**
+ * The message box.
+ *
+ * @returns The textarea.
+ */
+function messageBox(): HTMLTextAreaElement {
+  const found = document.querySelector<HTMLTextAreaElement>('textarea');
+  if (found === null) throw new Error('No message box');
+  return found;
+}
+
+/**
+ * The composer's alert line.
+ *
+ * @returns Its text, or '' when there is none.
+ */
+function alertText(): string {
+  return document.querySelector('form [role="alert"]')?.textContent ?? '';
+}
+
+/**
+ * Picks files with the composer's hidden file input.
+ *
+ * @param files - The files.
+ */
+function pickFiles(files: File[]): void {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (input === null) throw new Error('No file input');
+  Object.defineProperty(input, 'files', { value: files, configurable: true });
+  act(() => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+/**
+ * A small file, optionally claiming another size.
+ *
+ * @param name - File name.
+ * @param size - Size to report; the content's by default.
+ * @returns The file.
+ */
+function file(name: string, size?: number): File {
+  const made = new File(['contenu'], name, { type: 'text/plain' });
+  if (size !== undefined) Object.defineProperty(made, 'size', { value: size });
+  return made;
+}
+
+/** An upload the test finishes by hand. */
+interface PendingUpload {
+  file: File;
+  progress: (fraction: number) => void;
+  resolve: (ref: AttachmentRef) => void;
+  reject: (error: Error) => void;
+  signal: AbortSignal | undefined;
+}
+
+/**
+ * An uploader whose uploads the test drives.
+ *
+ * @returns The uploader and the uploads it started.
+ */
+function manualUploader(): { upload: Uploader; uploads: PendingUpload[] } {
+  const uploads: PendingUpload[] = [];
+  const upload: Uploader = (picked, options) =>
+    new Promise((resolve, reject) => {
+      uploads.push({
+        file: picked,
+        progress: (fraction) => {
+          act(() => {
+            options.onProgress?.(fraction);
+          });
+        },
+        resolve,
+        reject,
+        signal: options.signal,
+      });
+      options.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Upload aborted', 'AbortError'));
+      });
+    });
+  return { upload, uploads };
+}
+
+/**
+ * The reference the server gives an uploaded file.
+ *
+ * @param n - Index, for the id.
+ * @param name - File name.
+ * @returns The reference.
+ */
+function refFor(n: number, name: string): AttachmentRef {
+  return { ...queuedAttachment, id: fixtureId(6, 100 + n), name };
+}
+
+/**
+ * Renders a `SessionComposer` for the idle Codex fixture, with `fetch`
+ * answered by the mock API.
+ *
+ * @param upload - The uploader.
+ * @param status - Session status.
+ * @returns The requests sent.
+ */
+function renderComposer(upload: Uploader, status: SessionStatus = 'ready'): RecordedRequest[] {
+  const requests: RecordedRequest[] = [];
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      'http://localhost',
+    );
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    requests.push({ method, path: url.pathname, body });
+    const answer: MockResponse = mockApiResponse(
+      { method, pathname: url.pathname, searchParams: url.searchParams, body },
+      { authenticated: true },
+    );
+    return Promise.resolve(
+      new Response(answer.body === '' ? null : answer.body, {
+        status: answer.status,
+        headers: { 'Content-Type': answer.contentType },
+      }),
+    );
+  });
+  const { detail, events } = composerSessionBySlug('composer-codex');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <SessionComposer
+        sessionId={detail.id}
+        session={{ ...detail, status }}
+        status={status}
+        events={events}
+        upload={upload}
+      />
+    </QueryClientProvider>,
+  );
+  return requests;
+}
+
+describe('composer attachments', () => {
+  it('uploads files with progress, waits for them, then sends them as references', async () => {
+    const { upload, uploads } = manualUploader();
+    const requests = renderComposer(upload);
+    typeInto(messageBox(), 'Voici les traces.');
+    pickFiles([file('trace-1.gpx'), file('trace-2.gpx')]);
+
+    const chips = () => Array.from(document.querySelectorAll('ul[aria-label="Attached files"] li'));
+    expect(chips().map((chip) => chip.textContent)).toEqual(['trace-1.gpx0%', 'trace-2.gpx0%']);
+    uploads[0]!.progress(0.5);
+    expect(chips()[0]?.textContent).toBe('trace-1.gpx50%');
+    expect(
+      document
+        .querySelector('[role="progressbar"][aria-label="Uploading trace-1.gpx"]')
+        ?.getAttribute('aria-valuenow'),
+    ).toBe('50');
+    const send = named<HTMLButtonElement>('button', 'Send')!;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toBe('Wait for the files to finish uploading');
+
+    await act(async () => {
+      uploads[0]!.resolve(refFor(1, 'trace-1.gpx'));
+      uploads[1]!.resolve(refFor(2, 'trace-2.gpx'));
+      await Promise.resolve();
+    });
+    expect(chips().map((chip) => chip.textContent)).toEqual([
+      'trace-1.gpx47 KiB',
+      'trace-2.gpx47 KiB',
+    ]);
+    expect(send.disabled).toBe(false);
+    click(send);
+    await waitFor(() => requests.find((request) => request.path.endsWith('/prompts')));
+    expect(requests.find((request) => request.path.endsWith('/prompts'))?.body).toEqual({
+      text: 'Voici les traces.',
+      attachmentIds: [fixtureId(6, 101), fixtureId(6, 102)],
+    });
+    await waitFor(() => chips().length === 0);
+    expect(messageBox().value).toBe('');
+  });
+
+  it('refuses files over 25 MiB and beyond 10 per message, with clear errors', () => {
+    const { upload, uploads } = manualUploader();
+    renderComposer(upload);
+    pickFiles([
+      file('video.mov', MAX_ATTACHMENT_BYTES + 1),
+      ...Array.from({ length: 11 }, (_, index) => file(`note-${index + 1}.txt`)),
+    ]);
+    expect(uploads).toHaveLength(10);
+    expect(document.querySelectorAll('ul[aria-label="Attached files"] li')).toHaveLength(10);
+    expect(alertText()).toContain('video.mov is larger than 25 MiB.');
+    expect(alertText()).toContain('A message can carry 10 files at most: 1 file was not added.');
+    click(named<HTMLButtonElement>('button', 'Dismiss')!);
+    expect(alertText()).toBe('');
+    pickFiles([file('one-more.txt')]);
+    expect(alertText()).toBe('A message can carry 10 files at most: 1 file was not added.');
+  });
+
+  it('retries a failed upload, and removing a file aborts its upload', async () => {
+    const { upload, uploads } = manualUploader();
+    renderComposer(upload);
+    pickFiles([file('capture.txt'), file('slow.bin')]);
+    await act(async () => {
+      uploads[0]!.reject(new Error('Le serveur a refusé le fichier'));
+      await Promise.resolve();
+    });
+    expect(alertText()).toContain(
+      'capture.txt could not be uploaded: Le serveur a refusé le fichier',
+    );
+    expect(named('button', 'Retry uploading capture.txt')).not.toBeNull();
+    click(named<HTMLButtonElement>('button', 'Retry uploading capture.txt')!);
+    expect(uploads).toHaveLength(3);
+    expect(uploads[2]?.file.name).toBe('capture.txt');
+    expect(alertText()).toBe('');
+
+    click(named<HTMLButtonElement>('button', 'Remove slow.bin')!);
+    expect(uploads[1]?.signal?.aborted).toBe(true);
+    expect(hasText('slow.bin')).toBe(false);
+  });
+
+  it('disables everything once the session ended', async () => {
+    const { upload } = manualUploader();
+    renderComposer(upload, 'stopped');
+    // Until the catalog answers, the pill shows the model id.
+    await waitFor(() => hasText('GPT-6.2-Sol'));
+    expect(messageBox().disabled).toBe(true);
+    expect(messageBox().placeholder).toBe('This session has ended.');
+    expect(named<HTMLButtonElement>('button', 'Attach files')?.disabled).toBe(true);
+    const pill = document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]')!;
+    expect(pill.getAttribute('aria-label')).toBe('Model: Codex, GPT-6.2-Sol, effort Low');
+    expect(pill.disabled).toBe(true);
+    expect(named<HTMLButtonElement>('button', 'Approval mode: Auto')?.disabled).toBe(true);
+  });
+});
+
+/**
+ * Route of a composer fixture session.
+ *
+ * @param slug - Fixture slug.
+ * @returns The path.
+ */
+function routeOf(slug: string): string {
+  return `/sessions/${composerSessionBySlug(slug).detail.id}`;
+}
+
+/**
+ * The queue strip above the composer.
+ *
+ * @returns The strip, or null.
+ */
+function queueStrip(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    'section[aria-label$="queued message"],section[aria-label$="queued messages"]',
+  );
+}
+
+describe('composer on a session page', () => {
+  it('lists the queued prompts in order above the composer, not in the conversation, and cancels one', async () => {
+    const { detail, events } = composerSessionBySlug('composer-queued');
+    const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(() => queueStrip());
+    expect(queueStrip()?.getAttribute('aria-label')).toBe('2 queued messages');
+    const texts = Array.from(queueStrip()!.querySelectorAll('li')).map((row) =>
+      row.textContent.slice(0, 22),
+    );
+    expect(texts).toEqual(['1Ajoute aussi un indic', '2Puis vérifie la trace']);
+    // Each queued text is shown once: in the strip, not as a chat bubble.
+    expect(document.body.textContent.split('Ajoute aussi un indice').length).toBe(2);
+    expect(hasText('Ajoute un sixième challenge OSINT')).toBe(true);
+    expect(messageBox().placeholder).toBe('Next message you send will be queued');
+
+    click(
+      named<HTMLButtonElement>(
+        'button',
+        'Cancel queued message: Ajoute aussi un indice sur la latitude dans le README.',
+      )!,
+    );
+    const queuedId = fixtureId(4, 2012);
+    await waitFor(() =>
+      requests.find(
+        (request) =>
+          request.method === 'DELETE' &&
+          request.path === `/api/sessions/${detail.id}/prompts/${queuedId}`,
+      ),
+    );
+    expect(queueStrip()?.textContent).toContain('Cancelling…');
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'prompt.cancelled', { commandId: queuedId, reason: 'user' }),
+    );
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
+    expect(queueStrip()?.textContent).toContain('Puis vérifie la trace GPX jointe');
+  });
+
+  it('says when a prompt already started and can no longer be cancelled', async () => {
+    await renderApp({
+      route: routeOf('composer-queued'),
+      respond: (request) =>
+        request.method === 'DELETE'
+          ? {
+              status: 409,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                statusCode: 409,
+                error: 'Conflict',
+                message: 'The prompt is not queued',
+              }),
+            }
+          : undefined,
+    });
+    await waitFor(() => queueStrip());
+    click(queueStrip()!.querySelector<HTMLButtonElement>('button')!);
+    await waitFor(() => alertText().includes('already started'));
+    expect(alertText()).toBe('That message has already started, it can no longer be cancelled.');
+    expect(queueStrip()?.textContent).not.toContain('Cancelling…');
+  });
+
+  it('stops the running turn with the stop button', async () => {
+    const { detail } = composerSessionBySlug('composer-queued');
+    const { requests } = await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(() => named('button', 'Stop'));
+    expect(
+      named('img', 'Agent working') ?? document.querySelector('[aria-label="Agent working"]'),
+    ).not.toBeNull();
+    click(named<HTMLButtonElement>('button', 'Stop')!);
+    await waitFor(() =>
+      requests.find((request) => request.path === `/api/sessions/${detail.id}/cancel`),
+    );
+  });
+
+  it('changes the model and the approval mode through the configure route, shown at once', async () => {
+    const { detail, events } = composerSessionBySlug('composer-queued');
+    const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });
+    const pill = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]')!;
+    await waitFor(() => pill());
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5, effort Xhigh');
+
+    click(pill());
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+          (row) => row.textContent.trim() === 'Sonnet 5.5',
+        ),
+      ),
+    );
+    const config = `/api/sessions/${detail.id}/config`;
+    await waitFor(() => requests.find((request) => request.path === config));
+    // The session reported that Sonnet stops at High: the effort goes back to default.
+    expect(requests.find((request) => request.path === config)?.body).toEqual({
+      model: 'sonnet-5.5',
+      effort: null,
+    });
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5');
+
+    click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+          item.textContent.startsWith('Approve for me'),
+        ),
+      ),
+    );
+    await waitFor(() => requests.filter((request) => request.path === config).length === 2);
+    expect(requests.filter((request) => request.path === config)[1]?.body).toEqual({
+      approvalMode: 'approve_for_me',
+    });
+    expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+
+    // The runner applies both (the mock gives every configure command the same id).
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'session.configured', {
+        commandId: fixtureId(4, 97),
+        model: 'sonnet-5.5',
+        effort: null,
+        approvalMode: 'approve_for_me',
+      }),
+    );
+    await settle();
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5');
+    expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+  });
+
+  it('puts the setting back and says so when the change is refused', async () => {
+    await renderApp({
+      route: routeOf('composer-queued'),
+      respond: (request) =>
+        request.pathname.endsWith('/config')
+          ? {
+              status: 503,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                statusCode: 503,
+                error: 'Service Unavailable',
+                message: 'The runner is not connected',
+              }),
+            }
+          : undefined,
+    });
+    await waitFor(() => named('button', 'Approval mode: Auto'));
+    click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+          item.textContent.startsWith('Auto-approve'),
+        ),
+      ),
+    );
+    await waitFor(() => alertText().includes('not connected'));
+    expect(alertText()).toBe('The setting was not changed: The runner is not connected');
+    expect(named('button', 'Approval mode: Auto')).not.toBeNull();
+  });
+});

@@ -1,0 +1,417 @@
+// @vitest-environment jsdom
+import type { ApprovalMode, DriverInfo } from '@app/protocol';
+import { act, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { typeInto } from '../../../../test/app';
+import {
+  allByRole,
+  cleanup,
+  click,
+  focused,
+  press,
+  queryByRole,
+  render,
+} from '../../../../test/dom';
+import { composerSessionBySlug, drivers } from '../../../../test/fixtures/v2';
+import { ApprovalMenu } from './ApprovalMenu';
+import {
+  agentChoices,
+  latestModelReport,
+  LOCKED_DRIVER_REASON,
+  type AgentChoicesOptions,
+} from './catalog';
+import { ModelPicker, type ModelSelection } from './ModelPicker';
+
+afterEach(() => {
+  cleanup();
+});
+
+/** Props of {@link Picker}. */
+interface PickerProps {
+  /** Starting selection. */
+  initial: ModelSelection;
+  /** How the agent row is built. */
+  choices: AgentChoicesOptions;
+  /** Spy on changes. */
+  onChange?: (next: ModelSelection) => void;
+  /** Retry handler. */
+  onRetry?: () => void;
+}
+
+/**
+ * A model picker wired to state.
+ *
+ * @param props - Starting selection, agent row options and spies.
+ * @returns The picker.
+ */
+function Picker({ initial, choices, onChange, onRetry }: PickerProps) {
+  const [value, setValue] = useState(initial);
+  return (
+    <ModelPicker
+      agents={agentChoices(choices)}
+      value={value}
+      onChange={(next) => {
+        onChange?.(next);
+        setValue(next);
+      }}
+      onRetry={onRetry}
+    />
+  );
+}
+
+/** A loaded catalog (the fixtures' drivers). */
+const loaded = { drivers, failed: false };
+
+/** Claude Code on its default model and effort. */
+const CLAUDE_DEFAULT: ModelSelection = { driver: 'claude-code', model: null, effort: null };
+
+/**
+ * The model pill.
+ *
+ * @returns The trigger.
+ */
+function pill(): HTMLButtonElement {
+  const found = document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]');
+  if (found === null) throw new Error('No model pill');
+  return found;
+}
+
+/**
+ * The picker's search field.
+ *
+ * @returns The input.
+ */
+function search(): HTMLInputElement {
+  const found = document.querySelector<HTMLInputElement>(
+    'input[aria-label="Search agents and models"]',
+  );
+  if (found === null) throw new Error('No search field');
+  return found;
+}
+
+/**
+ * Labels of the model rows, the selected one marked with `*`.
+ *
+ * @returns The labels.
+ */
+function rows(): string[] {
+  return allByRole('option').map(
+    (row) => `${row.textContent.trim()}${row.getAttribute('aria-selected') === 'true' ? '*' : ''}`,
+  );
+}
+
+/**
+ * The element named by the search field's `aria-activedescendant`.
+ *
+ * @returns Its text, or null.
+ */
+function activeRow(): string | null {
+  const id = search().getAttribute('aria-activedescendant');
+  return id === null ? null : (document.getElementById(id)?.textContent.trim() ?? null);
+}
+
+/**
+ * The element whose accessible name is `name` among `selector`.
+ *
+ * @param selector - CSS selector.
+ * @param name - aria-label or text.
+ * @returns The element.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- the caller states what it selects, like querySelector<T>.
+function byName<T extends HTMLElement>(selector: string, name: string): T {
+  const found = Array.from(document.querySelectorAll<T>(selector)).find(
+    (candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent.trim()) === name,
+  );
+  if (found === undefined) throw new Error(`No ${selector} named ${name}`);
+  return found;
+}
+
+describe('model picker', () => {
+  it('opens with the arrow keys, searches, moves with the arrows and chooses with Enter', () => {
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{ catalog: loaded, lockedDriver: 'claude-code' }}
+        onChange={onChange}
+      />,
+    );
+    // A null model shows (and selects) the model the default resolves to.
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5');
+    expect(pill().getAttribute('aria-expanded')).toBe('false');
+
+    press(pill(), 'ArrowUp');
+    expect(queryByRole('dialog')?.getAttribute('aria-label')).toBe('Agent and model');
+    expect(focused()).toBe(search());
+    expect(rows()).toEqual(['Fable 5.2', 'Opus 5.5*', 'Opus 5.5 (1M context)', 'Sonnet 5.5']);
+
+    typeInto(search(), 'opus');
+    expect(rows()).toEqual(['Opus 5.5*', 'Opus 5.5 (1M context)']);
+    press(search(), 'ArrowDown');
+    expect(activeRow()).toBe('Opus 5.5 (1M context)');
+    press(search(), 'ArrowDown');
+    expect(activeRow()).toBe('Opus 5.5');
+    press(search(), 'ArrowUp');
+    press(search(), 'Enter');
+
+    expect(onChange).toHaveBeenCalledWith({
+      driver: 'claude-code',
+      model: 'opus-5.5-1m',
+      effort: null,
+    });
+    expect(queryByRole('dialog')).toBeNull();
+    expect(focused()).toBe(pill());
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5 (1M context)');
+  });
+
+  it('says when nothing matches, and choosing the current model changes nothing', () => {
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{ catalog: loaded, lockedDriver: 'claude-code' }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    typeInto(search(), 'gpt');
+    expect(rows()).toEqual([]);
+    expect(queryByRole('status')?.textContent).toBe('No agent or model matches “gpt”.');
+    typeInto(search(), '');
+    // The row of the default model keeps the setting at "default".
+    click(byName('[role="option"]', 'Opus 5.5'));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps the effort when the new model accepts it, resets it otherwise', () => {
+    const onChange = vi.fn();
+    const { events } = composerSessionBySlug('composer-queued');
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: 'opus-5.5', effort: 'xhigh' }}
+        choices={{
+          catalog: loaded,
+          lockedDriver: 'claude-code',
+          report: latestModelReport(events, 'claude-code'),
+        }}
+        onChange={onChange}
+      />,
+    );
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Opus 5.5, effort Xhigh');
+    expect(pill().textContent).toBe('COpus 5.5Xhigh');
+    click(pill());
+    click(byName('[role="option"]', 'Fable 5.2'));
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: 'fable-5.2',
+      effort: 'xhigh',
+    });
+    // The session reported that Sonnet stops at High.
+    click(pill());
+    click(byName('[role="option"]', 'Sonnet 5.5'));
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: 'sonnet-5.5',
+      effort: null,
+    });
+  });
+
+  it('opens the effort submenu beside it; Escape closes one layer at a time', () => {
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{ driver: 'claude-code', model: 'opus-5.5', effort: null }}
+        choices={{ catalog: loaded, lockedDriver: 'claude-code' }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    const effortRow = byName<HTMLButtonElement>('button', 'Effort: Default');
+    press(effortRow, 'ArrowRight');
+    const menu = queryByRole('menu');
+    expect(menu?.getAttribute('aria-label')).toBe('Effort');
+    expect(allByRole('menuitemradio').map((item) => item.textContent)).toEqual([
+      'Default',
+      'Low',
+      'Medium',
+      'High',
+      'Xhigh',
+    ]);
+    expect(focused()?.textContent).toBe('Default');
+    press(focused()!, 'Escape');
+    expect(queryByRole('menu')).toBeNull();
+    expect(queryByRole('dialog')).not.toBeNull();
+    expect(focused()).toBe(effortRow);
+
+    click(effortRow);
+    press(focused()!, 'End');
+    expect(focused()?.textContent).toBe('Xhigh');
+    press(focused()!, 'ArrowDown');
+    expect(focused()?.textContent).toBe('Default');
+    press(focused()!, 'ArrowUp');
+    click(focused() as HTMLElement);
+    expect(onChange).toHaveBeenCalledWith({
+      driver: 'claude-code',
+      model: 'opus-5.5',
+      effort: 'xhigh',
+    });
+    expect(queryByRole('menu')).toBeNull();
+    expect(queryByRole('dialog')).toBeNull();
+    expect(pill().textContent).toContain('Xhigh');
+  });
+
+  it("shows the other agents of a running session disabled, with the reason, and keeps the session's", () => {
+    const onChange = vi.fn();
+    render(
+      <Picker
+        initial={{ driver: 'codex', model: 'gpt-6.2-sol', effort: 'low' }}
+        choices={{ catalog: loaded, lockedDriver: 'codex' }}
+        onChange={onChange}
+      />,
+    );
+    click(pill());
+    const codex = byName<HTMLButtonElement>('button', 'Codex');
+    expect(codex.getAttribute('aria-pressed')).toBe('true');
+    const claude = byName<HTMLButtonElement>('button', 'Claude Code');
+    expect(claude.getAttribute('aria-disabled')).toBe('true');
+    act(() => {
+      claude.focus();
+    });
+    expect(queryByRole('tooltip')?.textContent).toBe(`Claude Code: ${LOCKED_DRIVER_REASON}`);
+    click(claude);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(rows()).toEqual(['GPT-6.2-Astra', 'GPT-6.2-Sol*', 'GPT-6.1 Terra', 'GPT-6.1-Sol']);
+  });
+
+  it('in a form, chooses another agent from its tile or from the search', () => {
+    const onChange = vi.fn();
+    render(<Picker initial={CLAUDE_DEFAULT} choices={{ catalog: loaded }} onChange={onChange} />);
+    click(pill());
+    click(byName('button', 'Codex'));
+    expect(onChange).toHaveBeenLastCalledWith({ driver: 'codex', model: null, effort: null });
+    expect(queryByRole('dialog')).not.toBeNull();
+    expect(rows()[0]).toBe('GPT-6.2-Astra*');
+
+    typeInto(search(), 'opus');
+    expect(rows()).toEqual(['Opus 5.5', 'Opus 5.5 (1M context)']);
+    press(search(), 'ArrowDown');
+    press(search(), 'Enter');
+    expect(onChange).toHaveBeenLastCalledWith({
+      driver: 'claude-code',
+      model: 'opus-5.5',
+      effort: null,
+    });
+  });
+
+  it('says when the list is loading, failed (with retry) or not known yet', () => {
+    const onRetry = vi.fn();
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{ catalog: { drivers: undefined, failed: false }, lockedDriver: 'claude-code' }}
+        onRetry={onRetry}
+      />,
+    );
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Default model');
+    click(pill());
+    expect(queryByRole('status')?.textContent).toBe('Loading models…');
+    const effortRow = byName<HTMLButtonElement>('button', 'Effort: Default');
+    expect(effortRow.disabled).toBe(true);
+    expect(effortRow.title).toBe('Effort levels are not known yet.');
+    cleanup();
+
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{ catalog: { drivers: undefined, failed: true }, lockedDriver: 'claude-code' }}
+        onRetry={onRetry}
+      />,
+    );
+    click(pill());
+    expect(queryByRole('status')?.textContent).toContain('The model list could not be loaded.');
+    click(byName('button', 'Retry'));
+    expect(onRetry).toHaveBeenCalledOnce();
+    cleanup();
+
+    const unreported: DriverInfo[] = drivers.map((driver) => ({ ...driver, models: [] }));
+    render(
+      <Picker
+        initial={CLAUDE_DEFAULT}
+        choices={{ catalog: { drivers: unreported, failed: false }, lockedDriver: 'claude-code' }}
+      />,
+    );
+    click(pill());
+    expect(queryByRole('status')?.textContent).toContain('The model list is not known yet.');
+    expect(rows()).toEqual([]);
+  });
+
+  it('cannot open once disabled, and says why', () => {
+    render(
+      <ModelPicker
+        agents={agentChoices({ catalog: loaded, lockedDriver: 'claude-code' })}
+        value={CLAUDE_DEFAULT}
+        onChange={vi.fn()}
+        disabled
+        disabledReason="This session has ended."
+      />,
+    );
+    expect(pill().disabled).toBe(true);
+    expect(pill().title).toBe('This session has ended.');
+  });
+});
+
+/**
+ * An approval menu wired to state.
+ *
+ * @param props - Spy on changes, disabled flag.
+ * @returns The menu.
+ */
+function Approval({ onChange }: { onChange: (mode: ApprovalMode) => void }) {
+  const [value, setValue] = useState<ApprovalMode>('auto');
+  return (
+    <ApprovalMenu
+      value={value}
+      onChange={(mode) => {
+        onChange(mode);
+        setValue(mode);
+      }}
+    />
+  );
+}
+
+describe('approval menu', () => {
+  it('lists the three modes with their descriptions and changes the mode', () => {
+    const onChange = vi.fn();
+    render(<Approval onChange={onChange} />);
+    const trigger = byName<HTMLButtonElement>('button', 'Approval mode: Auto');
+    expect(trigger.textContent).toBe('Auto');
+    press(trigger, 'ArrowDown');
+    expect(queryByRole('menu')?.getAttribute('aria-label')).toBe('Approval mode');
+    expect(allByRole('menuitemradio').map((item) => item.textContent)).toEqual([
+      'Approve for meAsks before risky tools',
+      'AutoRuns safe tools, asks for the rest',
+      'Auto-approveNever asks',
+    ]);
+    expect(focused()?.getAttribute('aria-checked')).toBe('true');
+    expect(focused()?.textContent).toContain('Runs safe tools');
+
+    // The current mode changes nothing.
+    press(focused()!, 'Enter');
+    expect(onChange).not.toHaveBeenCalled();
+    click(trigger);
+    press(focused()!, 'ArrowDown');
+    press(focused()!, 'Enter');
+    expect(onChange).toHaveBeenCalledWith('auto_approve');
+    expect(focused()).toBe(byName('button', 'Approval mode: Auto-approve'));
+  });
+
+  it('is disabled with its reason once the session ended', () => {
+    render(
+      <ApprovalMenu value="approve_for_me" onChange={vi.fn()} disabled disabledReason="Ended." />,
+    );
+    const trigger = byName<HTMLButtonElement>('button', 'Approval mode: Approve for me');
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe('Ended.');
+  });
+});
