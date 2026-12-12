@@ -163,8 +163,9 @@ drawer), and no second form can be opened meanwhile.
   folds the frames (`project-stream.ts`), reconnects with backoff (1 s
   doubling to 30 s, ±20%), keeps the last data meanwhile, re-checks the login
   after an error (fetching `/api/auth/me`, observed or not), writes the
-  project of each frame into the project queries, and closes 1 s after the
-  last subscriber leaves.
+  project of each frame into the project queries (which keep the newer copy
+  by `updatedAt`, so a late fetch cannot undo a streamed change), and closes
+  1 s after the last subscriber leaves.
 - A row shows the board state of a worker on the board (pink spinner while
   fixing CI, orange circle awaiting review, green check once ready) and the
   activity otherwise (`session-state.ts`). Pinned sessions come first, then
@@ -181,10 +182,11 @@ drawer), and no second form can be opened meanwhile.
   outlives the row or button that opened it; neither closes while its
   request runs.
 - A server without the projects API (`GET /api/projects` answers 404) gets
-  the plain polled session list: no Projects group, no "Archived sessions",
-  no pin or archive. Lists keep only what they asked for
-  (the scope's sessions, archived ones), since such a server ignores the
-  `projectId` and `archived` filters.
+  the session feature's list in the "Sessions" group, as before projects
+  (every session, delete on ended ones; `app/sessions-section.tsx`): no
+  Projects group, no "Archived sessions", no pin or archive. Lists keep only
+  what they asked for (the scope's sessions, archived ones), since such a
+  server ignores the `projectId` and `archived` filters.
 - `/projects/:projectId` opens the board when a route is registered at
   `/projects/$projectId/board` (`paths.ts`), and lists the project's
   sessions otherwise. The orchestrator button of a project row appears once

@@ -198,6 +198,43 @@ describe('projects in the sidebar', () => {
     expect(hasText('This project is archived', document.querySelector('main')!)).toBe(true);
   });
 
+  it('keeps a streamed project over an older fetch that answers later', async () => {
+    // The page's GET of the project is slow; the stream says it was archived meanwhile.
+    let release: (response: MockResponse) => void = () => undefined;
+    let held = false;
+    const app = await renderApp({
+      route: PROJECT_ROUTE,
+      respond: (request) => {
+        if (
+          held ||
+          request.method !== 'GET' ||
+          request.pathname !== `/api/projects/${project.id}`
+        ) {
+          return undefined;
+        }
+        held = true;
+        return new Promise<MockResponse>((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    await waitFor(() => named<HTMLButtonElement>('header button', 'New task')?.disabled === false);
+    act(() => {
+      projectStream(app, project.id).send('project', {
+        ...projectRecord(),
+        archivedAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW,
+      });
+    });
+    await waitFor(() => named<HTMLButtonElement>('header button', 'New task')?.disabled === true);
+    act(() => {
+      release(json(projectRecord()));
+    });
+    await settle();
+    expect(named<HTMLButtonElement>('header button', 'New task')?.disabled).toBe(true);
+    expect(named('nav a', 'cctf-2')).toBeNull();
+  });
+
   it('follows the project stream: upserts, archives, removals and new sessions', async () => {
     const app = await renderApp({ route: PROJECT_ROUTE });
     await waitFor(() => row('toy-debug-port'));
@@ -610,16 +647,24 @@ describe('a server without the projects API (before #18)', () => {
     if (request.method === 'PATCH') return notFound;
     if (request.method === 'GET' && request.pathname === '/api/sessions') {
       return json(
-        workers.map((fixture) => ({ ...fixture.summary, projectId: null, archivedAt: null })),
+        workers.map((fixture) => ({
+          ...fixture.summary,
+          projectId: null,
+          archivedAt: null,
+          // One session has ended: the old sidebar could delete it.
+          ...(fixture.slug === 'elf-run' ? { status: 'stopped', activity: 'stopped' } : {}),
+        })),
       );
     }
     return undefined;
   }
 
-  it('keeps the flat session list, without projects, streams or edit controls', async () => {
+  it('keeps the old session list, with delete, without projects, streams or pin', async () => {
     const app = await renderApp({ route: '/', respond: oldServer, projectStreams: {} });
-    await waitFor(() => hasText('Show 4 more', nav()));
+    await waitFor(() => nav().querySelectorAll('a[href^="/sessions/"]').length === workers.length);
     await settle();
+    // The session feature's list: ended sessions can be deleted from the sidebar.
+    expect(named('nav button', `Delete ${titleOf('elf-run')}`)).not.toBeNull();
     expect(Array.from(nav().querySelectorAll('h2')).map((h) => h.textContent)).toEqual([
       'Sessions',
     ]);

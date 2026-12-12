@@ -64,7 +64,7 @@ export function SessionsSection({ action }: SessionsSectionProps) {
         error={error}
         selectedSessionId={sessionId}
         editable={api === 'available'}
-        emptyLabel={api === 'missing' ? 'No sessions yet.' : 'No sessions outside projects.'}
+        emptyLabel="No sessions outside projects."
       />
       {api === 'available' && <ArchivedSessionsLink />}
     </SidebarGroup>
