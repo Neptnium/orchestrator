@@ -851,12 +851,18 @@ lists sessions the server considers terminal: the runner drops them.
 `command`: a runner command (below). Resent on every connection until acked.
 
 `session.closed`: the server will not accept more events for the session.
+When the session exceeds its history budget (64 MiB by default), the
+reason is `Session history byte budget exceeded.` The runner stops that
+session and can continue to serve its other sessions on the same connection.
 
 ```json
 { "type": "session.closed", "sessionId": "0190…2e5f", "reason": "session is stopped" }
 ```
 
-`error`: a protocol error; the server closes the socket after it.
+`error`: a protocol error. Connection-level errors close the socket. When
+a batch exceeds the session history budget, the server sends an `error` with
+code `protocol_error`, then `session.closed` for the affected session, and
+keeps the socket open for other sessions.
 
 ```json
 { "type": "error", "code": "unauthorized", "message": "Invalid runner token" }
@@ -1200,6 +1206,27 @@ Bodies extended with the projects, board and composer contracts:
 - `GET /api/sessions/:id/activity?limit=` answers the rows of the Activity
   section (`ActivityEntry[]`, see "Activity"), with or without a git host.
 
+### Session history pages
+
+`GET /api/sessions/:id/events` returns an `EventsPage` with `events`,
+`nextAfter`, and `hasMore`. The `after` parameter is an exclusive sequence
+cursor (default 0). The `limit` parameter is a maximum event count from
+1 to 1,000 (default 500).
+
+Pages contain a contiguous prefix of the remaining history in sequence order,
+bounded by the count and `ORCH_SESSION_HISTORY_PAGE_MAX_BYTES` (4 MiB by
+default). The byte calculation uses each stored JSON payload and a fixed
+allowance for the event envelope and overhead. The page ends before the first
+event that would exceed either bound. If the first event alone exceeds the byte
+limit, the page contains one nonfatal `agent.error` marker with code
+`history_event_too_large` at that event's sequence and timestamp. Stored history
+retains the original event.
+
+Use the returned `nextAfter` for the next request while `hasMore` is true.
+`nextAfter` is the last returned sequence, including an omission marker, or the
+input `after` when the page is empty. A page may have more history even when it
+contains fewer events than requested.
+
 ### Planned routes
 
 Contracts defined in `packages/protocol`; each is implemented by a later
@@ -1314,10 +1341,13 @@ data: {"seq":13,"type":"assistant.delta","payload":{…},"ts":"…"}
 - `session-event` frames have `id: <seq>`. A client that reconnects with
   `Last-Event-ID: 13` (browsers do this automatically) or `?after=13` gets
   every event with `seq > 13`, then live events.
-- The server reads one page of up to 500 events from Postgres at a time.
-  When the response buffer fills, the server waits for it to drain before
-  writing another frame or reading another page. After 30 s without drain,
-  it closes the connection so the client can reconnect from its last event id.
+- The server reads one page at a time with a limit of 500 events and the same
+  byte budget and omission rule as [session history pages](#session-history-pages).
+  An oversized event is represented by the `history_event_too_large` marker
+  with its original sequence as the SSE id. When the response buffer fills,
+  the server waits for it to drain before writing another frame or reading
+  another page. After 30 s without drain, it closes the connection so the
+  client can reconnect from its last event id.
 - `status` frames carry a `SessionDetail` snapshot on connect and after
   changes. Updates are coalesced during bursts and while the response is
   blocked. Status frames have no id and are not replayed.
