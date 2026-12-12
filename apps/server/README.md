@@ -325,7 +325,11 @@ toggles changed (`pull_requests.automation_seen`) and reads its pull request.
   session, then pull request row.
 - **Once.** An automatic action is a row of `pull_request_actions`, unique
   per `(session_id, kind, key)`, inserted in the transaction that stores its
-  command. A second insert fails and rolls the transaction back.
+  command. A second insert fails and rolls the transaction back. A reading
+  that a newer request superseded (`sync_requested_at` moved while the git
+  host was read) stores its copy and takes no action.
+- **Deadline.** `not_before` holds the end of the git host's rate limit; a
+  request for an immediate sync never makes a row due before it.
 - **`link()`** is for the code that opens a pull request for a session: it
   writes the link and the first copy in the caller's transaction and records
   the caller's `session.link_pull_request` command, so the sync does not

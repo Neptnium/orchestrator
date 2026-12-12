@@ -74,6 +74,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       synced_at timestamptz,
       changed_at timestamptz,
       next_sync_at timestamptz,
+      not_before timestamptz,
       sync_requested_at timestamptz,
       sync_failures integer not null default 0,
       sync_error text,

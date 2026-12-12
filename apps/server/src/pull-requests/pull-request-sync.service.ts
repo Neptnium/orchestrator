@@ -392,7 +392,7 @@ export class PullRequestSyncService {
   private async noticeToggles(): Promise<void> {
     await sql`
       update pull_requests pr
-      set next_sync_at = now(),
+      set next_sync_at = greatest(now(), coalesce(pr.not_before, now())),
         sync_requested_at = clock_timestamp(),
         automation_seen = s.automation
       from sessions s
@@ -641,6 +641,13 @@ export class PullRequestSyncService {
     };
     const patch: Updateable<PullRequestsTable> = {};
     let next: Date | null;
+    // A request that arrived while the git host was read (a webhook delivery,
+    // a toggle, the end of a fix) may be about a change this reading missed.
+    const superseded =
+      before !== null &&
+      row.sync_requested_at?.getTime() !== before.row.sync_requested_at?.getTime();
+    // The host's own deadline (its rate limit): nothing asks before it.
+    let notBefore: Date | null = row.not_before;
 
     if (!isFollowed(session, row)) {
       // Archived: due again as soon as it is unarchived. Otherwise never.
@@ -658,6 +665,7 @@ export class PullRequestSyncService {
       const failures = row.sync_failures + 1;
       const wait = errorBackoffMs(read.error, failures, read.retryAt, now);
       next = after(wait + Math.floor(Math.random() * BACKOFF_JITTER_MS));
+      if (read.error === 'rate_limited') notBefore = next;
       Object.assign(patch, failure(read.error, read.message, now), { sync_failures: failures });
       this.logger.warn('pull request sync failed', {
         sessionId,
@@ -667,6 +675,8 @@ export class PullRequestSyncService {
         message: read.message,
       });
     } else {
+      // The host answered: whatever limit there was is over.
+      notBefore = null;
       Object.assign(patch, {
         synced_at: now,
         sync_failures: 0,
@@ -703,22 +713,31 @@ export class PullRequestSyncService {
             message: unusable,
           });
         } else {
-          next = await this.storeFound(tx, session, row, read, copy, patch, outcome, now);
+          next = await this.storeFound(
+            tx,
+            session,
+            row,
+            read,
+            copy,
+            superseded,
+            patch,
+            outcome,
+            now,
+          );
         }
       }
     }
-    // A request that arrived while the git host was read may be about a
-    // change this reading missed: read again, even a pull request this
-    // reading found closed (it may just have been reopened).
-    if (
-      before !== null &&
-      row.sync_requested_at?.getTime() !== before.row.sync_requested_at?.getTime()
-    ) {
-      next = now;
+    // Superseded: read again at once, even a pull request this reading found
+    // closed (it may just have been reopened).
+    if (superseded) next = now;
+    // Whatever asks, never before the host's deadline: after a restart this
+    // row is all that remembers it.
+    if (next !== null && notBefore !== null && next.getTime() < notBefore.getTime()) {
+      next = notBefore;
     }
     await tx
       .updateTable('pull_requests')
-      .set({ ...patch, next_sync_at: next, updated_at: now })
+      .set({ ...patch, not_before: notBefore, next_sync_at: next, updated_at: now })
       .where('session_id', '=', sessionId)
       .execute();
     return outcome;
@@ -733,6 +752,8 @@ export class PullRequestSyncService {
    * @param row - The locked `pull_requests` row.
    * @param read - The reading.
    * @param copy - The copy built from it.
+   * @param superseded - True when a sync was asked for while the git host was
+   *   read: the copy is stored, and nothing is done by itself on it.
    * @param patch - Receives the columns to update.
    * @param outcome - Receives what changed.
    * @param now - The clock.
@@ -744,6 +765,7 @@ export class PullRequestSyncService {
     row: PullRequestRow,
     read: Extract<HostRead, { kind: 'found' }>,
     copy: PullRequestCopy,
+    superseded: boolean,
     patch: Updateable<PullRequestsTable>,
     outcome: SyncOutcome,
     now: Date,
@@ -799,11 +821,60 @@ export class PullRequestSyncService {
       memory.wasMergeable = false;
     }
 
+    // A reading that a newer request superseded is stored and acted on by
+    // nothing: the head it saw may no longer be the head (the push that asked
+    // for the sync), and a prompt cannot be taken back. The next reading, due
+    // at once, decides.
+    const action = superseded
+      ? null
+      : await this.decide(tx, session, row, snapshot, copy, memory, outcome);
+    if (action !== null) {
+      await this.act(tx, session, action, memory, patch, outcome);
+    }
+
+    Object.assign(patch, {
+      ci_fix_attempts: memory.ciFixAttempts,
+      conflict_fix_attempts: memory.conflictFixAttempts,
+      conflict_episode: memory.conflictEpisode,
+      was_mergeable: memory.wasMergeable,
+    });
+    const inFlight = row.auto_fix_command_id !== null || outcome.autoFixStarted;
+    return this.nextTime(
+      session,
+      { changed_at: outcome.changed ? now : row.changed_at },
+      { copy, inFlight },
+      now,
+    );
+  }
+
+  /**
+   * Tells the runner about the link when it is due, and decides which
+   * automatic action the reading calls for.
+   *
+   * @param tx - Open transaction.
+   * @param session - The locked session row.
+   * @param row - The locked `pull_requests` row.
+   * @param snapshot - What was read.
+   * @param copy - The copy built from it.
+   * @param memory - The counters of the automatic fixes, as of this reading.
+   * @param outcome - Receives the sandbox to notify.
+   * @returns The action, or null when there is nothing to do.
+   */
+  private async decide(
+    tx: Tx,
+    session: SessionRow,
+    row: PullRequestRow,
+    snapshot: HostSnapshot,
+    copy: PullRequestCopy,
+    memory: { ciFixAttempts: number; conflictFixAttempts: number; conflictEpisode: number },
+    outcome: SyncOutcome,
+  ): Promise<AutomationAction | null> {
+    const number = snapshot.pull.number;
     const capabilities = await this.capabilitiesOf(tx, session);
     const recorded = await this.recordedActions(tx, session.id);
     await this.tellRunner(tx, session, capabilities, recorded, number, copy, outcome);
 
-    const action = decideAutomation(
+    return decideAutomation(
       {
         role: session.role,
         status: session.status,
@@ -828,23 +899,6 @@ export class PullRequestSyncService {
         recorded,
       },
       snapshot.comments === null ? [] : reviewItemsOf(snapshot.reviews, snapshot.comments),
-    );
-    if (action !== null) {
-      await this.act(tx, session, action, memory, patch, outcome);
-    }
-
-    Object.assign(patch, {
-      ci_fix_attempts: memory.ciFixAttempts,
-      conflict_fix_attempts: memory.conflictFixAttempts,
-      conflict_episode: memory.conflictEpisode,
-      was_mergeable: memory.wasMergeable,
-    });
-    const inFlight = row.auto_fix_command_id !== null || outcome.autoFixStarted;
-    return this.nextTime(
-      session,
-      { changed_at: outcome.changed ? now : row.changed_at },
-      { copy, inFlight },
-      now,
     );
   }
 
@@ -1216,7 +1270,7 @@ export class PullRequestSyncService {
                 auto_fix_command_id: null,
                 auto_fix_since_seq: null,
                 auto_fix_in_progress: false,
-                next_sync_at: sql<Date>`now()`,
+                next_sync_at: sql<Date>`greatest(now(), coalesce(not_before, now()))`,
                 sync_requested_at: sql<Date>`clock_timestamp()`,
                 updated_at: sql<Date>`now()`,
               }

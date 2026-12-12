@@ -575,17 +575,21 @@ export class RunnerGateway {
             // An older runner would drop the source and record the prompt as
             // the user's. `reviews` implies `prompt.source`.
             const review = command.source.kind === 'review_request';
+            const builtIn = command.source.kind === 'review_comments' && command.source.origin === 'built_in';
             const capability = review ? 'reviews' : 'prompt.source';
             if (!supports(capability) && (review || !supports('reviews'))) {
               if (!this.isCurrent(connection)) return;
-              await this.commands.settle(
-                connection.sandboxId,
-                command.commandId,
-                `The runner does not support ${capability}.`,
-              );
+              if (review || builtIn) {
+                await this.commands.settle(
+                  connection.sandboxId,
+                  command.commandId,
+                  `The runner does not support ${capability}.`,
+                );
+              }
+              // Git host automation waits in the outbox for a capable runner.
               continue;
             }
-            if (review || command.source.kind === 'review_comments') {
+            if (review || builtIn) {
               const dispatched = await this.reviews.dispatchPrompt(
                 command,
                 connection.sandboxId,
@@ -607,14 +611,8 @@ export class RunnerGateway {
           }
           break;
         case 'session.link_pull_request':
-          if (!supports('pull_requests')) {
-            await this.commands.settle(
-              connection.sandboxId,
-              command.commandId,
-              'Runner does not support pull requests',
-            );
-            continue;
-          }
+          // Kept for a runner that can write `pull_request.linked`, as above.
+          if (!supports('pull_requests')) continue;
           break;
         case 'session.attach':
           if (!supports('session.configure')) {

@@ -378,7 +378,8 @@ same owner and name) is never read again (`sync_error_kind = unsupported`).
 pull requests whose head is the session's branch in that repository (forks
 excluded) and links the newest. The runner is told once
 (`session.link_pull_request`, origin `detected`) when it announced
-`pull_requests`. When the linked pull request is closed or merged and a sync
+`pull_requests`; a command stored for a runner that comes back without the
+capability waits for one that has it. When the linked pull request is closed or merged and a sync
 is asked for, the branch is searched again, so a new pull request of the same
 branch replaces it (a worker that goes on after a merge).
 
@@ -425,6 +426,11 @@ one, which is then read once. So does a change of the session's toggles,
 which a dispatcher pass notices by itself: the row remembers the toggles a
 sync was last asked for (`automation_seen`).
 
+A request that arrives while the git host is being read marks that reading
+as superseded: its copy is stored, no automatic action is taken on it (the
+push that caused the request may have replaced the head it read), and the
+pull request is read again at once.
+
 **Cost.** Every read is a conditional request (`If-None-Match`, from the
 client's cache); an unchanged answer is a 304, which GitHub does not count.
 The ETag of each answer is stored with the copy (`pull_requests.etags`):
@@ -442,6 +448,14 @@ equal the stored ones and nothing is written.
 | GitHub fails or does not answer (5xx, network, timeout, 422)     | 30 s, doubling with each failure, up to 15 min |
 | the App cannot see the repository, or is refused (404, 401, 403) | 30 min                                         |
 | the pull request's page is not an `https` URL                    | 30 min; it is not linked                       |
+
+A rate limit is the host's deadline, stored on the row (`not_before`) until
+a read is answered again. A request for an immediate sync (a webhook
+delivery, a toggle, the end of a fix) is recorded but cannot make the row
+due before it: after a restart the client has forgotten the limit, and the
+row is what keeps the server from asking. The deadline is per row: after a
+restart, each other pull request of the same installation learns the limit
+from one refused request of its own.
 
 **Automation** (the toggles of a session, see protocol.md). Each action is
 recorded in `pull_request_actions` in the transaction that sends it, under a

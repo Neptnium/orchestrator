@@ -5,6 +5,7 @@
 // Real Postgres, the fake GitHub, a scripted runner; no network.
 import { createHmac, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   type ActivityEntry,
   type Board,
@@ -1332,14 +1333,42 @@ describe('cost and failures', () => {
     await pass(session.id);
     expect(callsAbout(pull)).toHaveLength(requests + 1);
 
-    // The limit ends.
+    // A signed delivery about it arrives before the deadline. This server never
+    // saw the limit itself: only the row can keep it from asking. The request
+    // is remembered, the deadline stays.
+    const asked = fake.requests.length;
+    const delivery = await deliver('pull_request', {
+      number: pull.number,
+      repository: { name: 'widgets', owner: { login: 'acme' } },
+    });
+    expect(await delivery.json()).toEqual({ accepted: true, sessions: 1 });
+    await pass(session.id);
+    await stack.pullRequests.requestSync(stack.db, [session.id]);
+    await pass(session.id);
+    // Not one request, to any endpoint (a new token would be one too).
+    expect(fake.requests).toHaveLength(asked);
+    const waiting = await existingRow(session.id);
+    expect(waiting.next_sync_at).toEqual(limited.next_sync_at);
+    expect(waiting.not_before).toEqual(limited.next_sync_at);
+    expect(waiting.sync_requested_at?.getTime()).toBeGreaterThan(
+      limited.sync_requested_at?.getTime() ?? 0,
+    );
+
+    // The limit ends, and with it the deadline (ten minutes, not waited for here).
     fake.rateLimit.remaining = fake.rateLimit.limit;
-    const recovered = await syncNow(session.id);
+    await stack.db
+      .updateTable('pull_requests')
+      .set({ not_before: new Date(), next_sync_at: new Date() })
+      .where('session_id', '=', session.id)
+      .execute();
+    await pass(session.id);
+    const recovered = await existingRow(session.id);
     expect(recovered).toMatchObject({
       sync_error: null,
       sync_error_kind: null,
       sync_failures: 0,
       checks_state: 'failing',
+      not_before: null,
     });
   });
 
@@ -1647,40 +1676,57 @@ describe('Automatically fix CI failures', () => {
     }
   });
 
-  it('never delivers a prompt with a source, or the link, to a runner that came back without the capability', async () => {
+  it('keeps a prompt with a source, and the link, for the next runner that can take them', async () => {
     const worker = await startWorker('downgraded runner');
     try {
       const pull = openPull(worker.branch);
       fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
       const stored = await syncNow(worker.id);
       expect(stored.auto_fix_command_id).not.toBeNull();
-      // Both commands wait in the outbox when the runner is replaced by an older one.
-      await reconnect(worker, []);
-      await waitFor(async () => {
-        const rows = await stack.db
+      const outbox = (): Promise<{ kind: string; status: string }[]> =>
+        stack.db
           .selectFrom('runner_commands')
           .select(['kind', 'status'])
           .where('session_id', '=', worker.id)
           .where('kind', 'in', ['session.prompt', 'session.link_pull_request'])
+          .orderBy('position')
           .execute();
-        return rows.length === 2 && rows.every((row) => row.status === 'rejected')
-          ? true
-          : undefined;
-      }, 'both commands to be refused');
+      const waiting = [
+        { kind: 'session.link_pull_request', status: 'pending' },
+        { kind: 'session.prompt', status: 'pending' },
+      ];
+      expect(await outbox()).toEqual(waiting);
+
+      // The runner is replaced by an older one before it took them: they are
+      // neither delivered to it nor given up.
+      await reconnect(worker, []);
+      await sleep(500);
       expect(
         worker.runner.received.filter(
           (message) => message.type === 'command' && message.command.kind !== 'session.attach',
         ),
       ).toEqual([]);
-      // The fix is over, and that head is not prompted for again.
+      expect(await outbox()).toEqual(waiting);
+      // The fix is still on its way: nothing else is sent, nothing is forgotten.
       await pass(worker.id);
+      await syncNow(worker.id);
       expect(await existingRow(worker.id)).toMatchObject({
-        auto_fix_command_id: null,
+        auto_fix_command_id: stored.auto_fix_command_id,
         auto_fix_in_progress: false,
       });
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+
+      // A runner that can take them comes back: it gets both, once.
       await reconnect(worker, RUNNER);
+      const link = await worker.runner.nextCommand('session.link_pull_request');
+      expect(link.number).toBe(pull.number);
+      const prompt = await runFix(worker);
+      expect(prompt.commandId).toBe(stored.auto_fix_command_id);
+      expect(prompt.source).toMatchObject({ kind: 'ci_failure', headCommit: pull.head.sha });
       await syncNow(worker.id);
       expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+      expect(await commandsOf(worker.id, 'session.link_pull_request')).toHaveLength(1);
+      expect((await outbox()).map((row) => row.status)).toEqual(['acked', 'acked']);
     } finally {
       await worker.runner.close();
     }

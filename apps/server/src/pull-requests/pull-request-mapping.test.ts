@@ -118,6 +118,7 @@ function rowOf(input: HostSnapshot, overrides: Partial<PullRequestRow> = {}): Pu
     synced_at: now,
     changed_at: now,
     next_sync_at: now,
+    not_before: null,
     sync_requested_at: null,
     sync_failures: 0,
     sync_error: null,

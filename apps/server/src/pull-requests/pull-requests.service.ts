@@ -205,6 +205,8 @@ export class PullRequestsService {
       repo_owner: link.repository.owner,
       repo_name: link.repository.name,
       repository_checked_at: now,
+      // The host just answered: no limit of it is running.
+      not_before: null,
       next_sync_at: now,
       sync_requested_at: now,
     };
@@ -236,6 +238,12 @@ export class PullRequestsService {
    * Asks for an immediate sync of sessions' pull requests: the git host
    * announced a change, or something else the copy depends on moved.
    *
+   * @remarks
+   * The request is always recorded (`sync_requested_at`), and the row is due
+   * now, unless the git host set a deadline (its rate limit, `not_before`):
+   * then it is due at that deadline, not before. After a restart the row is
+   * the only thing that remembers the deadline.
+   *
    * @param db - Connection or transaction.
    * @param sessionIds - Sessions; those the sync does not follow are ignored.
    */
@@ -243,7 +251,10 @@ export class PullRequestsService {
     if (sessionIds.length === 0) return;
     await db
       .updateTable('pull_requests')
-      .set({ next_sync_at: sql<Date>`now()`, sync_requested_at: sql<Date>`clock_timestamp()` })
+      .set({
+        next_sync_at: sql<Date>`greatest(now(), coalesce(not_before, now()))`,
+        sync_requested_at: sql<Date>`clock_timestamp()`,
+      })
       .where('session_id', 'in', sessionIds)
       .where('repo_owner', 'is not', null)
       .execute();

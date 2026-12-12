@@ -2356,6 +2356,16 @@ session row (`sessions.automation`), whoever stored them:
   fix. The host does not say which threads are resolved.
 - **One at a time.** While an automatic fix prompt is on its way or its turn
   runs, no other is sent.
+- **On a current reading only.** When something asks for a new reading
+  while the git host is being read (a push announced by a webhook, a toggle,
+  the end of a fix), the reading in progress is stored and acted on by
+  nothing: its head commit may no longer be the head, and a prompt cannot be
+  taken back. The next reading, made at once, decides.
+- **Kept for a runner that can take it.** A prompt with a source, and
+  `session.link_pull_request`, are stored only for a runner that announced
+  the capability. If that runner is replaced by one that did not before it
+  took them, they are not delivered to it and not given up: they wait in
+  the outbox for the next connection that announces it.
 - **Archive on merge** needs no runner. It archives once: a session the user
   takes out of the archive stays out.
 - **Never** for an archived session (it is not read at all) nor for a

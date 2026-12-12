@@ -442,6 +442,71 @@ describe('a sync job that lost its claim', () => {
     }
   });
 
+  it('does not act on a reading that a newer request superseded', async () => {
+    const worker = await startWorker(server, api, sandboxes, project.id, 'superseded');
+    try {
+      const pulls = server.app.get(PullRequestsService);
+      fake.addBranch(widgets, worker.branch);
+      const pull = fake.addPullRequest(widgets, { head: worker.branch });
+      const stale = pull.head.sha;
+      const build = fake.addCheckRun(widgets, stale, { name: 'build', status: 'in_progress' });
+      const first = await claim(worker.id);
+      await sync.sync(first.data, first);
+      expect(await stored(worker.id)).toMatchObject({ head_sha: stale, checks_state: 'pending' });
+
+      // The check fails on that head, and a sync starts to read it.
+      build.status = 'completed';
+      build.conclusion = 'failure';
+      const checks = new RegExp(`/commits/${stale}/check-runs$`);
+      const job = await claim(worker.id);
+      const reads = fake.requestsTo('GET', checks).length;
+      fake.failNext({ path: checks, delayMs: 300 });
+      const run = sync.sync(job.data, job);
+      await waitFor(
+        () => (fake.requestsTo('GET', checks).length > reads ? true : undefined),
+        'the read of the checks to start',
+      );
+      // Meanwhile the worker pushes a commit that passes, and GitHub says so.
+      const fresh = fake.addBranch(widgets, worker.branch);
+      pull.head.sha = fresh;
+      fake.addCheckRun(widgets, fresh, { name: 'build' });
+      await pulls.requestSync(db, [worker.id]);
+      await run;
+
+      // The reading is of a head that is no longer the head: nothing is sent
+      // or recorded for it, and the pull request is read again at once.
+      expect(await promptsOf(db, worker.id)).toEqual([]);
+      const actions = (): Promise<{ kind: string }[]> =>
+        db
+          .selectFrom('pull_request_actions')
+          .select('kind')
+          .where('session_id', '=', worker.id)
+          .where('kind', '=', 'ci_failure')
+          .execute();
+      expect(await actions()).toEqual([]);
+      expect(await stored(worker.id)).toMatchObject({
+        auto_fix_command_id: null,
+        ci_fix_attempts: 0,
+      });
+      const again = await claim(worker.id);
+      await sync.sync(again.data, again);
+      expect(await stored(worker.id)).toMatchObject({ head_sha: fresh, checks_state: 'passing' });
+      expect(await promptsOf(db, worker.id)).toEqual([]);
+
+      // A reading nothing superseded acts as usual.
+      const red = fake.addBranch(widgets, worker.branch);
+      pull.head.sha = red;
+      fake.addCheckRun(widgets, red, { name: 'build', conclusion: 'failure' });
+      const last = await claim(worker.id);
+      await sync.sync(last.data, last);
+      expect((await promptsOf(db, worker.id)).map((prompt) => prompt.source)).toMatchObject([
+        { kind: 'ci_failure', headCommit: red, attempt: 1 },
+      ]);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
   it('enqueues one job per due pull request, and none while one is pending', async () => {
     const worker = await startWorker(server, api, sandboxes, project.id, 'one job');
     try {

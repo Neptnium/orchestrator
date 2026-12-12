@@ -110,6 +110,12 @@ export interface PullRequestsTable {
   /** Last time the copy changed. */
   changed_at: NullableTimestamp;
   next_sync_at: NullableTimestamp;
+  /**
+   * The git host's deadline: the end of its rate limit, set when a read was
+   * refused for it and cleared by the next read that is answered. A request
+   * for an immediate sync never makes the row due before it.
+   */
+  not_before: NullableTimestamp;
   /** Last request for an immediate sync (webhook, toggle change, end of a fix). */
   sync_requested_at: NullableTimestamp;
   /** Consecutive failed syncs. */
