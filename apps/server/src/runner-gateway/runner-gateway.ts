@@ -93,10 +93,10 @@ export class RunnerGateway {
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
-    @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
+    @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
   ) {
     this.logger = logger.child('runner-gateway');
   }
