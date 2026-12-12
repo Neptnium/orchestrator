@@ -361,6 +361,11 @@ export class EventLogService {
             payload: { reason: 'protocol_error', message: rejected },
           });
           await this.commands.cancelPendingForSession(tx, sessionId);
+          await this.jobs.send(
+            'sandbox.stop',
+            { sandboxId, sessionId, reason: 'history_budget' },
+            { db: tx, singletonKey: `history-budget:${sessionId}` },
+          );
           notificationOwner = session.owner_id;
         }
         const changed = projection !== null || rejected !== null;

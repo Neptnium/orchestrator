@@ -283,6 +283,16 @@ export class SandboxesService {
     reason: 'provision_failed' | 'runner_timeout' | 'protocol_error',
     message: string,
   ): Promise<string[]> {
+    await this.scheduleFailedCleanup(tx, sandboxId, message);
+    return this.endSessions(tx, sandboxId, (sessionId) =>
+      this.eventLog.appendServerEvent(tx, sessionId, {
+        type: 'session.failed',
+        payload: { reason, message },
+      }),
+    );
+  }
+
+  private async scheduleFailedCleanup(tx: Tx, sandboxId: string, message: string): Promise<void> {
     await tx
       .updateTable('sandboxes')
       .set({
@@ -294,12 +304,6 @@ export class SandboxesService {
       })
       .where('id', '=', sandboxId)
       .execute();
-    return this.endSessions(tx, sandboxId, (sessionId) =>
-      this.eventLog.appendServerEvent(tx, sessionId, {
-        type: 'session.failed',
-        payload: { reason, message },
-      }),
-    );
   }
 
   private async afterFailure(sandboxId: string, ended: string[]): Promise<void> {
@@ -331,6 +335,10 @@ export class SandboxesService {
    * Job handler: waits (bounded) for the runner to detach the session, then
    * removes the container, keeps the volume and writes `session.stopped`.
    *
+   * @remarks
+   * For a history budget failure the session has already ended. If the
+   * sandbox has no live sessions, record a cleanup intent for the monitor.
+   *
    * @param data - Job payload.
    * @param job - Claimed attempt, when invoked by a queue worker.
    * @throws Error when removal or the active job claim fails.
@@ -339,7 +347,9 @@ export class SandboxesService {
     const { sandboxId, sessionId, reason } = data;
     const attempt =
       job === undefined ? undefined : { job, signal: await this.jobs.attemptSignal(this.db, job) };
-    const drained = await this.waitForDetach(sandboxId, sessionId, attempt?.signal);
+    const drained =
+      reason === 'history_budget' ||
+      (await this.waitForDetach(sandboxId, sessionId, attempt?.signal));
     const result = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
       if (
@@ -353,7 +363,7 @@ export class SandboxesService {
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', sandboxId)
         .executeTakeFirst();
-      if (session?.status !== 'stopping') return;
+      if (session?.status !== (reason === 'history_budget' ? 'failed' : 'stopping')) return;
       const other = await tx
         .selectFrom('sessions')
         .select('id')
@@ -362,6 +372,14 @@ export class SandboxesService {
         .where('status', 'not in', TERMINAL_STATUSES)
         .limit(1)
         .executeTakeFirst();
+      if (reason === 'history_budget') {
+        if (other === undefined) {
+          await this.scheduleFailedCleanup(tx, sandboxId, 'Session history byte budget exceeded.');
+        }
+        if (attempt !== undefined) await this.jobs.complete(tx, attempt.job, attempt.signal);
+        return other === undefined ? 'cleanup scheduled' : undefined;
+      }
+
       if (other === undefined) {
         if (attempt !== undefined) await this.jobs.assertActive(tx, attempt.job, attempt.signal);
         try {
@@ -401,6 +419,10 @@ export class SandboxesService {
       return 'stopped';
     });
     if (result === undefined) return;
+    if (result === 'cleanup scheduled') {
+      await this.notifySessions(sandboxId);
+      return;
+    }
     if (result !== 'stopped') throw result.error;
     this.bus.publish('sandbox.ended', { sandboxId });
     this.eventLog.notifyAppended(sessionId);

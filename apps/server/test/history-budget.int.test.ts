@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type { EventsPage, SessionDetail, SessionEvent } from '@app/protocol';
 import { sql } from 'kysely';
 import { expect, it, vi } from 'vitest';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { JobsService } from '../src/jobs/jobs.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import {
@@ -17,7 +19,7 @@ import {
   waitForSandboxStart,
 } from './harness.js';
 
-it('charges history once across batches and ends the session at its byte limit', async () => {
+it.each([false, true])('enforces the history limit with a live sibling: %s', async (shared) => {
   const database = await createTestDatabase();
   const config = testConfig(database.url, { ORCH_SESSION_HISTORY_MAX_BYTES: '2048' });
   const provider = new StubSandboxProvider();
@@ -33,6 +35,31 @@ it('charges history once across batches and ends the session at its byte limit',
     runner = sender;
     await sender.connect();
     await sender.nextCommand('session.attach');
+    const db = server.app.get<Db>(DATABASE);
+    const siblingId = shared ? randomUUID() : null;
+    if (siblingId !== null) {
+      const { owner_id } = await db
+        .selectFrom('sessions')
+        .select('owner_id')
+        .where('id', '=', session.id)
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('sessions')
+        .values({
+          id: siblingId,
+          owner_id,
+          sandbox_id: sandboxId,
+          name: 'Sibling',
+          driver: 'fake',
+          repo_url: null,
+          status: 'ready',
+        })
+        .execute();
+    }
+    const provisioningRemovals = provider.removed.length;
+    if (!shared) {
+      vi.spyOn(provider, 'remove').mockRejectedValueOnce(new Error('temporary removal failure'));
+    }
     const body = {
       type: 'assistant.delta',
       payload: { turnId: 't', messageId: 'm', text: 'é'.repeat(250) },
@@ -43,7 +70,6 @@ it('charges history once across batches and ends the session at its byte limit',
     await waitFor(() => sender.received.find((frame) => frame.type === 'ack'), 'retry ack');
 
     sender.received.length = 0;
-    const db = server.app.get<Db>(DATABASE);
     const pending = await server.app.get(CommandsService).enqueue(db, sandboxId, {
       kind: 'session.cancel',
       sessionId: session.id,
@@ -123,19 +149,33 @@ it('charges history once across batches and ends the session at its byte limit',
     });
 
     const sandboxes = server.app.get(SandboxesService);
-    await waitFor(
-      async () => ((await sandboxes.countActive()) === 0 ? true : undefined),
-      'sandbox slot release',
-      5000,
-    );
-    await waitFor(
-      () =>
-        provider.removed.some((removal) => removal.sandboxId === sandboxId && !removal.removeVolume)
-          ? true
-          : undefined,
-      'sandbox container removal with its volume retained',
-      5000,
-    );
+    if (siblingId === null) {
+      await waitFor(
+        async () => ((await sandboxes.countActive()) === 0 ? true : undefined),
+        'sandbox slot release',
+        5000,
+      );
+      await waitFor(
+        async () => ((await provider.inspect(sandboxId)).status === 'missing' ? true : undefined),
+        'sandbox container removal',
+        5000,
+      );
+      expect(provider.removed.slice(provisioningRemovals)).toEqual([
+        { sandboxId, removeVolume: false },
+      ]);
+    } else {
+      const jobs = server.app.get(JobsService);
+      await waitFor(
+        async () =>
+          (await jobs.hasPending(db, 'sandbox.stop', `history-budget:${session.id}`))
+            ? undefined
+            : true,
+        'sandbox stop job completion',
+      );
+      expect(await sandboxes.countActive()).toBe(1);
+      expect((await provider.inspect(sandboxId)).status).toBe('running');
+      await sender.emit(siblingId, 1, [body]);
+    }
   } finally {
     await runner?.close();
     await server.close();

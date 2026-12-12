@@ -282,6 +282,8 @@ budget, the server commits the prefix that fits, records a small terminal
 `session.failed` event (which can exceed the remaining allowance), and sends
 `protocol_error` and `session.closed` to the runner. Retried events are counted
 once. Existing history is included in the budget on upgrade and remains readable.
+If the sandbox has no live sessions left, the server reclaims its container and
+keeps its workspace volume.
 
 | Variable                                |               Default | Scope                                                             |
 | --------------------------------------- | --------------------: | ----------------------------------------------------------------- |
