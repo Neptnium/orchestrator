@@ -28,6 +28,8 @@ type ArtifactRow = Selectable<ArtifactsTable> & { project_id: string | null };
 
 const uploadMessages: Record<ArtifactUploadErrorCode, string> = {
   unauthorized: 'A valid runner token is required',
+  token_superseded: 'The runner token belongs to an earlier generation of its sandbox',
+  insufficient_scope: 'The runner token lacks the events scope',
   not_found: 'Session not found',
   session_closed: 'Session has ended',
   too_large: 'Artifact exceeds 100 MiB',
@@ -97,21 +99,18 @@ export class ArtifactsService {
   ) {}
 
   /**
-   * Authenticates a runner and streams its artifact into the blob store.
+   * Authenticates a runner (a token with the `events` scope, of its
+   * sandbox's current generation) and streams its artifact into the blob store.
    * @param sessionId - Session named by the runner.
    * @param query - Parsed upload metadata.
    * @param request - HTTP request carrying the token and bytes.
    * @returns The stored artifact and whether it already existed.
    */
   async upload(sessionId: string, query: ArtifactUploadQuery, request: Request) {
-    const header = request.get('Authorization') ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
     try {
-      const sandbox =
-        token === ''
-          ? undefined
-          : await this.sandboxes.authenticateRunner(token, request.socket.remoteAddress);
-      if (sandbox === undefined) throw uploadError('unauthorized');
+      const auth = await this.sandboxes.authorizeRunner(request, 'events');
+      if (!auth.ok) throw uploadError(auth.code);
+      const { sandbox } = auth;
       const attached = (db: DbOrTx) =>
         db
           .selectFrom('sessions')

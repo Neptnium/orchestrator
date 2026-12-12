@@ -52,7 +52,7 @@ beforeAll(async () => {
   const inspect = provider.inspect.bind(provider);
   const spy = vi.spyOn(provider, 'inspect').mockImplementation(async (id) => {
     // The monitor has already read "starting". A hello wins while Docker is awaited.
-    await sandboxes.runnerConnected(id);
+    await sandboxes.runnerConnected({ sandboxId: id, generation: 1 });
     expect((await sandboxes.find(id))?.status).toBe('running');
     return inspect(id);
   });

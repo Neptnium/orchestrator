@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { MAX_ATTACHMENT_NAME_LENGTH, MediaTypeSchema, Sha256HexSchema } from './attachments.js';
 import { IdSchema, TimestampSchema } from './common.js';
 import { ProjectScopeSchema } from './projects.js';
+import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-tokens.js';
 
 /*
  * Artifacts (the sidebar's "Artifacts"): files a session produced on
@@ -187,7 +188,9 @@ export const MAX_ARTIFACT_UPLOAD_ATTEMPTS = 3;
  * Error codes of the artifact upload route.
  *
  * @remarks
- * - `unauthorized`: missing or invalid runner token;
+ * - `unauthorized`, `token_superseded`, `insufficient_scope`: the runner
+ *   token is refused (see {@link RUNNER_AUTH_ERROR_CODES}); the route needs
+ *   the `events` scope;
  * - `not_found`: no such session, or not attached to the token's sandbox
  *   (one code for both);
  * - `session_closed`: the session ended;
@@ -203,7 +206,7 @@ export const MAX_ARTIFACT_UPLOAD_ATTEMPTS = 3;
  * are final.
  */
 export const ARTIFACT_UPLOAD_ERROR_CODES = [
-  'unauthorized',
+  ...RUNNER_AUTH_ERROR_CODES,
   'not_found',
   'session_closed',
   'too_large',
@@ -221,7 +224,7 @@ export type ArtifactUploadErrorCode = z.infer<typeof ArtifactUploadErrorCodeSche
 
 /** HTTP status of each artifact upload error code. */
 export const ARTIFACT_UPLOAD_HTTP_STATUS: Readonly<Record<ArtifactUploadErrorCode, number>> = {
-  unauthorized: 401,
+  ...RUNNER_AUTH_HTTP_STATUS,
   not_found: 404,
   session_closed: 410,
   too_large: 413,

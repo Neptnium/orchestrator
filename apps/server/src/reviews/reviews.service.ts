@@ -15,6 +15,7 @@ import {
   type ReviewErrorCode,
   type ReviewerAgent,
   type ReviewRun,
+  type RunnerAuthErrorCode,
   type RunnerCommand,
   type SessionReviews,
   type UpdateReviewRequest,
@@ -27,6 +28,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow, SessionRow } from '../db/schema.js';
 import { projectSettingsOf } from '../project-settings/project-settings.service.js';
 import { reviewRunChoice } from '../project-settings/session-agent.js';
+import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { type Actor, SessionsService } from '../sessions/sessions.service.js';
 import {
@@ -460,17 +462,23 @@ export class ReviewsService {
   /**
    * Checks that an outbox review prompt is still eligible at dispatch time.
    * @param command - Stored review prompt.
-   * @param sandboxId - Sandbox of the connected runner.
+   * @param grant - The grant of the connected runner's token: its tokens stay
+   *   locked through the send (`checkRunnerGrant`), so the end of the sandbox
+   *   commits after it or refuses it.
    * @param send - Synchronously sends to the still-current connection.
-   * @returns Whether the command was eligible for dispatch.
+   * @returns Whether the command was eligible for dispatch, and the refusal
+   *   when the grant no longer holds (nothing was sent).
    */
   dispatchPrompt(
     command: Extract<RunnerCommand, { kind: 'session.prompt' }>,
-    sandboxId: string,
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
     send: () => void,
-  ): Promise<boolean> {
+  ): Promise<{ dispatched: boolean; refused: RunnerAuthErrorCode | null }> {
     const source = command.source;
+    const { sandboxId } = grant;
     return this.db.transaction().execute(async (tx) => {
+      const refused = await checkRunnerGrant(tx, grant, true);
+      if (refused !== null) return { dispatched: false, refused };
       let target = tx
         .selectFrom('sessions')
         .select('id')
@@ -479,7 +487,7 @@ export class ReviewsService {
         .where('status', 'in', ['provisioning', 'ready', 'running', 'waiting_permission']);
       if (source?.kind !== 'review_request') target = target.where('archived_at', 'is', null);
       const session = await target.forShare().executeTakeFirst();
-      if (session === undefined) return false;
+      if (session === undefined) return { dispatched: false, refused: null };
       if (source?.kind === 'review_request') {
         const run = await tx
           .selectFrom('review_runs')
@@ -490,10 +498,10 @@ export class ReviewsService {
           .where('status', 'in', ACTIVE_REVIEW_STATUSES)
           .forShare()
           .executeTakeFirst();
-        if (run === undefined) return false;
+        if (run === undefined) return { dispatched: false, refused: null };
       }
       send();
-      return true;
+      return { dispatched: true, refused: null };
     });
   }
 

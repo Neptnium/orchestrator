@@ -6,6 +6,7 @@ import {
   RepoUrlSchema,
   TimestampSchema,
 } from './common.js';
+import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-tokens.js';
 import type { SessionRole } from './session-meta.js';
 import { isTerminalSessionStatus, type SessionStatus } from './status.js';
 
@@ -366,7 +367,9 @@ export type GitCredentialResponse = z.infer<typeof GitCredentialResponseSchema>;
  * Error codes of the git credential route.
  *
  * @remarks
- * - `unauthorized`: missing or invalid runner token.
+ * - `unauthorized`, `token_superseded`, `insufficient_scope`: the runner
+ *   token is refused (see {@link RUNNER_AUTH_ERROR_CODES}); the route needs
+ *   the `git` scope.
  * - `not_found`: no such session, or it is not attached to the token's
  *   sandbox (one code for both, so a runner learns nothing about other
  *   sandboxes).
@@ -386,7 +389,7 @@ export type GitCredentialResponse = z.infer<typeof GitCredentialResponseSchema>;
  * - `internal`: anything else.
  */
 export const GIT_CREDENTIAL_ERROR_CODES = [
-  'unauthorized',
+  ...RUNNER_AUTH_ERROR_CODES,
   'not_found',
   'session_closed',
   'repository_mismatch',
@@ -406,7 +409,7 @@ export type GitCredentialErrorCode = z.infer<typeof GitCredentialErrorCodeSchema
 
 /** HTTP status of each git credential error code. */
 export const GIT_CREDENTIAL_ERROR_HTTP_STATUS: Readonly<Record<GitCredentialErrorCode, number>> = {
-  unauthorized: 401,
+  ...RUNNER_AUTH_HTTP_STATUS,
   not_found: 404,
   session_closed: 410,
   repository_mismatch: 403,

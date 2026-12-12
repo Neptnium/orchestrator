@@ -701,7 +701,8 @@ describe('git credentials on a server with a GitHub App', () => {
     }
     expect(fake.tokens).toHaveLength(issuedBefore);
 
-    // A stopped session: its sandbox is removed and its runner token opens nothing.
+    // A stopped session: its sandbox is removed and moved to a new generation,
+    // and its runner token opens nothing (S8).
     const stopped = await worker('stopped');
     const held = GitCredentialResponseSchema.parse((await credential(stopped)).body);
     await api.json('POST', `/api/sessions/${stopped.session.id}/stop`);
@@ -711,7 +712,7 @@ describe('git credentials on a server with a GitHub App', () => {
     }, 'the session to stop');
     expect(GitCredentialErrorSchema.parse((await credential(stopped)).body)).toMatchObject({
       statusCode: 401,
-      code: 'unauthorized',
+      code: 'token_superseded',
     });
     expect(fake.tokens).toHaveLength(issuedBefore + 1);
     // What it already holds is not revoked: it dies with its expiry.

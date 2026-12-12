@@ -4,7 +4,6 @@ import { Readable } from 'node:stream';
 import {
   Controller,
   Get,
-  Headers,
   HttpException,
   Inject,
   Param,
@@ -31,6 +30,8 @@ import { BLOB_STORE, type BlobStore } from './blob-store.js';
 
 const messages: Record<AttachmentDownloadErrorCode, string> = {
   unauthorized: 'Invalid runner credentials',
+  token_superseded: 'The runner token belongs to an earlier generation of its sandbox',
+  insufficient_scope: 'The runner token lacks the events scope',
   not_found: 'Attachment not found',
   session_closed: 'The session ended',
   internal: 'Could not read the attachment bytes',
@@ -51,7 +52,10 @@ function refusal(code: AttachmentDownloadErrorCode): HttpException {
   return new HttpException(body, body.statusCode);
 }
 
-/** Serves the bytes of a prompt attachment to its session's runner. */
+/**
+ * Serves the bytes of a prompt attachment to its session's runner: a runner
+ * token with the `events` scope, of its sandbox's current generation.
+ */
 @Public()
 @Controller('api/runner/sessions')
 export class RunnerAttachmentsController {
@@ -65,8 +69,7 @@ export class RunnerAttachmentsController {
    * Streams a ready attachment named by one of the sandbox's session prompts.
    * @param sessionId - Session that received the prompt.
    * @param attachmentId - Attachment named by the prompt.
-   * @param authorization - Runner bearer token.
-   * @param request - HTTP request carrying the direct socket peer.
+   * @param request - HTTP request carrying the runner bearer token and the direct socket peer.
    * @param response - HTTP response receiving cache and stream error headers.
    * @returns The attachment stream with its command reference's length.
    * @throws HttpException with an `AttachmentDownloadError` body before streaming.
@@ -75,17 +78,14 @@ export class RunnerAttachmentsController {
   async download(
     @Param('sessionId') sessionId: string,
     @Param('attachmentId') attachmentId: string,
-    @Headers('authorization') authorization: string | undefined,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<StreamableFile> {
     response.setHeader('Cache-Control', 'no-store');
-    const token = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
-    if (token === '') throw refusal('unauthorized');
-
     try {
-      const sandbox = await this.sandboxes.authenticateRunner(token, request.socket.remoteAddress);
-      if (sandbox === undefined) throw refusal('unauthorized');
+      const auth = await this.sandboxes.authorizeRunner(request, 'events');
+      if (!auth.ok) throw refusal(auth.code);
+      const { sandbox } = auth;
       if (!IdSchema.safeParse(sessionId).success || !IdSchema.safeParse(attachmentId).success)
         throw refusal('not_found');
       const session = await this.db

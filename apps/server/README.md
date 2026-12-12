@@ -8,35 +8,35 @@ through the socket proxy.
 
 ## Layout
 
-| Path                    | Content                                                                 |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `src/main.ts`           | Process entry point: config, Docker provider, signals                   |
-| `src/server.ts`         | `startServer()`: migrations, admin seed, jobs, monitor, HTTP, WebSocket |
-| `src/app.module.ts`     | Nest module wiring; selects EventBus and BlobStore implementations      |
-| `src/config/`           | `ORCH_*` environment variables, validated with zod                      |
-| `src/db/`               | Kysely schema types, migrations, pg-boss transaction adapter            |
-| `src/auth/`             | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,    |
-|                         | `SetupService` (first-run setup token, first admin)                     |
-| `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands    |
-| `src/projects/`         | Projects API, board, project stream, default branch lookup              |
-| `src/reviews/`          | Built-in review runs, review history, runner prompts and recovery       |
-| `src/orchestrator/`     | Orchestrator session of a project, its agent's tools, waiting workers   |
-| `src/project-settings/` | Agents per role, what new sessions inherit, attach requirements         |
-| `src/environment/`      | Project environment variables: sealed values, browser and runner routes |
-| `src/cues/`             | Cues API, running a cue in a session, stopping a command cue            |
-| `src/events/`           | Append-only event log, ingest, status and activity projection           |
-| `src/usage/`            | Usage projection and authenticated account usage API                    |
-| `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
-| `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget   |
-| `src/browser/`          | Live browser: command route, viewer WebSocket, relay of frames          |
-| `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
-| `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
-| `src/pull-requests/`    | Pull request of each worker: sync job, stored copy, toggles, webhook    |
-| `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration     |
-| `src/github/`           | GitHub App: JWT, single-repository tokens, REST client, webhook check   |
-| `src/git-credentials/`  | Git credentials for sandboxes: the runner route, rules, limit, record   |
-| `test/`                 | Integration harness: test Postgres, stub provider, scripted runner,     |
-|                         | fake GitHub server (`fake-github.ts`)                                   |
+| Path                    | Content                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------- |
+| `src/main.ts`           | Process entry point: config, Docker provider, signals                                             |
+| `src/server.ts`         | `startServer()`: migrations, admin seed, jobs, monitor, HTTP, WebSocket                           |
+| `src/app.module.ts`     | Nest module wiring; selects EventBus and BlobStore implementations                                |
+| `src/config/`           | `ORCH_*` environment variables, validated with zod                                                |
+| `src/db/`               | Kysely schema types, migrations, pg-boss transaction adapter                                      |
+| `src/auth/`             | `AuthService` (seeded admin, scrypt, cookie sessions), global guard,                              |
+|                         | `SetupService` (first-run setup token, first admin)                                               |
+| `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands                              |
+| `src/projects/`         | Projects API, board, project stream, default branch lookup                                        |
+| `src/reviews/`          | Built-in review runs, review history, runner prompts and recovery                                 |
+| `src/orchestrator/`     | Orchestrator session of a project, its agent's tools, waiting workers                             |
+| `src/project-settings/` | Agents per role, what new sessions inherit, attach requirements                                   |
+| `src/environment/`      | Project environment variables: sealed values, browser and runner routes                           |
+| `src/cues/`             | Cues API, running a cue in a session, stopping a command cue                                      |
+| `src/events/`           | Append-only event log, ingest, status and activity projection                                     |
+| `src/usage/`            | Usage projection and authenticated account usage API                                              |
+| `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor, runner tokens (scopes, generations) |
+| `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget                             |
+| `src/browser/`          | Live browser: command route, viewer WebSocket, relay of frames                                    |
+| `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                                           |
+| `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations                                         |
+| `src/pull-requests/`    | Pull request of each worker: sync job, stored copy, toggles, webhook                              |
+| `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration                               |
+| `src/github/`           | GitHub App: JWT, single-repository tokens, REST client, webhook check                             |
+| `src/git-credentials/`  | Git credentials for sandboxes: the runner route, rules, limit, record                             |
+| `test/`                 | Integration harness: test Postgres, stub provider, scripted runner,                               |
+|                         | fake GitHub server (`fake-github.ts`)                                                             |
 
 ## Sandbox jobs and recovery
 
@@ -45,6 +45,20 @@ Docker lifecycle operations. They check the claimed pg-boss attempt before
 side effects and commit the successful job and lifecycle update together.
 Provision publishes the runner token when the start commits. A runner that
 connects during that window retries its WebSocket connection.
+
+Migration `0021-runner-token-scopes` adds `sandboxes.generation` and
+`runner_tokens` (hash, sandbox, generation, scopes), and moves each existing
+token there with every scope. Provisioning issues a token for the sandbox's
+next generation; stopping, a crash and a failure move it on in the same
+update as the status. Those transactions, and deleting a sandbox, lock its
+`runner_tokens` rows `FOR UPDATE` right after the sandbox row and before
+any session; the runner's writes and each command sent lock their own
+token rows `FOR SHARE` before any of their sandbox's sessions (`src/sandboxes/runner-tokens.ts`,
+`checkRunnerGrant`, `lockRunnerTokens`). So the end waits for writes in
+progress and nothing is stored or sent after it, while the sandbox row
+keeps its usual `FOR NO KEY UPDATE`.
+`SandboxesService.authorizeRunner(request, scope)` is the check every runner
+route and the WebSocket upgrade call.
 
 The stop grace period starts with the persisted detach command. After queue
 retries are exhausted, the monitor resumes pending stops and fails sandboxes

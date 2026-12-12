@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IdSchema, MIN_SECRET_LENGTH, TimestampSchema } from './common.js';
 import { SECRET_ENV_NAMES } from './redaction.js';
+import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-tokens.js';
 
 /*
  * A project's environment variables (the Environment tab): a name and a
@@ -418,13 +419,15 @@ export type RunnerEnvironmentResponse = z.infer<typeof RunnerEnvironmentResponse
  * Error codes of the runner's environment route.
  *
  * @remarks
- * `unauthorized`: missing or invalid runner token. `not_found`: no such
+ * `unauthorized`, `token_superseded`, `insufficient_scope`: the runner token
+ * is refused (see {@link RUNNER_AUTH_ERROR_CODES}); the route needs the
+ * `events` scope. `not_found`: no such
  * session, or it is not attached to the token's sandbox (one code for both).
  * `session_closed`: the session ended. `internal`: anything else, for
  * example a value that cannot be decrypted; the runner may ask again.
  */
 export const RUNNER_ENVIRONMENT_ERROR_CODES = [
-  'unauthorized',
+  ...RUNNER_AUTH_ERROR_CODES,
   'not_found',
   'session_closed',
   'internal',
@@ -439,7 +442,7 @@ export type RunnerEnvironmentErrorCode = z.infer<typeof RunnerEnvironmentErrorCo
 /** HTTP status of each runner environment error code. */
 export const RUNNER_ENVIRONMENT_HTTP_STATUS: Readonly<Record<RunnerEnvironmentErrorCode, number>> =
   {
-    unauthorized: 401,
+    ...RUNNER_AUTH_HTTP_STATUS,
     not_found: 404,
     session_closed: 410,
     internal: 500,

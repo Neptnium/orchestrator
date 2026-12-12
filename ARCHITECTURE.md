@@ -87,7 +87,8 @@ belongs to the sandbox.
    runner (carrying `nextSeq: 2`), and enqueues a pg-boss `sandbox.provision`
    job. All in one transaction.
 2. **Provision.** The job generates a random runner token (only its SHA-256 is
-   stored), asks the `SandboxProvider` to create the volume and the container
+   stored, in `runner_tokens`, with its scopes and the sandbox's new
+   generation), asks the `SandboxProvider` to create the volume and the container
    (`orch-sbx-<id>`) with `ORCH_SERVER_URL`, `ORCH_SANDBOX_ID` and
    `ORCH_RUNNER_TOKEN` in its environment, and starts it. Sandbox → `starting`.
 3. **Connect.** The runner dials `ws://server:3000/api/runner` with
@@ -392,6 +393,19 @@ session and eight requests waiting per runner connection.
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. Docker authentication also checks the direct TCP peer
   against the running container's current address on the sandbox network.
+  A token carries scopes (`events`, `agent_credential`, `git`), stored with
+  its hash; the WebSocket and each route check the one they need
+  (`insufficient_scope`). A sandbox's runner gets all three. A token is
+  bound to its sandbox's generation, which provisioning and the sandbox's
+  end (stopped, crashed, failed) move on: from then on the token is refused
+  on every route and every server instance (`token_superseded`), and an
+  open connection is closed at its next frame. Events, acknowledgements and
+  each command sent check the generation again with the tokens of that
+  generation locked (`FOR SHARE`); the end of the sandbox locks them
+  (`FOR UPDATE`) before any session: none is stored or sent after the sandbox
+  ended. The sandbox row itself keeps its usual locks, so liveness updates
+  and stored commands never wait for a runner. See docs/protocol.md,
+  "Runner tokens".
   A runner can only write to sessions attached to its sandbox, and only ask
   git credentials for them. A session has a Postgres history budget (64 MiB by
   default). A runner event that exceeds the remaining budget fails that session
@@ -615,7 +629,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F14 (rest)** A cancel timeout fails the session's agent. A follow-up should restart the driver and resume the agent session. On POSIX, descendants that leave the agent's process group can survive until the sandbox stops. On Windows, cleanup signals the direct child.
 - **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
 - **F19 (historical)** A fatal error already stored before failure cleanup was introduced keeps its original history; the server schedules cleanup when it first ingests a fatal error.
-- **F10 (rest)** The writer fence is in server memory (one server instance), and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored (two live runner processes sharing one token) treats that event as acknowledged and never sends it.
+- **F10 (rest)** A connection, acknowledgement or request whose token is of an earlier generation of its sandbox (stopped, crashed, failed, provisioned again or deleted) is refused on every server instance (S8). Two connections of the same generation, two runner processes sharing one token or a reconnect that reaches another server instance while the old connection is open there, are still fenced only in one instance's memory, and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored treats that event as acknowledged and never sends it.
 - **F23 (rest)** Claude records unfinished tools on cancelled or refused turns as `failed`. Distinct tool outcomes for cancellation and refusal would require extending `tool.result.status`.
 
 ## Planned next (not built tonight)

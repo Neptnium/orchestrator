@@ -716,20 +716,73 @@ written.
 { "reason": "provision_failed", "message": "No such image: orch-sandbox:local" }
 ```
 
+## Runner tokens
+
+A sandbox's runner presents one bearer token, issued when the sandbox is
+provisioned and passed in its environment (`ORCH_RUNNER_TOKEN`). The token is
+opaque: the server stores its SHA-256 with what it was issued for, and the
+wire never carries more than `Authorization: Bearer <runner token>`.
+
+**Scopes** (`RUNNER_TOKEN_SCOPES`). Each use checks the one it needs:
+
+| Scope              | Allows                                                                                                                                                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`           | the WebSocket (`RUNNER_WS_PATH`): events, command acknowledgements and rejections, answers to the server's requests, orchestrator tools; and the session's environment, prompt attachments and artifact uploads |
+| `agent_credential` | reading the agent's credential                                                                                                                                                                                  |
+| `git`              | git credentials (`runnerGitCredentialPath`)                                                                                                                                                                     |
+
+A sandbox's runner gets every scope today.
+
+**Generation.** Each sandbox has a generation, stored by the server, and a
+token is bound to the generation it was issued for. Provisioning starts a new
+generation (and issues the token for it); so does the end of the sandbox:
+stopped, crashed or failed. Deleting the sandbox deletes its tokens. From
+then on the token is refused everywhere, also on a WebSocket opened before:
+
+- its next text frame is refused, nothing in it is handled, and the server
+  closes the connection with an `error` of that code (see "Server →
+  runner"); a connection that sends nothing is closed at the next outbox
+  read (2 s) or liveness pass (15 s), and no command is sent to it;
+- events, acknowledgements and each command sent check the generation
+  again with the token locked: the end of a sandbox waits for a write or a
+  send in progress, and one that waited for it stores or sends nothing;
+- every runner route refuses its next request.
+
+Live browser pictures (binary frames) are relayed without that read: they
+stop when the connection is closed.
+
+**Refusals** (`RUNNER_AUTH_ERROR_CODES`), on the WebSocket and as the first
+codes of every runner route's errors:
+
+| Code                 | HTTP | Meaning                                                                                                                                   |
+| -------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `unauthorized`       | 401  | no token, an unknown one (a deleted sandbox's tokens are unknown), one sent from another address than its sandbox's, or its sandbox ended |
+| `token_superseded`   | 401  | the token was issued for an earlier generation of its sandbox                                                                             |
+| `insufficient_scope` | 403  | the token is valid but lacks the scope this use needs                                                                                     |
+
+None is worth retrying with the same token. The checks run in this order:
+token, generation, sandbox status, address, scope.
+
 ## Runner ↔ server WebSocket
 
 The runner connects to `ws(s)://<server>/api/runner` with
-`Authorization: Bearer <runner token>` (one token per sandbox). Text frames,
+`Authorization: Bearer <runner token>` (one token per sandbox, with the
+`events` scope, see "Runner tokens"). Text frames,
 one JSON message each, discriminated by `type`. The only binary frames are
 browser frames, from the runner to the server, and only while the server
 has a frame stream started (see "Live browser"): a server that never
 started one treats a binary frame as a protocol error.
 
 A token is accepted only while its sandbox is `starting`, `running` or
-`stopping`. When the sandbox ends (stopped, crashed, failed or deleted), the
-server closes its connection with the error `unauthorized`, at once on that
-server instance and otherwise within one 15 s liveness pass, and refuses the
-token from then on: at the upgrade (401) and at `hello`, before `welcome`.
+`stopping`, and only for its sandbox's current generation. A refused upgrade
+is answered with the refusal's HTTP status (401 or 403) and a
+`RunnerAuthError` body (the API error plus `code`). When the sandbox ends
+(stopped, crashed, failed or deleted) or is provisioned again, the server
+closes its connection with the error `token_superseded` (`unauthorized` for
+a deleted sandbox): at once on that server instance, at the connection's
+next frame on any instance, and otherwise within one outbox read or 15 s
+liveness pass. It refuses the token from then on: at the upgrade and at
+`hello`, before `welcome`.
 
 ### Runner → server
 
@@ -897,6 +950,10 @@ the socket open for other sessions.
 ```json
 { "type": "error", "code": "unauthorized", "message": "Invalid runner token" }
 ```
+
+A token that no longer holds closes the connection with `token_superseded`
+or `unauthorized` (see "Runner tokens"); the frame that met the refusal is
+not handled.
 
 `workspace.request`: asks for a directory listing, a file or the git
 summary of a session's workspace (see "Workspace RPC"). Sent only to a
@@ -1749,7 +1806,8 @@ Authorization: Bearer <runner token>
 - **Response.** `200` with the bytes as `application/octet-stream`, and a
   `Content-Length` equal to the reference's `size`. Errors are `AttachmentDownloadError` bodies (the API error plus
   `code`, status from `ATTACHMENT_DOWNLOAD_HTTP_STATUS`): `unauthorized`
-  401, `not_found` 404, `session_closed` 410, `internal` 500.
+  401, `token_superseded` 401, `insufficient_scope` 403 (the route needs
+  the `events` scope), `not_found` 404, `session_closed` 410, `internal` 500.
 - **Integrity and limits.** The runner reads at most the reference's `size`
   (at most 25 MiB, so at most 250 MiB per prompt,
   `MAX_PROMPT_ATTACHMENT_BYTES`), hashes while reading, and keeps the bytes
@@ -2114,6 +2172,8 @@ The message never contains a credential.
 | Code                     | HTTP | Meaning                                                          | Ask again    |
 | ------------------------ | ---- | ---------------------------------------------------------------- | ------------ |
 | `unauthorized`           | 401  | missing or invalid runner token                                  | no           |
+| `token_superseded`       | 401  | the runner token is of an earlier generation of its sandbox      | no           |
+| `insufficient_scope`     | 403  | the runner token lacks the `git` scope                           | no           |
 | `not_found`              | 404  | no such session, or not attached to the token's sandbox          | no           |
 | `session_closed`         | 410  | the session ended                                                | no           |
 | `repository_mismatch`    | 403  | the request is about another repository, or the session has none | no           |
@@ -3720,8 +3780,9 @@ Authorization: Bearer <runner token>
   sandbox (`not_found` otherwise, `session_closed` once it ended), answered
   with `Cache-Control: no-store`. The answer lists the set variables of the
   session's project; a session without project gets none. Errors are
-  `RunnerEnvironmentError` bodies (`unauthorized` 401, `not_found` 404,
-  `session_closed` 410, `internal` 500).
+  `RunnerEnvironmentError` bodies (`unauthorized` 401, `token_superseded`
+  401, `insufficient_scope` 403: the route needs the `events` scope;
+  `not_found` 404, `session_closed` 410, `internal` 500).
 - The runner asks once per session start, before the setup and the agent
   start (and again after a runner restart), waits 30 s per try, and tries 3
   times. It waits 1 s before the first retry and 2 s before the second.
@@ -3917,8 +3978,9 @@ Content-Length: 1834
   stores the bytes in the BlobStore under a key it builds
   (`artifactBlobKey`: `sessions/<session>/artifacts/<artifact>`), redacts
   the name with its redactor, and answers 201 with the `Artifact`.
-  Errors are `ArtifactUploadError` bodies: `unauthorized` 401, `not_found`
-  404, `session_closed` 410, `too_large` 413, `size_mismatch` 400 (the body
+  Errors are `ArtifactUploadError` bodies: `unauthorized` 401,
+  `token_superseded` 401, `insufficient_scope` 403 (the route needs the
+  `events` scope), `not_found` 404, `session_closed` 410, `too_large` 413, `size_mismatch` 400 (the body
   is not its `Content-Length`), `digest_mismatch` 422, `limit_reached` 409
   (100 artifacts per session or a configured BlobStore object, session or
   store byte quota), `internal` 500. The runner tries a file 3

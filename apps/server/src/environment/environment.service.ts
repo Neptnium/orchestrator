@@ -80,6 +80,8 @@ export class RunnerEnvironmentRefusal extends Error {
 /** Message of each runner refusal; none quotes a value. */
 const RUNNER_REFUSAL_MESSAGES: Readonly<Record<RunnerEnvironmentErrorCode, string>> = {
   unauthorized: 'Missing or invalid runner token',
+  token_superseded: 'The runner token belongs to an earlier generation of its sandbox',
+  insufficient_scope: 'The runner token lacks the events scope',
   not_found: 'No such session for this runner',
   session_closed: 'The session ended',
   internal: 'The environment cannot be read now; ask again',

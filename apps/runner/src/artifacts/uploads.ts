@@ -48,6 +48,10 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
 
 const REFUSALS: Record<ArtifactUploadErrorCode, string> = {
   unauthorized: 'The server refused the runner credentials. Contact the server operator.',
+  token_superseded:
+    "The server no longer accepts this sandbox's runner credentials: the sandbox was stopped or replaced.",
+  insufficient_scope:
+    'The runner credentials do not allow artifact uploads. Contact the server operator.',
   not_found: 'The server could not find this session. Reopen the session before retrying.',
   session_closed: 'The session has ended. Save the file from an active session.',
   too_large: 'The server rejected the artifact size. Save a smaller file.',

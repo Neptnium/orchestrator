@@ -102,8 +102,11 @@ export interface SandboxesTable {
   image: string;
   provider_ref: string | null;
   volume_ref: string | null;
-  /** SHA-256 (hex) of the runner token; the token itself only exists in the container env. */
-  runner_token_hash: string | null;
+  /**
+   * The sandbox's current life: provisioning starts a new one, and so does
+   * its end. Only tokens of this generation are valid (`runner_tokens`).
+   */
+  generation: Generated<number>;
   runner_connected: Generated<boolean>;
   runner_capabilities: Generated<string[]>;
   /** Whether a failed sandbox still needs its container removed. */
@@ -116,6 +119,21 @@ export interface SandboxesTable {
   updated_at: GeneratedTimestamp;
   started_at: NullableTimestamp;
   ended_at: NullableTimestamp;
+}
+
+/**
+ * Table `runner_tokens`: every runner token issued, by hash. The token itself
+ * only exists in the container env.
+ */
+export interface RunnerTokensTable {
+  /** SHA-256 (hex) of the token. */
+  token_hash: string;
+  sandbox_id: string;
+  /** The sandbox's generation the token was issued for. */
+  generation: number;
+  /** What the token allows (`RunnerTokenScope` values). */
+  scopes: string[];
+  created_at: GeneratedTimestamp;
 }
 
 /** Table `sessions`. */
@@ -395,6 +413,7 @@ export interface Database extends NotificationTables {
   login_attempts: LoginAttemptsTable;
   setup_tokens: SetupTokensTable;
   sandboxes: SandboxesTable;
+  runner_tokens: RunnerTokensTable;
   sessions: SessionsTable;
   session_events: SessionEventsTable;
   runner_commands: RunnerCommandsTable;

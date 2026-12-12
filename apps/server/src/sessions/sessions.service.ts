@@ -57,6 +57,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-session.js';
 import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
+import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
 import { driverAvailability, sandboxImageForDriver } from './drivers.js';
@@ -298,7 +299,6 @@ export class SessionsService {
         image: sandboxImageForDriver(this.config, agent.driver),
         provider_ref: null,
         volume_ref: null,
-        runner_token_hash: null,
         runner_last_seen_at: null,
         status_reason: null,
         exit_code: null,
@@ -911,16 +911,19 @@ export class SessionsService {
     }
     const stoppingReviewers = await this.db.transaction().execute(async (tx) => {
       const stopping: { reviewerId: string; sandboxId: string }[] = [];
+      // Delivery and sandbox lifecycle code lock the sandbox, then its runner
+      // tokens, before its session. Deleting the sandbox deletes its tokens:
+      // a runner write in progress finishes first.
+      if (sandboxId !== null && lastUser) {
+        await tx
+          .selectFrom('sandboxes')
+          .select('id')
+          .where('id', '=', sandboxId)
+          .forUpdate()
+          .executeTakeFirst();
+        await lockRunnerTokens(tx, sandboxId);
+      }
       if (session.role === 'worker') {
-        // Delivery and sandbox lifecycle code lock the sandbox before its session.
-        if (sandboxId !== null && lastUser) {
-          await tx
-            .selectFrom('sandboxes')
-            .select('id')
-            .where('id', '=', sandboxId)
-            .forUpdate()
-            .executeTakeFirst();
-        }
         // Review requests lock the worker before creating their run.
         await tx
           .selectFrom('sessions')

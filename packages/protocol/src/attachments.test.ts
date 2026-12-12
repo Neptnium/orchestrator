@@ -120,6 +120,8 @@ describe('attachment download errors', () => {
     );
     expect(ATTACHMENT_DOWNLOAD_HTTP_STATUS).toEqual({
       unauthorized: 401,
+      token_superseded: 401,
+      insufficient_scope: 403,
       not_found: 404,
       session_closed: 410,
       internal: 500,

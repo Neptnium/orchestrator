@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import type { RunnerCommand } from '@app/protocol';
+import type { RunnerAuthErrorCode, RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
@@ -10,6 +10,7 @@ import {
   SANDBOX_STOP_EXPIRE_IN_SECONDS,
 } from '../jobs/jobs.service.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
+import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 
 /** A runner command without its id, as built by callers. */
 export type NewRunnerCommand = RunnerCommand extends infer C
@@ -227,6 +228,34 @@ export class CommandsService {
       .where('status', '=', 'pending')
       .executeTakeFirst();
     return result.numUpdatedRows > 0n;
+  }
+
+  /**
+   * Records a runner's ack or rejection, only while the token of its
+   * connection still holds (F10).
+   *
+   * @remarks
+   * The tokens of the grant's generation are locked first
+   * (`checkRunnerGrant`): the end of the sandbox (a new generation) waits
+   * for this write, or refuses it once it has committed.
+   *
+   * @param grant - The grant of the connection that answered.
+   * @param commandId - Command id.
+   * @param error - Rejection message, or null for an ack.
+   * @returns The refusal when the grant no longer holds (nothing is
+   *   recorded), otherwise null.
+   */
+  settleFromRunner(
+    grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
+    commandId: string,
+    error: string | null,
+  ): Promise<RunnerAuthErrorCode | null> {
+    return this.db.transaction().execute(async (tx) => {
+      const refusal = await checkRunnerGrant(tx, grant, true);
+      if (refusal !== null) return refusal;
+      await this.settle(grant.sandboxId, commandId, error, tx);
+      return null;
+    });
   }
 
   /**
