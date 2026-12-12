@@ -163,6 +163,14 @@ export interface DriverSessionContext {
   sessionId: string;
   /** Working directory of the agent: the cloned repository or the empty workspace. */
   workdir: string;
+  /**
+   * Environment variables the agent's processes need on top of the
+   * driver's own: the runner's tools on `PATH` (`orch-pr`), the session id
+   * and tool socket they use, and the variables that keep git from
+   * prompting. Never a secret. Drivers add them to the environment of every
+   * process they start for the agent.
+   */
+  env?: Readonly<Record<string, string>>;
   /** Selection requested at attach or recovered after restart. */
   settings?: AgentSettings;
   /** Triggers a new catalog report when the driver receives updated model information. */

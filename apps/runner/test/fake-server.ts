@@ -7,7 +7,7 @@
  * acked. It can also misbehave on purpose: receive events without committing
  * them (crash before commit), stay silent (no pings), forget acks.
  */
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   EventChunkAssembler,
@@ -21,6 +21,32 @@ import {
   type SessionEvent,
 } from '@app/protocol';
 import { WebSocket, WebSocketServer } from 'ws';
+
+// Body of a git credential request, as the runner sent it.
+export interface CredentialRequestBody {
+  requestId: string;
+  operation: 'fetch' | 'push';
+  repoUrl: string;
+  fresh?: boolean;
+}
+
+export interface CredentialRequestRecord {
+  sessionId: string;
+  // Whether the runner token was right.
+  authorized: boolean;
+  body: CredentialRequestBody;
+}
+
+export interface CredentialAnswer {
+  status: number;
+  body: unknown;
+}
+
+// Answers the git credential route for a session.
+export type CredentialHandler = (
+  sessionId: string,
+  body: CredentialRequestBody,
+) => CredentialAnswer | Promise<CredentialAnswer>;
 
 export interface CommandRecord {
   command: RunnerCommand;
@@ -50,6 +76,11 @@ export class ServerStorage {
   readonly protocolErrors: string[] = [];
   // Every hello received.
   readonly hellos: Extract<RunnerMessage, { type: 'hello' }>[] = [];
+  // Git credential requests received, in order (never the token answered).
+  readonly credentialRequests: CredentialRequestRecord[] = [];
+  // Answers the git credential route; null: the route does not exist (a
+  // plain 404, like a server that predates it).
+  credentialHandler: CredentialHandler | null = null;
 
   // Seeds a session with its server-written `session.created` (seq 1), like the real server.
   createSession(sessionId: string, sandboxId: string): void {
@@ -147,6 +178,9 @@ export class FakeServer {
     // Same frame limit as the real server, so oversized frames fail here too.
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
     const server = new FakeServer(options, http, wss);
+    http.on('request', (req, res) => {
+      void server.onHttpRequest(req, res);
+    });
     http.on('upgrade', (req, socket, head) => {
       // A refused client may reset the connection: never leave the error unhandled.
       socket.on('error', () => socket.destroy());
@@ -246,6 +280,44 @@ export class FakeServer {
       });
       this.http.closeAllConnections();
     });
+  }
+
+  // The git credential route (POST /api/runner/sessions/:id/git-credential).
+  private async onHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const match = /^\/api\/runner\/sessions\/([^/]+)\/git-credential$/.exec(req.url ?? '');
+    const handler = this.storage.credentialHandler;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    if (!match || req.method !== 'POST' || handler === null) {
+      res.writeHead(404, { 'content-type': 'text/plain' }).end('Not Found');
+      return;
+    }
+    const sessionId = match[1]!;
+    let body: CredentialRequestBody;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as CredentialRequestBody;
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const authorized = req.headers.authorization === `Bearer ${this.options.token}`;
+    this.storage.credentialRequests.push({ sessionId, authorized, body });
+    const answer: CredentialAnswer = authorized
+      ? await handler(sessionId, body)
+      : {
+          status: 401,
+          body: {
+            statusCode: 401,
+            error: 'Unauthorized',
+            message: 'Invalid runner token',
+            code: 'unauthorized',
+            requestId: body.requestId,
+            retryAt: null,
+          },
+        };
+    res
+      .writeHead(answer.status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      .end(JSON.stringify(answer.body));
   }
 
   private onConnection(ws: WebSocket): void {

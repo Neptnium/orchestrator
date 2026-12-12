@@ -177,9 +177,11 @@ export class ClaudeCodeDriver implements AgentDriver {
       CLAUDE_ACP_COMMAND,
       [],
       ctx.workdir,
-      agentEnvironment(this.options.env ?? globalThis.process.env, { ...CLAUDE_CONTAINER_ENV }, [
-        'CLAUDE_CODE_OAUTH_TOKEN',
-      ]),
+      agentEnvironment(
+        this.options.env ?? globalThis.process.env,
+        { ...ctx.env, ...CLAUDE_CONTAINER_ENV },
+        ['CLAUDE_CODE_OAUTH_TOKEN'],
+      ),
       ctx.agentStopGraceMs,
     );
     const { input, output } = process.streams();

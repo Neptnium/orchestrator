@@ -10,6 +10,7 @@ import {
   type SessionEvent,
   type WorkspaceRequestMessage,
 } from '@app/protocol';
+import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
 import {
@@ -19,9 +20,12 @@ import {
 } from './connection/server-connection.js';
 import { createDriver, type DriverFactory } from './drivers/registry.js';
 import { createLogger, errorMessage, type Logger } from './log.js';
-import { SessionRuntime } from './session/session-runtime.js';
+import { SessionRuntime, type SessionGitDeps } from './session/session-runtime.js';
 import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
 import { CompactedHistoryError, SessionStore, sessionsRoot } from './store/session-store.js';
+import { installPullRequestCommand, toolPaths, type ToolPaths } from './tools/install.js';
+import type { ToolResponse } from './tools/tool-protocol.js';
+import { ToolServer, type ParsedToolRequest } from './tools/tool-server.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
 import { workspaceRpc } from './workspace/rpc.js';
@@ -45,7 +49,22 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'tasks',
   'files.changed',
   'usage.updated',
+  'git.credentials',
+  'git.branches',
+  'pull_requests',
+  'prompt.source',
 ];
+
+/**
+ * Returns the base URL of the server's HTTP API from the runner's WebSocket
+ * URL (`ws://server:3000` → `http://server:3000`).
+ *
+ * @param serverUrl - `ORCH_SERVER_URL`, normalized to `ws(s)://`.
+ * @returns The same origin and path prefix over `http(s)://`.
+ */
+export function serverHttpUrl(serverUrl: string): string {
+  return serverUrl.replace(/^ws(s?):/, 'http$1:');
+}
 
 /** Everything a {@link Runner} needs; only `config` is required. */
 export interface RunnerOptions {
@@ -59,6 +78,12 @@ export interface RunnerOptions {
   timings?: Partial<ConnectionTimings>;
   /** Delays between reloads of a session whose storage failed; 1 s doubling to 60 s by default. */
   storageRetry?: { initialDelayMs?: number; maxDelayMs?: number };
+  /** Git and tool overrides (tests): tool paths, the pull request wait, the credential HTTP client. */
+  git?: {
+    tools?: Partial<ToolPaths>;
+    pullRequestTimeoutMs?: number;
+    fetch?: typeof fetch;
+  };
 }
 
 /**
@@ -107,6 +132,10 @@ export class Runner {
    * server resends what it has not seen acked.
    */
   private readonly resendNeeded = new Set<string>();
+  /** Where the runner's tools are. */
+  private readonly tools: ToolPaths;
+  /** The tool socket, once listening. */
+  private toolServer: ToolServer | null = null;
 
   /**
    * Creates a stopped runner; call {@link Runner.start}.
@@ -120,6 +149,7 @@ export class Runner {
     secrets.addFromEnv(process.env);
     this.driverFactory = options.driverFactory ?? createDriver;
     this.timings = { ...DEFAULT_CONNECTION_TIMINGS, ...options.timings };
+    this.tools = toolPaths(options.config.dataDir, options.git?.tools);
   }
 
   /** Root of the session buffers. */
@@ -136,6 +166,8 @@ export class Runner {
    */
   async start(): Promise<void> {
     const { config } = this.options;
+    // Before any session: agents and git use the tools as soon as they run.
+    await this.startTools();
     const stores = await SessionStore.loadAll(this.root, this.log, config.eventLogMaxBytes);
     for (const store of stores) {
       this.sessions.set(store.sessionId, this.createRuntime(store));
@@ -193,7 +225,73 @@ export class Runner {
       runtimes.map((runtime) => runtime.store.close({ save: !runtime.storageFailed })),
     );
     await Promise.all(this.closing);
+    await this.toolServer?.close();
     this.log.info('Runner stopped');
+  }
+
+  /**
+   * Opens the tool socket and writes the pull request command. A failure is
+   * logged: sessions then run without git credentials and without the
+   * pull request tool, as with an older runner.
+   */
+  private async startTools(): Promise<void> {
+    const { tools } = this;
+    try {
+      await access(tools.toolsPath);
+    } catch {
+      this.log.error('The tools bundle is missing; git gets no credential', {
+        toolsPath: tools.toolsPath,
+      });
+    }
+    try {
+      await installPullRequestCommand(tools);
+      this.toolServer = await ToolServer.listen(
+        tools.socketPath,
+        (request, progress) => this.handleTool(request, progress),
+        this.log,
+      );
+    } catch (error) {
+      this.log.error('Could not start the tool socket', { error: errorMessage(error) });
+    }
+  }
+
+  /**
+   * Answers a request of a tool: git's credential helper or the pull
+   * request command of a session this runner runs.
+   *
+   * @param request - The validated request.
+   * @param progress - Sends a progress line to the tool.
+   * @returns What the tool prints.
+   */
+  private async handleTool(
+    request: ParsedToolRequest,
+    progress: (event: 'recorded') => void,
+  ): Promise<ToolResponse> {
+    const runtime = this.sessions.get(request.sessionId);
+    const usable =
+      runtime !== undefined && this.isCurrent(request.sessionId, runtime) && !runtime.storageFailed;
+    if (request.tool === 'git-credential') {
+      if (!usable) return { exitCode: 0, stdout: '', stderr: '' };
+      return runtime.gitCredential(request.action, request.input);
+    }
+    if (!usable) return { exitCode: 1, stdout: '', stderr: 'Unknown session\n' };
+    return runtime.requestPullRequest(request, () => {
+      progress('recorded');
+    });
+  }
+
+  /** Git dependencies of every session runtime. */
+  private get gitDeps(): SessionGitDeps {
+    const { config, git } = this.options;
+    return {
+      tools: this.tools,
+      serverUrl: serverHttpUrl(config.serverUrl),
+      runnerToken: config.runnerToken,
+      ...(git?.pullRequestTimeoutMs === undefined
+        ? {}
+        : { pullRequestTimeoutMs: git.pullRequestTimeoutMs }),
+      ...(git?.fetch === undefined ? {} : { fetch: git.fetch }),
+    };
   }
 
   /**
@@ -224,6 +322,7 @@ export class Runner {
       onStorageFailed: (sessionId) => {
         this.onStorageFailed(sessionId);
       },
+      git: this.gitDeps,
     });
   }
 
@@ -676,6 +775,8 @@ export class Runner {
           model: command.model,
           effort: command.effort,
           approvalMode: command.approvalMode,
+          ...(command.branch === undefined ? {} : { branch: command.branch }),
+          ...(command.baseBranch === undefined ? {} : { baseBranch: command.baseBranch }),
         },
         commandId,
         maxLogBytes: this.options.config.eventLogMaxBytes,

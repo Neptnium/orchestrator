@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
-import { withoutSecrets } from '../secrets.js';
-
-const execFileAsync = promisify(execFile);
+import { readdir, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { runGit } from '../git/git-command.js';
+import { commitOf } from '../git/repository.js';
 
 /** Maximum duration of a `git clone`. */
 export const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -41,38 +38,55 @@ export function repoDirName(repoUrl: string): string {
  * Shallow-clones a repository and returns the checked-out commit.
  *
  * @remarks
- * Uses `execFile` (no shell), `--` before the URL so it can never be read as
- * an option, and `GIT_TERMINAL_PROMPT=0` so a private repository fails
- * instead of waiting for credentials. An existing non-empty target (the
- * runner restarted during or after a clone) is reused as is.
+ * Runs git without a shell, with `--` before the URL so it can never be
+ * read as an option, and without prompts (`GIT_TERMINAL_PROMPT=0`, no
+ * askpass): a private repository without a credential fails instead of
+ * waiting. `config` is passed with `git -c` for the clone only (the
+ * credential helper: the clone has no configuration of its own yet).
+ *
+ * Git clones into a hidden sibling directory ({@link partialCloneDir}),
+ * renamed to the target only once the clone succeeded. So a non-empty
+ * target is always a complete clone (of an empty repository too), reused as
+ * is after a runner restart; a clone the runner stopped half way (killed,
+ * crashed) is left in the hidden directory, removed and done again.
  *
  * @param repoUrl - Repository URL.
  * @param target - Destination directory.
  * @param signal - Aborts the clone (session closed, runner stopping).
- * @returns The commit hash of `HEAD`.
- * @throws Error when git fails or times out.
+ * @param config - Git configuration for the clone command.
+ * @returns The commit of `HEAD`, or null for a repository without commits.
+ * @throws GitCommandError when git fails or times out.
  */
 export async function cloneRepository(
   repoUrl: string,
   target: string,
   signal: AbortSignal,
-): Promise<string> {
-  // Git needs no agent credential (F07).
-  const env = { ...withoutSecrets(process.env), GIT_TERMINAL_PROMPT: '0' };
+  config: readonly (readonly [string, string])[] = [],
+): Promise<string | null> {
   if (!(await isNonEmptyDir(target))) {
-    await execFileAsync('git', ['clone', '--depth', '1', '--', repoUrl, target], {
-      env,
+    const partial = partialCloneDir(target);
+    await rm(partial, { recursive: true, force: true });
+    await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
+      cwd: dirname(target),
       signal,
-      timeout: CLONE_TIMEOUT_MS,
+      timeoutMs: CLONE_TIMEOUT_MS,
+      config,
     });
+    // Replaces an empty target directory, if any.
+    await rename(partial, target);
   }
-  const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
-    cwd: target,
-    env,
-    signal,
-    timeout: 30_000,
-  });
-  return stdout.trim();
+  return commitOf(target, 'HEAD', signal);
+}
+
+/**
+ * Returns where a clone is made before it is complete: a hidden directory
+ * next to its target.
+ *
+ * @param target - The clone's final directory.
+ * @returns `<parent>/.<name>.partial`.
+ */
+export function partialCloneDir(target: string): string {
+  return join(dirname(target), `.${basename(target)}.partial`);
 }
 
 /**

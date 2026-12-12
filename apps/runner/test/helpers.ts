@@ -3,12 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentDriverId, RunnerCommand, SessionEvent } from '@app/protocol';
-import { expect, vi } from 'vitest';
+import { expect, inject, vi } from 'vitest';
 import { DEFAULT_AGENT_DEADLINES, type RunnerConfig } from '../src/config.js';
 import { DriverUnavailableError } from '../src/drivers/agent-process.js';
 import { createDriver, type DriverFactory } from '../src/drivers/registry.js';
 import { createLogger, type LogLevel } from '../src/log.js';
-import { Runner } from '../src/runner.js';
+import { Runner, type RunnerOptions } from '../src/runner.js';
 import { SessionStore } from '../src/store/session-store.js';
 import { FakeServer, ServerStorage } from './fake-server.js';
 
@@ -58,7 +58,12 @@ export const delay = (ms: number): Promise<void> =>
 
 export function attachCommand(
   sessionId: string,
-  options: { driver?: AgentDriverId; repoUrl?: string | null } = {},
+  options: {
+    driver?: AgentDriverId;
+    repoUrl?: string | null;
+    branch?: string;
+    baseBranch?: string;
+  } = {},
 ): Extract<RunnerCommand, { kind: 'session.attach' }> {
   return {
     kind: 'session.attach',
@@ -68,6 +73,8 @@ export function attachCommand(
     driver: options.driver ?? 'fake',
     repoUrl: options.repoUrl ?? null,
     nextSeq: 2,
+    ...(options.branch === undefined ? {} : { branch: options.branch }),
+    ...(options.baseBranch === undefined ? {} : { baseBranch: options.baseBranch }),
   };
 }
 
@@ -141,12 +148,19 @@ export class Harness {
       deadConnectionTimeoutMs?: number;
       // Wait until the runner said hello (and got its welcome); default true.
       awaitWelcome?: boolean;
+      // Git and tool overrides; the tools bundled by test/global-setup.ts by default.
+      git?: RunnerOptions['git'];
+      log?: RunnerOptions['log'];
     } = {},
   ): Promise<Runner> {
     const hellos = this.storage.hellos.length;
     const runner = new Runner({
       config: this.config(options.config),
-      log: testLog,
+      log: options.log ?? testLog,
+      git: {
+        ...options.git,
+        tools: { toolsPath: inject('toolsPath'), ...options.git?.tools },
+      },
       driverFactory: options.driverFactory ?? fakeOnlyDriverFactory,
       storageRetry: { initialDelayMs: 20, maxDelayMs: 200 },
       timings: {

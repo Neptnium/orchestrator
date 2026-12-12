@@ -33,14 +33,21 @@ for the wire format.
   rejected with `command.reject`.
   - `session.attach`: prepares `${ORCH_DATA_DIR}/workspace` (shallow
     `git clone` of `repoUrl` into `workspace/<repo name>`, 5 min timeout,
-    `GIT_TERMINAL_PROMPT=0`, no shell), emits `workspace.cloning` /
-    `workspace.ready`, starts the driver and emits `session.ready`. A failed
+    no prompts, no shell, git credentials through the runner, see "Git"; git clones into `.<repo name>.partial` and the runner renames it once complete, so a clone interrupted by a crash is redone, never reused),
+    emits `workspace.cloning` / `workspace.ready`, checks out the session's
+    `branch` when the command has one (`branch.created`), starts the driver
+    and emits `session.ready`. A failed
     clone is a non-fatal `agent.error` (`clone_failed`); the session continues
     with the empty workspace. An unavailable driver is a fatal `agent.error`
     (`driver_unavailable`). A driver that misses its startup deadline
     is closed and reports a fatal `driver_start_failed`.
-  - `session.prompt`: emits `user.message` at once; turns run one at a time
-    per session, in order. Turn ids are `turn-<commandId>`.
+  - `session.prompt`: emits `user.message` at once (with the command's
+    `source`, if any); turns run one at a time per session, in order. Turn
+    ids are `turn-<commandId>`.
+  - `session.link_pull_request` / `session.fail_pull_request`: emits
+    `pull_request.linked` / `pull_request.failed` once (the event is
+    persisted with the command id, so a restart in between writes it once)
+    and answers the agent's waiting `orch-pr`, if any.
   - `session.permission`: resolves the pending permission request.
   - `session.cancel`: aborts the running turn. A pending permission resolves
     as `deny` / `cancelled`. If the driver returns within the grace period,
@@ -61,6 +68,67 @@ for the wire format.
   started run again. The driver is restarted (or the attach procedure redone
   if it had not finished).
 
+## Git
+
+Announced with the capabilities `git.credentials`, `git.branches`,
+`pull_requests` and `prompt.source`. A server that predates them ignores
+them; a session without `repoUrl`, or without `branch` in `session.attach`,
+behaves as before.
+
+**Branch.** Once the clone is ready, the runner checks out the session's
+`branch`: the local branch if the runner restarted during the attach, the
+remote one if it already exists there (a new sandbox), else a new branch
+from `origin/<baseBranch>` (fetched shallow) or from the cloned commit. Its
+upstream is `origin/<branch>`, so `git push` works without arguments, and a
+fetch refspec over the branch's namespace (`<prefix>/<slug>/*`) keeps
+`refs/remotes/origin/<branch>` current. `branch.created` is written once (the runner reads it back from its event log after a restart). A failure is a non-fatal `agent.error` (`branch_failed`); the agent starts anyway, and the next runner restart sets the branch up again.
+
+**Credentials.** The clone's `.git/config` gets, scoped to the repository's
+URL only, an empty `credential.<url>.helper` (which drops any other helper:
+no store or keychain sees the token), the runner's helper, and
+`useHttpPath`. Git runs `node /opt/runner/tools.mjs git-credential …`, which
+relays git's request over the runner's Unix socket
+(`${ORCH_DATA_DIR}/runner/tools.sock`, mode 0600). The runner answers only
+`https` requests about the session's own repository (`sameRepository`),
+reuses a credential only under `canReuseGitCredential` (same repository,
+same operation, more than a minute left), and otherwise asks the server
+(`POST /api/runner/sessions/:id/git-credential` with the runner token, 30 s,
+no redirect). A session with a branch asks `push`, any other `fetch`. On
+git's `erase` (the host rejected the token) it drops the credential, asks
+the next one with `fresh: true`, and never hands that token to git again. A
+404 or an error answer gives git nothing: a public repository still works,
+a private one fails with git's own error.
+
+Where a credential lives: **only in the runner's process memory**, in the
+session's broker, from the server's answer until it is within a minute of
+`expiresAt`, git erases it, the session is detached or closed (a request still in flight is aborted and its answer dropped), or the runner stops. It is registered with the redactor before git sees it, and is
+never written to `.git/config`, the remote URL, a credential store, the
+volume (`events.jsonl`, `state.json`), an environment variable, a command
+line, an event or a log line. Git holds it for the duration of one command.
+
+**Pushes.** After every `execute` tool result, at the end of each turn,
+before a pull request request and after a restart, the runner compares `refs/remotes/origin/<branch>` with the head it reported last (from its event log), or before the first report with the remote's head at attach when the branch came from the remote (`pushBaseline` in `state.json`, saved before the local branch is created, so an existing branch is not reported as pushed, even after a crash in between), and writes `branch.pushed`: the commits the push added (newest
+50, and their count) and, for a forced push, the removed commit each new one
+rewrites, paired by `git patch-id --verbatim`. Local reads only, bounded by
+30 s.
+
+**Pull requests.** `orch-pr --title <title> [--body <text> | --body-file
+<path|->] [--draft]` is on the agent's `PATH` (`${ORCH_DATA_DIR}/runner/bin`,
+written at start). It writes `pull_request.requested` (after a push check bounded by 30 s), tells the tool the request is recorded, waits up to 60 s from then for the server's command and prints `Pull request #<n> is open: <title>` (exit
+0), the refusal with its code (exit 1), or that the request stays open
+(exit 3). A session without a branch is refused at once. The server's
+command carries no URL, so the tool prints none.
+
+**Identity and safety.** Commits get `DEFAULT_GIT_IDENTITY`: the display
+name followed by "agent", and `agent@<slug>.invalid` (both from
+`packages/protocol/src/naming.ts`; the reserved `.invalid` domain belongs to
+nobody), unless an identity is already configured (image configuration, `GIT_AUTHOR_*` / `GIT_COMMITTER_*`).
+Agent processes get `GIT_TERMINAL_PROMPT=0` and an empty `GIT_ASKPASS`, plus
+`ORCH_SESSION_ID` and `ORCH_RUNNER_SOCKET` for `orch-pr`. Every git command
+of the runner has a deadline (30 s local, 2 min network, 5 min clone), runs
+without a shell, without hooks or a file system monitor, and with
+`safe.directory=*` (the workspace may belong to another uid).
+
 ## Agent drivers
 
 `src/drivers/agent-driver.ts` defines the `AgentDriver` interface (one of the
@@ -78,7 +146,15 @@ bookkeeping; a driver only implements `startSession` and `runTurn`, emitting
 
 The fake driver streams text, lists the workspace for real, asks permission
 to run `echo hello from the sandbox`, runs it if allowed (or reports
-"Permission denied by the user"), then streams a summary.
+"Permission denied by the user"), then streams a summary. A prompt that
+contains `[fake:git]` runs its git flow instead: append a line to
+`fake-agent-change.md` and commit it, `git push`, then `orch-pr`, each as an
+`execute` tool call without a permission request.
+
+Drivers receive `DriverSessionContext.env` (the tools' `PATH`, session id,
+socket, no-prompt variables) and add it to their agent's environment. They
+do not tell the agent about `orch-pr` in its instructions yet: neither real
+driver passes instructions today.
 
 The Codex driver validates inbound JSON-RPC and handles pipe failures. It limits
 frames to 8 MiB, enforces a 30-second RPC reply deadline, and scopes turn events
@@ -129,9 +205,12 @@ ${ORCH_DATA_DIR}/
     <repo name>/                 shallow clone of repoUrl, if any
   runner/sessions/<sessionId>/
     events.jsonl                 event buffer, one JSON object per line, flushed before sending
-    state.json                   nextSeq, ackedSeq, metadata (name, driver, repoUrl, workdir),
-                                 attached / detached, the last 1000 processed command ids,
-                                 pending prompts and recovery checkpoint, when present
+    state.json                   nextSeq, ackedSeq, metadata (name, driver, repoUrl, workdir,
+                                 branch, baseBranch), pushBaseline, attached / detached, the last 1000
+                                 processed command ids, pending prompts and recovery
+                                 checkpoint, when present
+  runner/tools.sock              the tool socket (git's credential helper, orch-pr), mode 0600
+  runner/bin/orch-pr             the pull request command, on the agents' PATH
 ```
 
 `state.json` is replaced atomically (temporary file, fsync, rename). On load,
@@ -168,14 +247,18 @@ backup that includes the compacted prefix.
 ## Build and run
 
 ```bash
-pnpm --filter @app/runner bundle   # dist/runner.mjs: one ESM file, every dependency inlined
+pnpm --filter @app/runner bundle   # dist/runner.mjs (every dependency inlined) and dist/tools.mjs
 node apps/runner/dist/runner.mjs   # needs the ORCH_* variables above
 ```
+
+`dist/tools.mjs` (Node built-ins only, a few KB) must sit next to
+`runner.mjs`: the runner finds it there and points git's credential helper
+and `orch-pr` at it.
 
 The bundle is built with `esbuild-wasm` (same API as `esbuild`, no install
 script to approve under pnpm 11). `@app/protocol` is bundled from its
 TypeScript source, so it does not need to be built first. The sandbox image
-copies `dist/runner.mjs` to `/opt/runner/runner.mjs`.
+copies `dist/runner.mjs` and `dist/tools.mjs` to `/opt/runner/`.
 
 ## Tests
 
@@ -197,6 +280,17 @@ turn in progress, dead connection detection, wrong token, command
 idempotency across reconnects, cancel, detach, `session.closed`, clone and
 clone failure (local `file://` repository), plus unit tests of the buffer,
 the fake driver and the configuration.
+
+Git tests (`git-*.test.ts`, `pull-requests.test.ts`) run real git against
+`test/git-host.ts`: a private HTTPS git host on `git.test` (openssl makes a
+throwaway certificate; `http.curloptResolve` points git at 127.0.0.1; no
+real network) serving bare repositories through `git http-backend`, which
+accepts only the tokens it issued, per repository, read or write, until they
+expire or are revoked. The fake server's credential route issues them, so
+every clone and push goes through the real helper (`test/global-setup.ts`
+bundles `src/tools/main.ts` once per run). They need `git` (2.39 or later
+for `patch-id --verbatim`) and `openssl`, and never read the machine's git
+configuration (`GIT_CONFIG_NOSYSTEM`, a test `GIT_CONFIG_GLOBAL`).
 
 `TEST_FAKE_SPEED` (default `0.02`) changes the fake driver speed in tests and
 `TEST_LOG_LEVEL` (default `silent`) shows runner logs.

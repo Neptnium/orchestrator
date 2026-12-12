@@ -31,6 +31,10 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'tasks',
     'files.changed',
     'usage.updated',
+    'git.credentials',
+    'git.branches',
+    'pull_requests',
+    'prompt.source',
   ]);
   const sessionId = randomUUID();
   await h.attach(sessionId);
