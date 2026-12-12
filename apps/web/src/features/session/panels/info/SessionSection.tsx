@@ -17,7 +17,7 @@ import { StatusDot } from '../../../../ui/StatusDot';
 import { TONE_TEXT_CLASS } from '../../../../ui/tone';
 import { ConfirmDialog } from '../../ConfirmDialog';
 import { SessionActivityIcon } from '../../SessionActivityIcon';
-import { useDeleteSession, useStopSession } from '../../use-session-actions';
+import { useDeleteSession, useStopRequested, useStopSession } from '../../use-session-actions';
 import { PanelSection } from './PanelSection';
 
 /**
@@ -103,7 +103,8 @@ function SessionFacts({ session }: { session: SessionDetail }) {
 
 /**
  * Stop (while the session runs) and Delete (once it has ended), each behind
- * a confirmation dialog.
+ * a confirmation dialog. Stop shows the stop in progress from the request
+ * on, before the status says `stopping`.
  *
  * @param props - The session.
  * @returns The rows.
@@ -112,15 +113,17 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
   const [confirm, setConfirm] = useState<'stop' | 'delete' | null>(null);
   const stop = useStopSession(session.id);
   const remove = useDeleteSession(session.id);
+  const requested = useStopRequested(session.id, session.status);
   const ended = isTerminalSessionStatus(session.status);
-  const canStop = !ended && session.status !== 'stopping';
+  const stopping = requested || session.status === 'stopping';
+  const canStop = !ended && !stopping;
   return (
     <div className="flex flex-col">
       <SettingsRow
         label="Stop session"
         description={
-          session.status === 'stopping'
-            ? 'Stopping…'
+          stopping
+            ? 'Stopping the agent, then removing the sandbox.'
             : ended
               ? 'The session has ended.'
               : 'Stops the agent and removes the sandbox. The workspace is kept.'
@@ -130,6 +133,7 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
             aria-labelledby={labelId}
             aria-describedby={descriptionId}
             aria-haspopup="dialog"
+            aria-busy={stopping || undefined}
             disabled={!canStop}
             onClick={() => {
               stop.reset();
@@ -137,7 +141,7 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
             }}
             className="border border-line-raised! bg-surface! mobile:h-10"
           >
-            Stop
+            {stopping ? 'Stopping…' : 'Stop'}
           </Button>
         )}
       />

@@ -34,6 +34,7 @@ import { JumpToLatest } from './timeline/JumpToLatest';
 import { useReviewTarget } from './timeline/review-target';
 import { TaskStrip } from './timeline/TaskStrip';
 import { useLiveSession } from './use-live-session';
+import { useStopRequested } from './use-session-actions';
 
 /** Classes of the phone top bar's 44px buttons. */
 const PHONE_BUTTON_CLASSES =
@@ -230,6 +231,9 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
   useWorkspaceAutoRefresh(sessionId);
+  // The server refuses input from a stop request on, before the status says
+  // `stopping`: the composer and the task strip follow the request.
+  const controlStatus: SessionStatus = useStopRequested(sessionId, status) ? 'stopping' : status;
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
@@ -349,11 +353,15 @@ export function SessionPage({ sessionId }: SessionPageProps) {
                 <SessionComposer
                   sessionId={sessionId}
                   session={session}
-                  status={status}
+                  status={controlStatus}
                   events={events}
                   replayThrough={replayThrough}
                   backgroundTasks={
-                    <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
+                    <TaskStrip
+                      sessionId={sessionId}
+                      status={controlStatus}
+                      tasks={timeline.tasks}
+                    />
                   }
                 />
               </div>

@@ -115,6 +115,7 @@ const TERMINAL_REASONS: Record<string, string> = {
   provision_failed: 'the sandbox could not be created',
   runner_timeout: 'the runner did not connect in time',
   protocol_error: 'protocol error',
+  driver_failed: 'the agent hit an error it could not recover from',
 };
 
 /** How a session ended: the facts of its terminal event that {@link describeTerminal} reads. */

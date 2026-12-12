@@ -47,7 +47,10 @@ function Elapsed({ startedAt }: { startedAt: string }) {
 export interface TaskStripProps {
   /** Session that owns the tasks. */
   sessionId: string;
-  /** Current session status, which may end before the final events arrive. */
+  /**
+   * Current session status, which may end before the final events arrive;
+   * the page passes `stopping` from the user's stop request on.
+   */
   status: SessionStatus;
   /** Running background tasks, oldest first. */
   tasks: readonly RunningTaskView[];

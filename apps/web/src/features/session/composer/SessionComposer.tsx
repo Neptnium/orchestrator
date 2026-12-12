@@ -78,7 +78,10 @@ export interface SessionComposerProps {
   sessionId: string;
   /** Its snapshot, undefined while loading. */
   session: SessionDetail | undefined;
-  /** Current status (the snapshot's, or folded from the events while loading). */
+  /**
+   * Current status (the snapshot's, or folded from the events while loading);
+   * the page passes `stopping` from the user's stop request on.
+   */
   status: SessionStatus;
   /** The session's events, in seq order. */
   events: readonly SessionEvent[];

@@ -23,7 +23,7 @@ import { hashPassword } from '../src/auth/password.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
-import { JobsService } from '../src/jobs/jobs.service.js';
+import { type JobPayloads, JobsService } from '../src/jobs/jobs.service.js';
 import type {
   ReviewInputs,
   ReviewPullRequest,
@@ -220,6 +220,106 @@ async function finish(run: ReviewRun, result = submit(run.id)): Promise<ReviewRu
   const runner = await begin(run);
   await runner.emit(run.reviewerSessionId!, 4, [result, endTurn()]);
   return status(run, 'completed');
+}
+
+/**
+ * Defers the cleanup job of a session being stopped, so that only the
+ * reconciler and the runner's own events can end its review run: the forced
+ * stop after the detach deadline would fail the run through the event
+ * projection first.
+ *
+ * @param sessionId - Session whose `sandbox.stop` job waits two minutes.
+ * @returns The spy, to restore.
+ */
+function deferCleanup(sessionId: string) {
+  const jobs = server.app.get(JobsService);
+  const send = jobs.send.bind(jobs);
+  return vi.spyOn(jobs, 'send').mockImplementation((name, data, options) => {
+    const stop = name === 'sandbox.stop' ? (data as JobPayloads['sandbox.stop']) : null;
+    return stop?.sessionId === sessionId
+      ? send('sandbox.stop', stop, { ...options, startAfter: 120 })
+      : send(name, data, options);
+  });
+}
+
+/**
+ * Runs the reconciler's recovery of one review run now and waits until its
+ * job has completed.
+ *
+ * @param run - Review run to recover.
+ */
+async function recoverNow(run: ReviewRun): Promise<void> {
+  const id = await server.app
+    .get(JobsService)
+    .send('reviews.reconcile', { stage: 'recover', runId: run.id });
+  expect(id).not.toBeNull();
+  await waitFor(async () => {
+    const { rows } = await sql<{
+      state: string;
+    }>`select state from pgboss.job where id = ${id}`.execute(db());
+    return rows[0]?.state === 'completed' ? rows[0] : undefined;
+  }, 'review recovery');
+}
+
+/**
+ * Makes the provider fail to stop a session's sandbox until allowed, like a
+ * Docker error: cleanup then leaves the sandbox `stopping` and retries.
+ *
+ * @param sessionId - Session whose sandbox cannot be stopped.
+ * @returns Waits for a failed attempt, allows stopping, restores the provider.
+ */
+function failStops(sessionId: string) {
+  let allowed = false;
+  const stop = provider.stop.bind(provider);
+  const spy = vi.spyOn(provider, 'stop').mockImplementation(async (sandboxId) => {
+    const session = await db()
+      .selectFrom('sessions')
+      .select('id')
+      .where('sandbox_id', '=', sandboxId)
+      .where('id', '=', sessionId)
+      .executeTakeFirst();
+    if (session !== undefined && !allowed) throw new Error('Docker is unavailable');
+    return stop(sandboxId);
+  });
+  return {
+    failed: () =>
+      waitFor(
+        async () => {
+          const sandbox = await db()
+            .selectFrom('sandboxes')
+            .innerJoin('sessions', 'sessions.sandbox_id', 'sandboxes.id')
+            .select('sandboxes.status')
+            .where('sessions.id', '=', sessionId)
+            .executeTakeFirst();
+          return sandbox?.status === 'stopping' ? sandbox : undefined;
+        },
+        'failed forced stop',
+        20_000,
+      ),
+    allow: () => {
+      allowed = true;
+    },
+    restore: () => {
+      spy.mockRestore();
+    },
+  };
+}
+
+/**
+ * Waits until a session has stopped.
+ *
+ * @param sessionId - Session.
+ * @returns The stopped session.
+ */
+function stoppedSession(sessionId: string): Promise<SessionDetail> {
+  return waitFor(
+    async () => {
+      const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
+      return session.status === 'stopped' ? session : undefined;
+    },
+    'stopped session',
+    30_000,
+  );
 }
 
 async function restart(): Promise<void> {
@@ -594,6 +694,123 @@ it('cancels the reviewer turn on request, and settles requested and running revi
   });
   await restart();
   expect(await status(orphan, 'failed')).toEqual(settled);
+});
+
+it('completes a review from a submission buffered while the connection was down during a stop', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const reviewerPath = `/api/sessions/${reviewerId}`;
+  const first = await begin(run);
+  const deferStop = deferCleanup(reviewerId);
+  try {
+    // The runner records the submission, then loses its connection before sending it.
+    await first.close();
+    await waitFor(async () => {
+      const session = await api.json<SessionDetail>('GET', reviewerPath);
+      return session.sandbox?.runnerConnected === false ? session : undefined;
+    }, 'disconnected reviewer runner');
+    await api.json('POST', `${reviewerPath}/stop`);
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
+
+    // It reconnects, receives the detach and replays what it buffered: the
+    // submission, the end of the aborted turn, then the detach.
+    const runner = await connect(reviewerId, ['reviews'], 3);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    await runner.emit(reviewerId, 4, [
+      submit(run.id),
+      endTurn(),
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    expect(await status(run, 'completed')).toMatchObject({
+      verdict: 'changes_requested',
+      summary: 'One fix is needed.',
+      comments: [BLOCKING],
+    });
+    expect(await notifyCount(run)).toBe(1);
+  } finally {
+    deferStop.mockRestore();
+  }
+});
+
+it('accepts a submission while a forced stop of the reviewer retries', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const runner = await begin(run);
+  const stops = failStops(reviewerId);
+  try {
+    await api.json('POST', `/api/sessions/${reviewerId}/stop`);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    // The runner misses the detach deadline and the forced stop fails: the
+    // sandbox stays `stopping` and the runner can still deliver events.
+    await stops.failed();
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
+
+    await runner.emit(reviewerId, 4, [submit(run.id)]);
+    const completed = await status(run, 'completed');
+    expect(completed).toMatchObject({ verdict: 'changes_requested', comments: [BLOCKING] });
+    stops.allow();
+    await stoppedSession(reviewerId);
+    expect(await status(run, 'completed')).toEqual(completed);
+  } finally {
+    stops.restore();
+  }
+});
+
+it('fails a stopped review only once the forced stop fences its runner', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const runner = await begin(run);
+  const stops = failStops(reviewerId);
+  try {
+    await api.json('POST', `/api/sessions/${reviewerId}/stop`);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    await stops.failed();
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
+
+    stops.allow();
+    await stoppedSession(reviewerId);
+    expect((await status(run, 'failed')).reason).toBe(
+      'The reviewer session stopped without a submission.',
+    );
+  } finally {
+    stops.restore();
+  }
+});
+
+it('explains a review whose reviewer ended after a stop request as stopped', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const reviewerPath = `/api/sessions/${reviewerId}`;
+  const runner = await begin(run);
+  const deferStop = deferCleanup(reviewerId);
+  try {
+    await api.json('POST', `${reviewerPath}/stop`);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
+
+    // The sandbox ends before cleanup wrote the session's stop events: only
+    // recovery ends the run, and the stop request explains why.
+    const { sandboxId } = await api.json<SessionDetail>('GET', reviewerPath);
+    await db()
+      .updateTable('sandboxes')
+      .set({ status: 'stopped' })
+      .where('id', '=', sandboxId!)
+      .execute();
+    await recoverNow(run);
+    expect((await status(run, 'failed')).reason).toBe(
+      'The reviewer session stopped without a submission.',
+    );
+  } finally {
+    deferStop.mockRestore();
+  }
 });
 
 it.each(['running', 'completed'] as const)(
