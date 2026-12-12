@@ -628,7 +628,7 @@ export class SessionsService {
       });
     });
     this.commands.notify(sandboxId);
-    return { commandId: command.commandId };
+    return { commandId: command.commandId, mayBeCancelledOnStop: true };
   }
 
   /**
@@ -1055,13 +1055,36 @@ export class SessionsService {
     session: SessionSummaryRow,
     body: Parameters<CommandsService['enqueue']>[2],
   ): Promise<CommandAccepted> {
-    if (session.sandbox_id === null) throw new ConflictException('Session has no sandbox');
-    if (await this.commands.findDetach(this.db, session.id)) {
-      throw new ConflictException('Session is stopping');
-    }
-    const command = await this.commands.enqueue(this.db, session.sandbox_id, body);
-    this.commands.notify(session.sandbox_id);
-    return { commandId: command.commandId };
+    const sandboxId = session.sandbox_id;
+    if (sandboxId === null) throw new ConflictException('Session has no sandbox');
+    const command = await this.db.transaction().execute(async (tx) => {
+      // Take the locks in the same order as stopIn and sandbox reconciliation.
+      await tx
+        .selectFrom('sandboxes')
+        .select('id')
+        .where('id', '=', sandboxId)
+        .forKeyShare()
+        .executeTakeFirst();
+      const current = await tx
+        .selectFrom('sessions')
+        .select(['status', 'sandbox_id'])
+        .where('id', '=', session.id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (current === undefined) throw new NotFoundException('Session not found');
+      if (current.sandbox_id !== sandboxId) throw new ConflictException('Session sandbox changed');
+      const allowed =
+        body.kind === 'session.cancel'
+          ? current.status === 'running' || current.status === 'waiting_permission'
+          : (ACCEPTS_INPUT as readonly string[]).includes(current.status);
+      if (!allowed) throw new ConflictException(`Session is ${current.status}`);
+      if (await this.commands.findDetach(tx, session.id)) {
+        throw new ConflictException('Session is stopping');
+      }
+      return this.commands.enqueue(tx, sandboxId, body);
+    });
+    this.commands.notify(sandboxId);
+    return { commandId: command.commandId, mayBeCancelledOnStop: true };
   }
 
   private async requireCapability(

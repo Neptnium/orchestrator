@@ -196,11 +196,9 @@ add tests that run the shared contract tests if they exist.
   X", "session X changed", "the pull request of session X changed", "project
   scope X changed", "commands pending for sandbox Y". Receivers re-read
   Postgres. Project streams compare each fresh
-  read with what their client holds and send the differences. For SSE a
-  lost signal only costs latency (streams also re-read every 10 s). For
-  commands it can cost more: delivery is woken only by a signal or a runner
-  reconnection, so a lost signal can delay a command until the runner
-  reconnects (see Known limitations, F12).
+  read with what their client holds and send the differences. A lost
+  signal costs latency. Streams also re-read every 10 s, and the runner
+  gateway re-reads the command outbox every 2 s.
 - **BlobStore** stores opaque byte blobs by key. Tonight it stores large tool
   outputs referenced from events (payloads above a size threshold). Only the
   server creates keys (`sessions/<session>/events/<seq>/output.txt`), only for
@@ -262,8 +260,8 @@ exactly as a new runner process would: an interrupted turn is closed with
 `runner_restarted` and prompts not yet started run. The runner reconnects to
 retry delivery if the session dropped a command or its replay failed. A prompt
 whose `turn.started` was already written ends with an
-error. What this does **not** cover: a corrupt or missing state file or
-volume (F15), and the bounded receipt cache of processed command ids (F12).
+error. A corrupt or missing state file or volume remains outside recovery
+(F15).
 
 On every (re)connection: runner `hello {sessions: [{sessionId, lastSeq}]}` →
 server `welcome {acked: {sessionId: lastStoredSeq}}` → runner resends every
@@ -276,10 +274,13 @@ acks cumulatively (`ack {sessionId, upToSeq}`) after the insert commits. The
 runner reconnects with exponential backoff (capped) forever, so a server
 restart only delays events.
 
-Commands are rows in `runner_commands` (pending → acked or rejected; there is
-no durable "delivered" state and no execution receipt). They are resent on
-every connection until acked; the runner ignores ids it remembers having
-processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
+Commands are rows in `runner_commands` (pending → acked or rejected).
+The runner persists a receipt with recoverable command state before it acks.
+It keeps the receipt until the server confirms the row is settled. Upgraded
+runners reconcile receipts on reconnect. An overdue command is retried
+on the same connection. The input API serializes enqueue with stop and
+tells callers that stop may cancel queued commands. SSE clients resume with
+`Last-Event-ID` (or
 `?after=`): the server replays rows with `seq > id`, then follows live.
 
 ## Live browser
@@ -601,7 +602,7 @@ session and eight requests waiting per runner connection.
 
 Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 
-- **F12** Command receipts are recorded in memory before the state save, the 1,000-id cache can evict ids the server has not settled, delivery has no ack deadline or periodic re-read, and input accepted just before a stop can be cancelled after a 202.
+- **F12 (legacy runners)** Older runners keep a 1,000-id receipt cache and retry pending commands on ordinary reconnects. The server's periodic outbox read works with them.
 - **F13 (rest)** Docker can complete an already accepted mutation after its client request is cancelled. A late mutation can race with reconciliation because container names are reused across provision attempts.
 - **F14 (rest)** A cancel timeout fails the session's agent. A follow-up should restart the driver and resume the agent session. On POSIX, descendants that leave the agent's process group can survive until the sandbox stops. On Windows, cleanup signals the direct child.
 - **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.

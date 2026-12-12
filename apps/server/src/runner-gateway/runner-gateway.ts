@@ -12,6 +12,7 @@ import {
   RUNNER_WS_PATH,
   RUNNER_CAPABILITIES,
   type RunnerCapability,
+  type RunnerCommand,
   type RunnerMessage,
   type ServerMessage,
   type SessionEvent,
@@ -42,6 +43,8 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 45_000;
 /** A runner must send `hello` within this delay after connecting. */
 const HELLO_TIMEOUT_MS = 10_000;
+const COMMAND_POLL_MS = 2_000;
+const COMMAND_ACK_TIMEOUT_MS = 10_000;
 
 /** A text frame received from a runner and not handled yet. */
 interface HeldFrame {
@@ -63,8 +66,10 @@ interface Connection {
   lastSeenAt: number;
   /** Last time liveness was written to the database. */
   lastPersistedAt: number;
-  /** Commands already sent on this connection (resent on the next connection if not acked). */
-  sent: Set<string>;
+  /** Time each still-pending command was sent on this connection. */
+  sent: Map<string, number>;
+  /** Whether a bus signal or poll already queued an outbox read. */
+  deliveryQueued: boolean;
   /** Set when a newer connection of the same sandbox replaced this one: it may no longer write. */
   superseded: boolean;
   /** Messages are handled one at a time, in order. */
@@ -113,6 +118,7 @@ export class RunnerGateway {
   private readonly wakeups = new Set<string>();
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
+  private commandTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: (() => void)[] = [];
   /** The module that handles the live browser's messages, frames and viewer stream. */
   private listener: RunnerLinkListener | null = null;
@@ -152,13 +158,16 @@ export class RunnerGateway {
     this.unsubscribe.push(
       this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
-        if (connection?.ready) this.enqueue(connection, () => this.deliverCommands(connection));
+        if (connection !== undefined) this.queueDelivery(connection);
       }),
       this.bus.subscribe('sandbox.ended', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
         if (connection !== undefined) void this.revalidate([connection]);
       }),
     );
+    this.commandTimer = setInterval(() => {
+      for (const connection of this.connections.values()) this.queueDelivery(connection);
+    }, COMMAND_POLL_MS);
     this.pingTimer = setInterval(() => {
       this.pingAll();
     }, PING_INTERVAL_MS);
@@ -226,6 +235,7 @@ export class RunnerGateway {
    */
   close(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    if (this.commandTimer !== null) clearInterval(this.commandTimer);
     for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
     for (const connection of this.connections.values()) {
       connection.workspace.close();
@@ -292,7 +302,8 @@ export class RunnerGateway {
       orchestrator: new OrchestratorChannel(this.orchestratorTools, sandboxId),
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
-      sent: new Set(),
+      sent: new Map(),
+      deliveryQueued: false,
       superseded: false,
       queue: Promise.resolve(),
       inbox: new Set(),
@@ -575,7 +586,14 @@ export class RunnerGateway {
         this.listener?.message?.(connection.link, message);
         return;
       case 'command.ack':
-        await this.commands.settle(connection.sandboxId, message.commandId, null);
+        await this.trackWrite(
+          connection.sandboxId,
+          this.commands.settle(connection.sandboxId, message.commandId, null),
+        );
+        await this.confirmReceipts(connection, [message.commandId]);
+        return;
+      case 'command.receipts':
+        await this.confirmReceipts(connection, message.commandIds);
         return;
       case 'command.reject':
         this.logger.warn('runner rejected a command', {
@@ -738,21 +756,62 @@ export class RunnerGateway {
       sandboxId: connection.sandboxId,
       acked: live.map((session) => ({ sessionId: session.id, lastSeq: session.last_seq })),
       closed,
+      ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
     });
     connection.ready = true;
     this.listener?.ready?.(connection.link);
     await this.deliverCommands(connection);
   }
 
+  private async confirmReceipts(connection: Connection, ids: string[]): Promise<void> {
+    if (!connection.capabilities.has('command.receipts') || !this.isCurrent(connection)) return;
+    const settled = await this.commands.settled(connection.sandboxId, ids);
+    if (!this.isCurrent(connection)) return;
+    const bySession = new Map<string, string[]>();
+    for (const { id, session_id } of settled) {
+      const sessionIds = bySession.get(session_id);
+      if (sessionIds === undefined) bySession.set(session_id, [id]);
+      else sessionIds.push(id);
+    }
+    for (const [sessionId, commandIds] of bySession) {
+      this.send(connection, { type: 'command.settled', sessionId, commandIds });
+    }
+  }
+
+  private queueDelivery(connection: Connection): void {
+    if (!connection.ready || connection.deliveryQueued || !this.isCurrent(connection)) return;
+    connection.deliveryQueued = true;
+    this.enqueue(connection, async () => {
+      connection.deliveryQueued = false;
+      await this.deliverCommands(connection);
+    });
+  }
+
   private async deliverCommands(connection: Connection): Promise<void> {
-    if (connection.socket.readyState !== connection.socket.OPEN) return;
+    if (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
+      return;
     const pending = await this.commands.pending(connection.sandboxId);
     if (!this.isCurrent(connection)) return;
     const supports = (capability: RunnerCapability): boolean =>
       connection.capabilities.has(capability);
+    const pendingIds = new Set(pending.map(({ commandId }) => commandId));
+    for (const id of connection.sent.keys()) {
+      if (!pendingIds.has(id)) connection.sent.delete(id);
+    }
+    const retryBefore = performance.now() - COMMAND_ACK_TIMEOUT_MS;
     for (const command of pending) {
-      if (connection.sent.has(command.commandId)) continue;
-      connection.sent.add(command.commandId);
+      if (!this.isCurrent(connection)) return;
+      const sentAt = connection.sent.get(command.commandId);
+      // An ack can be queued behind earlier frames or still waiting in a paused socket.
+      if (
+        sentAt !== undefined &&
+        (sentAt > retryBefore ||
+          !supports('command.receipts') ||
+          connection.inbox.size > 0 ||
+          this.paused.has(connection))
+      ) {
+        continue;
+      }
       switch (command.kind) {
         case 'session.configure':
         case 'session.cancel_prompt':
@@ -823,8 +882,7 @@ export class RunnerGateway {
                 command,
                 connection.sandboxId,
                 () => {
-                  if (this.isCurrent(connection))
-                    this.send(connection, { type: 'command', command });
+                  this.sendCommand(connection, command);
                 },
               );
               if (!this.isCurrent(connection)) return;
@@ -915,9 +973,15 @@ export class RunnerGateway {
           continue;
         }
       }
-      if (!this.isCurrent(connection)) return;
-      this.send(connection, { type: 'command', command });
+      this.sendCommand(connection, command);
     }
+  }
+
+  private sendCommand(connection: Connection, command: RunnerCommand): void {
+    if (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
+      return;
+    connection.sent.set(command.commandId, performance.now());
+    this.send(connection, { type: 'command', command });
   }
 
   private async rejectCommand(

@@ -405,6 +405,7 @@ describe('capabilities', () => {
       'environment',
       'artifacts',
       'automation.prompts',
+      'command.receipts',
     ]);
   });
 

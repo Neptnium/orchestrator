@@ -28,10 +28,16 @@ export default {
     { method: 'GET', path: '/api/drivers', respond: () => json(200, drivers) },
     { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },
     sessionEndpoint('POST', /\/(?:prompts|cancel)/, () =>
-      json(202, { commandId: fixtureId(4, 99) } satisfies CommandAccepted),
+      json(202, {
+        commandId: fixtureId(4, 99),
+        mayBeCancelledOnStop: true,
+      } satisfies CommandAccepted),
     ),
     sessionEndpoint('POST', /\/config/, () =>
-      json(202, { commandId: fixtureId(4, 97) } satisfies CommandAccepted),
+      json(202, {
+        commandId: fixtureId(4, 97),
+        mayBeCancelledOnStop: true,
+      } satisfies CommandAccepted),
     ),
     sessionEndpoint('DELETE', /\/prompts\/(.*)/, (session, _request, match) => {
       // Like the server: 409 when the event log shows the prompt is not queued.
@@ -39,7 +45,10 @@ export default {
       if (!queuedPrompts(session.events).some((prompt) => prompt.commandId === commandId)) {
         return error(409, 'Conflict', 'Prompt is not queued');
       }
-      return json(202, { commandId: fixtureId(4, 96) } satisfies CommandAccepted);
+      return json(202, {
+        commandId: fixtureId(4, 96),
+        mayBeCancelledOnStop: true,
+      } satisfies CommandAccepted);
     }),
   ],
 } satisfies FixtureContribution;

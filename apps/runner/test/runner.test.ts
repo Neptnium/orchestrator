@@ -1,13 +1,18 @@
 import { MAX_FRAME_BYTES } from '@app/protocol';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDriver } from '../src/drivers/registry.js';
 import { RESTARTED_DURING_TURN } from '../src/session/session-runtime.js';
-import { SessionStore, sessionsRoot } from '../src/store/session-store.js';
+import {
+  SessionStateSchema,
+  SessionStore,
+  sessionsRoot,
+  STATE_FILE,
+} from '../src/store/session-store.js';
 import {
   delay,
   expectCompleteLog,
@@ -43,6 +48,39 @@ async function exists(path: string): Promise<boolean> {
     () => false,
   );
 }
+
+it('F12: settles receipts after both sides restart and applies a pending resend only once', async () => {
+  const sessionId = randomUUID();
+  h.server.commandReceipts = true;
+  h.server.holdReceiptConfirmations = true;
+  const runner = await h.startRunner();
+  await h.attach(sessionId);
+  const first = randomUUID();
+  const second = randomUUID();
+  for (const commandId of [first, second]) {
+    h.server.sendCommand({ commandId, sessionId, kind: 'session.configure', model: null });
+  }
+  await h.nth(sessionId, 'session.configured', 2);
+  await waitFor(() => h.storage.commands.get(second)?.status === 'acked', 'configuration ack');
+  await h.stopRunner(runner);
+  const statePath = join(sessionsRoot(h.dataDir), sessionId, STATE_FILE);
+  const receipts = async () =>
+    SessionStateSchema.parse(JSON.parse(await readFile(statePath, 'utf8'))).processedCommandIds;
+  expect(await receipts()).toEqual(expect.arrayContaining([first, second]));
+
+  h.storage.forgetAck(second);
+  await h.restartServer(0);
+  h.server.commandReceipts = true;
+  await h.startRunner();
+  await vi.waitFor(async () => {
+    expect(await receipts()).toEqual([]);
+  });
+  expect(h.storage.commands.get(first)).toMatchObject({ deliveries: 1, acks: 1 });
+  expect(h.storage.commands.get(second)).toMatchObject({ deliveries: 2, acks: 2 });
+  expect(h.storage.ofType(sessionId, 'session.configured').map((e) => e.payload.commandId)).toEqual(
+    [first, second],
+  );
+});
 
 describe('attach and turns', () => {
   it('stores every event of an allowed turn exactly once, contiguous from nextSeq', async () => {

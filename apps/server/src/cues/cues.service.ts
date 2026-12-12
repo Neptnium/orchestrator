@@ -328,7 +328,7 @@ export class CuesService {
       scriptCommandId,
     });
     this.commands.notify(run.sandbox_id);
-    return { commandId: command.commandId };
+    return { commandId: command.commandId, mayBeCancelledOnStop: true };
   }
 
   private async isClosing(db: DbOrTx, sessionId: string, status: SessionStatus): Promise<boolean> {
