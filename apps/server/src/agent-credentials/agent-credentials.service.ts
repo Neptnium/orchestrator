@@ -23,6 +23,8 @@ import { sealAgentCredential } from './credential-seal.js';
 /** Message of each refusal; none quotes a value. */
 const REFUSAL_MESSAGES: Readonly<Record<AgentCredentialErrorCode, string>> = {
   unauthorized: 'Missing or invalid runner token',
+  token_superseded: 'The runner token belongs to an earlier generation of its sandbox',
+  insufficient_scope: 'The runner token lacks the agent_credential scope',
   not_found: 'No such session for this runner',
   session_closed: 'The session ended or is stopping',
   not_configured: 'The server has no credential for this agent',

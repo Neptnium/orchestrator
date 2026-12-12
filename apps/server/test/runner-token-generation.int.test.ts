@@ -13,6 +13,7 @@ import {
   RUNNER_TOKEN_SCOPES,
   RUNNER_WS_PATH,
   RunnerAuthErrorSchema,
+  runnerAgentCredentialPath,
   runnerArtifactUploadPath,
   runnerAttachmentPath,
   runnerEnvironmentPath,
@@ -173,6 +174,13 @@ async function routes(sessionId: string, token: string) {
         body: JSON.stringify({ requestId: randomUUID() }),
       }),
     ),
+    agentCredential: await answer(
+      await fetch(`${server.url}${runnerAgentCredentialPath(sessionId)}`, {
+        method: 'POST',
+        headers: json,
+        body: JSON.stringify({ requestId: randomUUID() }),
+      }),
+    ),
     attachment: await answer(
       await fetch(`${server.url}${runnerAttachmentPath(sessionId, randomUUID())}`, {
         headers: { authorization },
@@ -281,9 +289,13 @@ describe('runner token scopes', () => {
     expect(await upgradeRefusal(token)).toEqual(missing);
     expect(await authorize(token, 'events')).toEqual({ ok: false, code: 'insufficient_scope' });
 
+    // Past the token, the agent credential route answers no credential (a fake session).
+    expect(withoutEvents.agentCredential).toEqual({ status: 200, code: null });
+
     await setScopes(sandboxId, ['events']);
     const eventsOnly = await routes(sessionId, token);
     expect(eventsOnly.git).toEqual(missing);
+    expect(eventsOnly.agentCredential).toEqual(missing);
     expect(eventsOnly.environment.status).toBe(200);
     expect(eventsOnly.attachment.code).toBe('not_found');
     expect(await authorize(token, 'agent_credential')).toEqual({

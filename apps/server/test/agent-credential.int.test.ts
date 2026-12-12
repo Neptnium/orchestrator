@@ -294,6 +294,36 @@ describe('with the Claude token configured', () => {
     expect(sandbox.status).not.toBe('failed');
   });
 
+  it('refuses a token without the agent_credential scope, and one of an earlier generation', async () => {
+    const session = await createSession(test.api, { driver: 'claude-code' });
+    await waitForSandboxStart(test.api, session.id);
+    const token = test.provider.tokenOf(session.sandboxId ?? '');
+    expect(await credentialOf(test, session)).toHaveLength(1);
+    const scopes = (values: string[]) =>
+      test.db
+        .updateTable('runner_tokens')
+        .set({ scopes: values })
+        .where('sandbox_id', '=', session.sandboxId ?? '')
+        .execute();
+
+    await scopes(['events', 'git']);
+    const withoutScope = await credentialRequest(test, session.id, token);
+    expect(await withoutScope.clone().text()).not.toContain(TOKEN);
+    await refusal(withoutScope, 403, 'insufficient_scope');
+
+    await scopes(['agent_credential']);
+    expect(await credentialOf(test, session)).toHaveLength(1);
+    // A new generation of the sandbox (a new container): the token no longer holds.
+    await test.db
+      .updateTable('sandboxes')
+      .set({ generation: sql<number>`generation + 1` })
+      .where('id', '=', session.sandboxId ?? '')
+      .execute();
+    const superseded = await credentialRequest(test, session.id, token);
+    expect(await superseded.clone().text()).not.toContain(TOKEN);
+    await refusal(superseded, 401, 'token_superseded');
+  });
+
   it('refuses once a stop is queued, before the session has ended', async () => {
     const session = await createSession(test.api, { driver: 'claude-code' });
     const { runner } = await attach(test, session, [CAPABILITY]);

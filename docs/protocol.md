@@ -732,7 +732,7 @@ wire never carries more than `Authorization: Bearer <runner token>`.
 | Scope              | Allows                                                                                                                                                                                                          |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `events`           | the WebSocket (`RUNNER_WS_PATH`): events, command acknowledgements and rejections, answers to the server's requests, orchestrator tools; and the session's environment, prompt attachments and artifact uploads |
-| `agent_credential` | reading the agent's credential                                                                                                                                                                                  |
+| `agent_credential` | the agent credential (`runnerAgentCredentialPath`, see "Agent credential")                                                                                                                                      |
 | `git`              | git credentials (`runnerGitCredentialPath`)                                                                                                                                                                     |
 
 A sandbox's runner gets every scope today.
@@ -2287,13 +2287,16 @@ Content-Type: application/json
   `CODEX_API_KEY`), all of them `SECRET_ENV_NAMES`, each at most once. A
   value has 8 (`MIN_SECRET_LENGTH`, so it can be redacted) to 16,384
   characters, without NUL.
-- **Who may ask.** Only a runner token, presented from its sandbox's
-  address, for a session attached to that sandbox. The route ignores login
-  cookies and answers `Cache-Control: no-store`. (Runner token scopes are
-  planned; this route will require `agent_credential`.)
+- **Who may ask.** Only a runner token of the sandbox's current generation,
+  with the `agent_credential` scope, presented from its sandbox's address,
+  for a session attached to that sandbox (`SandboxesService.authorizeRunner`,
+  see "Runner tokens"). The route ignores login cookies and answers
+  `Cache-Control: no-store`.
 - **Errors** are `AgentCredentialError` bodies (`code`, `requestId` or null,
   and a message that quotes no value): `unauthorized` 401 (missing or
-  invalid runner token), `not_found` 404 (no such session, or not this
+  invalid runner token), `token_superseded` 401 (a token of an earlier
+  generation of the sandbox), `insufficient_scope` 403 (the token lacks
+  `agent_credential`), `not_found` 404 (no such session, or not this
   sandbox's: one code for both), `session_closed` 410 (the session ended, is
   stopping, or has a detach queued: Cleanup may still run in the sandbox,
   and gets no credential), `not_configured` 409 (the driver needs a

@@ -122,6 +122,8 @@ describe('agent credential route', () => {
     );
     expect(AGENT_CREDENTIAL_HTTP_STATUS).toEqual({
       unauthorized: 401,
+      token_superseded: 401,
+      insufficient_scope: 403,
       not_found: 404,
       session_closed: 410,
       not_configured: 409,

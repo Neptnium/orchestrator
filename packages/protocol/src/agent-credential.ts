@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { IdSchema, MIN_SECRET_LENGTH } from './common.js';
 import type { SECRET_ENV_NAMES } from './redaction.js';
+import { RUNNER_AUTH_ERROR_CODES, RUNNER_AUTH_HTTP_STATUS } from './runner-tokens.js';
 
 /*
  * The agent credential: what an agent CLI needs to reach its model (today
@@ -193,7 +194,10 @@ export type AgentCredentialResponse = z.infer<typeof AgentCredentialResponseSche
  * Error codes of the agent credential route.
  *
  * @remarks
- * `unauthorized`: missing or invalid runner token. `not_found`: no such
+ * The runner token codes (`RUNNER_AUTH_ERROR_CODES`): `unauthorized`
+ * (missing or invalid token), `token_superseded` (issued for an earlier
+ * generation of the sandbox) and `insufficient_scope` (the token lacks
+ * `agent_credential`). `not_found`: no such
  * session, or it is not attached to the token's sandbox (one code for both).
  * `session_closed`: the session ended, is stopping, or has a detach queued
  * (Cleanup may still run; it gets no credential). `not_configured`: the session's
@@ -205,7 +209,7 @@ export type AgentCredentialResponse = z.infer<typeof AgentCredentialResponseSche
  * else; the runner may ask again.
  */
 export const AGENT_CREDENTIAL_ERROR_CODES = [
-  'unauthorized',
+  ...RUNNER_AUTH_ERROR_CODES,
   'not_found',
   'session_closed',
   'not_configured',
@@ -221,7 +225,7 @@ export type AgentCredentialErrorCode = z.infer<typeof AgentCredentialErrorCodeSc
 
 /** HTTP status of each agent credential error code. */
 export const AGENT_CREDENTIAL_HTTP_STATUS: Readonly<Record<AgentCredentialErrorCode, number>> = {
-  unauthorized: 401,
+  ...RUNNER_AUTH_HTTP_STATUS,
   not_found: 404,
   session_closed: 410,
   not_configured: 409,

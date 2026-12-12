@@ -2,7 +2,6 @@ import { type IncomingMessage, STATUS_CODES } from 'node:http';
 import {
   Body,
   Controller,
-  Headers,
   HttpCode,
   HttpException,
   Inject,
@@ -31,8 +30,9 @@ import { AgentCredentialRefusal, AgentCredentialsService } from './agent-credent
  * @remarks
  * `POST /api/runner/sessions/:sessionId/agent-credential`
  * (`runnerAgentCredentialPath`), see docs/protocol.md, "Agent credential".
- * Only a runner token, presented from its sandbox's address, opens it: the
- * route ignores login cookies, so its answer cannot reach a browser, and
+ * Only a runner token of the sandbox's current generation, with the
+ * `agent_credential` scope, presented from its sandbox's address, opens it
+ * (`SandboxesService.authorizeRunner`): the route ignores login cookies, so its answer cannot reach a browser, and
  * every answer says `Cache-Control: no-store`. The answer is sealed to the
  * sandbox's key, so the plain `http://` runner channel never carries the
  * credential in clear. Nothing here logs or stores the answer, only the
@@ -55,9 +55,8 @@ export class RunnerAgentCredentialController {
    * Answers the agent credential of a session of the calling runner's sandbox.
    *
    * @param sessionId - Session whose agent the runner starts.
-   * @param authorization - `Bearer <runner token>`.
    * @param body - `AgentCredentialRequest`.
-   * @param incoming - HTTP request carrying the runner's socket address.
+   * @param incoming - HTTP request carrying `Bearer <runner token>` and the runner's socket address.
    * @param response - Receives `Cache-Control: no-store`, whatever the answer.
    * @returns The credential sealed to the sandbox's key (200), or null when
    *   the driver needs none.
@@ -68,7 +67,6 @@ export class RunnerAgentCredentialController {
   @HttpCode(200)
   async credential(
     @Param('sessionId') sessionId: string,
-    @Headers('authorization') authorization: string | undefined,
     @Body() body: unknown,
     @Req() incoming: IncomingMessage,
     @Res({ passthrough: true }) response: Response,
@@ -82,19 +80,14 @@ export class RunnerAgentCredentialController {
         requestId.success ? requestId.data : null,
       );
 
-    const header = authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
-    // The runner token authenticates the sandbox, as on the other runner
-    // routes. Once runner tokens carry scopes, this route requires
-    // `agent_credential`.
-    const sandbox =
-      token === ''
-        ? undefined
-        : await this.sandboxes
-            .authenticateRunner(token, incoming.socket.remoteAddress)
-            .catch(() => null);
-    if (sandbox === null) throw fail('internal');
-    if (sandbox === undefined) throw fail('unauthorized');
+    // The runner token must be of the sandbox's current generation, come
+    // from its address and carry the `agent_credential` scope.
+    const auth = await this.sandboxes
+      .authorizeRunner(incoming, 'agent_credential')
+      .catch(() => null);
+    if (auth === null) throw fail('internal');
+    if (!auth.ok) throw fail(auth.code);
+    const { sandbox } = auth;
 
     const session = IdSchema.safeParse(sessionId);
     if (!session.success) throw fail('not_found');
