@@ -1029,7 +1029,8 @@ resent on every connection):
 | `automation.prompts`    | copies the prompt source `automation` into `user.message`                                                         |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
-`approval_modes`, `agent.models` and `workspace.rpc`. It rejects
+`approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
+Chromium binary is installed in its sandbox. It rejects
 (`command.reject`) the commands of the capabilities it does not announce
 (`session.stop_task`, `session.link_pull_request`,
 `session.fail_pull_request`) if it receives them, so a stray one is not

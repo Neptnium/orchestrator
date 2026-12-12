@@ -30,7 +30,10 @@ Run the stack: see README.md, "Quick start".
   and `apps/runner/src/drivers/agent-driver.ts`.
 - `apps/runner/src`: `runner.ts` (lifecycle), `connection/` (WebSocket
   client), `store/` (on-disk buffer), `session/` (turn wrapper, workspace),
-  `drivers/` (AgentDriver, fake driver, registry).
+  `drivers/` (AgentDriver, fake driver, registry), `browser/` (the
+  sandbox's Chromium, its frames, the `orch-browser` command).
+- Live browser: `apps/runner/src/browser` and `apps/server/src/browser`
+  (relay of frames to viewers). ARCHITECTURE.md, "Live browser".
 - `apps/web/src`: `routes/`, `components/`, `lib/` (API client, SSE hook,
   timeline fold).
 - `docs/design/v2`: the target interface. `SPEC.md` (tokens, components, rules), `preview/*.html` (mockups: open at 1440 px wide, 390 px for mobile), `boards/*.dc.html` (their source). The "Canvas file rules" section in `SPEC.md` applies to the design tool, and the path it lists is the tool's scratchpad. Put repository artboards in `docs/design/v2/boards/`.
@@ -81,3 +84,10 @@ Run the stack: see README.md, "Quick start".
   while it runs, or it tests (or fails to build) a half-written state.
 - `docker compose config` prints the resolved environment, secrets included
   (`.env.secrets` is loaded into the server). Never paste or log its output.
+- The callback of a socket write gets `null` on success on some Node
+  versions and `undefined` on others, whatever the types say: test it with
+  `if (!error)`. The host and the sandbox image run different Node patch
+  versions, so run runner changes in the image (the e2e) before trusting
+  host tests (found in K1: the runner died at its first DevTools command).
+- `esbuild-wasm` crashes when it prints its summary to a stdout that is a
+  file. `apps/runner/bundle.mjs` prints its own; keep `logLevel: 'warning'`.
