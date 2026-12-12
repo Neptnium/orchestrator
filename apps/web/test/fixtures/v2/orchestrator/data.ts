@@ -29,16 +29,19 @@ import { workerBySlug, type V2WorkerFixture } from '../shared/sessions.ts';
  */
 
 /** The live orchestrator session of cctf-2 (the chat). */
-export const ORCHESTRATOR_SESSION_ID = fixtureId(2, 300);
+export const ORCHESTRATOR_SESSION_ID = fixtureId(2, 700);
 
 /** The orchestrator session `POST /api/projects/:id/orchestrator` creates from the home. */
-export const STARTED_ORCHESTRATOR_ID = fixtureId(2, 301);
+export const STARTED_ORCHESTRATOR_ID = fixtureId(2, 701);
 
 /** A speed-trap worker whose chat has two messages of the orchestrator. */
-export const MESSAGED_WORKER_ID = fixtureId(2, 302);
+export const MESSAGED_WORKER_ID = fixtureId(2, 702);
+
+/** A worker the orchestrator spawned whose first prompt its runner refused (a failed start). */
+export const FAILED_WORKER_ID = fixtureId(2, 703);
 
 /** A worker the orchestrator spawned and the user deleted since (`GET` answers 404). */
-export const REMOVED_WORKER_ID = fixtureId(2, 399);
+export const REMOVED_WORKER_ID = fixtureId(2, 799);
 
 /** Command id of the first prompt the home sends (`POST .../prompts`). */
 export const FIRST_PROMPT_COMMAND_ID = fixtureId(4, 3099);
@@ -74,6 +77,8 @@ interface SessionInput {
   summary?: Partial<SessionSummary>;
   /** Stop after `session.created`: the sandbox is still starting. */
   provisioning?: boolean;
+  /** The sandbox was released (a failed start): stopped, no runner. */
+  released?: boolean;
 }
 
 /** A fixture session: what the API and the stream return for it. */
@@ -154,10 +159,11 @@ function fixtureSession(input: SessionInput): OrchestratorSessionFixture {
     ...input.summary,
     sandbox: {
       id: sandboxId,
-      status: input.provisioning === true ? 'starting' : 'running',
+      status:
+        input.provisioning === true ? 'starting' : input.released === true ? 'stopped' : 'running',
       provider: 'docker',
       providerRef: `orch-sbx-${input.name}`,
-      runnerConnected: input.provisioning !== true,
+      runnerConnected: input.provisioning !== true && input.released !== true,
       statusReason: null,
       createdAt: at(0),
       updatedAt: last,
@@ -255,6 +261,9 @@ function sample(slug: string): {
 /** The worker's title the user deleted. */
 const REMOVED_TITLE = "Crypto easy : calendrier de l'Avent chiffré (advent-cipher)";
 
+/** Title of the worker whose start failed. */
+const FAILED_TITLE = 'Crypto medium : coffre-fort du traîneau (sleigh-vault)';
+
 /**
  * The cctf-2 orchestrator, working (V2OrchestratorChat.html):
  * - turn 1 (folded): three workers spawned, now "Needs your input"
@@ -265,7 +274,7 @@ const REMOVED_TITLE = "Crypto easy : calendrier de l'Avent chiffré (advent-ciph
  *   "Working" (elf-run).
  */
 export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
-  index: 300,
+  index: 700,
   name: 'orchestrator',
   title: null,
   role: 'orchestrator',
@@ -299,13 +308,19 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
       driver: 'claude-code',
       branch: 'ao/advent-cipher/root',
     }),
+    ...spawn('turn-1', 'call-8', 55, {
+      id: FAILED_WORKER_ID,
+      title: FAILED_TITLE,
+      driver: 'codex',
+      branch: 'ao/sleigh-vault/root',
+    }),
     {
       type: 'assistant.delta',
       at: 60,
       payload: {
         turnId: 'turn-1',
         messageId: 'msg-2',
-        text: 'Les trois workers tournent. Je te préviens dès que l’un d’eux a besoin de toi.',
+        text: 'Les quatre workers démarrent. Je te préviens dès que l’un d’eux a besoin de toi.',
       },
     },
     {
@@ -316,6 +331,37 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
         stopReason: 'end_turn',
         usage: { inputTokens: 21_480, outputTokens: 1_920 },
       },
+    },
+    {
+      // The worker's runner refused its first prompt: a failed start (docs/protocol.md "Worker start").
+      type: 'user.message',
+      at: 120,
+      payload: {
+        commandId: fixtureId(4, 3004),
+        text: `Le premier prompt du worker « ${FAILED_TITLE} » a échoué : son runner n'accepte pas les messages de l'orchestrateur.`,
+        source: {
+          kind: 'worker_waiting',
+          sessionId: FAILED_WORKER_ID,
+          title: FAILED_TITLE,
+          reason: 'failed',
+          notificationId: null,
+        },
+      },
+    },
+    { type: 'turn.started', at: 121, payload: { turnId: 'turn-2', commandId: fixtureId(4, 3004) } },
+    {
+      type: 'assistant.delta',
+      at: 126,
+      payload: {
+        turnId: 'turn-2',
+        messageId: 'msg-1',
+        text: "sleigh-vault n'a pas démarré : son runner a refusé mon premier message. Je le relance avec un autre agent si tu veux.",
+      },
+    },
+    {
+      type: 'turn.completed',
+      at: 128,
+      payload: { turnId: 'turn-2', stopReason: 'end_turn', usage: null },
     },
     {
       type: 'user.message',
@@ -332,12 +378,12 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
         },
       },
     },
-    { type: 'turn.started', at: 601, payload: { turnId: 'turn-2', commandId: fixtureId(4, 3002) } },
+    { type: 'turn.started', at: 601, payload: { turnId: 'turn-3', commandId: fixtureId(4, 3002) } },
     {
       type: 'assistant.delta',
       at: 606,
       payload: {
-        turnId: 'turn-2',
+        turnId: 'turn-3',
         messageId: 'msg-1',
         text: 'toy-debug-port veut ouvrir `/dev/ttyUSB0` : c’est à toi de répondre à sa demande d’autorisation, je ne peux pas le faire à ta place.',
       },
@@ -345,7 +391,7 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
     {
       type: 'turn.completed',
       at: 608,
-      payload: { turnId: 'turn-2', stopReason: 'end_turn', usage: null },
+      payload: { turnId: 'turn-3', stopReason: 'end_turn', usage: null },
     },
     {
       type: 'user.message',
@@ -358,13 +404,13 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
     {
       type: 'turn.started',
       at: 2401,
-      payload: { turnId: 'turn-3', commandId: fixtureId(4, 3003) },
+      payload: { turnId: 'turn-4', commandId: fixtureId(4, 3003) },
     },
     {
       type: 'assistant.delta',
       at: 2410,
       payload: {
-        turnId: 'turn-3',
+        turnId: 'turn-4',
         messageId: 'msg-1',
         text: "Je vérifie l'état des workers avant d'en lancer trois de plus.",
       },
@@ -373,7 +419,7 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
       type: 'tool.call',
       at: 2412,
       payload: {
-        turnId: 'turn-3',
+        turnId: 'turn-4',
         toolCallId: 'call-4',
         name: 'other',
         title: TOOL('list_workers'),
@@ -385,7 +431,7 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
       type: 'tool.result',
       at: 2413,
       payload: {
-        turnId: 'turn-3',
+        turnId: 'turn-4',
         toolCallId: 'call-4',
         status: 'completed',
         output: '9 workers: 4 working, 3 in review, 1 ready, 1 waiting for the user.',
@@ -395,19 +441,19 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
       type: 'assistant.delta',
       at: 2420,
       payload: {
-        turnId: 'turn-3',
+        turnId: 'turn-4',
         messageId: 'msg-2',
         text: "Je lance les trois workers : traînées d'étoiles, boule de Noël et footing de l'elfe.",
       },
     },
-    ...spawn('turn-3', 'call-5', 2425, sample('star-trails')),
-    ...spawn('turn-3', 'call-6', 2430, sample('christmas-bauble')),
-    ...spawn('turn-3', 'call-7', 2435, sample('elf-run')),
+    ...spawn('turn-4', 'call-5', 2425, sample('star-trails')),
+    ...spawn('turn-4', 'call-6', 2430, sample('christmas-bauble')),
+    ...spawn('turn-4', 'call-7', 2435, sample('elf-run')),
     {
       type: 'assistant.delta',
       at: 2450,
       payload: {
-        turnId: 'turn-3',
+        turnId: 'turn-4',
         messageId: 'msg-3',
         text: "Les trois workers tournent, chacun sur sa propre branche. Traînées d'étoiles avait déjà un brouillon solide : la PR #96 est ouverte et attend ta review. Je te préviens dès que l'un d'eux a besoin de toi ou qu'une CI passe au vert.",
       },
@@ -417,7 +463,7 @@ export const orchestratorSession: OrchestratorSessionFixture = fixtureSession({
 
 /** The orchestrator session the home creates: its sandbox is still starting. */
 export const startedOrchestratorSession: OrchestratorSessionFixture = fixtureSession({
-  index: 301,
+  index: 701,
   name: 'orchestrator',
   title: null,
   role: 'orchestrator',
@@ -443,7 +489,7 @@ export const LONG_ORCHESTRATOR_MESSAGE = [
  * orchestrator's; it works on the second.
  */
 export const messagedWorkerSession: OrchestratorSessionFixture = fixtureSession({
-  index: 302,
+  index: 702,
   name: 'speed-trap',
   title: 'OSINT multi : radar et plaque floutée (speed-trap)',
   role: 'worker',
@@ -526,11 +572,40 @@ export const messagedWorkerSession: OrchestratorSessionFixture = fixtureSession(
   ],
 });
 
+/**
+ * The worker whose start failed: its runner refused the orchestrator's first
+ * prompt, so the server failed the session (`protocol_error`) and released
+ * its sandbox.
+ */
+export const failedWorkerSession: OrchestratorSessionFixture = fixtureSession({
+  index: 703,
+  name: 'sleigh-vault',
+  title: FAILED_TITLE,
+  role: 'worker',
+  driver: 'codex',
+  status: 'failed',
+  createdMinutes: FIXTURE_NOW_MINUTES - 49,
+  released: true,
+  summary: { parentSessionId: ORCHESTRATOR_SESSION_ID, branch: 'ao/sleigh-vault/root' },
+  history: [
+    {
+      type: 'session.failed',
+      at: 9,
+      payload: {
+        reason: 'protocol_error',
+        message:
+          "The worker's runner refused its first prompt: it does not accept orchestrator prompts.",
+      },
+    },
+  ],
+});
+
 /** Every session these fixtures serve. */
 export const orchestratorSessions: readonly OrchestratorSessionFixture[] = [
   orchestratorSession,
   startedOrchestratorSession,
   messagedWorkerSession,
+  failedWorkerSession,
 ];
 
 /**

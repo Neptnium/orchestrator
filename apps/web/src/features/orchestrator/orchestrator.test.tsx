@@ -24,6 +24,7 @@ import {
   workerBySlug,
 } from '../../../test/fixtures/v2';
 import {
+  FAILED_WORKER_ID,
   MESSAGED_WORKER_ID,
   ORCHESTRATOR_SESSION_ID,
   REMOVED_WORKER_ID,
@@ -334,14 +335,18 @@ describe('orchestrator chat', () => {
     const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
     await waitFor(() => hasText('Removed'));
     const first = spawnLists()[0];
+    await waitFor(() => hasText('Failed', first));
     expect(rowTexts(first)).toEqual([
       'IoT easy : port de debug UART (toy-debug-port)Needs your input',
       'Crypto easy : papier cadeau XOR (gift-wrap)Archived',
       "Crypto easy : calendrier de l'Avent chiffré (advent-cipher)Removed",
+      // Its runner refused the first prompt: a failed start, in red.
+      'Crypto medium : coffre-fort du traîneau (sleigh-vault)Failed',
     ]);
     // A removed worker has no session to open.
     const rows = Array.from(first?.querySelectorAll('li') ?? []);
-    expect(rows.map((row) => row.querySelector('a') !== null)).toEqual([true, true, false]);
+    expect(rows.map((row) => row.querySelector('a') !== null)).toEqual([true, true, false, true]);
+    expect(rows[3]?.querySelector('span.text-red')?.textContent).toBe('Failed');
     // The block stays in sight while its turn is folded under "Worked for".
     const turn = Array.from(
       document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
@@ -356,9 +361,10 @@ describe('orchestrator chat', () => {
     const lookups = app.requests.filter(
       (request) =>
         request.path === `/api/sessions/${REMOVED_WORKER_ID}` ||
+        request.path === `/api/sessions/${FAILED_WORKER_ID}` ||
         request.path === `/api/sessions/${workerBySlug('gift-wrap').summary.id}`,
     );
-    expect(lookups).toHaveLength(2);
+    expect(lookups).toHaveLength(3);
   });
 
   it('asks about no listed worker while the project of the orchestrator is unknown', async () => {
@@ -423,6 +429,17 @@ describe('orchestrator chat', () => {
       hasText("Created worker OSINT multi : traînées d'étoiles, durée et latitude (star-trails)"),
     );
     expect(document.querySelector('main')?.textContent).not.toContain('mcp__');
+  });
+
+  it('says when a worker failed to start, linking to it', async () => {
+    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    const line = await waitFor(() =>
+      named<HTMLAnchorElement>(
+        'main a',
+        'Crypto medium : coffre-fort du traîneau (sleigh-vault) failed',
+      ),
+    );
+    expect(line.getAttribute('href')).toBe(`/sessions/${FAILED_WORKER_ID}`);
   });
 
   it('links the line of a waiting worker to it', async () => {
