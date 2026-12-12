@@ -344,6 +344,8 @@ keeps its workspace volume.
 | `ORCH_BLOB_MAX_OBJECT_BYTES`            |   `33554432` (32 MiB) | One stored blob                                                   |
 | `ORCH_BLOB_MAX_SESSION_BYTES`           | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
 | `ORCH_BLOB_MAX_STORE_BYTES`             |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`        |                 `200` | Composer attachments one user holds at once                       |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`        |  `1073741824` (1 GiB) | Bytes of the composer attachments one user holds at once          |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -355,6 +357,11 @@ Cleanup of a nested prefix measures only that subtree. After a failed disk
 mutation, the next quota check rebuilds the totals from disk. One server owns
 the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
+
+The attachment quotas (SEC-08) count every attachment row of the user. The
+server checks them before it reads the body (from `Content-Length`) and again,
+under a lock on the user's row, before it stores the bytes. An upload above
+either answers 409 with the code `limit_reached`, and nothing is stored.
 
 The inbound limits close nothing (SEC-02). The server handles a runner's
 messages one at a time. While the frames waiting for their turn reach a

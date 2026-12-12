@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import {
   BadRequestException,
   Controller,
@@ -10,20 +11,42 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import {
+  ARTIFACT_UPLOAD_HTTP_STATUS,
   AttachmentRefSchema,
+  type ArtifactUploadError,
   type AttachmentRef,
   MAX_ATTACHMENT_BYTES,
   MediaTypeSchema,
   type Me,
 } from '@app/protocol';
 import express, { type Request, type Response } from 'express';
+import { sql } from 'kysely';
 import { CurrentUser, RawMutation } from '../auth/auth.guard.js';
 import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { BLOB_STORE, type BlobStore } from './blob-store.js';
 
 const readRawBody = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES, inflate: false });
+
+/**
+ * Builds the final error of an upload above the owner's quota. The protocol
+ * has no attachment upload codes: this reuses the artifact upload's
+ * `limit_reached` body and status, and the web app shows its message.
+ * @param message - Human-readable reason, shown in the composer.
+ * @returns The 409 exception.
+ */
+function quotaError(message: string): HttpException {
+  const statusCode = ARTIFACT_UPLOAD_HTTP_STATUS.limit_reached;
+  const body: ArtifactUploadError = {
+    statusCode,
+    error: STATUS_CODES[statusCode] ?? 'Conflict',
+    message,
+    code: 'limit_reached',
+  };
+  return new HttpException(body, statusCode);
+}
 
 /** Uploads private attachments whose references can be included in prompts. */
 @Controller('api/attachments')
@@ -31,6 +54,7 @@ export class AttachmentsController {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /**
@@ -40,6 +64,7 @@ export class AttachmentsController {
    * @param request - Request with a media type and URL-encoded X-Attachment-Name.
    * @param response - Response passed through to the raw body parser.
    * @returns The stored metadata (201).
+   * @throws HttpException 409 `limit_reached` when the owner's attachment quota is full.
    */
   @RawMutation()
   @Post()
@@ -66,6 +91,9 @@ export class AttachmentsController {
       mediaType: mediaType.data,
       size: 0,
     });
+    // Refuse early, before buffering up to 25 MiB, when the quota is already full.
+    const declared = Number(request.get('Content-Length'));
+    await this.assertQuota(this.db, user.id, Number.isSafeInteger(declared) ? declared : 0);
     await new Promise<void>((resolve, reject) => {
       readRawBody(request, response, (error?: { status?: number }) => {
         if (error === undefined) resolve();
@@ -82,6 +110,16 @@ export class AttachmentsController {
     if (ref === undefined) throw new Error('Missing attachment reference');
 
     const key = `attachments/${user.id}/${metadata.id}`;
+    // The owner's row lock makes concurrent uploads check the quota one at a time.
+    await this.db.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom('users')
+        .select('id')
+        .where('id', '=', user.id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      await this.assertQuota(tx, user.id, data.length);
+    });
     await this.blobs.put(key, data);
     try {
       await this.db
@@ -100,5 +138,25 @@ export class AttachmentsController {
       throw error;
     }
     return ref;
+  }
+
+  private async assertQuota(db: DbOrTx, ownerId: string, size: number): Promise<void> {
+    const { maxUserCount, maxUserBytes } = this.config.attachments;
+    const held = await db
+      .selectFrom('attachments')
+      .select([
+        sql<number>`count(*)::integer`.as('count'),
+        sql<number>`coalesce(sum(size), 0)::float8`.as('bytes'),
+      ])
+      .where('owner_id', '=', ownerId)
+      .executeTakeFirstOrThrow();
+    if (held.count < maxUserCount && held.bytes + size <= maxUserBytes) return;
+    const limit =
+      maxUserBytes >= 1024 ** 2
+        ? `${Math.floor(maxUserBytes / 1024 ** 2).toString()} MiB`
+        : `${maxUserBytes.toString()} bytes`;
+    throw quotaError(
+      `Attachment quota reached: at most ${maxUserCount.toString()} files and ${limit} per user`,
+    );
   }
 }
