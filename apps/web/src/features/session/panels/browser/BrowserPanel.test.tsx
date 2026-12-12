@@ -414,8 +414,8 @@ describe('browser viewer', () => {
     vi.stubGlobal(
       'URL',
       class extends URL {
-        static createObjectURL = () => 'blob:frame';
-        static revokeObjectURL = revoke;
+        static override createObjectURL = () => 'blob:frame';
+        static override revokeObjectURL = revoke;
       },
     );
     vi.stubGlobal(
