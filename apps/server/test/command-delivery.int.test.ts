@@ -85,7 +85,7 @@ function confirmations(runner: FakeRunner): string[] {
   );
 }
 
-it('F12: polls for missed signals, redelivers after an ack deadline, and recovers settlement after a restart', async () => {
+it('F12: redelivers on the same socket after an ack deadline and recovers settlement after a restart', async () => {
   const { session, runner, path } = await attached(['command.receipts']);
   expect(runner.welcome?.commandReceipts).toBe(true);
   vi.spyOn(server.app.get(CommandsService), 'notify').mockImplementation(() => undefined);
@@ -97,15 +97,15 @@ it('F12: polls for missed signals, redelivers after an ack deadline, and recover
   await waitFor(() => deliveries().length === 1 || undefined, 'polled delivery', 6_000);
   expect(await commandStatus(commandId)).toEqual({ status: 'pending' });
   await waitFor(
-    () => runner.socket?.readyState === WebSocket.CLOSED || undefined,
-    'overdue acknowledgement closed the socket',
+    () => deliveries().length >= 2 || runner.socket?.readyState === WebSocket.CLOSED || undefined,
+    'overdue command redelivered on the same socket',
     16_000,
   );
-  expect(deliveries()).toHaveLength(1);
+  expect(runner.socket?.readyState).toBe(WebSocket.OPEN);
+  expect(deliveries()).toHaveLength(2);
 
-  const reconnected = await connect(session, ['command.receipts']);
-  expect((await reconnected.nextCommand('session.prompt')).commandId).toBe(commandId);
-  await waitFor(() => confirmations(reconnected).includes(commandId) || undefined, 'settlement');
+  runner.send({ type: 'command.ack', commandId });
+  await waitFor(() => confirmations(runner).includes(commandId) || undefined, 'settlement');
   expect(await commandStatus(commandId)).toEqual({ status: 'acked' });
 
   await server.close();
