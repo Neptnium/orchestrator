@@ -146,6 +146,21 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     return rows.map((row) => row.account_label);
   }
 
+  /** Stops an attached session (its runner detaches at `seq`) and deletes it. */
+  async function stopAndDelete(session: SessionDetail, runner: FakeRunner, seq: number) {
+    const path = `/api/sessions/${session.id}`;
+    expect((await api.request('POST', `${path}/stop`)).status).toBe(202);
+    await runner.nextCommand('session.detach');
+    await runner.emit(session.id, seq, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', path);
+      return detail.status === 'stopped' ? true : undefined;
+    }, 'stopped session');
+    expect((await api.request('DELETE', path)).status).toBe(204);
+  }
+
   /** The session's `needs_input` notifications, oldest first. */
   function needsInput(sessionId: string) {
     return db
@@ -456,6 +471,19 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
       { key: key('a'), unread: false },
       { key: key('c'), unread: false },
     ]);
+
+    // The other order: the later request is answered first, then the one that raised the alert.
+    await emit(permission('f'), permission('g'));
+    expect(await emit(resolved('g'))).toEqual([
+      { key: key('a'), unread: false },
+      { key: key('c'), unread: false },
+      { key: key('f'), unread: true },
+    ]);
+    expect(await emit(resolved('f'))).toEqual([
+      { key: key('a'), unread: false },
+      { key: key('c'), unread: false },
+      { key: key('f'), unread: false },
+    ]);
   });
 
   it('deletes notification receipts with their session', async () => {
@@ -472,19 +500,27 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     expect(raised).not.toBeNull();
     expect(await receiptKeys(session.id)).toHaveLength(2);
 
-    const path = `/api/sessions/${session.id}`;
-    expect((await api.request('POST', `${path}/stop`)).status).toBe(202);
-    await runner.nextCommand('session.detach');
-    await runner.emit(session.id, 5, [
-      { type: 'session.detached', payload: { reason: 'stop_requested' } },
-    ]);
-    await waitFor(async () => {
-      const detail = await api.json<SessionDetail>('GET', path);
-      return detail.status === 'stopped' ? true : undefined;
-    }, 'stopped session');
-    expect((await api.request('DELETE', path)).status).toBe(204);
+    await stopAndDelete(session, runner, 5);
     expect(await receiptKeys(session.id)).toEqual([]);
     expect(await receiptKeys(kept.session.id)).toHaveLength(1);
+  });
+
+  it('keeps a CI failure receipt when the session that raised it is deleted', async () => {
+    // Pull request sync dedupes CI failures by recipient, repository, PR and
+    // head, and can find the same pull request from another session.
+    const first = await attachedSession('ci first');
+    const second = await attachedSession('ci second');
+    const notifications = server.app.get(NotificationsService);
+    const ciFailed = (sessionId: string) =>
+      notifications.raise({
+        sessionId,
+        dedupeKey: 'ci:example/repo:7:0123abc',
+        subject: { type: 'ci_failed', pullRequestNumber: 7, fixing: false },
+        pullRequest: { number: 7, url: 'https://github.com/example/repo/pull/7' },
+      });
+    expect(await ciFailed(first.session.id)).not.toBeNull();
+    await stopAndDelete(first.session, first.runner, 3);
+    expect(await ciFailed(second.session.id)).toBeNull();
   });
 });
 
@@ -558,6 +594,7 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
             [planted, 'needs_input', key(planted, 'k3')],
             [honest, 'needs_input', key(honest, 'k1')],
             [honest, 'pr_opened', 'repo:1'],
+            [honest, 'ci_failed', 'ci:1'],
           ] as const
         ).map(([session_id, type, dedupe_key]) => ({
           id: randomUUID(),
@@ -586,6 +623,7 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
             ['needs_input', key(gone, 'k1')],
             ['pr_opened', 'repo:1'],
             ['pr_opened', 'repo:2'],
+            ['ci_failed', 'ci:1'],
           ] as const
         ).map(([type, dedupe_key]) => ({ user_id: ownerId, type, dedupe_key })),
       )
@@ -636,15 +674,16 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
         [key(planted, 'k3'), planted],
         ['repo:1', honest],
         ['repo:2', null],
+        ['ci:1', null],
       ]),
     );
-    expect(receipts).toHaveLength(5);
-    await db.deleteFrom('sessions').where('id', '=', planted).execute();
+    expect(receipts).toHaveLength(6);
+    await db.deleteFrom('sessions').where('id', 'in', [planted, honest]).execute();
     expect(
       (await db.selectFrom('notification_receipts').select('dedupe_key').execute())
         .map((row) => row.dedupe_key)
         .sort(),
-    ).toEqual(['repo:1', 'repo:2']);
+    ).toEqual(['ci:1', 'repo:2']);
   } finally {
     await db.destroy();
     await database.drop();
