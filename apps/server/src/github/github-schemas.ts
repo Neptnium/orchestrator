@@ -73,6 +73,7 @@ const BranchSchema = z.object({
 
 /** An item of `GET /repos/{owner}/{repo}/pulls`. */
 export const PullRequestSchema = z.object({
+  id: z.number(),
   number: z.number().int(),
   html_url: z.string(),
   title: z.string(),
@@ -233,6 +234,7 @@ function toBranch(raw: z.output<typeof BranchSchema>): PullRequestBranch {
 export function toPullRequest(raw: z.output<typeof PullRequestSchema>): PullRequest {
   const mergedAt = raw.merged_at ?? null;
   return {
+    id: String(raw.id),
     number: raw.number,
     url: raw.html_url,
     title: raw.title,

@@ -408,6 +408,21 @@ export class FakeGitHub {
     return repository;
   }
 
+  /**
+   * Renames a repository, with the heads of the pull requests it holds.
+   * Requests must then use the new name, as installation tokens do.
+   */
+  renameRepository(repository: FakeRepository, name: string): void {
+    for (const candidate of this.repositories) {
+      for (const pull of candidate.pulls) {
+        if (same(pull.head.owner, repository.owner) && same(pull.head.name, repository.name)) {
+          pull.head.name = name;
+        }
+      }
+    }
+    repository.name = name;
+  }
+
   /** Adds (or moves) a branch; returns its head commit. */
   addBranch(repository: FakeRepository, name: string, sha = newSha()): string {
     repository.branches.set(name, sha);

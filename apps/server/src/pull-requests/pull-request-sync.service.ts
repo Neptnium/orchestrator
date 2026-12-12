@@ -58,6 +58,7 @@ import {
 import { errorBackoffMs, syncPeriodMs } from './pull-request-schedule.js';
 import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
 import {
+  checksFailedNotificationKey,
   copyColumns,
   databaseNow,
   linkColumns,
@@ -937,7 +938,8 @@ export class PullRequestSyncService {
         copy.head_sha !== null
       ) {
         // Earlier reads can already have stored the failing state. The receipt
-        // deduplicates confirmed reads once all checks are done.
+        // deduplicates confirmed reads once all checks are done, keyed by the
+        // host's pull request: the names a session reads it under can change.
         const fixing =
           outcome.autoFixStarted &&
           action?.kind === 'prompt' &&
@@ -945,12 +947,19 @@ export class PullRequestSyncService {
         const notification = await this.notifications.raise(
           {
             sessionId: session.id,
-            dedupeKey: pullRequestNotificationKey(
+            dedupeKey: checksFailedNotificationKey(
               this.provider.name,
-              read.repository,
-              number,
+              snapshot.pull.id,
               copy.head_sha,
             ),
+            formerDedupeKeys: [
+              pullRequestNotificationKey(
+                this.provider.name,
+                read.repository,
+                number,
+                copy.head_sha,
+              ),
+            ],
             subject: { type: 'ci_failed', pullRequestNumber: number, fixing },
             ...(copy.url === null ? {} : { pullRequest: { number, url: copy.url } }),
           },

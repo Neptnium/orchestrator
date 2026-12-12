@@ -457,8 +457,11 @@ oldest (by registration), and so does a notification for a user still above
 the limit (after an upgrade or a lowered setting) before its pushes are queued.
 Notification receipts (which make a notification appear once even after it
 was cleared) record their session and are deleted with it, except CI failure
-receipts: pull request sync dedupes those by repository, pull request and head
-across the sessions of a branch. The migration marks all but the oldest unread `needs_input` of a
+receipts: pull request sync dedupes those by the git host's own pull request
+identifier and head across the sessions of a branch. A repository rename does
+not change that identifier, whereas sessions created before and after it read
+the repository under different names. A receipt stored under the earlier key
+(repository name, number, head) still counts. The migration marks all but the oldest unread `needs_input` of a
 session read (the oldest covers the requests made since it), and gives existing receipts their session where it can be known:
 from a permission receipt's key, or from its notification while it is shown.
 Permission receipts of deleted sessions are deleted; other receipts whose

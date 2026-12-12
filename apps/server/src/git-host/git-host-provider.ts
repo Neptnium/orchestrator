@@ -136,6 +136,8 @@ export interface PullRequestBranch {
 
 /** A pull request, with the fields every host listing provides. */
 export interface PullRequest {
+  /** Host identifier; stable across renames and transfers of its repository. */
+  id: string;
   /** Number within the repository. */
   number: number;
   /** Web page of the pull request. */

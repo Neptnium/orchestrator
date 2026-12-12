@@ -30,6 +30,7 @@ const BASE = 'b'.repeat(40);
 
 function pull(overrides: Partial<PullRequestDetails> = {}): PullRequestDetails {
   return {
+    id: '9500',
     number: 95,
     url: 'https://github.example/acme/widgets/pull/95',
     title: 'feat: speed trap',

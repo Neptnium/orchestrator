@@ -507,6 +507,7 @@ describe('GitHubGitHostProvider: reading', () => {
     fake.addCommit(pull, { message: 'one' });
     fake.addCommit(pull, { message: 'two' });
     expect(await github().getPullRequest(WIDGETS, 1)).toEqual({
+      id: String(pull.id),
       number: 1,
       url: `${fake.origin}/acme/widgets/pull/1`,
       title: 'Add the thing',
@@ -853,7 +854,9 @@ describe('GitHubGitHostProvider: reading', () => {
       body: { number: 'one', title: 'synthetic-sensitive-title' },
     });
     const error = await failure(github().getPullRequest(WIDGETS, 1), 'server');
-    expect(error.message).toMatch(/^GitHub answered an unexpected pull request \(fields: number, /);
+    expect(error.message).toMatch(
+      /^GitHub answered an unexpected pull request \(fields: id, number, /,
+    );
     expect(error.message).not.toContain('synthetic-sensitive-title');
   });
 
