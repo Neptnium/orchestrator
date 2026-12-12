@@ -81,4 +81,28 @@ describe('V2 rich-timeline fixtures', () => {
     ]);
     expect(timeline.tasks).toEqual([]);
   });
+
+  it('speed-trap: a turn cancelled with its plan at 1/3 and a command awaiting permission', () => {
+    const timeline = buildTimeline(sessionEvents(workerBySlug('speed-trap')));
+    expect(timeline.rich).toBe(true);
+    expect(timeline.status).toBe('ready');
+    expect(timeline.activeTurnId).toBeNull();
+    const [head] = ofKind(timeline.items, 'turn');
+    expect(head?.stopReason).toBe('cancelled');
+    const [plan] = ofKind(timeline.items, 'plan');
+    expect(planProgress(plan?.entries ?? [])).toEqual({ done: 1, total: 3 });
+    // The plan stays as the agent last sent it: its second step in progress.
+    expect(plan?.entries.map((entry) => entry.status)).toEqual([
+      'completed',
+      'in_progress',
+      'pending',
+    ]);
+    expect(ofKind(timeline.items, 'tool-group').map((group) => group.calls.map(toolLabel))).toEqual(
+      [['Blur the plate'], ['Ran python3 tools/gzctf.py check osint_multi_speed-trap_qr']],
+    );
+    expect(ofKind(timeline.items, 'permission').map((item) => item.resolution?.source)).toEqual([
+      'cancelled',
+    ]);
+    expect(timeline.tasks).toEqual([]);
+  });
 });

@@ -13,6 +13,9 @@ import { fixtureId } from '../../shared/ids.ts';
  * - christmas-bauble (idle): one finished turn whose steps are the mockup's
  *   ("Listed sessions", "Wrote r5.md", "Ran sp"), its last message and its
  *   files changed card.
+ * - speed-trap (idle): a turn the user cancelled while its plan had a step in
+ *   progress and a command waited for permission (the browser smoke test's
+ *   cancel probe): its plan stays at 1/3 with that step not finished.
  */
 
 /** An event to append: type, payload, and seconds after the session's creation. */
@@ -28,6 +31,12 @@ const BADGE = 'iot_hard_santa-badge_cpa';
 /** Folder of the christmas-bauble challenge. */
 const BAUBLE = 'forensics_medium_christmas-bauble_qr';
 
+/** Folder of the speed-trap challenge. */
+const TRAP = 'osint_multi_speed-trap_qr';
+
+/** Status of a plan step. */
+type StepStatus = 'pending' | 'in_progress' | 'completed';
+
 /**
  * A plan step.
  *
@@ -35,7 +44,7 @@ const BAUBLE = 'forensics_medium_christmas-bauble_qr';
  * @param status - Its status.
  * @returns The step.
  */
-function step(content: string, status: 'pending' | 'in_progress' | 'completed') {
+function step(content: string, status: StepStatus) {
   return { content, status, priority: null };
 }
 
@@ -560,8 +569,151 @@ function christmasBauble(index: number): FixtureBody[] {
   ];
 }
 
+/**
+ * The idle session whose last turn the user cancelled: the plan's second step
+ * was in progress and a command waited for permission. Ends four minutes
+ * before the samples' "now", as the worker's idle time says.
+ *
+ * @param index - The session's index, for distinct command ids.
+ * @returns The events, in order.
+ */
+function speedTrap(index: number): FixtureBody[] {
+  const turnId = 'turn-1';
+  const plan = (blur: StepStatus, check: StepStatus) => ({
+    turnId,
+    planId: 'plan',
+    entries: [
+      step('Flouter la plaque sur radar.jpg', blur),
+      step('Relancer les vérifications du challenge', check),
+      step('Pousser la correction sur la PR #95', 'pending'),
+    ],
+    explanation: null,
+  });
+  const check = `python3 tools/gzctf.py check ${TRAP}`;
+  return [
+    {
+      type: 'user.message',
+      after: 5940,
+      payload: {
+        commandId: fixtureId(4, index),
+        text: 'Floute davantage la plaque sur radar.jpg, puis relance les vérifications du challenge.',
+      },
+    },
+    { type: 'turn.started', after: 5941, payload: { turnId } },
+    { type: 'plan.updated', after: 5944, payload: plan('in_progress', 'pending') },
+    {
+      type: 'assistant.delta',
+      after: 5946,
+      payload: {
+        turnId,
+        messageId: 'msg-1',
+        text: `Je renforce le flou de la plaque dans \`${TRAP}/radar.jpg\`, puis je relance les vérifications.`,
+      },
+    },
+    {
+      type: 'tool.call',
+      after: 5950,
+      payload: {
+        turnId,
+        toolCallId: 'call-1',
+        name: 'Bash',
+        title: 'python3 tools/blur.py',
+        kind: 'execute',
+        input: { command: `python3 tools/blur.py ${TRAP}/radar.jpg --region plate --sigma 12` },
+        command: `python3 tools/blur.py ${TRAP}/radar.jpg --region plate --sigma 12`,
+        description: 'Blur the plate',
+      },
+    },
+    {
+      type: 'tool.result',
+      after: 5962,
+      payload: {
+        turnId,
+        toolCallId: 'call-1',
+        status: 'completed',
+        output: 'blurred region plate (412×96 px), sigma 12\nwrote radar.jpg\n',
+        exitCode: 0,
+      },
+    },
+    { type: 'plan.updated', after: 5965, payload: plan('completed', 'in_progress') },
+    {
+      type: 'assistant.delta',
+      after: 5968,
+      payload: {
+        turnId,
+        messageId: 'msg-2',
+        text: "La plaque n'est plus lisible. Je relance les vérifications pour confirmer que le flag reste trouvable à partir du radar.",
+      },
+    },
+    {
+      type: 'tool.call',
+      after: 5972,
+      payload: {
+        turnId,
+        toolCallId: 'call-2',
+        name: 'Bash',
+        title: check,
+        kind: 'execute',
+        input: { command: check },
+        command: check,
+      },
+    },
+    {
+      type: 'permission.requested',
+      after: 5973,
+      payload: {
+        turnId,
+        requestId: 'perm-1',
+        toolCallId: 'call-2',
+        title: 'Lancer les vérifications du challenge',
+        description: check,
+        options: [
+          { optionId: 'allow', label: 'Autoriser', kind: 'allow_once' },
+          { optionId: 'deny', label: 'Refuser', kind: 'reject_once' },
+        ],
+      },
+    },
+    {
+      type: 'permission.resolved',
+      after: 6058,
+      payload: {
+        turnId,
+        requestId: 'perm-1',
+        decision: 'deny',
+        optionId: null,
+        source: 'cancelled',
+      },
+    },
+    {
+      type: 'files.changed',
+      after: 6059,
+      payload: {
+        turnId,
+        files: [
+          {
+            path: `${TRAP}/radar.jpg`,
+            change: 'modified',
+            previousPath: null,
+            added: null,
+            removed: null,
+          },
+        ],
+        totalFiles: 1,
+        linesAdded: 0,
+        linesRemoved: 0,
+      },
+    },
+    {
+      type: 'turn.completed',
+      after: 6060,
+      payload: { turnId, stopReason: 'cancelled', usage: null },
+    },
+  ];
+}
+
 /** Rich histories by worker slug, appended after the session's opening events. */
 export const RICH_HISTORIES: Readonly<Record<string, (index: number) => FixtureBody[]>> = {
   'santa-badge': santaBadge,
   'christmas-bauble': christmasBauble,
+  'speed-trap': speedTrap,
 };
