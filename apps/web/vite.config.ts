@@ -27,12 +27,12 @@ export default defineConfig(({ command }) => ({
   server: {
     proxy: {
       // Also proxies the SSE stream: http-proxy streams the response as is.
-      '/api': { target: API_TARGET, changeOrigin: false },
+      '/api': { target: API_TARGET, changeOrigin: false, ws: true },
     },
   },
   preview: {
     proxy: {
-      '/api': { target: API_TARGET, changeOrigin: false },
+      '/api': { target: API_TARGET, changeOrigin: false, ws: true },
     },
   },
   build: {
