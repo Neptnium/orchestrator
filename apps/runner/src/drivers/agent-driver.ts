@@ -44,6 +44,7 @@ import type {
   AttachmentRef,
   EventPayload,
   EventPayloadInput,
+  PromptSource,
 } from '@app/protocol';
 import type { Logger } from '../log.js';
 
@@ -130,6 +131,11 @@ export interface TurnContext {
   readonly turnId: string;
   /** The user's prompt. */
   readonly text: string;
+  /**
+   * Where the prompt comes from when the user did not type it (a review
+   * request, review comments, an automatic fix); absent: the user typed it.
+   */
+  readonly source?: PromptSource;
   /** Attachment metadata from the prompt command. Byte delivery needs the download capability. */
   readonly attachments?: readonly AttachmentRef[];
   /**

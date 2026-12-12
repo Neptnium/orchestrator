@@ -192,6 +192,11 @@ export interface LogSummary {
   lastPushedHead: string | null;
   /** Command ids of the `pull_request.linked` and `pull_request.failed` events. */
   pullRequestCommandIds: Set<string>;
+  /**
+   * Turns that have a `review.submitted`. Not in the compaction checkpoint:
+   * a turn never outlives its process (a restart closes it).
+   */
+  reviewSubmittedTurnIds: Set<string>;
 }
 
 /**
@@ -241,7 +246,8 @@ export class SessionStore {
     readonly state: SessionState,
     /**
      * Startup recovery summary. Accepted prompt ids, the `branch.created`
-     * event and the last pushed head are also recorded on live appends.
+     * event, the last pushed head and the turns with a submitted review are
+     * also recorded on live appends.
      */
     readonly recovered: LogSummary,
     private events: FileHandle,
@@ -464,6 +470,8 @@ export class SessionStore {
         this.recovered.stoppedTaskCommandIds.add(event.payload.commandId);
       if (event.type === 'branch.created') this.recovered.branchCreated = event.payload;
       if (event.type === 'branch.pushed') this.recovered.lastPushedHead = event.payload.headCommit;
+      if (event.type === 'review.submitted')
+        this.recovered.reviewSubmittedTurnIds.add(event.payload.turnId);
       return event;
     });
   }
@@ -950,6 +958,7 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     branchCreated: checkpoint?.branchCreated ?? null,
     lastPushedHead: checkpoint?.lastPushedHead ?? null,
     pullRequestCommandIds: new Set(checkpoint?.pullRequestCommandIds),
+    reviewSubmittedTurnIds: new Set(),
   };
 }
 
@@ -1013,6 +1022,9 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
     case 'pull_request.linked':
     case 'pull_request.failed':
       summary.pullRequestCommandIds.add(event.payload.commandId);
+      break;
+    case 'review.submitted':
+      summary.reviewSubmittedTurnIds.add(event.payload.turnId);
       break;
     default:
       break;

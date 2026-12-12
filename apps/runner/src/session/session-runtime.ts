@@ -50,6 +50,7 @@ import {
   usesCredentialHelper,
 } from '../git/repository.js';
 import { agentToolEnvironment, credentialHelperCommand, type ToolPaths } from '../tools/install.js';
+import { ReviewTurns } from '../reviews/review-turns.js';
 import { TOOL_EXIT_PENDING, TOOL_EXIT_USAGE, type ToolResponse } from '../tools/tool-protocol.js';
 import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
@@ -190,6 +191,8 @@ export class SessionRuntime {
   private markReady!: () => void;
   /** Answers git's credential helper; null without {@link SessionGitDeps}. */
   private readonly credentials: GitCredentialBroker | null;
+  /** Review turns: the checkout before one, `submit_review` during one. */
+  private readonly reviews: ReviewTurns;
   /** The clone of the session's repository, once the workspace is ready; null otherwise. */
   private gitDir: string | null = null;
   /** The push detection running, if any. */
@@ -210,6 +213,13 @@ export class SessionRuntime {
       this.markReady = resolve;
     });
     const { session } = deps.store.state;
+    this.reviews = new ReviewTurns({
+      emit: (body) => this.emit(body),
+      gitDir: () => this.gitDir,
+      hasBranch: () => session.branch !== undefined,
+      submittedTurnIds: deps.store.recovered.reviewSubmittedTurnIds,
+      log: deps.log,
+    });
     this.credentials =
       deps.git === undefined
         ? null
@@ -934,6 +944,17 @@ export class SessionRuntime {
   }
 
   /**
+   * The `submit_review` command of this session's agent (see {@link ReviewTurns.submit}).
+   *
+   * @param document - The review, a JSON document as the agent wrote it.
+   * @returns What the command prints, and its exit code.
+   */
+  async submitReview(document: string): Promise<ToolResponse> {
+    if (this.stopped()) return { exitCode: 1, stdout: '', stderr: 'The session is not running.\n' };
+    return this.reviews.submit(document);
+  }
+
+  /**
    * Answers one call of git's credential helper for this session.
    *
    * @param action - `get`, `store` or `erase`.
@@ -1316,6 +1337,12 @@ export class SessionRuntime {
     const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
     let before: string | null = null;
     const filesDeadlineMs = this.deps.turnFilesDeadlineMs;
+    // A review turn starts with the checkout of the commit to review.
+    const reviewProblem = await this.reviews.begin(
+      turnId,
+      prompt.source,
+      AbortSignal.any([signal, shutdown]),
+    );
     try {
       if (this.agent === null) {
         stopReason = 'error';
@@ -1326,6 +1353,18 @@ export class SessionRuntime {
             message: truncate(this.agentFailure ?? 'No agent driver is running for this session'),
             code: 'driver_unavailable',
             fatal: true,
+          },
+        });
+      } else if (reviewProblem !== null) {
+        // The commit to review could not be checked out: the agent does not run.
+        stopReason = 'error';
+        await this.emit({
+          type: 'agent.error',
+          payload: {
+            turnId,
+            message: truncate(reviewProblem),
+            code: 'review_checkout_failed',
+            fatal: false,
           },
         });
       } else {
@@ -1377,6 +1416,7 @@ export class SessionRuntime {
     if (active.fatal === true) stopReason = 'error';
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;
+    this.reviews.end(turnId);
     // A push of this turn is reported within it.
     await this.checkPush();
     await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
@@ -1458,6 +1498,7 @@ export class SessionRuntime {
       turnId: active.turnId,
       text: prompt.text,
       attachments: prompt.attachments,
+      ...(prompt.source === undefined ? {} : { source: prompt.source }),
       signal: active.controller.signal,
       emit: (event: DriverEvent) => {
         if (active.finished) {

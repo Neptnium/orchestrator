@@ -74,23 +74,41 @@ export function credentialHelperCommand(paths: ToolPaths, sessionId: string): st
 }
 
 /**
- * Writes the pull request command (`orch-pr`) into the tools' `bin`
- * directory: a shell script that runs the tools' bundle.
+ * Writes a command of the runner's tools into the tools' `bin` directory:
+ * a shell script that runs the tools' bundle with a subcommand.
  *
  * @param paths - Tool paths.
+ * @param name - Command name on the agent's `PATH`.
+ * @param subcommand - Subcommand of the tools' bundle it runs.
  * @returns Resolves once the script is in place (replaced atomically).
  * @throws Error when the directory or the file cannot be written.
  */
-export async function installPullRequestCommand(paths: ToolPaths): Promise<void> {
+export async function installToolCommand(
+  paths: ToolPaths,
+  name: string,
+  subcommand: string,
+): Promise<void> {
   await mkdir(paths.binDir, { recursive: true });
-  const target = join(paths.binDir, PULL_REQUEST_TOOL_NAME);
+  const target = join(paths.binDir, name);
   const temporary = `${target}.tmp`;
   await writeFile(
     temporary,
-    `#!/bin/sh\nexec ${shellQuote(paths.nodePath)} ${shellQuote(paths.toolsPath)} pr "$@"\n`,
+    `#!/bin/sh\nexec ${shellQuote(paths.nodePath)} ${shellQuote(paths.toolsPath)} ${subcommand} "$@"\n`,
   );
   await chmod(temporary, 0o755);
   await rename(temporary, target);
+}
+
+/**
+ * Writes the pull request command (`orch-pr`) into the tools' `bin`
+ * directory ({@link installToolCommand}).
+ *
+ * @param paths - Tool paths.
+ * @returns Resolves once the script is in place.
+ * @throws Error when the directory or the file cannot be written.
+ */
+export function installPullRequestCommand(paths: ToolPaths): Promise<void> {
+  return installToolCommand(paths, PULL_REQUEST_TOOL_NAME, 'pr');
 }
 
 /**

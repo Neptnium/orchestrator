@@ -85,3 +85,20 @@ export function ask(
     });
   });
 }
+
+/**
+ * Reads standard input to its end, up to a limit.
+ *
+ * @param limit - Most bytes kept.
+ * @returns The text read.
+ */
+export async function readStdin(limit: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const buffer = chunk as Buffer;
+    if (size < limit) chunks.push(buffer.subarray(0, limit - size));
+    size += buffer.length;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}

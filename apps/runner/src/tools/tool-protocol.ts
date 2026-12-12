@@ -17,6 +17,13 @@ export const SESSION_ID_ENV = 'ORCH_SESSION_ID';
 /** Name of the pull request command on the agent's `PATH`. */
 export const PULL_REQUEST_TOOL_NAME = 'orch-pr';
 
+/**
+ * Name of the review submission command on the agent's `PATH`: the name the
+ * server's review prompt gives the agent (`SUBMIT_REVIEW_TOOL` of the
+ * server; the protocol package does not define it).
+ */
+export const SUBMIT_REVIEW_TOOL_NAME = 'submit_review';
+
 /** Most bytes of one request line. */
 export const MAX_TOOL_REQUEST_BYTES = 1024 * 1024;
 
@@ -80,6 +87,16 @@ export type ToolRequest =
       body: string;
       /** Whether to open it as a draft. */
       draft: boolean;
+    }
+  | {
+      /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** The review submission command. */
+      tool: 'submit-review';
+      /** Session that asks. */
+      sessionId: string;
+      /** The review, a JSON document as the agent wrote it; the runner parses and checks it. */
+      document: string;
     };
 
 /** The runner's answer: what the tool prints, and its exit code. */

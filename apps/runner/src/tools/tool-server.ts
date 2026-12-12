@@ -35,6 +35,13 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     body: z.string().max(MAX_TOOL_REQUEST_BYTES),
     draft: z.boolean(),
   }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('submit-review'),
+    sessionId: IdSchema,
+    // The session parses the document and says what is wrong with it.
+    document: z.string().max(MAX_TOOL_REQUEST_BYTES),
+  }),
 ]);
 
 /** A validated tool request. */

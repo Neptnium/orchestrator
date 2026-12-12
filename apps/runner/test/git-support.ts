@@ -4,9 +4,11 @@
 // agent-side git commands tests run in a session's workspace.
 import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { vi } from 'vitest';
+import type { ToolResponse } from '../src/tools/tool-protocol.js';
 import type { CredentialHandler } from './fake-server.js';
 import type { GitHost } from './git-host.js';
 
@@ -77,4 +79,20 @@ export async function filesContaining(dir: string, values: string[]): Promise<st
     if (values.some((value) => bytes.includes(value))) found.push(file);
   }
   return found;
+}
+
+// Sends one raw request to a runner's tool socket, as its tools do, and
+// returns the final answer (progress lines are skipped).
+export function askRunner(dataDir: string, request: object): Promise<ToolResponse> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(join(dataDir, 'runner', 'tools.sock'));
+    const chunks: Buffer[] = [];
+    socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`));
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.on('error', reject);
+    socket.on('end', () => {
+      const lines = Buffer.concat(chunks).toString('utf8').trim().split('\n');
+      resolve(JSON.parse(lines.at(-1) ?? '{}') as ToolResponse);
+    });
+  });
 }
