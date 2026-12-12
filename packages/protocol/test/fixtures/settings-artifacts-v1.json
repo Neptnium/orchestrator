@@ -1,0 +1,705 @@
+{
+  "description": "Events, commands and bodies in the shape the project settings, scheduled automations and artifacts additions defined them (protocol version 1, December 2026). Payloads are as the server stores them: parsed, defaults included. The environment values are fixture text, not secrets. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
+  "logs": {
+    "automation-run-with-setup-artifact-cue-and-cleanup": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "nightly-triage",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000021",
+          "model": "opus",
+          "effort": "high",
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-12T06:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "workspace.cloning",
+        "payload": {
+          "repoUrl": "https://github.com/example/cctf-2.git"
+        },
+        "ts": "2026-12-12T06:00:01.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "workspace.ready",
+        "payload": {
+          "path": "/data/workspace/cctf-2",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-12T06:00:02.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "branch.created",
+        "payload": {
+          "branch": "orch/nightly-triage/root",
+          "baseBranch": "main",
+          "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-12T06:00:03.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "script.started",
+        "payload": {
+          "runId": "setup-1",
+          "origin": {
+            "kind": "setup",
+            "stepIndex": 0,
+            "stepCount": 2
+          },
+          "title": "Step 1",
+          "command": "pnpm install --frozen-lockfile",
+          "timeLimitMinutes": 30
+        },
+        "ts": "2026-12-12T06:00:04.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "script.finished",
+        "payload": {
+          "runId": "setup-1",
+          "outcome": "succeeded",
+          "exitCode": 0,
+          "durationMs": 8123,
+          "output": "Lockfile is up to date\nDone in 8.1s\n",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T06:00:05.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "script.started",
+        "payload": {
+          "runId": "setup-2",
+          "origin": {
+            "kind": "setup",
+            "stepIndex": 1,
+            "stepCount": 2
+          },
+          "title": "Check",
+          "command": "python3 tools/gzctf.py check",
+          "timeLimitMinutes": 10
+        },
+        "ts": "2026-12-12T06:00:06.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "script.finished",
+        "payload": {
+          "runId": "setup-2",
+          "outcome": "succeeded",
+          "exitCode": 0,
+          "durationMs": 2400,
+          "output": "All challenges OK\n",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T06:00:07.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/cctf-2",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-12T06:00:08.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea2",
+          "text": "Trie les issues ouvertes de la nuit et résume-les.",
+          "source": {
+            "kind": "automation",
+            "automationId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+            "runId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea1",
+            "name": "Nightly triage"
+          }
+        },
+        "ts": "2026-12-12T06:00:09.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea2"
+        },
+        "ts": "2026-12-12T06:00:10.000Z"
+      },
+      {
+        "seq": 12,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-1",
+          "messageId": "m-1",
+          "text": "J'ai trié 4 issues ; le résumé est dans triage.md."
+        },
+        "ts": "2026-12-12T06:00:11.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "artifact.created",
+        "payload": {
+          "artifact": {
+            "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ef1",
+            "name": "triage.md",
+            "mediaType": "text/markdown",
+            "size": 1834,
+            "sha256": "9f2c4e1b7a6d5c3b2a19f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3"
+          },
+          "turnId": "t-1",
+          "toolCallId": "call-7"
+        },
+        "ts": "2026-12-12T06:00:12.000Z"
+      },
+      {
+        "seq": 14,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 5210,
+            "outputTokens": 812
+          }
+        },
+        "ts": "2026-12-12T06:00:13.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "script.started",
+        "payload": {
+          "runId": "cue-1",
+          "origin": {
+            "kind": "cue",
+            "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec3",
+            "cueId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec1"
+          },
+          "title": "Run checks",
+          "command": "python3 tools/gzctf.py check",
+          "timeLimitMinutes": 30
+        },
+        "ts": "2026-12-12T06:00:14.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "script.finished",
+        "payload": {
+          "runId": "cue-1",
+          "outcome": "stopped",
+          "exitCode": null,
+          "durationMs": 61000,
+          "output": "Checking speed-trap…\n",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T06:00:15.000Z"
+      },
+      {
+        "seq": 17,
+        "type": "script.started",
+        "payload": {
+          "runId": "cleanup-1",
+          "origin": {
+            "kind": "cleanup",
+            "stepIndex": 0,
+            "stepCount": 1
+          },
+          "title": "Step 1",
+          "command": "docker compose down",
+          "timeLimitMinutes": 2
+        },
+        "ts": "2026-12-12T06:00:16.000Z"
+      },
+      {
+        "seq": 18,
+        "type": "script.finished",
+        "payload": {
+          "runId": "cleanup-1",
+          "outcome": "failed",
+          "exitCode": 1,
+          "durationMs": 300,
+          "output": "no configuration file provided: not found\n",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T06:00:17.000Z"
+      },
+      {
+        "seq": 19,
+        "type": "session.detached",
+        "payload": {
+          "reason": "stop_requested"
+        },
+        "ts": "2026-12-12T06:00:18.000Z"
+      },
+      {
+        "seq": 20,
+        "type": "session.stopped",
+        "payload": {
+          "reason": "user"
+        },
+        "ts": "2026-12-12T06:00:19.000Z"
+      }
+    ],
+    "setup-times-out-and-the-agent-never-starts": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "elf-run",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "fake",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000022"
+        },
+        "ts": "2026-12-12T07:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "workspace.ready",
+        "payload": {
+          "path": "/data/workspace/cctf-2",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-12T07:00:01.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "script.started",
+        "payload": {
+          "runId": "setup-1",
+          "origin": {
+            "kind": "setup",
+            "stepIndex": 0,
+            "stepCount": 1
+          },
+          "title": "Step 1",
+          "command": "pnpm install --frozen-lockfile",
+          "timeLimitMinutes": 30
+        },
+        "ts": "2026-12-12T07:00:02.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "script.finished",
+        "payload": {
+          "runId": "setup-1",
+          "outcome": "timed_out",
+          "exitCode": null,
+          "durationMs": 1800000,
+          "output": "Progress: resolved 812, reused 790\n",
+          "truncated": true,
+          "blobKey": "sessions/0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e82/events/4/output.txt"
+        },
+        "ts": "2026-12-12T07:00:03.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "agent.error",
+        "payload": {
+          "turnId": null,
+          "message": "Setup step 1 \"Step 1\" did not finish within 30 minutes; the agent was not started.",
+          "code": "setup_failed",
+          "fatal": true
+        },
+        "ts": "2026-12-12T07:00:04.000Z"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "kind": "session.attach",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec5",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+      "name": "nightly-triage",
+      "driver": "claude-code",
+      "repoUrl": "https://github.com/example/cctf-2.git",
+      "nextSeq": 2,
+      "model": "opus",
+      "effort": "high",
+      "approvalMode": "auto",
+      "branch": "orch/nightly-triage/root",
+      "baseBranch": "main",
+      "role": "worker",
+      "scripts": {
+        "setup": [
+          {
+            "title": "Step 1",
+            "command": "pnpm install --frozen-lockfile",
+            "timeLimitMinutes": 30
+          },
+          {
+            "title": "Check",
+            "command": "python3 tools/gzctf.py check",
+            "timeLimitMinutes": 10
+          }
+        ],
+        "cleanup": [
+          {
+            "title": "Step 1",
+            "command": "docker compose down",
+            "timeLimitMinutes": 2
+          }
+        ]
+      }
+    },
+    {
+      "kind": "session.prompt",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea2",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+      "text": "Trie les issues ouvertes de la nuit et résume-les.",
+      "source": {
+        "kind": "automation",
+        "automationId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+        "runId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea1",
+        "name": "Nightly triage"
+      }
+    },
+    {
+      "kind": "session.run_script",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec3",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+      "cueId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec1",
+      "title": "Run checks",
+      "command": "python3 tools/gzctf.py check",
+      "timeLimitMinutes": 30
+    },
+    {
+      "kind": "session.stop_script",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec4",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+      "scriptCommandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec3"
+    }
+  ],
+  "bodies": {
+    "project": {
+      "id": "7c1d0000-0000-4000-8000-000000000001",
+      "name": "cctf-2",
+      "repoUrl": "https://github.com/example/cctf-2.git",
+      "defaultBranch": "main",
+      "defaultBranchAuto": true,
+      "branchPrefix": "orch",
+      "color": "#7b61ff",
+      "initial": "c",
+      "settings": {
+        "agents": {
+          "worker": {
+            "driver": "claude-code",
+            "model": "opus",
+            "effort": "high",
+            "approvalMode": "auto"
+          },
+          "orchestrator": {
+            "driver": "claude-code",
+            "model": "opus",
+            "effort": "high",
+            "approvalMode": "auto"
+          },
+          "reviewer": {
+            "driver": "codex",
+            "model": null,
+            "effort": null,
+            "approvalMode": "auto"
+          }
+        },
+        "workerAutomation": {
+          "fixCiFailures": true,
+          "fixReviewComments": true,
+          "archiveOnMerge": false,
+          "autoReview": true
+        },
+        "scripts": {
+          "setup": [
+            {
+              "name": null,
+              "command": "pnpm install --frozen-lockfile",
+              "timeLimitMinutes": 30,
+              "enabled": true
+            },
+            {
+              "name": null,
+              "command": "make seed",
+              "timeLimitMinutes": 30,
+              "enabled": false
+            },
+            {
+              "name": "Check",
+              "command": "python3 tools/gzctf.py check",
+              "timeLimitMinutes": 10,
+              "enabled": true
+            }
+          ],
+          "cleanup": [
+            {
+              "name": null,
+              "command": "docker compose down",
+              "timeLimitMinutes": 2,
+              "enabled": true
+            }
+          ]
+        }
+      },
+      "createdAt": "2026-12-10T22:00:00.000Z",
+      "updatedAt": "2026-12-12T05:00:00.000Z",
+      "archivedAt": null
+    },
+    "updateProjectRequest": {
+      "defaultBranchAuto": true,
+      "settings": {
+        "agents": {
+          "worker": {
+            "driver": "claude-code",
+            "model": "opus",
+            "effort": "high",
+            "approvalMode": "auto"
+          }
+        },
+        "workerAutomation": {
+          "autoReview": true
+        },
+        "scripts": {
+          "cleanup": [
+            {
+              "name": null,
+              "command": "docker compose down",
+              "timeLimitMinutes": 2,
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    "agentSettingsApiError": {
+      "statusCode": 422,
+      "error": "Unprocessable Entity",
+      "message": "The catalog refuses the reviewer agent.",
+      "code": "invalid_agent",
+      "problems": [
+        {
+          "role": "reviewer",
+          "field": "effort",
+          "code": "unsupported_effort"
+        }
+      ]
+    },
+    "environmentList": [
+      {
+        "name": "GZCTF_TOKEN",
+        "set": true,
+        "updatedAt": "2026-12-11T18:00:00.000Z"
+      },
+      {
+        "name": "GZCTF_URL",
+        "set": true,
+        "updatedAt": "2026-12-11T18:00:00.000Z"
+      },
+      {
+        "name": "OPTIONAL_FLAG",
+        "set": false,
+        "updatedAt": "2026-12-11T18:00:00.000Z"
+      }
+    ],
+    "putEnvironmentVariableRequest": {
+      "value": "fixture-only-not-a-secret"
+    },
+    "importEnvironmentRequest": {
+      "variables": [
+        {
+          "name": "GZCTF_URL",
+          "value": "http://localhost:8080"
+        },
+        {
+          "name": "GZCTF_TOKEN",
+          "value": "fixture-only-not-a-secret"
+        }
+      ]
+    },
+    "environmentApiError": {
+      "statusCode": 409,
+      "error": "Conflict",
+      "message": "A project holds at most 100 variables.",
+      "code": "limit_reached"
+    },
+    "runnerEnvironmentRequest": {
+      "requestId": "5d1e0000-0000-4000-8000-0000000000e1"
+    },
+    "runnerEnvironmentResponse": {
+      "requestId": "5d1e0000-0000-4000-8000-0000000000e1",
+      "variables": [
+        {
+          "name": "GZCTF_URL",
+          "value": "http://localhost:8080"
+        },
+        {
+          "name": "GZCTF_TOKEN",
+          "value": "fixture-only-not-a-secret"
+        }
+      ]
+    },
+    "runnerEnvironmentError": {
+      "statusCode": 410,
+      "error": "Gone",
+      "message": "The session ended.",
+      "code": "session_closed",
+      "requestId": "5d1e0000-0000-4000-8000-0000000000e1"
+    },
+    "cueList": [
+      {
+        "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec1",
+        "projectId": "7c1d0000-0000-4000-8000-000000000001",
+        "name": "Run checks",
+        "kind": "command",
+        "body": "python3 tools/gzctf.py check",
+        "description": null,
+        "createdAt": "2026-12-11T18:05:00.000Z",
+        "updatedAt": "2026-12-11T18:05:00.000Z"
+      },
+      {
+        "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec2",
+        "projectId": "7c1d0000-0000-4000-8000-000000000001",
+        "name": "Review my changes",
+        "kind": "prompt",
+        "body": "Relis le diff de ta branche, signale les bugs et tout flag qui fuiterait avant d'ouvrir la PR.",
+        "description": "Before opening a pull request",
+        "createdAt": "2026-12-11T18:06:00.000Z",
+        "updatedAt": "2026-12-11T18:06:00.000Z"
+      }
+    ],
+    "createCueRequest": {
+      "name": "Run checks",
+      "kind": "command",
+      "body": "python3 tools/gzctf.py check",
+      "description": null
+    },
+    "cueRunAccepted": {
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec3",
+      "kind": "command"
+    },
+    "cueApiError": {
+      "statusCode": 409,
+      "error": "Conflict",
+      "message": "Another command cue runs in this session.",
+      "code": "script_running"
+    },
+    "automation": {
+      "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+      "projectId": "7c1d0000-0000-4000-8000-000000000001",
+      "name": "Nightly triage",
+      "schedule": {
+        "cron": "0 6 * * *",
+        "timeZone": "Europe/Paris"
+      },
+      "prompt": "Trie les issues ouvertes de la nuit et résume-les.",
+      "agent": {
+        "approvalMode": "auto"
+      },
+      "enabled": true,
+      "nextRunAt": "2026-12-13T05:00:00.000Z",
+      "lastRun": {
+        "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea1",
+        "automationId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+        "trigger": "schedule",
+        "scheduledFor": "2026-12-12T05:00:00.000Z",
+        "startedAt": "2026-12-12T05:00:01.000Z",
+        "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+        "status": "succeeded",
+        "reason": null,
+        "message": null,
+        "finishedAt": "2026-12-12T06:00:13.000Z"
+      },
+      "createdAt": "2026-12-11T18:10:00.000Z",
+      "updatedAt": "2026-12-11T18:10:00.000Z"
+    },
+    "createAutomationRequest": {
+      "name": "Nightly triage",
+      "schedule": {
+        "cron": "0 6 * * *",
+        "timeZone": "Europe/Paris"
+      },
+      "prompt": "Trie les issues ouvertes de la nuit et résume-les.",
+      "agent": {
+        "approvalMode": "auto"
+      },
+      "enabled": true
+    },
+    "automationRunPage": {
+      "runs": [
+        {
+          "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea1",
+          "automationId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+          "trigger": "schedule",
+          "scheduledFor": "2026-12-12T05:00:00.000Z",
+          "startedAt": "2026-12-12T05:00:01.000Z",
+          "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+          "status": "succeeded",
+          "reason": null,
+          "message": null,
+          "finishedAt": "2026-12-12T06:00:13.000Z"
+        },
+        {
+          "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea9",
+          "automationId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+          "trigger": "schedule",
+          "scheduledFor": "2026-12-11T05:00:00.000Z",
+          "startedAt": "2026-12-11T05:00:01.000Z",
+          "sessionId": null,
+          "status": "failed",
+          "reason": "session_not_created",
+          "message": "At most 8 active sandboxes; stop a session first",
+          "finishedAt": "2026-12-11T05:00:02.000Z"
+        }
+      ],
+      "hasMore": false
+    },
+    "schedulePreviewRequest": {
+      "schedule": {
+        "cron": "0 6 * * *",
+        "timeZone": "Europe/Paris"
+      },
+      "count": 2
+    },
+    "schedulePreview": {
+      "nextRuns": ["2026-12-13T05:00:00.000Z", "2026-12-14T05:00:00.000Z"]
+    },
+    "automationApiError": {
+      "statusCode": 409,
+      "error": "Conflict",
+      "message": "A run of this automation is in progress.",
+      "code": "run_in_progress"
+    },
+    "artifactPage": {
+      "artifacts": [
+        {
+          "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ef1",
+          "name": "triage.md",
+          "mediaType": "text/markdown",
+          "size": 1834,
+          "sha256": "9f2c4e1b7a6d5c3b2a19f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3",
+          "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+          "projectId": "7c1d0000-0000-4000-8000-000000000001",
+          "createdAt": "2026-12-12T06:00:12.000Z"
+        }
+      ],
+      "hasMore": false
+    },
+    "artifactUploadError": {
+      "statusCode": 422,
+      "error": "Unprocessable Entity",
+      "message": "The body does not match its digest.",
+      "code": "digest_mismatch"
+    }
+  }
+}

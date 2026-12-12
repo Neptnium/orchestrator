@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Req, Res } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
 import {
   type Board,
   CreateProjectRequestSchema,
@@ -69,6 +80,7 @@ export class ProjectsController {
    * @param id - Project id.
    * @param body - `UpdateProjectRequest`, at least one field.
    * @returns The updated project.
+   * @throws BadRequestException if the patch includes project settings or automatic branch mode.
    */
   @Patch(':id')
   update(
@@ -76,11 +88,12 @@ export class ProjectsController {
     @Param('id') id: string,
     @Body() body: unknown,
   ): Promise<Project> {
-    return this.projects.update(
-      user,
-      parseInput(IdSchema, id),
-      parseInput(UpdateProjectRequestSchema, body),
-    );
+    const projectId = parseInput(IdSchema, id);
+    const update = parseInput(UpdateProjectRequestSchema, body);
+    if (update.settings !== undefined || update.defaultBranchAuto !== undefined) {
+      throw new BadRequestException('Updating settings or defaultBranchAuto is not supported yet');
+    }
+    return this.projects.update(user, projectId, update);
   }
 
   /**

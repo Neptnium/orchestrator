@@ -293,6 +293,19 @@ describe('projects API', () => {
     expect((await api.request('GET', '/api/projects/not-a-uuid')).status).toBe(400);
     expect((await api.request('GET', '/api/projects/not-a-uuid/stream')).status).toBe(400);
   });
+
+  it.each([
+    { settings: { workerAutomation: { autoReview: true } } },
+    { defaultBranchAuto: true },
+    { name: 'unsaved name', settings: { workerAutomation: { autoReview: true } } },
+    { name: 'unsaved name', defaultBranchAuto: false },
+  ])('rejects unsupported project updates without applying any fields (%j)', async (update) => {
+    const project = await createProject();
+    const path = `/api/projects/${project.id}`;
+
+    expect((await api.request('PATCH', path, update)).status).toBe(400);
+    expect(await api.json<Project>('GET', path)).toEqual(project);
+  });
 });
 
 describe('sessions in projects', () => {

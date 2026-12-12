@@ -155,6 +155,33 @@ const EXAMPLES: Record<SessionEventType, unknown> = {
   },
   'browser.agent_browsing': { active: true, turnId: 't1' },
   'browser.closed': { reason: 'idle' },
+  'script.started': {
+    runId: 'r-1',
+    origin: { kind: 'setup', stepIndex: 0, stepCount: 2 },
+    title: 'Step 1',
+    command: 'pnpm install --frozen-lockfile',
+    timeLimitMinutes: 30,
+  },
+  'script.finished': {
+    runId: 'r-1',
+    outcome: 'succeeded',
+    exitCode: 0,
+    durationMs: 8123,
+    output: 'Done in 8.1s',
+    truncated: false,
+    blobKey: null,
+  },
+  'artifact.created': {
+    artifact: {
+      id: ID,
+      name: 'solve.py',
+      mediaType: 'text/x-python',
+      size: 812,
+      sha256: 'b'.repeat(64),
+    },
+    turnId: 't-1',
+    toolCallId: null,
+  },
   'permission.requested': {
     turnId: 't1',
     requestId: 'p1',

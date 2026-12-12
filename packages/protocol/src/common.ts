@@ -29,6 +29,13 @@ export const MAX_SESSION_NAME_LENGTH = 100;
 export const MAX_SESSION_TITLE_LENGTH = 200;
 
 /**
+ * Maximum length of a scheduled automation's name, in characters. Here
+ * rather than in `scheduled-automations.ts` because the `automation` prompt
+ * source carries the name too.
+ */
+export const MAX_AUTOMATION_NAME_LENGTH = 100;
+
+/**
  * Shortest value the redactor treats as a secret, in characters: a shorter
  * one is too likely to match ordinary text (see `SecretRedactor.add`).
  *

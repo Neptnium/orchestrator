@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, RepoUrlSchema, TimestampSchema } from './common.js';
+import { ProjectSettingsPatchSchema, ProjectSettingsSchema } from './project-settings.js';
 
 /*
  * Projects: a repository and its settings. Sessions belong to a project, or
@@ -76,35 +77,29 @@ export const ProjectInitialSchema = z
     return length >= 1 && length <= 2;
   }, 'One or two characters');
 
-/**
- * Schema of a project's settings.
- *
- * @remarks
- * Extension point, empty for now. A later protocol change adds the agents
- * per role (driver, model, effort, approval mode), setup and cleanup
- * scripts, environment variables and cues, each as an optional field, so a
- * stored `{}` keeps parsing.
- */
-export const ProjectSettingsSchema = z.object({});
-
-/** A project's settings, see {@link ProjectSettingsSchema}. */
-export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
-
 /** Schema of a project as returned by the API. */
 export const ProjectSchema = z.object({
   id: IdSchema,
   name: z.string(),
   /** Repository every session of the project clones. */
   repoUrl: z.string(),
-  /** Branch pull requests target, for example `main`. */
+  /** Branch pull requests target and new worker branches start from, for example `main`. */
   defaultBranch: z.string(),
+  /**
+   * True when `defaultBranch` follows the repository's default branch on
+   * the remote ("auto" on the General tab): the server reads the remote's
+   * `HEAD` again before it creates a worker branch and updates
+   * `defaultBranch` when it changed. False when the user chose a branch.
+   */
+  defaultBranchAuto: z.boolean().default(false),
   /** Prefix of worker branches: `<branchPrefix>/<name>/root`. */
   branchPrefix: z.string(),
   /** Avatar colour, `#rrggbb`. */
   color: z.string(),
   /** Avatar initial. */
   initial: z.string(),
-  settings: ProjectSettingsSchema.default({}),
+  /** Agents per role, new workers' toggles and scripts, see `ProjectSettingsSchema`. */
+  settings: ProjectSettingsSchema.default(() => ProjectSettingsSchema.parse({})),
   createdAt: TimestampSchema,
   updatedAt: TimestampSchema,
   /** When the project was archived, or null. */
@@ -125,8 +120,11 @@ export type ProjectList = z.infer<typeof ProjectListSchema>;
  *
  * @remarks
  * Without `defaultBranch` the server reads the repository's default branch
- * (its `HEAD`), and uses `main` when it cannot. Without `color` and
- * `initial` it uses {@link defaultProjectColor} and {@link projectInitial}.
+ * (its `HEAD`), and uses `main` when it cannot; the project then follows it
+ * (`defaultBranchAuto: true`). With one, it keeps that branch. Without
+ * `color` and `initial` it uses {@link defaultProjectColor} and
+ * {@link projectInitial}. The project starts with the default settings
+ * (`DEFAULT_PROJECT_SETTINGS`).
  */
 export const CreateProjectRequestSchema = z.object({
   name: ProjectNameSchema,
@@ -146,18 +144,31 @@ export type CreateProjectRequest = z.input<typeof CreateProjectRequestSchema>;
  * @remarks
  * The repository cannot change: its sessions, branches and pull requests
  * belong to it (create another project instead). `archived` sets or clears
- * `archivedAt`.
+ * `archivedAt`. A `defaultBranch` fixes the branch (`defaultBranchAuto`
+ * becomes false); `defaultBranchAuto: true` makes the project follow the
+ * remote again (the server reads its `HEAD` at once), so the two together
+ * are refused. `settings` changes the project settings
+ * (`ProjectSettingsPatchSchema`); the server checks the agents it names
+ * against the driver catalog (`checkAgentSettings`) and answers 422
+ * `AgentSettingsApiError` when one is refused. Running sessions keep what
+ * they started with.
  */
 export const UpdateProjectRequestSchema = z
   .object({
     name: ProjectNameSchema.optional(),
     defaultBranch: GitBranchNameSchema.optional(),
+    defaultBranchAuto: z.boolean().optional(),
     branchPrefix: BranchPrefixSchema.optional(),
     color: ProjectColorSchema.optional(),
     initial: ProjectInitialSchema.optional(),
     archived: z.boolean().optional(),
+    settings: ProjectSettingsPatchSchema.optional(),
   })
-  .refine(hasDefinedField, 'Nothing to update');
+  .refine(hasDefinedField, 'Nothing to update')
+  .refine(
+    (request) => request.defaultBranch === undefined || request.defaultBranchAuto !== true,
+    'Choose a default branch or "auto", not both',
+  );
 
 /** Body of `PATCH /api/projects/:id`. */
 export type UpdateProjectRequest = z.input<typeof UpdateProjectRequestSchema>;

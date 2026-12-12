@@ -8,6 +8,7 @@ import {
   ModelIdSchema,
   ModelListSourceSchema,
 } from './agent.js';
+import { ArtifactUploadErrorCodeSchema } from './artifacts.js';
 import { AttachmentDownloadErrorCodeSchema, MAX_ATTACHMENTS_PER_PROMPT } from './attachments.js';
 import {
   SESSION_AUTOMATION_OFF,
@@ -26,11 +27,15 @@ import {
   RepoUrlSchema,
   TimestampSchema,
 } from './common.js';
+import { CueErrorCodeSchema } from './cues.js';
+import { EnvironmentErrorCodeSchema, RunnerEnvironmentErrorCodeSchema } from './environment.js';
 import { SessionEventSchema } from './events.js';
 import { GitCredentialErrorCodeSchema } from './git.js';
+import { AgentSettingProblemSchema } from './project-settings.js';
 import { ProjectScopeSchema } from './projects.js';
 import { PullRequestErrorCodeSchema } from './pull-requests.js';
 import { ReviewErrorCodeSchema } from './reviews.js';
+import { AutomationErrorCodeSchema } from './scheduled-automations.js';
 import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
 import { WorkspaceErrorCodeSchema } from './workspace.js';
@@ -358,6 +363,81 @@ export const BrowserApiErrorSchema = ApiErrorSchema.extend({ code: BrowserErrorC
 
 /** Error body of the browser command route. */
 export type BrowserApiError = z.infer<typeof BrowserApiErrorSchema>;
+
+/** HTTP status of an {@link AgentSettingsApiErrorSchema} body. */
+export const AGENT_SETTINGS_ERROR_HTTP_STATUS = 422;
+
+/**
+ * Schema of the error body of a request that sets an agent the driver
+ * catalog refuses (`PATCH /api/projects/:id` with `settings.agents`, and
+ * the automation routes): the usual API error, the code `invalid_agent`
+ * and every problem `checkAgentSettings` found. HTTP status
+ * {@link AGENT_SETTINGS_ERROR_HTTP_STATUS}.
+ */
+export const AgentSettingsApiErrorSchema = ApiErrorSchema.extend({
+  code: z.literal('invalid_agent'),
+  problems: z.array(AgentSettingProblemSchema).min(1).max(9),
+});
+
+/** Error body of a refused agent setting. */
+export type AgentSettingsApiError = z.infer<typeof AgentSettingsApiErrorSchema>;
+
+/**
+ * Schema of the error body of the environment routes when a change is
+ * refused: the usual API error, plus the code (HTTP status
+ * `ENVIRONMENT_ERROR_HTTP_STATUS`). The message never quotes a value.
+ */
+export const EnvironmentApiErrorSchema = ApiErrorSchema.extend({
+  code: EnvironmentErrorCodeSchema,
+});
+
+/** Error body of a refused environment change. */
+export type EnvironmentApiError = z.infer<typeof EnvironmentApiErrorSchema>;
+
+/**
+ * Schema of the error body of the runner's environment route
+ * (`runnerEnvironmentPath`): the usual API error, the code (its HTTP status
+ * is `RUNNER_ENVIRONMENT_HTTP_STATUS`) and the request's correlation id,
+ * null when the server could not read it.
+ */
+export const RunnerEnvironmentErrorSchema = ApiErrorSchema.extend({
+  code: RunnerEnvironmentErrorCodeSchema,
+  requestId: IdSchema.nullable().default(null),
+});
+
+/** Error body of the runner's environment route. */
+export type RunnerEnvironmentError = z.infer<typeof RunnerEnvironmentErrorSchema>;
+
+/**
+ * Schema of the error body of the cue routes when a request is refused:
+ * the usual API error, plus the code (HTTP status `CUE_ERROR_HTTP_STATUS`).
+ */
+export const CueApiErrorSchema = ApiErrorSchema.extend({ code: CueErrorCodeSchema });
+
+/** Error body of a refused cue request. */
+export type CueApiError = z.infer<typeof CueApiErrorSchema>;
+
+/**
+ * Schema of the error body of the automation routes when a request is
+ * refused: the usual API error, plus the code (its HTTP status is
+ * `AUTOMATION_ERROR_HTTP_STATUS`).
+ */
+export const AutomationApiErrorSchema = ApiErrorSchema.extend({ code: AutomationErrorCodeSchema });
+
+/** Error body of a refused automation request. */
+export type AutomationApiError = z.infer<typeof AutomationApiErrorSchema>;
+
+/**
+ * Schema of the error body of the runner's artifact upload route
+ * (`runnerArtifactUploadPath`): the usual API error, plus the code (its
+ * HTTP status is `ARTIFACT_UPLOAD_HTTP_STATUS`).
+ */
+export const ArtifactUploadErrorSchema = ApiErrorSchema.extend({
+  code: ArtifactUploadErrorCodeSchema,
+});
+
+/** Error body of the artifact upload route. */
+export type ArtifactUploadError = z.infer<typeof ArtifactUploadErrorSchema>;
 
 /**
  * SSE event names used by `GET /api/sessions/:id/stream`.

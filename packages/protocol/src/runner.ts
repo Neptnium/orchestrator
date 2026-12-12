@@ -25,6 +25,12 @@ import {
   PullRequestErrorCodeSchema,
   PullRequestLinkOriginSchema,
 } from './pull-requests.js';
+import {
+  CUE_SCRIPT_TIME_LIMIT_MINUTES,
+  MAX_SCRIPT_COMMAND_LENGTH,
+  MAX_SCRIPT_TITLE_LENGTH,
+  RunnerScriptsSchema,
+} from './scripts.js';
 import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
@@ -96,6 +102,19 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   only if it can preserve each writer's text order and matching state
  *   for every driver it can attach on the connection. The server returns
  *   worker text to an orchestrator only under this guarantee.
+ * - `scripts`: the runner runs the `scripts` of `session.attach` (Setup
+ *   before the agent starts, Cleanup when detached), handles the
+ *   `session.run_script` and `session.stop_script` commands, and emits
+ *   `script.started` and `script.finished`.
+ * - `environment`: the runner gets the project's environment variables from
+ *   the server (`runnerEnvironmentPath`) before the setup and the agent
+ *   start, registers each value for redaction, hands them to the agent's
+ *   processes and the scripts, and stores none.
+ * - `artifacts`: the runner gives the agent a tool that saves a file as an
+ *   artifact, uploads it (`runnerArtifactUploadPath`) and emits
+ *   `artifact.created`.
+ * - `automation.prompts`: the runner knows the prompt source `automation`
+ *   and copies it into `user.message`; implies `prompt.source`.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -121,6 +140,10 @@ export const RUNNER_CAPABILITIES = [
   'orchestrator.prompts',
   'browser',
   'redaction.stream',
+  'scripts',
+  'environment',
+  'artifacts',
+  'automation.prompts',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -172,6 +195,13 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
      * server authorizes every request from its own rows.
      */
     role: SessionRoleSchema.optional(),
+    /**
+     * The project's enabled Setup and Cleanup steps when the session was
+     * created; absent: none. Sent only to runners announcing `scripts`,
+     * which run the setup once the workspace and the branch are ready and
+     * before the agent starts, and the cleanup when detached.
+     */
+    scripts: RunnerScriptsSchema.optional(),
   }),
   z.object({
     ...commandBase,
@@ -259,6 +289,36 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
    * waiting request the error. Sent only to runners announcing
    * `pull_requests`.
    */
+  /**
+   * Runs a command cue in the session's workspace, as a script run
+   * (`script.started` naming this command in its origin, then
+   * `script.finished`). Rejected while the session's agent has not started
+   * or another command cue runs. Sent only to runners announcing `scripts`.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.run_script'),
+    /** The cue. */
+    cueId: IdSchema,
+    /** The cue's name, the run's title. */
+    title: z.string().min(1).max(MAX_SCRIPT_TITLE_LENGTH),
+    /** The cue's command. */
+    command: z.string().min(1).max(MAX_SCRIPT_COMMAND_LENGTH),
+    /** Time limit, in minutes. */
+    timeLimitMinutes: z.int().min(1).max(CUE_SCRIPT_TIME_LIMIT_MINUTES),
+  }),
+  /**
+   * Stops a running command cue: the runner ends its process (`SIGTERM`,
+   * then `SIGKILL` after a grace period) and writes `script.finished` with
+   * `stopped`. Rejected when the run is unknown or already finished. Sent
+   * only to runners announcing `scripts`.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.stop_script'),
+    /** The `session.run_script` command whose run to stop. */
+    scriptCommandId: IdSchema,
+  }),
   z.object({
     ...commandBase,
     kind: z.literal('session.fail_pull_request'),

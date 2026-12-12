@@ -6,6 +6,7 @@ import {
   MAX_AGENT_MODELS,
   ModelIdSchema,
 } from './agent.js';
+import { ArtifactRefSchema } from './artifacts.js';
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
 import {
@@ -38,6 +39,15 @@ import {
   PullRequestLinkOriginSchema,
 } from './pull-requests.js';
 import { consistentReviewResult, reviewResultShape } from './reviews.js';
+import {
+  consistentScriptFinished,
+  consistentScriptOrigin,
+  MAX_SCRIPT_COMMAND_LENGTH,
+  MAX_SCRIPT_TIME_LIMIT_MINUTES,
+  MAX_SCRIPT_TITLE_LENGTH,
+  ScriptOriginSchema,
+  ScriptOutcomeSchema,
+} from './scripts.js';
 import {
   ChangedFileSchema,
   consistentFilesChanged,
@@ -511,6 +521,61 @@ export const EventPayloadSchemas = {
   }),
   /** Written by the runner when the session's browser closed while the session goes on. */
   'browser.closed': z.object({ reason: BrowserCloseReasonSchema }),
+  /**
+   * Written by the runner when it starts a script run: a Setup step (before
+   * the agent starts), a Cleanup step (while the session is detached) or a
+   * command cue the user ran (`session.run_script`); see `scripts.ts`. It
+   * runs until the `script.finished` with the same `runId`, or until the
+   * session ends.
+   */
+  'script.started': z
+    .object({
+      /** Run id, chosen by the runner, unique in the session. */
+      runId: LocalIdSchema,
+      origin: ScriptOriginSchema,
+      /** The step's name, "Step N", or the cue's name. */
+      title: z.string().min(1).max(MAX_SCRIPT_TITLE_LENGTH),
+      /** The shell command, as run with `/bin/sh -c`. */
+      command: z.string().min(1).max(MAX_SCRIPT_COMMAND_LENGTH),
+      /** The run's time limit, in minutes. */
+      timeLimitMinutes: z.int().min(1).max(MAX_SCRIPT_TIME_LIMIT_MINUTES),
+    })
+    .refine((payload) => consistentScriptOrigin(payload.origin), 'Step outside its phase'),
+  /**
+   * Written by the runner when a script run ended. `output` may be
+   * truncated: the full text is then in the blob store, as for
+   * `tool.result` (only the server sets `blobKey`).
+   */
+  'script.finished': z
+    .object({
+      runId: LocalIdSchema,
+      outcome: ScriptOutcomeSchema,
+      /** Exit code; null when the process ended by a signal or never started. */
+      exitCode: z.int().nullable(),
+      /** How long it ran, in milliseconds. */
+      durationMs: z.int().min(0),
+      /** Standard output and error, interleaved, as the run wrote them. */
+      output: z.string(),
+      /** True when `output` is not the whole output. */
+      truncated: z.boolean(),
+      /** Blob of the whole output, set by the server; a runner sends null. */
+      blobKey: z.string().nullable(),
+    })
+    .refine(consistentScriptFinished, 'Outcome and exit code disagree'),
+  /**
+   * Written by the runner when its agent saved a file as an artifact
+   * (through the runner's tool), once the upload succeeded. The record of
+   * the timeline only: the artifact and its bytes live in the server's rows
+   * and blob store, and the server refuses the event when the artifact is
+   * not one of the session's.
+   */
+  'artifact.created': z.object({
+    artifact: ArtifactRefSchema,
+    /** Turn the agent saved it in, or null. */
+    turnId: LocalIdSchema.nullable(),
+    /** Tool call that saved it, or null. */
+    toolCallId: LocalIdSchema.nullable(),
+  }),
   /** The agent asks the user for permission. The turn waits for `permission.resolved`. */
   'permission.requested': z.object({
     turnId: LocalIdSchema,

@@ -143,6 +143,64 @@ describe('F02: blob integrity', () => {
     expect((await fullOutput(api, session.id, 2)).text.startsWith('first')).toBe(true);
   });
 
+  it.each([
+    {
+      type: 'artifact.created',
+      payload: {
+        artifact: {
+          id: randomUUID(),
+          name: 'result.txt',
+          mediaType: 'text/plain',
+          size: 12,
+          sha256: 'a'.repeat(64),
+        },
+        turnId: null,
+        toolCallId: null,
+      },
+    },
+    {
+      type: 'script.finished',
+      payload: {
+        runId: 'run',
+        outcome: 'succeeded',
+        exitCode: 0,
+        durationMs: 1,
+        output: '',
+        truncated: true,
+        blobKey: 'unverified-output.txt',
+      },
+    },
+  ] satisfies EventBody[])(
+    'rejects the whole batch for an unverified $type reference',
+    async (body) => {
+      const { session, runner } = await attached();
+      const ts = new Date().toISOString();
+      runner.send({
+        type: 'events',
+        sessionId: session.id,
+        events: [
+          { ...output('valid output'), seq: 2, ts },
+          { ...body, seq: 3, ts },
+        ],
+      });
+
+      const reply = await waitFor(
+        () =>
+          runner.received.find((m) => m.type === 'error' || (m.type === 'ack' && m.upToSeq >= 2)),
+        'event batch response',
+      );
+      expect(reply).toMatchObject({ type: 'error', code: 'protocol_error' });
+      const rows = await server.app
+        .get<Db>(DATABASE)
+        .selectFrom('session_events')
+        .select('seq')
+        .where('session_id', '=', session.id)
+        .where('seq', '>=', 2)
+        .execute();
+      expect(rows).toEqual([]);
+    },
+  );
+
   it('serves a blob only from the namespace of the event’s session', async () => {
     const owner = await attached();
     const secret = 'namespace secret '.repeat(200);

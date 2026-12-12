@@ -262,7 +262,11 @@ export const MAX_SESSION_REVIEW_RUNS = 50;
  * @remarks
  * For a worker session, the runs of its pull request; for a reviewer
  * session, the runs it performs; newest first. `reviewer` is the agent the
- * next run uses when the request names none.
+ * next run uses when the request names none: the driver, model and effort
+ * of the project's reviewer agent (`settings.agents.reviewer`), and for a
+ * session without project the worker session's own driver with its
+ * default model and effort. The reviewer session runs with the reviewer
+ * agent's approval mode.
  */
 export const SessionReviewsSchema = z.object({
   reviewer: ReviewerAgentSchema,
