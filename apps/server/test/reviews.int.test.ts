@@ -93,6 +93,7 @@ afterEach(async () => {
   await Promise.all([...runners].map((runner) => runner.close()));
   streams.clear();
   runners.clear();
+  await db().deleteFrom('driver_model_catalogs').execute();
 });
 
 afterAll(async () => {
