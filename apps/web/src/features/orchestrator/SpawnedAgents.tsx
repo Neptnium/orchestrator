@@ -123,7 +123,9 @@ export function SpawnedAgents({ sessionId, row }: ChatRowProps) {
   // The orchestrator's session (the session page loaded it) gives the project.
   const { data: session } = useQuery({ ...sessionQuery(sessionId), enabled: false });
   const projectId = session?.projectId ?? null;
-  const { sessions } = useScopeSessions(projectId ?? 'none', true, projectId !== null);
+  const scope = useScopeSessions(projectId ?? 'none', true, projectId !== null);
+  // Until the project is known there is no list: the rows wait, and ask nothing.
+  const sessions = projectId === null ? undefined : scope.sessions;
   if (group === null) return null;
   const label = spawnedLabel(group.workers.length);
   return (
