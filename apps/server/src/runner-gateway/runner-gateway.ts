@@ -93,8 +93,10 @@ export class RunnerGateway {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   private readonly connections = new Map<string, Connection>();
   /**
-   * Event ingests in progress per sandbox, whatever connection started them
-   * (one replaced, closed or still current): `hello` waits for them (F10).
+   * Work in progress per sandbox, whatever connection started it (one
+   * replaced, closed or still current): event ingests and `hello` writes,
+   * and all a retired connection was still handling. `hello` waits for it
+   * (F10), and a new connection is not read until it settles (`gate`).
    */
   private readonly writes = new Map<string, Set<Promise<unknown>>>();
   private chunkBytes = 0;
@@ -364,14 +366,15 @@ export class RunnerGateway {
   }
 
   /**
-   * Does not read a replacement connection until the writes of the
-   * connections it replaced settle. Its `hello` would wait for them anyway,
-   * charged to the inbound budget, and that charge would outlive the socket
-   * if it were replaced in turn: replacing it again and again would spend
-   * the server-wide budget and stop every runner from being read. One
+   * Does not read a replacement connection until the work of the
+   * connections it replaced settles. Its `hello` would wait for an ingest,
+   * or for the same locked row as a command delivery still in progress,
+   * charged to the inbound budget and holding a database connection, and
+   * both would outlive the socket if it were replaced in turn: replacing it
+   * again and again would spend the budget and the database pool. One
    * wake-up per sandbox reads whichever connection is current then.
    *
-   * @param connection - The new, current connection of a sandbox with writes in progress.
+   * @param connection - The new, current connection of a sandbox with work in progress.
    */
   private gate(connection: Connection): void {
     connection.gated = true;
@@ -435,6 +438,9 @@ export class RunnerGateway {
       this.inbound.give(connection.held, held.bytes);
     }
     connection.inbox.clear();
+    // What it is still handling (an ingest, a command delivery waiting on a
+    // locked row) keeps the sandbox's next connection unread until it is done.
+    void this.trackWrite(connection.sandboxId, connection.queue);
     this.resume(connection);
     this.unthrottle();
   }
@@ -578,11 +584,11 @@ export class RunnerGateway {
   }
 
   /**
-   * Records an ingest in progress for its sandbox until it settles, so that
-   * a later `hello` of that sandbox can wait for it.
+   * Records work in progress for its sandbox until it settles, so that a
+   * later connection of that sandbox waits for it (see {@link writes}).
    *
-   * @param sandboxId - Sandbox of the writing connection.
-   * @param write - The ingest, started synchronously by the caller (so a
+   * @param sandboxId - Sandbox of the connection doing the work.
+   * @param write - The work, started synchronously by the caller (so a
    *   message accepted before a replacement is always recorded).
    * @returns The same promise.
    */

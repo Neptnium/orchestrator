@@ -295,9 +295,9 @@ handled. At a server-wide limit it stops reading every runner with frames
 waiting; one with nothing waiting is still read a frame at a time, so that a
 stop's last events or a handshake go through. The runner's sends then wait in
 its own socket, which it already watches, and a stalled runner is not counted
-as dead meanwhile. A replacement connection is not read until the writes of
-the connection it replaces settle (its `hello` would wait for them, holding
-budget). A limit is a threshold: the frame that reaches it is kept, so a
+as dead meanwhile. A replacement connection is not read until what the
+connection it replaces was still handling is done (its `hello` would wait for
+the same rows, holding budget and a database connection). A limit is a threshold: the frame that reaches it is kept, so a
 connection can hold its limit plus one frame (8 MiB), and the server its
 limits plus about one frame per connected runner. Keep the server-wide
 budgets above `ORCH_MAX_SANDBOXES` times the per-connection ones, so that one
