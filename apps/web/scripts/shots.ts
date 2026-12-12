@@ -36,6 +36,8 @@ export interface Shot {
   mockup?: string;
   /** `localStorage` entries set before the page loads (layout preferences, JSON values). */
   storage?: Readonly<Record<string, string>>;
+  /** Self-contained browser setup run before the app loads (e.g. browser capability mocks). */
+  initScript?: () => void;
   /** Playwright selectors clicked in order before shooting (open a dialog, a drawer). */
   clicks?: readonly string[];
   /** Playwright selector hovered after the clicks (a row's hover state and hover card). */

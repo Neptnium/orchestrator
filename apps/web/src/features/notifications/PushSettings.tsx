@@ -1,0 +1,123 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button } from '../../ui/Button';
+import { SettingsRow } from '../../ui/SettingsRow';
+import { isUnavailable, pushPublicKey } from './api';
+import { preparePush, pushPermission, pushState, subscribePush, unsubscribePush } from './push';
+
+const settingsKey = ['notification-push-settings'] as const;
+
+const explanations = {
+  default: 'Get alerts on this device for new notifications, even when the app is closed.',
+  granted: 'Browser permission is on. Enable alerts for new notifications on this device.',
+  subscribed: 'This device receives new notifications when the app is closed.',
+  denied: 'Notifications are blocked in this browser’s settings.',
+  unsupported: 'This browser or app installation does not support push.',
+  unconfigured: 'Push is unavailable on this server.',
+};
+
+/**
+ * Device push preferences. Permission is requested only in the Enable action.
+ *
+ * @returns The settings row and its status or retry control.
+ */
+export function PushSettings() {
+  const client = useQueryClient();
+  const settings = useQuery({
+    queryKey: settingsKey,
+    retry: false,
+    queryFn: async () => {
+      const permission = pushPermission();
+      if (permission === null || permission === 'denied') {
+        return {
+          key: null,
+          registration: null,
+          subscribed: false,
+          status: pushState(permission, null, false),
+        };
+      }
+      const key = await pushPublicKey();
+      // Prepare during the query so clicking Enable can request permission immediately.
+      const registration =
+        key === null
+          ? ((await navigator.serviceWorker.getRegistration('/')) ?? null)
+          : await preparePush();
+      const subscription = await registration?.pushManager.getSubscription();
+      return {
+        key,
+        registration,
+        subscribed: subscription != null,
+        status: pushState(permission, key, subscription != null),
+      };
+    },
+  });
+  const action = useMutation({
+    mutationFn: async (permission: Promise<NotificationPermission> | null) => {
+      const { registration, key } = settings.data ?? {};
+      if (registration == null) return;
+      if (permission === null) {
+        await unsubscribePush(registration.pushManager);
+      } else if (key != null && (await permission) === 'granted') {
+        await subscribePush(registration.pushManager, key);
+      }
+    },
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: settingsKey });
+    },
+  });
+  const status = isUnavailable(action.error) ? 'unconfigured' : settings.data?.status;
+  const canDisable = settings.data?.subscribed === true;
+  const canToggle = canDisable || status === 'default' || status === 'granted';
+  const description = settings.isError
+    ? 'Could not load push settings.'
+    : status === undefined
+      ? 'Checking push availability…'
+      : explanations[status];
+
+  return (
+    <div className="shrink-0 border-t border-line">
+      <SettingsRow
+        className="border-b-0 px-[18px]"
+        label="Web Push"
+        description={description}
+        control={({ descriptionId }) => {
+          if (settings.isError) {
+            return (
+              <Button
+                className="mobile:min-h-10"
+                onClick={() => {
+                  void settings.refetch();
+                }}
+              >
+                Retry
+              </Button>
+            );
+          }
+          if (!canToggle) return null;
+          return (
+            <Button
+              className="mobile:min-h-10"
+              aria-describedby={descriptionId}
+              disabled={action.isPending}
+              onClick={() => {
+                if (canDisable) action.mutate(null);
+                else
+                  action.mutate(
+                    Notification.permission === 'default'
+                      ? Notification.requestPermission()
+                      : Promise.resolve(Notification.permission),
+                  );
+              }}
+            >
+              {canDisable ? 'Disable push' : 'Enable push'}
+            </Button>
+          );
+        }}
+      />
+      {action.isError && !isUnavailable(action.error) && (
+        <p role="alert" className="m-0 px-[18px] pb-2.5 text-secondary text-ink-3">
+          Could not update Web Push. Try again.
+        </p>
+      )}
+    </div>
+  );
+}

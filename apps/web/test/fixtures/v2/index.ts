@@ -53,4 +53,4 @@ export {
   workers,
 } from './shared/sessions.ts';
 export type { V2Stage, V2WorkerFixture } from './shared/sessions.ts';
-export { projectStreams, sessionStreams } from './streams.ts';
+export { eventStreams, projectStreams, sessionStreams } from './streams.ts';
