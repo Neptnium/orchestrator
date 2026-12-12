@@ -32,7 +32,8 @@ export const SETUP_TOKEN_TTL_MINUTES = 60;
 const SETUP_ATTEMPT_BUCKET = 'setup';
 
 const THROTTLED_MESSAGE = 'Too many setup attempts. Wait a minute, then try again.';
-const INVALID_TOKEN_MESSAGE = 'Invalid setup token';
+const INVALID_TOKEN_MESSAGE =
+  'Invalid setup token. Copy it from the latest FIRST-RUN SETUP line of the server logs.';
 const EXPIRED_TOKEN_MESSAGE =
   'The setup token has expired. Restart the server to print a new one in its logs.';
 
