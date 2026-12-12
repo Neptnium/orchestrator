@@ -36,13 +36,14 @@ const pushed = (
   head: string,
   commits: { sha: string; subject: string; authoredAt: string | null }[],
   previous: string | null = null,
+  forced = false,
 ): EventBody => ({
   type: 'branch.pushed',
   payload: {
     branch: 'orch/speed-trap/root',
     headCommit: head,
     previousCommit: previous,
-    forced: false,
+    forced,
     commitCount: commits.length,
     commits,
   },
@@ -215,10 +216,71 @@ describe('sessionActivityEntries', () => {
       log(
         [10, pushed(sha('a1'), [first])],
         [20, pushed(sha('a1'), [first])],
-        [30, pushed(sha('d4'), [rebased], sha('a1'))],
+        [30, pushed(sha('d4'), [rebased], sha('a1'), true)],
+        [40, pushed(sha('d4'), [rebased], sha('d4'))],
       ),
     );
     expect(rows(entries)).toEqual([['Committed', 'feat: x', at(4)]]);
+  });
+
+  describe('commits that only look alike (review of PR 27)', () => {
+    const fix = (id: string) => ({ sha: sha(id), subject: 'fix tests', authoredAt: at(4) });
+
+    it('keeps two commits of one ordinary push with the same subject and author date', () => {
+      const entries = sessionActivityEntries(log([10, pushed(sha('b2'), [fix('b2'), fix('a1')])]));
+      expect(rows(entries)).toEqual([
+        ['Committed', 'fix tests', at(4)],
+        ['Committed', 'fix tests', at(4)],
+      ]);
+    });
+
+    it('keeps such commits of two ordinary pushes', () => {
+      const entries = sessionActivityEntries(
+        log([10, pushed(sha('a1'), [fix('a1')])], [20, pushed(sha('b2'), [fix('b2')], sha('a1'))]),
+      );
+      expect(entries.map((entry) => entry.seq)).toEqual([2, 1]);
+    });
+
+    it('keeps two new commits of a forced push that only resemble each other', () => {
+      const entries = sessionActivityEntries(
+        log([10, pushed(sha('b2'), [fix('b2'), fix('a1')], sha('ff'), true)]),
+      );
+      expect(entries).toHaveLength(2);
+    });
+
+    it('hides, in a forced push, only as many rewritten commits as were listed before', () => {
+      const entries = sessionActivityEntries(
+        log(
+          [10, pushed(sha('b2'), [fix('b2'), fix('a1')])],
+          // The two commits rewritten by a rebase, and a third one that is new.
+          [20, pushed(sha('e5'), [fix('e5'), fix('d4'), fix('c3')], sha('b2'), true)],
+        ),
+      );
+      expect(entries.map((entry) => entry.seq)).toEqual([2, 1, 1]);
+    });
+
+    it('lists a commit once through repeated forced pushes that rewrite it', () => {
+      const entries = sessionActivityEntries(
+        log(
+          [10, pushed(sha('a1'), [fix('a1')])],
+          [20, pushed(sha('d4'), [fix('d4')], sha('a1'), true)],
+          [30, pushed(sha('d4'), [fix('d4')], sha('d4'), true)],
+          [40, pushed(sha('e5'), [fix('e5')], sha('d4'), true)],
+        ),
+      );
+      expect(entries).toHaveLength(1);
+    });
+
+    it('does not match an undated commit by its subject, forced or not', () => {
+      const undated = (id: string) => ({ sha: sha(id), subject: 'wip', authoredAt: null });
+      const entries = sessionActivityEntries(
+        log(
+          [10, pushed(sha('a1'), [undated('a1')])],
+          [20, pushed(sha('d4'), [undated('d4')], sha('a1'), true)],
+        ),
+      );
+      expect(entries).toHaveLength(2);
+    });
   });
 
   it('keeps two undated commits with the same subject apart', () => {

@@ -7,6 +7,7 @@ import {
   MergeabilitySchema,
   type PullRequestState,
   PullRequestStateSchema,
+  PullRequestUrlSchema,
   type ReviewState,
   ReviewStateSchema,
   type SessionPullRequest,
@@ -434,8 +435,8 @@ export const PullRequestDetailSchema = z
     repository: z.object({ owner: z.string().min(1), name: z.string().min(1) }),
     /** Number in its repository. */
     number: z.int().min(1),
-    /** Page of the pull request. */
-    url: HttpsUrlSchema,
+    /** Page of the pull request; the same schema as in `SessionPullRequest`. */
+    url: PullRequestUrlSchema,
     title: z.string(),
     state: PullRequestStateSchema,
     /** True while marked as not ready for review. */

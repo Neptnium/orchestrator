@@ -1828,7 +1828,11 @@ the DTO carries links, names and counts, never a credential.
 
 Every value is explicit: `null` means the git host did not report it.
 Links are `https` only (`HttpsUrlSchema`); the server sends `null` for any
-other URL, since the web app puts them in `href` attributes. At most 250
+other URL, since the web app puts them in `href` attributes. The page of
+the pull request itself (`url`) has one schema wherever it appears,
+`PullRequestUrlSchema` (`https`, at most 500 characters): in this DTO, in
+`SessionSummary.pullRequest` and in a notification, so a value copied from
+one to another is always valid. At most 250
 commits (oldest first), 200 checks and 100 reviews are listed.
 
 How the server fills it from its git host client (`GitHostProvider`, see
@@ -1977,10 +1981,13 @@ for the chat, and from the session for the first row. Each row has a `verb`
 | "Approved", "Requested changes" + "2 comments" | in a reviewer session, `review.submitted`                                     |
 
 Rows after the first are sorted newest first, at most 50 in all
-(`MAX_ACTIVITY_ENTRIES`). A commit is listed once even when a forced push
-reports it again (same id, or same subject and author date after a rebase);
-its time is the push's when it has no author date or one later than the
-push. What happens on the git host without an event of the session (a
+(`MAX_ACTIVITY_ENTRIES`). A commit is listed once, by its id. Only a forced
+push can report again, under a new id, commits that earlier pushes listed (a
+rebase or an amend keeps the author date and the subject): each commit
+listed before hides one such rewritten commit. Commits that merely share a
+subject and an author date are all listed, in one push or in several. A
+commit's time is the push's when it has no author date or one later than
+the push. What happens on the git host without an event of the session (a
 merge, a review by a person) is not a row: the pull request card shows it.
 
 ## Review

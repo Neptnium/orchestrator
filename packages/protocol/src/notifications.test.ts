@@ -111,6 +111,17 @@ describe('notifications', () => {
     expect(NotificationSchema.safeParse({ ...reviewComplete, ...change }).success).toBe(false);
   });
 
+  it('take a pull request page no longer than a session takes (review of PR 27)', () => {
+    const page = (length: number): string =>
+      `https://github.com/${'x'.repeat(length - 'https://github.com/'.length)}`;
+    const withPage = (length: number) => ({
+      ...reviewComplete,
+      pullRequest: { number: 94, url: page(length) },
+    });
+    expect(NotificationSchema.safeParse(withPage(500)).success).toBe(true);
+    expect(NotificationSchema.safeParse(withPage(501)).success).toBe(false);
+  });
+
   it('lead to the pull request page when they have one, else to the session', () => {
     expect(notificationTarget(reviewComplete)).toEqual({
       kind: 'pull_request',

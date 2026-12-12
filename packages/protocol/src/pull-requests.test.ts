@@ -399,6 +399,24 @@ describe('mapping the git host', () => {
   });
 });
 
+describe('the page of a pull request has one limit (review of PR 27)', () => {
+  const page = (length: number): string =>
+    `https://github.com/${'x'.repeat(length - 'https://github.com/'.length)}`;
+
+  it.each([499, 500, 501, 2000])(
+    'a detail with a page of %i characters is valid exactly when its session summary is',
+    (length) => {
+      expect(page(length)).toHaveLength(length);
+      const parsed = PullRequestDetailSchema.safeParse({ ...detail, url: page(length) });
+      expect(parsed.success).toBe(length <= 500);
+      if (parsed.success) {
+        const summary = toSessionPullRequest(parsed.data);
+        expect(SessionPullRequestSchema.safeParse(summary).success).toBe(true);
+      }
+    },
+  );
+});
+
 describe('toSessionPullRequest: the board inputs of the first protocol change', () => {
   it('keeps number, page and the five board inputs, and stays a valid SessionPullRequest', () => {
     const summary = toSessionPullRequest(detail);

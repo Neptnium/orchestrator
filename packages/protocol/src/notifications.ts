@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { BoardTone } from './board.js';
-import { cutToLength, HttpsUrlSchema, IdSchema, TimestampSchema } from './common.js';
+import { type BoardTone, PullRequestUrlSchema } from './board.js';
+import { cutToLength, IdSchema, TimestampSchema } from './common.js';
 import type { ReviewVerdict } from './reviews.js';
 
 /*
@@ -79,7 +79,7 @@ export const NotificationSchema = z.object({
   /** Session it is about; null once that session was deleted. */
   sessionId: IdSchema.nullable(),
   /** Pull request it is about, or null. */
-  pullRequest: z.object({ number: z.int().min(1), url: HttpsUrlSchema }).nullable(),
+  pullRequest: z.object({ number: z.int().min(1), url: PullRequestUrlSchema }).nullable(),
   /** When the user read it, or null while unread. */
   readAt: TimestampSchema.nullable(),
   createdAt: TimestampSchema,

@@ -97,10 +97,13 @@ function counted(count: number, noun: string): string {
  * current state on top.
  *
  * @remarks
- * A commit is listed once, even when a forced push reports it again (same
- * id, or same subject and author date after a rebase). Its time is its
- * author date, or the push's time when the date is unknown or later than
- * the push. What happens on the git host without an event of the session
+ * A commit is listed once, by its id. Only a forced push can report again,
+ * under a new id, commits that earlier pushes listed (a rebase or an amend
+ * keeps the author date and the subject): each commit listed before hides
+ * one such rewritten commit. Commits that merely share a subject and an
+ * author date are all listed, in one push or in several. A commit's time is
+ * its author date, or the push's time when the date is unknown or later
+ * than the push. What happens on the git host without an event of the session
  * (a merge, a review by a person) is not in this list: the pull request
  * card shows it.
  *
@@ -115,7 +118,9 @@ export function sessionActivityEntries(
   limit = MAX_ACTIVITY_ENTRIES,
 ): ActivityEntry[] {
   const entries: ActivityEntry[] = [];
-  const seenCommits = new Set<string>();
+  const listedCommits = new Set<string>();
+  // Author date and subject of the commits listed so far, and how many share them.
+  const listedLooks = new Map<string, number>();
   let workspaceCreated = false;
   for (const event of events) {
     const row = (kind: ActivityKind, verb: string, detail: string | null = null): void => {
@@ -129,13 +134,23 @@ export function sessionActivityEntries(
       case 'branch.created':
         row('branch_created', 'Created branch', event.payload.branch);
         break;
-      case 'branch.pushed':
+      case 'branch.pushed': {
+        // A forced push may rewrite commits that earlier pushes listed; an
+        // ordinary push never does, so there only the id tells commits apart.
+        const rewritable = new Map<string, number>(event.payload.forced ? listedLooks : undefined);
+        const looks: string[] = [];
         for (const commit of event.payload.commits) {
-          const keys = [commit.sha];
-          if (commit.authoredAt !== null) keys.push(`${commit.authoredAt}\n${commit.subject}`);
-          const seen = keys.some((key) => seenCommits.has(key));
-          for (const key of keys) seenCommits.add(key);
-          if (seen) continue;
+          if (listedCommits.has(commit.sha)) continue;
+          listedCommits.add(commit.sha);
+          if (commit.authoredAt !== null) {
+            const look = `${commit.authoredAt}\n${commit.subject}`;
+            const left = rewritable.get(look) ?? 0;
+            if (left > 0) {
+              rewritable.set(look, left - 1);
+              continue;
+            }
+            looks.push(look);
+          }
           const authored = commit.authoredAt === null ? Number.NaN : Date.parse(commit.authoredAt);
           entries.push({
             kind: 'committed',
@@ -149,7 +164,9 @@ export function sessionActivityEntries(
             current: false,
           });
         }
+        for (const look of looks) listedLooks.set(look, (listedLooks.get(look) ?? 0) + 1);
         break;
+      }
       case 'pull_request.linked': {
         const pr = `PR #${String(event.payload.number)}`;
         if (event.payload.origin === 'detected') row('pull_request_linked', `Linked ${pr}`);
