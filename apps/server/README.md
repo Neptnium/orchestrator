@@ -263,7 +263,7 @@ the request and cursor tables, and per-session worker start and redaction state.
 
 ## Project settings, environment and cues
 
-Migration `0016-settings` adds `projects.default_branch_auto`, the
+Migration `0017-settings` adds `projects.default_branch_auto`, the
 `project_environment` table and the `cues` table; the settings themselves
 stay in the `projects.settings` JSON (docs/protocol.md, "Project settings").
 
