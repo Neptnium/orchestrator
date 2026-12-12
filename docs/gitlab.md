@@ -157,13 +157,19 @@ session's project, for reads too.
 - **Without a confinement,** workers fetch only. Their push request is
   answered with read access, GitLab refuses the push, and the settings page
   says "Workers cannot push to this GitLab".
-- **A refused push token:** GitLab refusing a project access token for a
-  project (a Free namespace, a user who is not a Maintainer, an External flag
-  that does not stick) is answered with a deploy token for that same request,
-  so a worker, which asks `push` even to clone, keeps reading the project.
-  The refusal is recorded for the project. For an hour its push requests get
-  read access without asking GitLab, and the project shows "Workers cannot
-  push to this project". An outage is not a refusal.
+- **A refused push token:** GitLab refusing a project access token is
+  answered with a deploy token for that same request, so a worker, which
+  asks `push` even to clone, keeps reading the project.
+  - **Recorded for the project:** only a refusal that shows the project
+    cannot get push tokens (`forbidden` or `not_found`: a Free namespace, a
+    user who is not a Maintainer). For an hour its push requests then get
+    read access without asking GitLab, and the project shows "Workers cannot
+    push to this project".
+  - **Not recorded:** a refusal of that one request (`validation`, such as a
+    trial namespace's one token already held by another worker), and an
+    External flag that does not stick, which triggers a connection check
+    instead.
+  - **An outage** is not a refusal.
 - **Revocation:** each answer says `expiresAt` one hour ahead, and the
   server revokes every token at that time (a job scheduled when it is
   issued), and every token of a session when the session ends. GitLab's own

@@ -169,24 +169,49 @@ export function hasSourceControlCapability(
 export const REPOSITORY_PUSH_REFUSAL_RETRY_MS = 60 * 60 * 1000;
 
 /**
- * Failures of a push credential's issuance that mean the provider refuses
- * write access to this repository (`GitHostError.kind`), as opposed to an
- * outage: `forbidden` (no role, no permission, a tier without project
- * access tokens), `not_found` (a feature the provider hides with a 404),
- * `validation` (a request the provider declines). `unauthorized`,
- * `rate_limited`, `server`, `transport` and `timeout` are not refusals.
+ * Failures of a push credential's issuance (`GitHostError.kind`) that
+ * establish that the repository cannot get write credentials through this
+ * connection: `forbidden` (no Maintainer role, no permission on contents,
+ * a tier without project access tokens) and `not_found` (a feature the
+ * provider hides with a 404). Recorded for the repository
+ * ({@link isPushRefusalActive}).
  */
-export const PUSH_REFUSAL_ERROR_KINDS = ['forbidden', 'not_found', 'validation'] as const;
+export const REPOSITORY_PUSH_REFUSAL_KINDS = ['forbidden', 'not_found'] as const;
 
 /**
- * Tells whether a failure to issue a push credential is the provider
- * refusing write access to the repository.
+ * Failures of a push credential's issuance that concern that one request,
+ * not the repository: `validation` (GitLab's 400 when a trial namespace
+ * already holds its one project access token, a name or an expiry it
+ * declines). Answered with read access, never recorded: another worker,
+ * or the one holding the token, may still get or rotate a write credential.
+ */
+export const REQUEST_PUSH_FAILURE_KINDS = ['validation'] as const;
+
+/**
+ * What a failure to issue a push credential means.
+ *
+ * @remarks
+ * - `repository`: the repository cannot get write credentials through this
+ *   connection ({@link REPOSITORY_PUSH_REFUSAL_KINDS}). The request is
+ *   answered with read access, and the refusal is recorded for the
+ *   repository.
+ * - `request`: this request was declined ({@link REQUEST_PUSH_FAILURE_KINDS}).
+ *   The request is answered with read access, and nothing is recorded.
+ * - null: not a refusal (`unauthorized`, `rate_limited`, `server`,
+ *   `transport`, `timeout`, an unknown kind). The failure is answered as it
+ *   is, with no fallback: an outage never silently downgrades access.
+ */
+export type PushCredentialFailureScope = 'repository' | 'request';
+
+/**
+ * Tells what a failure to issue a push credential means.
  *
  * @param kind - The failure's kind (`GitHostError.kind`).
- * @returns True for {@link PUSH_REFUSAL_ERROR_KINDS}.
+ * @returns Its scope, or null when it is not a refusal.
  */
-export function isPushRefusal(kind: string): boolean {
-  return (PUSH_REFUSAL_ERROR_KINDS as readonly string[]).includes(kind);
+export function pushCredentialFailureScope(kind: string): PushCredentialFailureScope | null {
+  if ((REPOSITORY_PUSH_REFUSAL_KINDS as readonly string[]).includes(kind)) return 'repository';
+  return (REQUEST_PUSH_FAILURE_KINDS as readonly string[]).includes(kind) ? 'request' : null;
 }
 
 /**
@@ -218,9 +243,10 @@ export function isPushRefusalActive(refusedAt: string | null, now: number): bool
  * git goes on without one).
  *
  * The same fallback applies within one request: when the provider refuses
- * the push credential ({@link isPushRefusal}), the server records the
- * refusal for the repository and answers that request with a read
- * credential instead of an error.
+ * the push credential ({@link pushCredentialFailureScope}), the server
+ * answers that request with a read credential instead of an error, and
+ * records the refusal for the repository only when its scope is
+ * `repository`.
  *
  * @param access - The access `decideGitCredential` allowed.
  * @param connection - The declared capabilities of the connection.

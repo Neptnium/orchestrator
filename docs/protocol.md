@@ -2918,23 +2918,35 @@ limitation `push_not_confined`. **What the product does then:**
 - **Session end:** every token of the session is revoked at once.
 - **If revocation keeps failing,** the date still ends the token: at most
   about 26 hours.
-- **A push credential refused: read access for that repository.** A worker
-  asks `push` for every git operation, clones included. So a refusal of the
-  push credential must not leave it without any credential.
-  - **Which failures count as a refusal:** GitLab refusing the project
-    access token (`forbidden`, `not_found` or `validation`:
-    `PUSH_REFUSAL_ERROR_KINDS`, `isPushRefusal`). Examples: a Free namespace
-    on gitlab.com, a user who is not a Maintainer, an External flag that
-    does not stick.
-  - **The same request** is answered with a deploy token (read).
-  - **The refusal is recorded** in Postgres, for the connection and the
-    repository, with its time and reason. While it is active
-    (`isPushRefusalActive`, one hour, `REPOSITORY_PUSH_REFUSAL_RETRY_MS`),
-    push requests for that repository get read access without asking GitLab
-    (`grantableRepositoryAccess` with `pushRefused`).
-  - **The project shows it:** `Project.sourceControl` drops `repository_push`
-    and lists `push_refused`, with the reason in its message. After the hour
-    the server tries again, so an upgrade or a new role is picked up.
+- **A push credential refused: read access, for that request at least.** A
+  worker asks `push` for every git operation, clones included. So a refusal
+  of the push credential must not leave it without any credential. The
+  server applies `pushCredentialFailureScope` to GitLab's failure:
+  - **Every refusal:** the same request is answered with a deploy token
+    (read).
+  - **`repository`** (`REPOSITORY_PUSH_REFUSAL_KINDS`: `forbidden`,
+    `not_found`) establishes that the repository cannot get write
+    credentials through this connection. Examples: a Free namespace on
+    gitlab.com, a user who is not a Maintainer. The refusal is recorded in
+    Postgres for the connection and the repository, with its time and
+    reason. While it is active (`isPushRefusalActive`, one hour,
+    `REPOSITORY_PUSH_REFUSAL_RETRY_MS`), push requests for that repository
+    get read access without asking GitLab (`grantableRepositoryAccess` with
+    `pushRefused`).
+  - **`request`** (`REQUEST_PUSH_FAILURE_KINDS`: `validation`) concerns that
+    request alone. GitLab answers 400 when a trial namespace already holds
+    its one project access token, which another worker may be using and
+    rotating. Nothing is recorded: the next request asks again, and other
+    workers keep their write credentials.
+  - **An External flag that does not stick** (`external_bot`) is
+    request-scoped too: the token is revoked, this request gets read access,
+    and the server runs the connection's check at once. If the admin rights
+    are gone, that check drops `repository_push` for the whole connection
+    (`admin_required`).
+  - **The project shows a recorded refusal:** `Project.sourceControl` drops
+    `repository_push` and lists `push_refused`, with the reason in its
+    message. After the hour the server tries again, so an upgrade or a new
+    role is picked up.
   - **What does not count:** an outage (`rate_limited`, `server`,
     `transport`, `timeout`) and a rejected connection token (`unauthorized`).
     These are answered as they are, with no fallback and nothing recorded.
@@ -3203,11 +3215,13 @@ repository (`grantableRepositoryAccess`):
 
 A provider declares a capability only for credentials it confines to the one
 repository itself, reads included. When the provider refuses the push
-credential itself (`isPushRefusal`: `forbidden`, `not_found` or
-`validation`, not an outage), the server records the refusal for the
-repository and answers that same request with a read credential. A worker,
-whose runner asks `push` even to clone, thus keeps reading a repository it
-cannot write. This holds on GitHub too, for an App without write access to
+credential itself (`pushCredentialFailureScope` is not null; an outage
+never is), the server answers that same request with a read credential. It
+records the refusal for the repository only when the failure establishes
+that the repository cannot get write credentials (`repository`: `forbidden`,
+`not_found`), never for a failure of that request alone (`request`:
+`validation`). A worker, whose runner asks `push` even to clone, thus keeps
+reading a repository it cannot write. This holds on GitHub too, for an App without write access to
 contents ("Repository credentials on GitLab"). Then it calls `issueRepositoryCredential`
 with `contents: read` or `contents: write`: an installation token on GitHub
 ([github.md](github.md)); a deploy token to read, or a project access token

@@ -9,10 +9,11 @@ import {
   GITLAB_PUSH_CONFINEMENTS,
   gitLabPushConfinement,
   grantableRepositoryAccess,
-  isPushRefusal,
   isPushRefusalActive,
-  PUSH_REFUSAL_ERROR_KINDS,
+  pushCredentialFailureScope,
+  REPOSITORY_PUSH_REFUSAL_KINDS,
   REPOSITORY_PUSH_REFUSAL_RETRY_MS,
+  REQUEST_PUSH_FAILURE_KINDS,
   GIT_HOST_LABELS,
   GIT_HOSTS,
   GITHUB_APP_CALLBACK_PATH,
@@ -267,13 +268,17 @@ describe('source control providers', () => {
     expect(grantableRepositoryAccess('write', gitlabCom, { pushRefused: true })).toBe('read');
     expect(grantableRepositoryAccess('read', gitlabCom, { pushRefused: true })).toBe('read');
     expect(grantableRepositoryAccess('write', github, { pushRefused: false })).toBe('write');
-    // Only a refusal falls back to read; an outage is answered as it is.
-    for (const kind of ['forbidden', 'not_found', 'validation'])
-      expect(isPushRefusal(kind)).toBe(true);
-    for (const kind of ['unauthorized', 'rate_limited', 'server', 'transport', 'timeout']) {
-      expect(isPushRefusal(kind)).toBe(false);
+    // A refusal that concerns the repository is recorded for it.
+    expect(pushCredentialFailureScope('forbidden')).toBe('repository');
+    expect(pushCredentialFailureScope('not_found')).toBe('repository');
+    // A trial's one token already held elsewhere (GitLab's 400): this request only.
+    expect(pushCredentialFailureScope('validation')).toBe('request');
+    // An outage, or a rejected connection token, is answered as it is.
+    for (const kind of ['unauthorized', 'rate_limited', 'server', 'transport', 'timeout', 'new']) {
+      expect(pushCredentialFailureScope(kind)).toBeNull();
     }
-    expect(PUSH_REFUSAL_ERROR_KINDS).toEqual(['forbidden', 'not_found', 'validation']);
+    expect(REPOSITORY_PUSH_REFUSAL_KINDS).toEqual(['forbidden', 'not_found']);
+    expect(REQUEST_PUSH_FAILURE_KINDS).toEqual(['validation']);
   });
 
   it('retry push for a repository an hour after the provider refused it', () => {
