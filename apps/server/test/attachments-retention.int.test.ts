@@ -71,7 +71,10 @@ async function newUser(): Promise<{ client: ApiClient; id: string }> {
     .values({ id, email, password_hash: await hashPassword('attachments-password') })
     .execute();
   const client = new ApiClient(server.url);
-  await client.login(email, 'attachments-password');
+  // Every test logs a new user in from the same address: stay under the
+  // per-address login limit (10 a minute) by expiring the window first.
+  await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(db);
+  expect((await client.login(email, 'attachments-password')).ok).toBe(true);
   return { client, id };
 }
 
