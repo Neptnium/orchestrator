@@ -43,7 +43,7 @@ const cleanups: (() => Promise<void>)[] = [];
 beforeEach(async () => {
   const database = await createTestDatabase();
   cleanups.push(database.drop);
-  config = testConfig(database.url, { ORCH_TRUST_REAL_IP: 'true' });
+  config = testConfig(database.url, { ORCH_TRUSTED_PROXIES: '127.0.0.1' });
   cleanups.push(() => rm(config.blob.dir, { recursive: true, force: true }));
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
@@ -150,7 +150,6 @@ describe('F17: login throttling', () => {
   it('uses the proxy header only for the configured peer on a dual-stack listener', async () => {
     const proxyConfig = testConfig(config.databaseUrl, {
       ORCH_LISTEN_HOST: '::',
-      ORCH_TRUST_REAL_IP: 'true',
       ORCH_TRUSTED_PROXIES: '192.0.2.10, 127.0.0.0/24',
     });
     cleanups.push(() => rm(proxyConfig.blob.dir, { recursive: true, force: true }));

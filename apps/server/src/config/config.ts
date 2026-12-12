@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
@@ -40,6 +41,33 @@ const GITHUB_APP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
  */
 const GITHUB_WEBHOOK_SECRET_MIN_LENGTH = 16;
 
+const trustedProxies = z
+  .string()
+  .trim()
+  .default('')
+  .transform((value, ctx) => {
+    const proxies = new BlockList();
+    if (value === '') return proxies;
+    for (const entry of value.split(',')) {
+      const match = /^([^/]+)(?:\/([0-9]{1,3}))?$/.exec(entry.trim());
+      const address = match?.[1] ?? '';
+      const prefix = match?.[2];
+      const family = isIP(address);
+      if (
+        family === 0 ||
+        address.includes('%') ||
+        (prefix !== undefined && Number(prefix) > (family === 4 ? 32 : 128))
+      ) {
+        ctx.addIssue({ code: 'custom', message: 'Expected a list of IP addresses or CIDR ranges' });
+        return z.NEVER;
+      }
+      const type = family === 4 ? 'ipv4' : 'ipv6';
+      if (prefix === undefined) proxies.addAddress(address, type);
+      else proxies.addSubnet(address, Number(prefix), type);
+    }
+    return proxies;
+  });
+
 const ConfigSchema = z.object({
   ORCH_DATABASE_URL: z.string().min(1),
   ORCH_LISTEN_HOST: z.string().default('0.0.0.0'),
@@ -48,7 +76,7 @@ const ConfigSchema = z.object({
   ORCH_ADMIN_EMAIL: optional(z.email()),
   ORCH_ADMIN_PASSWORD: optional(z.string().min(8)),
   ORCH_COOKIE_SECURE: bool.default(false),
-  ORCH_TRUST_REAL_IP: bool.default(false),
+  ORCH_TRUSTED_PROXIES: trustedProxies,
   ORCH_PUBLIC_ORIGIN: z
     .string()
     .regex(/^https?:\/\/[^/\\?#@,\s]+\/?$/i, 'Expected an HTTP(S) origin')
@@ -190,8 +218,8 @@ export interface AppConfig {
   admin: { email: string; password: string } | null;
   /** Whether the session cookie gets the `Secure` attribute (enable behind HTTPS). */
   cookieSecure: boolean;
-  /** Whether to accept a proxy-supplied X-Real-IP for login limits. */
-  trustRealIp: boolean;
+  /** Socket peers allowed to supply X-Real-IP for login limits. */
+  trustedProxies: BlockList;
   /** Browser-facing origin for proxied requests, or null to use the direct request origin. */
   publicOrigin: string | null;
   /** Lifetime of a login session. */
@@ -303,7 +331,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         ? null
         : { email: c.ORCH_ADMIN_EMAIL.toLowerCase(), password: c.ORCH_ADMIN_PASSWORD },
     cookieSecure: c.ORCH_COOKIE_SECURE,
-    trustRealIp: c.ORCH_TRUST_REAL_IP,
+    trustedProxies: c.ORCH_TRUSTED_PROXIES,
     publicOrigin: c.ORCH_PUBLIC_ORIGIN,
     sessionTtlHours: c.ORCH_SESSION_TTL_HOURS,
     instanceId: c.ORCH_INSTANCE_ID,

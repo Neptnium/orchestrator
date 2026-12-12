@@ -239,9 +239,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   also revokes every login session. Postgres limits login attempts per client
   address and per address/email pair. A server allows one password check
   per address and four in total. Clients sharing an address share its quota.
-  The login address comes from the socket by default. A deployment that
-  restricts access to a trusted reverse proxy can enable `ORCH_TRUST_REAL_IP`
-  and have the proxy overwrite `X-Real-IP` with the client address.
+  The login address comes from the socket by default. A reverse proxy can
+  overwrite `X-Real-IP` with the client address. The server accepts that
+  header only from a socket peer matching `ORCH_TRUSTED_PROXIES`.
 - **First admin**: set `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` together
   (automated installs, the e2e) and the admin is seeded on the first start
   (compose fills in one left out with its former default, so older `.env`

@@ -1,4 +1,4 @@
-import { isIP, SocketAddress } from 'node:net';
+import { type BlockList, isIP, SocketAddress } from 'node:net';
 import {
   Body,
   Controller,
@@ -22,12 +22,17 @@ import {
   SESSION_COOKIE,
 } from './auth.service.js';
 
-function loginAddress(request: Request, trustRealIp: boolean): string {
-  const forwarded = trustRealIp ? request.headers['x-real-ip'] : undefined;
+function loginAddress(request: Request, trustedProxies: BlockList): string {
+  const peer = request.socket.remoteAddress;
+  const type = peer !== undefined && isIP(peer) === 6 ? 'ipv6' : 'ipv4';
+  const forwarded =
+    peer !== undefined && trustedProxies.check(peer, type)
+      ? request.headers['x-real-ip']
+      : undefined;
   const address =
     typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
       ? forwarded
-      : (request.socket.remoteAddress ?? 'unknown');
+      : (peer ?? 'unknown');
   if (isIP(address) !== 6) return address;
   const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
   const mappedPrefix = '::ffff:';
@@ -83,7 +88,7 @@ export class AuthController {
       result = await this.auth.login(
         email,
         password,
-        loginAddress(request, this.config.trustRealIp),
+        loginAddress(request, this.config.trustedProxies),
       );
     } catch (error) {
       if (error instanceof LoginThrottledException) {

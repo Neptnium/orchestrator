@@ -262,13 +262,16 @@ one password check in flight per address and four in total. Requests over
 these concurrency limits receive `429` with `Retry-After: 1` before either
 quota is charged.
 
-The client address defaults to the socket address. Set
-`ORCH_TRUST_REAL_IP=true` only if a trusted reverse proxy overwrites
-`X-Real-IP` with a single client IP and all clients, including sandboxes,
-can reach the server only through that proxy. A missing or invalid header
-falls back to the socket address. This setting defaults to false and applies
-only to login limits. Clients sharing an address share its quota. Each
-address has its own email quota, including for distributed password guesses.
+The client address defaults to the socket address. Set `ORCH_TRUSTED_PROXIES`
+to a comma-separated list of trusted proxy IP addresses or CIDR ranges,
+such as `192.0.2.10,2001:db8:20::/64`. Each listed proxy must overwrite
+`X-Real-IP` with a single client IP. In Compose, use the proxy's socket
+address as seen by the server container. Keep the sandbox network and
+any gateways shared with untrusted clients outside these ranges.
+The default empty list trusts no peers. Requests from other peers or with
+a missing or invalid header use the socket address. This setting applies
+only to login limits. Clients sharing an address share its quota, and
+attempts from distinct addresses count toward distinct email quotas.
 
 HTTP responses include `X-Content-Type-Options: nosniff`,
 `X-Frame-Options: DENY`, and `Referrer-Policy: same-origin`. The Content
