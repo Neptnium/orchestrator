@@ -635,17 +635,23 @@ it('cancels the reviewer turn on request, and settles requested and running revi
   expect(await status(orphan, 'failed')).toEqual(settled);
 });
 
-it('lets a submission the runner recorded before a stop complete the review', async () => {
+it('completes a review from a submission buffered while the connection was down during a stop', async () => {
   const worker = await newWorker();
   const run = await request(worker);
   const reviewerId = run.reviewerSessionId!;
-  const runner = await begin(run);
+  const reviewerPath = `/api/sessions/${reviewerId}`;
+  const first = await begin(run);
   const deferStop = deferCleanup(reviewerId);
   try {
-    await api.json('POST', `/api/sessions/${reviewerId}/stop`);
-    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    // The runner records the submission, then loses its connection before sending it.
+    await first.close();
+    await waitFor(async () => {
+      const session = await api.json<SessionDetail>('GET', reviewerPath);
+      return session.sandbox?.runnerConnected === false ? session : undefined;
+    }, 'disconnected reviewer runner');
+    await api.json('POST', `${reviewerPath}/stop`);
     // Keep the drain window open whatever the machine load: the test decides
-    // when the delayed events arrive.
+    // when the runner comes back.
     await db()
       .updateTable('runner_commands')
       .set({ created_at: sql<Date>`now() + interval '1 minute'` })
@@ -655,8 +661,10 @@ it('lets a submission the runner recorded before a stop complete the review', as
     await recoverNow(run);
     expect((await status(run, 'running')).reason).toBeNull();
 
-    // A submission recorded before the stop, delivered late (a dropped
-    // connection), then the end of the aborted turn and the detach.
+    // It reconnects, receives the detach and replays what it buffered: the
+    // submission, the end of the aborted turn, then the detach.
+    const runner = await connect(reviewerId, ['reviews'], 3);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
     await runner.emit(reviewerId, 4, [
       submit(run.id),
       endTurn(),
@@ -664,8 +672,10 @@ it('lets a submission the runner recorded before a stop complete the review', as
     ]);
     expect(await status(run, 'completed')).toMatchObject({
       verdict: 'changes_requested',
+      summary: 'One fix is needed.',
       comments: [BLOCKING],
     });
+    expect(await notifyCount(run)).toBe(1);
   } finally {
     deferStop.mockRestore();
   }
