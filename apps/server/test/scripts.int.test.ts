@@ -368,40 +368,52 @@ describe('stopping a session with cleanup steps', () => {
     expect(expireSeconds).toBe(300);
   });
 
-  it('stops a detached sandbox while another sandbox is still cleaning up', async () => {
-    const project = await projectWith({ cleanup: CLEANUP });
-    const slow = await createSession(test.api, { projectId: project.id });
-    const fast = await createSession(test.api);
-    const slowRunner = (await attach(test, slow, ['scripts'])).runner;
-    const fastRunner = (await attach(test, fast, ['scripts'])).runner;
-    await slowRunner.emit(slow.id, 2, READY);
-    await fastRunner.emit(fast.id, 2, READY);
-
-    await test.api.json('POST', `/api/sessions/${slow.id}/stop`);
-    const slowDetach = await slowRunner.nextCommand('session.detach');
+  it('stops the sixth sandbox while five others are cleaning up', async () => {
+    const parallel = await startSettingsServer({ ORCH_MAX_SANDBOXES: '6' });
     try {
+      const project = await createProject(parallel.api);
+      await parallel.api.json('PATCH', `/api/projects/${project.id}`, {
+        settings: { scripts: { cleanup: CLEANUP } },
+      });
+      for (let index = 0; index < 5; index++) {
+        const slow = await createSession(parallel.api, { projectId: project.id });
+        const { runner } = await attach(parallel, slow, ['scripts']);
+        await runner.emit(slow.id, 2, READY);
+        await parallel.api.json('POST', `/api/sessions/${slow.id}/stop`);
+        const detach = await runner.nextCommand('session.detach');
+        parallel.cleanups.push(async () => {
+          await runner.emit(slow.id, 4, [
+            { type: 'session.detached', payload: { reason: detach.reason } },
+          ]);
+          await waitForStatus(parallel.api, slow.id, 'stopped');
+        });
+      }
       await waitFor(async () => {
-        const { rows } = await sql`
-          select id from pgboss.job
-          where name = 'sandbox.stop' and singleton_key = ${`stop:${slow.id}`}
-            and state = 'active'
-        `.execute(test.db);
-        return rows[0];
-      }, 'active cleanup stop job');
-      await test.api.json('POST', `/api/sessions/${fast.id}/stop`);
+        const { rows } = await sql<{ count: number }>`
+          select count(*)::int as count from pgboss.job
+          where name = 'sandbox.stop' and state = 'active'
+        `.execute(parallel.db);
+        return rows[0]?.count === 5 ? true : undefined;
+      }, 'five active cleanup stop jobs');
+
+      const fast = await createSession(parallel.api);
+      const { runner: fastRunner } = await attach(parallel, fast, ['scripts']);
+      await fastRunner.emit(fast.id, 2, READY);
+      await parallel.api.json('POST', `/api/sessions/${fast.id}/stop`);
       const fastDetach = await fastRunner.nextCommand('session.detach');
       await fastRunner.emit(fast.id, 4, [
         { type: 'session.detached', payload: { reason: fastDetach.reason } },
       ]);
-      await waitForStatus(test.api, fast.id, 'stopped');
-      expect(await test.api.json<SessionDetail>('GET', `/api/sessions/${slow.id}`)).toMatchObject({
-        status: 'stopping',
-      });
+      await waitForStatus(parallel.api, fast.id, 'stopped');
+      expect(
+        await parallel.db
+          .selectFrom('sessions')
+          .select('id')
+          .where('status', '=', 'stopping')
+          .execute(),
+      ).toHaveLength(5);
     } finally {
-      await slowRunner.emit(slow.id, 4, [
-        { type: 'session.detached', payload: { reason: slowDetach.reason } },
-      ]);
-      await waitForStatus(test.api, slow.id, 'stopped');
+      await stopSettingsServer(parallel);
     }
   });
 });

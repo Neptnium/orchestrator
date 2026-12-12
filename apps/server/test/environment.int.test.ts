@@ -622,20 +622,28 @@ describe('keys: none, wrong, former', () => {
   it('without a key, refuses to store a value but lists, deletes and stores unset variables', async () => {
     const test = await restart({});
     try {
-      const refused = await put(test.api, project.id, 'OTHER', 'a-value-to-seal');
+      const putValue = randomUUID();
+      const importValue = randomUUID();
+      const refused = await put(test.api, project.id, 'OTHER', putValue);
       expect(refused.status).toBe(409);
       expect(await refused.text()).toContain('ORCH_ENVIRONMENT_KEY');
+      expect
+        .soft(secrets.redact(putValue) === putValue, 'refused PUT stays unregistered')
+        .toBe(true);
       const imported = await test.api.request(
         'POST',
         `/api/projects/${project.id}/environment/import`,
         {
           variables: [
             { name: 'EMPTY', value: '' },
-            { name: 'OTHER', value: 'a-value-to-seal' },
+            { name: 'OTHER', value: importValue },
           ],
         },
       );
       expect(imported.status).toBe(409);
+      expect
+        .soft(secrets.redact(importValue) === importValue, 'refused import stays unregistered')
+        .toBe(true);
       expect((await list(test.api, project.id)).map((entry) => entry.name)).toEqual(['TOKEN']);
       expect((await put(test.api, project.id, 'EMPTY', '')).status).toBe(201);
       // The stored value cannot be opened without the key.

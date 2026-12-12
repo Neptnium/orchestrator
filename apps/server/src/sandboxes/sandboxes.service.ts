@@ -29,7 +29,6 @@ import {
 
 /** Sandbox statuses in which a container is expected to be alive. */
 const LIVE_STATUSES = ['starting', 'running'] as const;
-const STOP_CONCURRENCY_LIMIT = 5;
 
 /** Sandbox statuses that have no remaining lifecycle work except cleanup. */
 const TERMINAL_STATUSES = ['stopped', 'crashed', 'failed'] as const;
@@ -75,12 +74,11 @@ export class SandboxesService {
   async start(): Promise<void> {
     await this.db.updateTable('sandboxes').set({ runner_connected: false }).execute();
     await this.jobs.work('sandbox.provision', (data, job) => this.provision(data, job));
-    // Let different sandboxes drain independently while capping queue polling.
-    const stopConcurrency = Math.min(this.config.sandbox.maxActive, STOP_CONCURRENCY_LIMIT);
+    // Every active sandbox can be waiting for its own cleanup at once.
     await this.jobs.work(
       'sandbox.stop',
       (data, job) => this.stopForSession(data, job),
-      stopConcurrency,
+      this.config.sandbox.maxActive,
     );
     this.monitorTimer = setInterval(
       () => void this.monitorTick(),

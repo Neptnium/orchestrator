@@ -195,8 +195,6 @@ export class EnvironmentService {
       const existing = await this.sizes(tx, projectId);
       this.checkLimits(existing, [{ name, length: value.length }]);
       const created = !existing.some((variable) => variable.name === name);
-      // Registered once accepted, before it is stored: only a project's owner adds values.
-      secrets.add(value);
       await this.write(tx, projectId, [{ name, value }]);
       const variable = (await this.listIn(tx, projectId)).find((entry) => entry.name === name);
       if (variable === undefined) throw new Error('Variable missing after write');
@@ -226,7 +224,6 @@ export class EnvironmentService {
         await this.sizes(tx, projectId),
         variables.map((variable) => ({ name: variable.name, length: variable.value.length })),
       );
-      for (const variable of variables) secrets.add(variable.value);
       await this.write(tx, projectId, variables);
       return this.listIn(tx, projectId);
     });
@@ -383,6 +380,8 @@ export class EnvironmentService {
       );
     }
     for (const variable of variables) {
+      // Ownership, limits and key availability have been checked for the whole write.
+      secrets.add(variable.value);
       const sealed =
         variable.value === ''
           ? null
