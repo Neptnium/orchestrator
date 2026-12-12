@@ -11,6 +11,9 @@ import {
 } from './push-delivery';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
+const navigator = worker.navigator as WorkerNavigator & {
+  userAgentData?: { brands: readonly { brand: string }[] };
+};
 
 interface ClientState {
   path: string | null;
@@ -50,7 +53,8 @@ function clientState(client: WindowClient): Promise<ClientState> {
 }
 
 /**
- * Display a valid push payload when the user is away from its session, and reflect the unread count.
+ * Reflect the unread count and present a valid push according to the browser's
+ * foreground notification requirements.
  *
  * @param payload - JSON payload from the push service.
  */
@@ -66,9 +70,22 @@ async function deliver(payload: unknown): Promise<void> {
         );
   const states = await Promise.all(clients.map(clientState));
   const foreground = isSessionVisible(message.sessionId, states);
+  const badge = updateAppBadge(navigator, message.unreadCount);
+
+  // Chromium exempts visible tabs. WebKit requires a displayed notification
+  // and can revoke subscriptions after silent pushes, so request quiet display
+  // whenever the visible-tab exemption is unknown.
+  if (foreground && navigator.userAgentData?.brands.some(({ brand }) => brand === 'Chromium')) {
+    await badge;
+    return;
+  }
+
   await Promise.all([
-    updateAppBadge(worker.navigator, message.unreadCount),
-    foreground ? undefined : worker.registration.showNotification(message.title, notification),
+    badge,
+    worker.registration.showNotification(
+      message.title,
+      foreground ? { ...notification, silent: true } : notification,
+    ),
   ]);
 }
 
