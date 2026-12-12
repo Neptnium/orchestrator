@@ -98,6 +98,24 @@ describe('apiJson', () => {
     expect(error.message).toMatch(/Cannot reach the server/);
   });
 
+  it('passes a signal to fetch and lets its cancellation through', async () => {
+    const aborted = new DOMException('The request was aborted', 'AbortError');
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.signal?.aborted === true ? Promise.reject(aborted) : Promise.resolve(json(200, ME)),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    await expect(
+      apiJson('GET', '/api/auth/me', MeSchema, undefined, controller.signal),
+    ).resolves.toEqual(ME);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    controller.abort();
+    // A cancelled request is not a network failure.
+    await expect(
+      apiJson('GET', '/api/auth/me', MeSchema, undefined, controller.signal),
+    ).rejects.toBe(aborted);
+  });
+
   it('rejects a body that does not match the schema', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mockFetch(json(200, { id: 'not-a-uuid' }));

@@ -24,7 +24,8 @@ export function orchestratorHomeQuery(projectId: string) {
 /**
  * Query of a spawned worker the project stream does not list: asked once
  * (docs/protocol.md "In the timelines"), so its row shows the state of that
- * moment and is not live. A 404 answers null ("Removed").
+ * moment and is not live. A 404 answers null ("Removed"). Forgotten as soon
+ * as no row shows it, so a block shown again asks afresh.
  *
  * @param sessionId - The worker session.
  * @returns Query options for `GET /api/sessions/:id`.
@@ -34,6 +35,7 @@ export function missingWorkerQuery(sessionId: string) {
     queryKey: orchestratorKeys.worker(sessionId),
     queryFn: () => fetchWorkerSession(sessionId),
     staleTime: Infinity,
+    gcTime: 0,
     refetchOnWindowFocus: false,
   });
 }

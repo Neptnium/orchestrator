@@ -14,7 +14,8 @@ V2MobileSession.html).
   unknown project) gets a message and a link; other errors a Retry. Once
   loaded, the home survives refreshes: a failed one keeps it, and one that
   finds a session while the home holds an unsent draft keeps it until that
-  draft is sent. When the project stream shows the orchestrator ended or
+  draft is sent; a read still on its way when a send succeeds is cancelled.
+  When the project stream or the orchestrator's own stream shows it ended or
   gone (archived, deleted), the home is read again and comes back.
 - **Home** (`OrchestratorHome`): "What do you want to work on?", the
   suggestions of the home DTO (a suggestion fills the composer, it never
@@ -23,7 +24,9 @@ V2MobileSession.html).
   scripted `fake` one only when it is the only one. Sending calls
   `POST /api/projects/:id/orchestrator` (which returns the existing session
   when there is one), then posts the prompt to that session. A prompt with
-  files first waits for the session's runner (`waitForRunner`): the server
+  files first waits for the session's runner (`waitForRunner`, cancelled
+  with its check in flight when the home is left or after 3 minutes): the
+  server
   takes attachments only once the runner announced `prompt.attachments`. An
   existing session is returned as it is: when its agent, model, effort or
   approval mode differ from the composer's, nothing is sent, the composer
@@ -43,7 +46,9 @@ V2MobileSession.html).
   - "Spawned N agents" (`SpawnedAgents`): the protocol's `spawnGroups`, one
     row per worker with `spawnedWorkerStatus` of its session in the project
     stream (live), or of `GET /api/sessions/:id` asked once when the stream
-    does not list it ("Archived", "Removed" after a 404, not live). A
+    does not list it ("Archived", "Removed" after a 404, not live); the
+    block forgets that answer when the worker comes back to the stream, so
+    each absence gets its own lookup, folded or not. A
     worker whose start failed (its runner refused the first prompt,
     docs/protocol.md "Worker start") is a failed session: "Failed" in red.
     Starts expanded; stays in sight when its turn folds.

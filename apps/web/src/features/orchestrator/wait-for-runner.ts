@@ -1,6 +1,6 @@
-import { isTerminalSessionStatus, type SessionDetail } from '@app/protocol';
+import { isTerminalSessionStatus, SessionDetailSchema, type SessionDetail } from '@app/protocol';
+import { apiJson } from '../../lib/http';
 import { SESSION_STATUS_LABELS } from '../../lib/status';
-import { fetchSession } from '../session/api';
 
 /** First wait between two checks, in milliseconds; doubled up to {@link MAX_INTERVAL_MS}. */
 const FIRST_INTERVAL_MS = 250;
@@ -56,6 +56,10 @@ export function runnerStarted(session: SessionDetail): boolean {
   return session.status !== 'provisioning' && session.sandbox?.runnerConnected === true;
 }
 
+/** What the home says when the runner takes too long. */
+const STILL_STARTING =
+  'The orchestrator is still starting. Send again in a moment: your message and files are kept.';
+
 /**
  * Waits until a session's runner has started, asking `GET /api/sessions/:id`
  * at growing intervals (250 ms, doubled up to 2 s).
@@ -66,36 +70,68 @@ export function runnerStarted(session: SessionDetail): boolean {
  * when it connects. A prompt without files needs no wait: the server queues
  * it while the session provisions.
  *
+ * Leaving the home and the deadline both cancel the check in flight, and an
+ * answer that arrives after either is not taken as readiness: no prompt is
+ * sent from a home that was left, and a stalled check does not hold the
+ * composer past the deadline.
+ *
  * @param sessionId - The session.
  * @param signal - Stops waiting (the home was left).
- * @param timeoutMs - How long to wait at most.
+ * @param timeoutMs - How long to wait at most, checks included.
  * @returns The session once its runner is up.
  * @throws RunnerWaitError when the session stops or fails first, or the time
  *   runs out; ApiRequestError when a check fails; DOMException (`AbortError`)
- *   when aborted.
+ *   when the home was left.
  */
 export async function waitForRunner(
   sessionId: string,
   signal?: AbortSignal,
   timeoutMs = RUNNER_START_TIMEOUT_MS,
 ): Promise<SessionDetail> {
-  const deadline = Date.now() + timeoutMs;
-  let interval = FIRST_INTERVAL_MS;
-  for (;;) {
-    const session = await fetchSession(sessionId);
-    if (runnerStarted(session)) return session;
-    if (session.status === 'stopping' || isTerminalSessionStatus(session.status)) {
-      const state = SESSION_STATUS_LABELS[session.status].toLowerCase();
-      throw new RunnerWaitError(
-        `The orchestrator's session is ${state}: your message was not sent.`,
-      );
+  // One signal for both ways of stopping, and why it stopped.
+  let stop: 'deadline' | 'left' | null = null;
+  const controller = new AbortController();
+  const halt = (why: 'deadline' | 'left'): void => {
+    stop ??= why;
+    controller.abort();
+  };
+  // Read through a call: the closures below change `stop`, which flow analysis cannot see.
+  const halted = (): boolean => stop !== null;
+  const stopped = (): Error =>
+    stop === 'deadline'
+      ? new RunnerWaitError(STILL_STARTING)
+      : new DOMException('Wait aborted', 'AbortError');
+  const onLeave = (): void => {
+    halt('left');
+  };
+  const timer = setTimeout(() => {
+    halt('deadline');
+  }, timeoutMs);
+  if (signal?.aborted === true) onLeave();
+  else signal?.addEventListener('abort', onLeave, { once: true });
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}`;
+  try {
+    let interval = FIRST_INTERVAL_MS;
+    for (;;) {
+      if (halted()) throw stopped();
+      const session = await apiJson('GET', path, SessionDetailSchema, undefined, controller.signal);
+      // An answer after the home was left, or after the deadline, does not count.
+      if (halted()) throw stopped();
+      if (runnerStarted(session)) return session;
+      if (session.status === 'stopping' || isTerminalSessionStatus(session.status)) {
+        const state = SESSION_STATUS_LABELS[session.status].toLowerCase();
+        throw new RunnerWaitError(
+          `The orchestrator's session is ${state}: your message was not sent.`,
+        );
+      }
+      await pause(interval, controller.signal);
+      interval = Math.min(interval * 2, MAX_INTERVAL_MS);
     }
-    if (Date.now() + interval > deadline) {
-      throw new RunnerWaitError(
-        'The orchestrator is still starting. Send again in a moment: your message and files are kept.',
-      );
-    }
-    await pause(interval, signal);
-    interval = Math.min(interval * 2, MAX_INTERVAL_MS);
+  } catch (error) {
+    if (halted()) throw stopped();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onLeave);
   }
 }

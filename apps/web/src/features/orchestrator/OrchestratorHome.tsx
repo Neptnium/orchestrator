@@ -259,7 +259,9 @@ export function OrchestratorHome({
       setChosen(selected);
       setApprovalMode(mode);
     },
-    onSuccess: (started, prompt) => {
+    onSuccess: async (started, prompt) => {
+      // A read of the home still on its way predates the session: it must not overwrite it.
+      await queryClient.cancelQueries({ queryKey: orchestratorKeys.home(projectId) });
       drafts.release(prompt.draftKeys);
       setText('');
       queryClient.setQueryData(orchestratorKeys.home(projectId), started);

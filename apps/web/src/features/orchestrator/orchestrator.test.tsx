@@ -380,6 +380,40 @@ describe('orchestrator home', () => {
     await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
   });
 
+  it('shows the chat even when an older read of the home answers after the send', async () => {
+    let reads = 0;
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The project stream lists the session as soon as it exists.
+    const snapshot = projectSnapshot(project.id)!;
+    const app = await renderApp({
+      route: ROUTE,
+      projectStreams: {
+        ...projectStreams(),
+        [project.id]: { ...snapshot, sessions: [startedHome.session!, ...snapshot.sessions] },
+      },
+      respond: async (request) => {
+        if (request.method !== 'GET' || request.pathname !== HOME_PATH) return undefined;
+        reads += 1;
+        // The focus refresh read the home before the session existed, and answers late.
+        if (reads !== 2) return undefined;
+        await held;
+        return json(200, emptyHome);
+      },
+    });
+    typeInto(await waitFor(messageBox), PROMPT);
+    refocus();
+    await waitFor(() => reads === 2);
+    await sendFromHome(PROMPT);
+    await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    release();
+    await settle();
+    await settle();
+    expect(hasText('What do you want to work on?')).toBe(false);
+  });
+
   it("sends nothing under settings other than the composer's, until the user accepts them", async () => {
     // Another tab created the orchestrator meanwhile, in Auto-approve.
     const existing = {
@@ -550,6 +584,28 @@ describe('orchestrator chat', () => {
     await waitFor(() => hasText('What do you want to work on?'));
   });
 
+  it('goes back to the home when its orchestrator ends outside the stream it can see', async () => {
+    let ended = false;
+    // The default stream does not list the orchestrator (beyond its newest sessions).
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      respond: (request) =>
+        ended && request.method === 'GET' && request.pathname === HOME_PATH
+          ? json(200, emptyHome)
+          : undefined,
+    });
+    await waitFor(() => hasText('Spawned 3 agents'));
+    await settle();
+    ended = true;
+    // Its own stream says it stopped.
+    const own = app.streams.find((stream) =>
+      stream.url.startsWith(`/api/sessions/${ORCHESTRATOR_SESSION_ID}/stream`),
+    );
+    own?.send('status', { ...orchestratorSession.detail, status: 'stopped', activity: 'stopped' });
+    await waitFor(() => hasText('What do you want to work on?'));
+  });
+
   it('goes back to the home when its orchestrator is deleted', async () => {
     let removed = false;
     const app = await renderApp({
@@ -568,6 +624,36 @@ describe('orchestrator chat', () => {
       archivedSessionCount: 1,
     });
     await waitFor(() => hasText('What do you want to work on?'));
+  });
+
+  it('asks again about a worker that came back and left while its group was folded', async () => {
+    const giftWrap = workerBySlug('gift-wrap').summary;
+    let deleted = false;
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      respond: (request) =>
+        deleted && request.pathname === `/api/sessions/${giftWrap.id}`
+          ? error(404, 'Not Found', 'Session not found')
+          : undefined,
+    });
+    const row = (): string | undefined =>
+      rowTexts(spawnLists()[0]).find((text) => text.includes('(gift-wrap)'));
+    await waitFor(() => row()?.endsWith('Archived'));
+    const header = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
+    ).find((button) => button.textContent === 'Spawned 4 agents')!;
+    click(header);
+    cctfStream(app).send('session', {
+      session: { ...giftWrap, archivedAt: null },
+      archivedSessionCount: 0,
+    });
+    await settle();
+    deleted = true;
+    cctfStream(app).send('session-removed', { sessionId: giftWrap.id, archivedSessionCount: 0 });
+    await settle();
+    click(header);
+    await waitFor(() => row()?.endsWith('Removed'));
   });
 
   it('asks again about a worker that comes back to the stream and leaves it again', async () => {
