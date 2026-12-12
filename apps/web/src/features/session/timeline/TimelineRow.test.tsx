@@ -101,6 +101,37 @@ describe('TimelineRow', () => {
     );
   });
 
+  it('shows the whole input of an edit logged before the rich timeline', () => {
+    const { items } = buildTimeline([
+      ...opening,
+      makeEvent(5, 'tool.call', {
+        turnId: 't-1',
+        toolCallId: 'c-1',
+        name: 'Edit',
+        title: 'Edit challenge.toml',
+        kind: 'edit',
+        input: { file_path: 'challenge.toml', old_string: 'submissions = 5', new_string: '' },
+      }),
+      makeEvent(6, 'tool.result', {
+        turnId: 't-1',
+        toolCallId: 'c-1',
+        status: 'completed',
+        output: '',
+      }),
+    ]);
+    const container = renderItems(items);
+    const line = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent.includes('Edit challenge.toml'),
+    )!;
+    click(line);
+    const input = document
+      .getElementById(line.getAttribute('aria-controls')!)
+      ?.querySelector('pre[aria-label="Edit input"]');
+    expect(input?.textContent).toContain('"file_path": "challenge.toml"');
+    expect(input?.textContent).toContain('"old_string": "submissions = 5"');
+    expect(input?.textContent).toContain('"new_string": ""');
+  });
+
   it('shows agent errors and how the session ended', () => {
     const stopped = buildTimeline([
       ...opening,

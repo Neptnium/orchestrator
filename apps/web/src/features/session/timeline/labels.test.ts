@@ -137,13 +137,46 @@ describe('toolInputText', () => {
     ['no input', { toolKind: 'other', input: undefined }, ''],
     [
       'the text a write wrote',
-      { toolKind: 'edit', input: { file_path: 'r5.md', content: '# r5' } },
+      { toolKind: 'edit', paths: [at('r5.md')], input: { file_path: 'r5.md', content: '# r5' } },
       '# r5',
     ],
     [
-      'the new text of an edit',
+      'the patch an edit applied',
+      { toolKind: 'edit', paths: [at('a.md')], input: { patch: '-x\n+y' } },
+      '-x\n+y',
+    ],
+    [
+      'the whole input of an edit logged before the rich timeline',
       { toolKind: 'edit', input: { file_path: 'a', old_string: 'x', new_string: 'y' } },
-      'y',
+      '{\n  "file_path": "a",\n  "old_string": "x",\n  "new_string": "y"\n}',
+    ],
+    [
+      'the whole input of a write logged before the rich timeline',
+      { toolKind: 'edit', input: { file_path: 'r5.md', content: '# r5' } },
+      '{\n  "file_path": "r5.md",\n  "content": "# r5"\n}',
+    ],
+    [
+      'the whole input of a replacement, so the replaced text shows',
+      {
+        toolKind: 'edit',
+        paths: [at('a')],
+        input: { file_path: 'a', old_string: 'x', new_string: 'y' },
+      },
+      '{\n  "file_path": "a",\n  "old_string": "x",\n  "new_string": "y"\n}',
+    ],
+    [
+      'the whole input of a deletion (empty new text)',
+      {
+        toolKind: 'edit',
+        paths: [at('a')],
+        input: { file_path: 'a', old_string: 'x', new_string: '' },
+      },
+      '{\n  "file_path": "a",\n  "old_string": "x",\n  "new_string": ""\n}',
+    ],
+    [
+      'the whole input of an empty write',
+      { toolKind: 'edit', paths: [at('a')], input: { file_path: 'a', content: '' } },
+      '{\n  "file_path": "a",\n  "content": ""\n}',
     ],
     [
       'an edit input without text, as JSON',

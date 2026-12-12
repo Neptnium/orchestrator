@@ -118,27 +118,45 @@ export function lineCounts(
   };
 }
 
-/** Input fields that hold the text an edit wrote, in order of preference. */
-const EDIT_TEXT_FIELDS = ['content', 'new_string', 'newText', 'patch', 'diff'] as const;
+/**
+ * Input fields of an edit whose text says by itself what the edit did: the
+ * whole content of a written file, or a patch. A replacement's new text
+ * (`new_string`, `newText`) does not: without the replaced text it hides
+ * what changed, so such an edit shows its whole input.
+ */
+const SELF_CONTAINED_EDIT_FIELDS = ['content', 'patch', 'diff'] as const;
 
 /**
  * The text the command block shows above the output: the command of an
- * execution; for an edit, the text it wrote when the input carries one;
- * otherwise the formatted input.
+ * execution; for an edit whose files are known (they head the block), the
+ * file content or patch it wrote, when its input carries a non-empty one;
+ * otherwise the whole input, formatted.
+ *
+ * @remarks
+ * Calls logged before the rich timeline (no command, no paths) always show
+ * their whole input, as before.
  *
  * @param call - The tool call.
  * @returns Display text; empty when there is nothing to show.
  */
-export function toolInputText(call: Pick<ToolCallItem, 'toolKind' | 'command' | 'input'>): string {
+export function toolInputText(
+  call: Pick<ToolCallItem, 'toolKind' | 'command' | 'input' | 'paths' | 'files'>,
+): string {
   if (call.command !== null && call.command !== '') return call.command;
-  if (call.toolKind === 'edit' && typeof call.input === 'object' && call.input !== null) {
-    const record = call.input as Record<string, unknown>;
-    for (const field of EDIT_TEXT_FIELDS) {
+  const { input } = call;
+  if (
+    call.toolKind === 'edit' &&
+    typeof input === 'object' &&
+    input !== null &&
+    touchedPaths(call).length > 0
+  ) {
+    const record = input as Record<string, unknown>;
+    for (const field of SELF_CONTAINED_EDIT_FIELDS) {
       const value = record[field];
-      if (typeof value === 'string') return value;
+      if (typeof value === 'string' && value !== '') return value;
     }
   }
-  return formatToolInput(call.input);
+  return formatToolInput(input);
 }
 
 /** File extensions an inline code span may end with to be drawn as a file chip. */
