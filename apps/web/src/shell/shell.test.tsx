@@ -112,9 +112,11 @@ describe('screen shell', () => {
 
     // One switch per side panel tab; the shown one is pressed, pressing it again closes the panel.
     const group = document.querySelector('[role="group"][aria-label="Side panel view"]')!;
-    expect(
-      Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label')),
-    ).toEqual(['Info', expect.stringMatching(/^Files/), 'Review', 'Browser', 'Example, 3 new']);
+    const names = Array.from(
+      group.querySelectorAll('button'),
+      (button) => button.getAttribute('aria-label')?.split(', ')[0],
+    );
+    expect(names).toEqual(EXTENDED.sidePanelTabs.map(({ label }) => label));
     expect(document.querySelector('[aria-label^="Example toolbar"]')).toBeNull();
     click(named<HTMLButtonElement>('button', 'Example, 3 new')!);
     const aside = await waitFor(() => document.querySelector('aside'));
