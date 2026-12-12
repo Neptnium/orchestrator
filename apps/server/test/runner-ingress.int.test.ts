@@ -6,7 +6,13 @@
 import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { SessionDetail, SessionEvent } from '@app/protocol';
+import {
+  PROTOCOL_VERSION,
+  RUNNER_WS_PATH,
+  type ServerMessage,
+  type SessionDetail,
+  type SessionEvent,
+} from '@app/protocol';
 import pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -48,16 +54,21 @@ async function stack(overrides: Record<string, string>) {
   const api = new ApiClient(server.url);
   await api.login();
 
+  /** Creates a session whose sandbox started, with no runner connected. */
+  async function created(name: string) {
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', { name });
+    await waitForSandboxStart(api, session.id);
+    return { sessionId: session.id, sandboxId: session.sandboxId ?? '' };
+  }
+
   /** Creates a session and connects a runner that attached it. */
   async function attached(name: string) {
-    const session = await api.json<SessionDetail>('POST', '/api/sessions', { name });
-    const sandboxId = session.sandboxId ?? '';
-    await waitForSandboxStart(api, session.id);
+    const { sessionId, sandboxId } = await created(name);
     const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
     cleanups.push(() => runner.close());
     await runner.connect();
     await runner.nextCommand('session.attach');
-    return { sessionId: session.id, runner };
+    return { sessionId, runner };
   }
 
   /**
@@ -80,7 +91,44 @@ async function stack(overrides: Record<string, string>) {
     return release;
   }
 
-  return { attached, stall };
+  /**
+   * Opens a runner socket with a sandbox's token, as whoever holds that token
+   * can, and lets the test send its hello.
+   */
+  async function open(sandboxId: string) {
+    const socket = new WebSocket(`${server.url.replace(/^http/, 'ws')}${RUNNER_WS_PATH}`, {
+      headers: { authorization: `Bearer ${provider.tokenOf(sandboxId)}` },
+    });
+    cleanups.push(() => {
+      socket.terminate();
+      return Promise.resolve();
+    });
+    const received: ServerMessage[] = [];
+    socket.on('message', (data: Buffer) => {
+      received.push(JSON.parse(data.toString('utf8')) as ServerMessage);
+    });
+    socket.on('error', () => undefined);
+    await new Promise((resolve, reject) => {
+      socket.once('open', resolve);
+      socket.once('error', reject);
+    });
+    return {
+      hello: () => {
+        socket.send(
+          JSON.stringify({
+            type: 'hello',
+            protocolVersion: PROTOCOL_VERSION,
+            sandboxId,
+            runnerVersion: 'test',
+            sessions: [],
+          }),
+        );
+      },
+      welcomed: () => received.some((message) => message.type === 'welcome'),
+    };
+  }
+
+  return { attached, created, open, stall };
 }
 
 function delta(seq: number, text: string): SessionEvent {
@@ -232,4 +280,60 @@ describe('SEC-02: inbound runner frames are bounded while ingest is slow', () =>
       await allAcked(second.runner, second.sessionId, lastSecond);
     },
   );
+});
+
+describe('SEC-02: handshakes do not get around the inbound budget', () => {
+  it('reads a replacement connection only once the writes it replaces are settled', async () => {
+    const { attached, open, stall } = await stack({ ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '8' });
+    const bystander = await attached('bystander');
+    const { sessionId, runner } = await attached('replaced');
+    const release = await stall(sessionId);
+    // An ingest of this sandbox waits on the lock.
+    runner.send({ type: 'events', sessionId, events: [delta(2, 'stalled')] });
+    await sleep(200);
+
+    // Whoever holds the token replaces the connection again and again, and
+    // each replacement says hello: a hello waits for that ingest.
+    const replace = async () => {
+      const socket = await open(runner.sandboxId);
+      socket.hello();
+      await sleep(100);
+      return socket;
+    };
+    let replacement = await replace();
+    for (let i = 1; i < 10; i++) replacement = await replace();
+
+    // The handshakes hold nothing of the budget: another runner is still read.
+    const last = sendFrames(bystander.runner, bystander.sessionId, 2, 20, 1024);
+    await waitFor(
+      () => ((bystander.runner.acked.get(bystander.sessionId) ?? 0) >= last ? true : undefined),
+      'the other runner is read while the handshakes wait',
+      10_000,
+    );
+
+    // Once the ingest settles, the current replacement is read and welcomed.
+    expect(replacement.welcomed()).toBe(false);
+    await release();
+    await waitFor(() => (replacement.welcomed() ? true : undefined), 'welcome');
+  });
+
+  it('does not read a new connection while the server-wide budget is spent', async () => {
+    const { attached, created, open, stall } = await stack({
+      ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '4',
+    });
+    const busy = await attached('busy');
+    const fresh = await created('fresh');
+    const release = await stall(busy.sessionId);
+    const last = sendFrames(busy.runner, busy.sessionId, 2, 6, 1024);
+    await sleep(500);
+
+    const socket = await open(fresh.sandboxId);
+    socket.hello();
+    await sleep(1_500);
+    expect(socket.welcomed()).toBe(false);
+
+    await release();
+    await waitFor(() => (socket.welcomed() ? true : undefined), 'welcome');
+    await allAcked(busy.runner, busy.sessionId, last);
+  });
 });
