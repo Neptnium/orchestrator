@@ -538,6 +538,36 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     ]);
   });
 
+  it('projects a batch of resolutions with the open requests it carries', async () => {
+    const { session, runner } = await attachedSession('batched answers');
+    let seq = 3;
+    const emit = async (...bodies: EventBody[]) => {
+      await runner.emit(session.id, seq, bodies);
+      seq += bodies.length;
+      return (await needsInput(session.id)).map((row) => ({
+        request: (JSON.parse(row.dedupe_key) as string[])[2],
+        unread: row.read_at === null,
+      }));
+    };
+    await emit(TURN, permission('p1'), permission('p2'), permission('p3'));
+    // Two answers in one batch: p3 still waits, so the alert stays.
+    expect(await emit(resolved('p1'), resolved('p2'))).toEqual([{ request: 'p1', unread: true }]);
+    // The last answer, then a new request answered automatically, in one batch:
+    // the alert is read, the new one raised and removed within the batch.
+    expect(await emit(resolved('p3'), permission('p4'), resolved('p4', 'approval_mode'))).toEqual([
+      { request: 'p1', unread: false },
+    ]);
+    // A request opened in the batch is open for the answers after it.
+    expect(await emit(permission('p5'), permission('p6'), resolved('p5'))).toEqual([
+      { request: 'p1', unread: false },
+      { request: 'p5', unread: true },
+    ]);
+    expect(await emit(resolved('p6'))).toEqual([
+      { request: 'p1', unread: false },
+      { request: 'p5', unread: false },
+    ]);
+  });
+
   it('deletes notification receipts with their session', async () => {
     const { session, runner } = await attachedSession('receipts');
     const kept = await attachedSession('kept receipts');
@@ -772,5 +802,146 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
   } finally {
     await db.destroy();
     await database.drop();
+  }
+});
+
+it('SEC-09: after the migration, the oldest unread alert still stands for a request opened before a newer one', async () => {
+  const name = Object.keys(MIGRATIONS).find((key) => key.endsWith('-sandbox-volume-caps')) ?? '';
+  const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+  const database = await createTestDatabase();
+  const db = createDatabase(database.url, 2);
+  const config = testConfig(database.url);
+  const provider = new StubSandboxProvider();
+  let server: RunningServer | undefined;
+  try {
+    const migrator = new Migrator({
+      db,
+      provider: { getMigrations: () => Promise.resolve(earlier) },
+    });
+    expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    // Before the upgrade: a live session waits on k1 then k2, each with its
+    // own unread alert.
+    const ownerId = randomUUID();
+    const sandboxId = randomUUID();
+    const sessionId = randomUUID();
+    await db
+      .insertInto('users')
+      .values({ id: ownerId, email: 'upgraded@example.test', password_hash: 'unused' })
+      .execute();
+    await db
+      .insertInto('sandboxes')
+      .values({
+        id: sandboxId,
+        owner_id: ownerId,
+        status: 'running',
+        provider: 'docker',
+        image: 'orch-sandbox:local',
+        provider_ref: `stub-${sandboxId}`,
+        volume_ref: `stub-${sandboxId}-data`,
+        runner_token_hash: null,
+        runner_last_seen_at: null,
+        status_reason: null,
+        exit_code: null,
+        oom_killed: null,
+        started_at: new Date().toISOString(),
+        ended_at: null,
+      })
+      .execute();
+    await db
+      .insertInto('sessions')
+      .values({
+        id: sessionId,
+        owner_id: ownerId,
+        sandbox_id: sandboxId,
+        name: 'upgraded',
+        driver: 'fake',
+        repo_url: null,
+        status: 'waiting_permission',
+        activity: 'needs_input',
+        last_seq: 3,
+        project_id: null,
+        title: null,
+        branch: null,
+        parent_session_id: null,
+        ended_at: null,
+        pinned_at: null,
+        archived_at: null,
+      })
+      .execute();
+    const at = new Date().toISOString();
+    await db
+      .insertInto('session_events')
+      .values(
+        [TURN, permission('k1'), permission('k2')].map((body, index) => ({
+          session_id: sessionId,
+          seq: index + 1,
+          type: body.type,
+          payload: JSON.stringify(body.payload),
+          created_at: at,
+        })),
+      )
+      .execute();
+    await db
+      .insertInto('notifications')
+      .values(
+        ['k1', 'k2'].map((request) => ({
+          id: randomUUID(),
+          user_id: ownerId,
+          type: 'needs_input' as const,
+          session_id: sessionId,
+          project_id: null,
+          title: 'upgraded needs your input',
+          description: 'Your agent is waiting on you to continue.',
+          context: null,
+          pull_request_number: null,
+          pull_request_url: null,
+          read_at: null,
+          dedupe_key: JSON.stringify([sessionId, 't-1', request]),
+        })),
+      )
+      .execute();
+
+    provider.states.set(sandboxId, {
+      status: 'running',
+      exitCode: null,
+      oomKilled: false,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+    server = await startTestServer(config, provider); // applies the migration
+    const log = server.app.get(EventLogService);
+    const answer = (seq: number, request: string): SessionEvent => ({
+      ...(resolved(request) as Extract<SessionEvent, { type: 'permission.resolved' }>),
+      seq,
+      ts: new Date().toISOString(),
+    });
+    const unread = async () =>
+      (
+        await db
+          .selectFrom('notifications')
+          .select('dedupe_key')
+          .where('session_id', '=', sessionId)
+          .where('read_at', 'is', null)
+          .execute()
+      ).map((row) => (JSON.parse(row.dedupe_key) as string[])[2]);
+    expect(await unread()).toEqual(['k1']);
+
+    // The newer request is answered: k1 still waits, so its alert stays.
+    expect(await log.ingestRunnerEvents(sandboxId, sessionId, [answer(4, 'k2')])).toMatchObject({
+      upToSeq: 4,
+      rejected: null,
+    });
+    expect(await unread()).toEqual(['k1']);
+    expect(await log.ingestRunnerEvents(sandboxId, sessionId, [answer(5, 'k1')])).toMatchObject({
+      upToSeq: 5,
+      rejected: null,
+    });
+    expect(await unread()).toEqual([]);
+  } finally {
+    await server?.close();
+    await db.destroy();
+    await database.drop();
+    await rm(config.blob.dir, { recursive: true, force: true });
   }
 });
