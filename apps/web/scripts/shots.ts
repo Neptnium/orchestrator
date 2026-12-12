@@ -107,6 +107,64 @@ export const SHOTS: readonly Shot[] = [
     fullPage: false,
     clicks: ['button[aria-label="New task"]'],
   },
+  // Rich timeline (features/session/timeline), side panel closed: a working turn
+  // (plan, grouped calls, running command, task strip), a finished one (turn
+  // fold, files changed), and their expanded forms.
+  {
+    name: 'timeline-working',
+    mockup: 'V2Conversation.html',
+    route: sessionRoute('santa-badge'),
+    viewports: ['desktop'],
+    fullPage: false,
+    storage: { 'shell.sidePanelOpen': 'false' },
+  },
+  {
+    name: 'timeline-working-expanded',
+    route: sessionRoute('santa-badge'),
+    viewports: ['desktop'],
+    fullPage: false,
+    storage: { 'shell.sidePanelOpen': 'false' },
+    // The last click scrolls the cut output's "Show all" into view (and opens the edit below).
+    clicks: [
+      'button:has-text("Ran 4 tool calls")',
+      'button:has-text("Ran python3 tools/shrink.py")',
+      'button:has-text("Wrote challenge.toml")',
+    ],
+  },
+  {
+    name: 'timeline-finished',
+    route: sessionRoute('christmas-bauble'),
+    viewports: ['desktop'],
+    fullPage: false,
+    storage: { 'shell.sidePanelOpen': 'false' },
+  },
+  {
+    name: 'timeline-finished-expanded',
+    route: sessionRoute('christmas-bauble'),
+    viewports: ['desktop'],
+    fullPage: false,
+    storage: { 'shell.sidePanelOpen': 'false' },
+    clicks: [
+      'button:has-text("Worked for")',
+      'button:has-text("Ran 2 tool calls")',
+      'button:has-text("Listed sessions")',
+      'button:has-text("Wrote r5.md")',
+    ],
+  },
+  {
+    name: 'timeline-mobile',
+    mockup: 'V2MobileSession.html',
+    route: sessionRoute('santa-badge'),
+    viewports: ['mobile'],
+    fullPage: false,
+  },
+  {
+    name: 'timeline-mobile-finished',
+    route: sessionRoute('christmas-bauble'),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: ['button:has-text("Worked for")', 'button:has-text("Ran 2 tool calls")'],
+  },
   // Phone: session page, navigation drawer, side panel sheet.
   {
     name: 'mobile-session',

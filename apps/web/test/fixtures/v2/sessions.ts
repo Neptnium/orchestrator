@@ -20,6 +20,7 @@ import {
 import type { StatusTone } from '../../../src/ui/tone.ts';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
 import { project } from './project.ts';
+import { RICH_HISTORIES } from './timeline.ts';
 
 /*
  * Every object here goes through its protocol schema (`parse`), so the
@@ -104,8 +105,9 @@ interface HistoryInput {
  * Every session is created, clones the project and starts its agent.
  * elf-run then has a turn in progress (French agent text, a tool call),
  * star-trails has one finished turn (inline code, two tool calls, token
- * usage), toy-debug-port waits for a permission, other running sessions have a
- * prompt and a started turn; the rest stop there (ready).
+ * usage), santa-badge and christmas-bauble have rich-timeline turns
+ * (`timeline.ts`), toy-debug-port waits for a permission, other running
+ * sessions have a prompt and a started turn; the rest stop there (ready).
  *
  * @param input - The session.
  * @returns The events, seq 1 upwards.
@@ -146,6 +148,7 @@ function historyOf(input: HistoryInput): SessionEvent[] {
       { type: 'turn.started', after: 21, payload: { turnId: 'turn-1' } },
     );
   };
+  const rich = RICH_HISTORIES[input.slug];
   if (input.slug === 'elf-run') {
     prompt(
       "Crée le challenge OSINT easy « footing de l'elfe » : une trace GPX autour du pôle Nord, le flag est le nom de la rue de départ.",
@@ -269,6 +272,9 @@ function historyOf(input: HistoryInput): SessionEvent[] {
         },
       },
     );
+  } else if (rich !== undefined) {
+    // Rich-timeline chat blocks (plan, grouped calls, files changed, tasks): timeline.ts.
+    bodies.push(...rich(input.index));
   } else if (input.status === 'waiting_permission') {
     prompt('Capture la sortie du port UART du jouet et propose un challenge easy.');
     bodies.push({

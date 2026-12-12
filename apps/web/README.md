@@ -35,15 +35,16 @@ src/
   features/
     auth/                   api.ts, queries.ts, login page and route, login guard, sidebar account footer
     session/                api.ts, queries.ts, home and session pages and routes, sidebar list,
-                            "New task" dialog, Stop/Delete, chat/ (blocks, composer), info/ (Info tab)
+                            "New task" dialog, Stop/Delete, chat/ (composer), info/ (Info tab),
+                            timeline/ (the fold and the chat blocks, see "How the session page works")
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
   lib/                      shared, feature-agnostic code:
     http.ts                 fetch wrapper: cookie, JSON content type, ApiRequestError
     event-log.ts            merge events by seq (dedupe, order)
-    timeline.ts             pure fold SessionEvent[] -> timeline items (unit tested)
     use-session-stream.ts   EventSource hook (replay + live + resume); the caller handles status frames
-    use-stick-to-bottom.ts  keeps a scroll container at the bottom when the user is there
+    use-stick-to-bottom.ts  keeps a scroll container at the bottom when the user is there,
+                            tells when content arrived out of view ("Jump to latest")
     use-now.ts              one shared clock for relative times ("5m", "Thinking · 12s")
     format.ts, status.ts    display helpers (V2 status labels and hues)
 ```
@@ -150,13 +151,28 @@ drawer), and no second form can be opened meanwhile.
 - `session-event` frames are validated with the protocol schema and merged by
   seq (duplicates dropped, order kept). `status` frames replace the session's
   query data and its entry in the sidebar list.
-- The timeline is a pure fold (`src/lib/timeline.ts`) recomputed from the
-  event list, rendered with the V2 chat blocks (`features/session/chat`): user
-  bubble, agent text (paragraphs, inline code chips, fenced code; no other
-  Markdown), collapsed tool-call lines that expand to the command and output
-  block (with the link to a truncated output's full text), permission card,
-  notes, "Worked for" lines, error and terminal rows, and the thinking
-  indicator while a turn runs.
+- The timeline is a pure, incremental fold of the event list
+  (`features/session/timeline/fold.ts`, docs/protocol.md "Rich timeline"):
+  new events are folded onto the previous result and only the items they
+  change are replaced, so the memoized rows (`TimelineRow`) of a long session
+  are not redrawn on every delta. A log without rich-timeline data folds as
+  before the rich timeline (one line per tool call, a "Worked for" line after
+  each turn). A rich log groups the consecutive tool calls of a turn ("Ran 3
+  tool calls"), heads each completed turn with "Worked for 52s", which folds
+  its steps (calls, reasoning, intermediate messages) and leaves its plan,
+  errors, last message and files changed visible, and adds the plan card and
+  the files changed card.
+- The chat blocks (`features/session/timeline`): user bubble with a copy
+  button, agent text (paragraphs, inline code and file chips, fenced code; no
+  other Markdown), collapsed tool lines labelled from the tool kind, command
+  and paths ("Ran sp", "Wrote r5.md +11") that expand to the command block
+  (long output cut to 12 lines, the link to a truncated output's full text,
+  exit code and duration), permission card, plan card, files changed card
+  (its "Review" link appears only when a side panel tab `review` is
+  registered), notes, error and terminal rows, and the thinking indicator
+  while a turn runs. Above the composer: the running background tasks
+  (`TaskStrip`) and "Jump to latest" when content arrived while the user
+  reads above.
 - The composer sends with Enter (a new line with Shift+Enter, or Enter on
   touch screens). While a turn runs a message is queued and shown dashed until
   the runner echoes it; with an empty box the round button stops the turn.
@@ -270,8 +286,10 @@ If the screen needs data the fixtures do not have yet, add it to
 and extend `fixtures.test.ts`, which validates every fixture and mock answer
 against the protocol schemas. The fixtures already have the `cctf-2`
 project, its board (`buildBoard`), SPEC's workers with pull requests and
-activity, the drivers' models, a finished turn (star-trails) and the create
-and delete session routes.
+activity, the drivers' models, a finished turn (star-trails), rich-timeline
+turns (`timeline.ts`: santa-badge working with a plan, grouped calls and a
+background task; christmas-bauble finished with its files changed) and the
+create and delete session routes.
 
 **Publish** in a pull request description:
 

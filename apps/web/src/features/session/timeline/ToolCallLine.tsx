@@ -134,7 +134,10 @@ export function CommandBlock({ sessionId, call }: { sessionId: string; call: Too
           {input}
         </pre>
       )}
-      {call.output !== null && <OutputPart output={call.output} below={input !== ''} />}
+      {/* A file tool's empty output says nothing its file rows do not. */}
+      {call.output !== null && !(fileHead && call.output === '') && (
+        <OutputPart output={call.output} below={input !== ''} />
+      )}
       {call.output === null && input === '' && !fileHead && (
         <p className="m-0 px-4 py-3 text-secondary text-ink-3">No input or output yet.</p>
       )}
