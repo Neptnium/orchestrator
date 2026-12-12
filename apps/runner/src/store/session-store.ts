@@ -19,9 +19,15 @@ import {
   type EventPayload,
   type SessionEvent,
   SessionRoleSchema,
+  RunnerScriptsSchema,
 } from '@app/protocol';
 import { z } from 'zod';
 import { createLogger, errorMessage, type Logger } from '../log.js';
+import {
+  ScriptRecoverySchema,
+  summarizeScriptEvent,
+  type ScriptRecovery,
+} from '../scripts/script-recovery.js';
 
 const LOG_READ_BYTES = 64 * 1024;
 const MAX_SENT_REPLAY_CHECKPOINTS = 64;
@@ -59,6 +65,7 @@ export const SessionStateSchema = z.object({
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
     role: SessionRoleSchema.optional(),
+    scripts: RunnerScriptsSchema.optional(),
     /** The session's branch (`session.attach`), checked out once the workspace is ready. */
     branch: GitBranchNameSchema.optional(),
     /** Branch to start `branch` from; absent: the cloned one. */
@@ -132,6 +139,7 @@ export const SessionStateSchema = z.object({
       /** The pending pull request command's id, when its event is in the compacted prefix. */
       pullRequestCommandIds: z.array(z.string()).optional(),
       spawnedWorkerIds: z.array(IdSchema).optional(),
+      scripts: ScriptRecoverySchema.optional(),
     })
     .optional(),
 });
@@ -169,6 +177,8 @@ export class CompactedHistoryError extends Error {}
  * loaded after a runner restart.
  */
 export interface LogSummary {
+  /** Progress of Setup and scripts that were running when the log ended. */
+  scripts: ScriptRecovery;
   /** Workers already recorded in the orchestrator's timeline. */
   spawnedWorkerIds: Set<string>;
   /** The turn that was started but not completed, with its unanswered permission requests. */
@@ -470,6 +480,7 @@ export class SessionStore {
       }
       this.fileSize += line.length;
       this.state.nextSeq += 1;
+      summarizeScriptEvent(this.recovered.scripts, event);
       if (event.type === 'user.message')
         this.recovered.userMessageCommandIds.add(event.payload.commandId);
       if (event.type === 'task.ended' && event.payload.commandId !== null)
@@ -534,6 +545,7 @@ export class SessionStore {
       if (pending?.type === 'prompt.cancelled') cancelled.add(pending.payload.commandId);
       this.state.checkpoint = {
         throughSeq,
+        scripts: summary.scripts,
         ...(summary.spawnedWorkerIds.size === 0
           ? {}
           : { spawnedWorkerIds: [...summary.spawnedWorkerIds] }),
@@ -730,6 +742,7 @@ export class SessionStore {
   hasCommand(commandId: string): boolean {
     return (
       this.processed.has(commandId) ||
+      this.recovered.scripts.lastCueCommandId === commandId ||
       this.recovered.userMessageCommandIds.has(commandId) ||
       this.recovered.stoppedTaskCommandIds.has(commandId)
     );
@@ -956,6 +969,9 @@ async function scanEventFile(
  */
 function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary {
   return {
+    scripts: structuredClone(
+      checkpoint?.scripts ?? { setup: [], open: [], setupErrorEmitted: false },
+    ),
     spawnedWorkerIds: new Set(checkpoint?.spawnedWorkerIds),
     openTurn: structuredClone(checkpoint?.openTurn ?? null),
     startedTurnIds: new Set(checkpoint?.startedTurnIds),
@@ -980,6 +996,7 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
  * @param event - The next event in sequence order.
  */
 function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
+  summarizeScriptEvent(summary.scripts, event);
   switch (event.type) {
     case 'worker.spawned':
       summary.spawnedWorkerIds.add(event.payload.workerSessionId);

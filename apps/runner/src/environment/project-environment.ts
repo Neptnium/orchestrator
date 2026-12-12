@@ -1,0 +1,128 @@
+import { randomUUID } from 'node:crypto';
+import {
+  environmentLength,
+  MAX_ENV_TOTAL_LENGTH,
+  MAX_RUNNER_ENVIRONMENT_ATTEMPTS,
+  RUNNER_ENVIRONMENT_TIMEOUT_MS,
+  RunnerEnvironmentResponseSchema,
+  runnerEnvironmentPath,
+} from '@app/protocol';
+import { secrets } from '../secrets.js';
+
+/** Connection details of the runner's HTTP environment route. */
+export interface EnvironmentEndpoint {
+  serverUrl: string;
+  runnerToken: string;
+}
+
+/** Largest JSON response, allowing six escaped bytes per character and space for the envelope. */
+const MAX_RESPONSE_BYTES = MAX_ENV_TOTAL_LENGTH * 6 + 16 * 1024;
+
+/**
+ * Fetches one in-memory snapshot for scripts and the agent. Only the routing
+ * response of a server predating the endpoint implies an empty environment.
+ *
+ * @param endpoint - Server URL and runner bearer token.
+ * @param sessionId - Session being started.
+ * @param signal - Aborted by detach or runner shutdown.
+ * @param allowMissingRoute - Whether this session can come from an older server.
+ * @returns Project variables with their values registered for redaction, or null if unavailable.
+ */
+export async function fetchProjectEnvironment(
+  endpoint: EnvironmentEndpoint,
+  sessionId: string,
+  signal: AbortSignal,
+  allowMissingRoute: boolean,
+): Promise<Record<string, string> | null> {
+  const path = runnerEnvironmentPath(sessionId);
+  for (let attempt = 0; attempt < MAX_RUNNER_ENVIRONMENT_ATTEMPTS && !signal.aborted; attempt++) {
+    const requestId = randomUUID();
+    try {
+      const response = await fetch(`${endpoint.serverUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${endpoint.runnerToken}`,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({ requestId }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(RUNNER_ENVIRONMENT_TIMEOUT_MS)]),
+      });
+      if (response.status !== 200 && response.status !== 404) {
+        await response.body?.cancel();
+        continue;
+      }
+
+      const body = await readResponse(response);
+      signal.throwIfAborted();
+      if (response.status === 404) {
+        // Nest's default routing error. The new route has its own error body
+        // with a code, including when the runner cannot see the session.
+        if (allowMissingRoute && isMissingRoute(body, path)) return {};
+        continue;
+      }
+
+      const parsed = RunnerEnvironmentResponseSchema.safeParse(body);
+      if (!parsed.success) continue;
+      const { variables } = parsed.data;
+      for (const { value } of variables) secrets.add(value);
+      if (
+        parsed.data.requestId !== requestId ||
+        environmentLength(variables) > MAX_ENV_TOTAL_LENGTH
+      )
+        continue;
+      return Object.fromEntries(
+        variables.filter(({ value }) => value !== '').map(({ name, value }) => [name, value]),
+      );
+    } catch {
+      // A transport or JSON error can include the response. Keep it in memory.
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads a bounded response, including when the server omits Content-Length.
+ *
+ * @param response - The environment route's HTTP response.
+ * @returns Its parsed JSON, or null when the response is absent or too large.
+ */
+async function readResponse(response: Response): Promise<unknown> {
+  if (response.body === null) return null;
+  let bytes = 0;
+  const chunks: Buffer[] = [];
+  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Identifies the pre-environment server's default response to an unknown route.
+ *
+ * @param body - Parsed response, kept in memory.
+ * @param path - The environment route.
+ * @returns Whether the server itself has no such handler.
+ */
+function isMissingRoute(body: unknown, path: string): boolean {
+  if (typeof body !== 'object' || body === null || 'code' in body) return false;
+  return (
+    'statusCode' in body &&
+    body.statusCode === 404 &&
+    'message' in body &&
+    body.message === `Cannot POST ${path}`
+  );
+}

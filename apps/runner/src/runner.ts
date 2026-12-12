@@ -70,6 +70,8 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'reviews',
   'orchestrator.prompts',
   'automation.prompts',
+  'scripts',
+  'environment',
 ];
 
 /**
@@ -425,6 +427,10 @@ export class Runner {
         this.onStorageFailed(sessionId);
       },
       git: this.gitDeps,
+      environmentEndpoint: {
+        serverUrl: serverHttpUrl(this.options.config.serverUrl),
+        runnerToken: this.options.config.runnerToken,
+      },
     });
   }
 
@@ -883,6 +889,7 @@ export class Runner {
           ...(command.branch === undefined ? {} : { branch: command.branch }),
           ...(command.baseBranch === undefined ? {} : { baseBranch: command.baseBranch }),
           ...(command.role === undefined ? {} : { role: command.role }),
+          ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
         },
         commandId,
         maxLogBytes: this.options.config.eventLogMaxBytes,
