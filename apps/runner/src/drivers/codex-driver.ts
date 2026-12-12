@@ -271,6 +271,7 @@ class CodexSession implements AgentSession {
   private currentModel: string | null = null;
   private settings: AgentSettings = { model: null, effort: null };
   private appliedSettings = this.settings;
+  private rejectLogin: ((error: Error) => void) | null = null;
   private readonly loginWaiters = new Map<
     string,
     (success: boolean, error: string | null) => void
@@ -291,6 +292,7 @@ class CodexSession implements AgentSession {
     this.rpc = rpc;
     void rpc.ended.then((error) => {
       this.turn?.finish(error);
+      this.rejectLogin?.(new RpcRequestError('account/login', error));
       if (this.rpc !== rpc) return;
       const failure = agentFailure(
         'codex',
@@ -555,58 +557,71 @@ class CodexSession implements AgentSession {
 
   /**
    * Device-code login with the user's ChatGPT account, shown in the session.
+   * Abort and transport closure end the wait even before the login ID arrives.
    *
    * @param rpc - App-server connection.
    * @param turn - Turn that needs the login (to show the code and honour cancel).
    */
   private async login(rpc: JsonLineRpc, turn: TurnContext): Promise<void> {
-    const started = await rpc.request(
+    const stopped = new Promise<never>((_resolve, reject) => {
+      this.rejectLogin = reject;
+    });
+    const cancelled = new Error('Codex login failed: turn cancelled');
+    using _abort = addAbortListener(turn.signal, () => {
+      this.rejectLogin?.(cancelled);
+    });
+    const starting = rpc.request(
       'account/login/start',
       { type: 'chatgptDeviceCode' },
       DeviceCodeResult,
     );
-    const messageId = `${turn.turnId}-login`;
-    turn.emit({
-      type: 'assistant.delta',
-      payload: {
-        turnId: turn.turnId,
-        messageId,
-        text:
-          `Codex is not logged in. Open ${started.verificationUrl} and enter the code ` +
-          `${started.userCode} to sign in with your ChatGPT account. ` +
-          'The turn continues once you are logged in.\n\n',
-      },
-    });
-    const result = await new Promise<{ success: boolean; error: string | null }>((resolve) => {
-      const finish = (success: boolean, error: string | null): void => {
-        clearTimeout(timer);
-        turn.signal.removeEventListener('abort', abort);
-        resolve({ success, error });
-      };
-      const timer = setTimeout(() => {
-        finish(false, 'login timed out');
+    let loginId: string | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const started = await Promise.race([starting, stopped]);
+      if (turn.signal.aborted) throw cancelled;
+      loginId = started.loginId;
+      const completed = new Promise<{ success: boolean; error: string | null }>((resolve) => {
+        this.loginWaiters.set(started.loginId, (success, error) => {
+          resolve({ success, error });
+        });
+      });
+      timer = setTimeout(() => {
+        this.rejectLogin?.(new Error('Codex login failed: login timed out'));
       }, LOGIN_TIMEOUT_MS);
-      const abort = (): void => {
-        finish(false, 'turn cancelled');
-      };
-      this.loginWaiters.set(started.loginId, finish);
-      if (turn.signal.aborted) abort();
-      else turn.signal.addEventListener('abort', abort, { once: true });
-    });
-    this.loginWaiters.delete(started.loginId);
-    if (!result.success) {
-      void rpc
-        .request(
-          'account/login/cancel',
-          { loginId: started.loginId },
-          z.object({
-            status: z.enum(['canceled', 'notFound']),
-          }),
+      turn.emit({
+        type: 'assistant.delta',
+        payload: {
+          turnId: turn.turnId,
+          messageId: `${turn.turnId}-login`,
+          text:
+            `Codex is not logged in. Open ${started.verificationUrl} and enter the code ` +
+            `${started.userCode} to sign in with your ChatGPT account. ` +
+            'The turn continues once you are logged in.\n\n',
+        },
+      });
+      const result = await Promise.race([completed, stopped]);
+      if (!result.success) {
+        throw new Error(`Codex login failed: ${result.error ?? 'unknown error'}`);
+      }
+      this.loggedIn = true;
+    } catch (error) {
+      // An aborted start can still return a device code. Cancel by ID when it does.
+      void starting
+        .then(({ loginId }) =>
+          rpc.request(
+            'account/login/cancel',
+            { loginId },
+            z.object({ status: z.enum(['canceled', 'notFound']) }),
+          ),
         )
         .catch(() => undefined);
-      throw new Error(`Codex login failed: ${result.error ?? 'unknown error'}`);
+      throw this.fatal ?? error;
+    } finally {
+      clearTimeout(timer);
+      if (loginId !== undefined) this.loginWaiters.delete(loginId);
+      this.rejectLogin = null;
     }
-    this.loggedIn = true;
   }
 
   private onNotification(method: string, params: unknown, bytes: number): void {

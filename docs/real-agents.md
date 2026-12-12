@@ -22,6 +22,11 @@ closes the connection, stops the agent's process group and reports a fatal
 close the connection and stop the process group. Detach during a turn uses a
 separate grace period of 2 seconds by default.
 
+When a Claude turn is cancelled, refused or reaches a turn limit, the runner
+records tools still awaiting a final update as failed with the message
+“The turn ended before the tool finished.” Tools with a final update keep
+their reported result.
+
 ## Run a real Claude Code session
 
 1. Create a long-lived subscription token on a machine with a browser (Claude
@@ -107,6 +112,10 @@ your ChatGPT account from inside the sandbox:
    the sandbox volume (`cli_auth_credentials_store = "file"`), so they survive
    container restarts but are deleted with the session (Delete removes the
    volume). A new session needs a new login.
+
+Cancelling the turn ends its login wait immediately. If the device-code
+request is still pending, the runner asks Codex to cancel the login as soon as
+the login ID arrives. Closing the app-server connection also ends the wait.
 
 The verification URL and the code are shown as ordinary assistant text, so
 they stay in the session history (Postgres, SSE replay, backups). The code is
