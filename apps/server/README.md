@@ -67,6 +67,10 @@ project and get their activity from their history.
   branch `<prefix>/<slug>/root`, its slug made unique in the project under the
   creation lock (unique index on `(project_id, branch)`). Creating a session
   in an archived project answers 409.
+- **Session automation.** The `sessions.automation` JSONB column stores all
+  four protocol toggles. Existing sessions start with `SESSION_AUTOMATION_OFF`,
+  new workers use `DEFAULT_WORKER_AUTOMATION`, and session PATCH requests merge
+  the supplied toggles into the stored object.
 - **Activity.** `EventLogService` is the only writer of the status and the
   activity: every event moves both (`nextSessionActivity`) and
   `last_activity_at` in the transaction that stores it; a stop request sets

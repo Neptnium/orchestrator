@@ -1,3 +1,4 @@
+import { SESSION_AUTOMATION_OFF } from '@app/protocol';
 import { type Kysely, sql } from 'kysely';
 
 /**
@@ -5,9 +6,13 @@ import { type Kysely, sql } from 'kysely';
  * @param db - Database to migrate.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
+  await db.schema
+    .alterTable('sessions')
+    .addColumn('automation', 'jsonb', (column) =>
+      column.notNull().defaultTo(JSON.stringify(SESSION_AUTOMATION_OFF)),
+    )
+    .execute();
   await sql`
-    alter table sessions add column automation jsonb not null default '{}'::jsonb;
-
     create table review_runs (
       id uuid primary key,
       session_id uuid not null references sessions (id) on delete cascade,

@@ -2,7 +2,7 @@
 // existing sessions keep working, with their activity backfilled from history.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import type { SessionSummary } from '@app/protocol';
+import { SESSION_AUTOMATION_OFF, type SessionSummary } from '@app/protocol';
 import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { afterAll, expect, it } from 'vitest';
@@ -111,7 +111,15 @@ it('backfills the activity of existing sessions, which keep working', async () =
   expect(await migrateToLatest(db)).toEqual(remaining);
   const rows = await db
     .selectFrom('sessions')
-    .select(['id', 'activity', 'last_activity_at', 'updated_at', 'role', 'project_id'])
+    .select([
+      'id',
+      'activity',
+      'last_activity_at',
+      'updated_at',
+      'role',
+      'project_id',
+      'automation',
+    ])
     .execute();
   const byId = new Map(rows.map((row) => [row.id, row]));
   for (const [index, entry] of cases.entries()) {
@@ -119,6 +127,7 @@ it('backfills the activity of existing sessions, which keep working', async () =
     expect(row?.activity, `${entry.status} ${index.toString()}`).toBe(entry.activity);
     expect(row?.last_activity_at.toISOString()).toBe(row?.updated_at.toISOString());
     expect(row).toMatchObject({ role: 'worker', project_id: null });
+    expect(row?.automation).toEqual(SESSION_AUTOMATION_OFF);
   }
 
   // The server starts on the migrated database and serves the old sessions.
@@ -134,4 +143,5 @@ it('backfills the activity of existing sessions, which keep working', async () =
     pinned: true,
   });
   expect(patched.pinnedAt).not.toBeNull();
+  expect(patched.automation).toEqual(SESSION_AUTOMATION_OFF);
 });

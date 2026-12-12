@@ -1,9 +1,6 @@
-import type { ReviewRun, SessionAutomation } from '@app/protocol';
+import type { ReviewRun } from '@app/protocol';
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type { GeneratedTimestamp, NullableTimestamp } from '../db/schema.js';
-
-/** Session automation JSON, with older rows storing only their explicit toggles. */
-export type AutomationColumn = ColumnType<Partial<SessionAutomation>, string | undefined, string>;
 
 /** Review history with private command and turn correlation fields. */
 export interface ReviewRunsTable {

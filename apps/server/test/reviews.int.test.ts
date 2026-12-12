@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  DEFAULT_WORKER_AUTOMATION,
   type EventBody,
   MAX_PROMPT_LENGTH,
   MAX_SESSION_REVIEW_RUNS,
@@ -10,8 +11,10 @@ import {
   type ReviewErrorCode,
   type ReviewRun,
   ReviewRunSchema,
+  SESSION_AUTOMATION_OFF,
   type SessionDetail,
   SessionReviewsSchema,
+  type SessionSummary,
   reviewStateOf,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -249,6 +252,36 @@ async function notifyCount(run: ReviewRun): Promise<number> {
   return rows[0]!.count;
 }
 
+it('stores and patches all four automation toggles without overwriting omitted ones', async () => {
+  const worker = await newWorker(null);
+  const path = `/api/sessions/${worker.id}`;
+  expect(worker.automation).toEqual(DEFAULT_WORKER_AUTOMATION);
+
+  const automation = {
+    fixCiFailures: false,
+    fixReviewComments: false,
+    archiveOnMerge: true,
+    autoReview: true,
+  };
+  expect((await api.json<SessionDetail>('PATCH', path, { automation })).automation).toEqual(
+    automation,
+  );
+  await Promise.all([
+    api.json<SessionDetail>('PATCH', path, { automation: { fixCiFailures: true } }),
+    api.json<SessionDetail>('PATCH', path, { automation: { autoReview: false } }),
+  ]);
+  const expected = { ...automation, fixCiFailures: true, autoReview: false };
+  const row = await db()
+    .selectFrom('sessions')
+    .select('automation')
+    .where('id', '=', worker.id)
+    .executeTakeFirstOrThrow();
+  expect(row.automation).toEqual(expected);
+  expect((await api.json<SessionDetail>('GET', path)).automation).toEqual(expected);
+  const list = await api.json<SessionSummary[]>('GET', `/api/sessions?projectId=${project.id}`);
+  expect(list.find(({ id }) => id === worker.id)?.automation).toEqual(expected);
+});
+
 it('uses the request decision table, the project repository, and the active-run database fence', async () => {
   const worker = await newWorker(null);
   expect(worker.automation).toMatchObject({ fixReviewComments: true, autoReview: false });
@@ -281,6 +314,7 @@ it('uses the request decision table, the project repository, and the active-run 
     model: 'test-model',
     effort: 'high',
   });
+  expect(reviewer.automation).toEqual(SESSION_AUTOMATION_OFF);
   expect(await history(reviewer.id)).toEqual([first]);
   await expectConflict(api.request('POST', requestPath(reviewer.id), {}), 'no_pull_request');
   await expectConflict(
