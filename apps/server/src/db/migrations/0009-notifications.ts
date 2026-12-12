@@ -6,6 +6,9 @@ import { type Kysely, sql } from 'kysely';
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
+    create index runner_commands_approval_lookup_idx on runner_commands (session_id, position desc)
+      where kind in ('session.attach', 'session.configure');
+
     create table notification_receipts (
       user_id uuid not null references users(id) on delete cascade,
       type text not null,
@@ -61,6 +64,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
  * @param db - Database to migrate.
  */
 export async function down(db: Kysely<unknown>): Promise<void> {
+  await sql`drop index runner_commands_approval_lookup_idx`.execute(db);
   await sql`drop table push_vapid_keys, push_subscriptions, notifications, notification_receipts`.execute(
     db,
   );

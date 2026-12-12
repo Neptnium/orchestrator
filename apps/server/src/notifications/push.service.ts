@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   type PushSubscriptionInfo,
@@ -13,6 +14,7 @@ import {
   type WebPushPublicKey,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { hashToken } from '../common/crypto.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
@@ -64,11 +66,18 @@ export class PushService {
   /**
    * Registers a new HTTPS endpoint or refreshes its keys for the same owner.
    * @param userId - Authenticated subscriber.
+   * @param token - Current login cookie for revalidation under the user lock.
    * @param input - Validated browser subscription DTO.
    * @returns The subscription ID and original creation time.
    * @throws ConflictException if the endpoint is already registered to another user.
+   * @throws UnauthorizedException if the login was revoked before the subscription write.
    */
-  async subscribe(userId: string, input: PushSubscriptionRequest): Promise<PushSubscriptionInfo> {
+  async subscribe(
+    userId: string,
+    token: string | undefined,
+    input: PushSubscriptionRequest,
+  ): Promise<PushSubscriptionInfo> {
+    if (token === undefined) throw new UnauthorizedException();
     if (this.encryptionKey === null) throw new ServiceUnavailableException('Web Push is disabled');
     const endpoint = canonicalEndpoint(input.endpoint);
     try {
@@ -86,17 +95,30 @@ export class PushService {
       last_success_at: null,
       failure_count: 0,
     };
-    const row = await this.db
-      .insertInto('push_subscriptions')
-      .values({ id: randomUUID(), user_id: userId, endpoint, ...update })
-      .onConflict((conflict) =>
-        conflict
-          .column('endpoint')
-          .doUpdateSet(update)
-          .where('push_subscriptions.user_id', '=', userId),
-      )
-      .returning(['id', 'created_at'])
-      .executeTakeFirst();
+    const row = await this.db.transaction().execute(async (tx) => {
+      // A password reset takes the same user lock before revoking logins and
+      // subscriptions. Revalidate after taking it to fence an in-flight request.
+      await tx.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().execute();
+      const session = await tx
+        .selectFrom('auth_sessions')
+        .select('user_id')
+        .where('user_id', '=', userId)
+        .where('token_hash', '=', hashToken(token))
+        .where('expires_at', '>', sql<Date>`clock_timestamp()`)
+        .executeTakeFirst();
+      if (session === undefined) throw new UnauthorizedException();
+      return tx
+        .insertInto('push_subscriptions')
+        .values({ id: randomUUID(), user_id: userId, endpoint, ...update })
+        .onConflict((conflict) =>
+          conflict
+            .column('endpoint')
+            .doUpdateSet(update)
+            .where('push_subscriptions.user_id', '=', userId),
+        )
+        .returning(['id', 'created_at'])
+        .executeTakeFirst();
+    });
     if (row === undefined) throw new ConflictException('Push endpoint is already registered');
     return { id: row.id, createdAt: row.created_at.toISOString() };
   }

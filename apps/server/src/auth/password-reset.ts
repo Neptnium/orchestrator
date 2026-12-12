@@ -30,7 +30,7 @@ export interface PasswordResetResult {
 }
 
 /**
- * Replaces a user's password and revokes every login session of that user.
+ * Replaces a user's password and revokes their login sessions and push subscriptions.
  *
  * @remarks
  * The explicit way to change the seeded admin's password: `ORCH_ADMIN_PASSWORD`
@@ -67,6 +67,7 @@ export async function resetUserPassword(
       .deleteFrom('auth_sessions')
       .where('user_id', '=', user.id)
       .executeTakeFirst();
+    await tx.deleteFrom('push_subscriptions').where('user_id', '=', user.id).execute();
     return { revokedSessions: Number(revoked.numDeletedRows) };
   });
 }

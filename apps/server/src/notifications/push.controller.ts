@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Inject, Post } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Inject, Post, Req } from '@nestjs/common';
 import {
   type Me,
   type PushSubscriptionInfo,
@@ -6,6 +6,8 @@ import {
   PushUnsubscribeRequestSchema,
   type WebPushPublicKey,
 } from '@app/protocol';
+import type { Request } from 'express';
+import { SESSION_COOKIE } from '../auth/auth.service.js';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { PushService } from './push.service.js';
@@ -29,11 +31,17 @@ export class PushController {
    * Registers or refreshes a subscription belonging to the caller.
    * @param user - Authenticated user.
    * @param body - Raw browser subscription.
+   * @param request - HTTP request carrying the login cookie.
    * @returns Public subscription metadata.
    */
   @Post('subscriptions')
-  subscribe(@CurrentUser() user: Me, @Body() body: unknown): Promise<PushSubscriptionInfo> {
-    return this.push.subscribe(user.id, parseInput(PushSubscriptionRequestSchema, body));
+  subscribe(
+    @CurrentUser() user: Me,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<PushSubscriptionInfo> {
+    const token = (request.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE];
+    return this.push.subscribe(user.id, token, parseInput(PushSubscriptionRequestSchema, body));
   }
 
   /**

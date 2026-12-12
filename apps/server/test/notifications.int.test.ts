@@ -21,6 +21,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthService } from '../src/auth/auth.service.js';
 import { hashPassword } from '../src/auth/password.js';
 import { type BusTopic, EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import type { AppConfig } from '../src/config/config.js';
@@ -194,7 +195,26 @@ describe('notification centre', () => {
       total: 0,
       hasMore: false,
     });
-    const [request] = await runner.emit(session.id, attach.nextSeq, [permissionRequest]);
+    // Without an explicit approval mode, even a read tool can ask the user.
+    await runner.emit(session.id, attach.nextSeq, [
+      {
+        type: 'tool.call',
+        payload: {
+          turnId: 'turn-test',
+          toolCallId: 'manual-read',
+          name: 'tool',
+          title: 'Read',
+          kind: 'read',
+          input: {},
+        },
+      },
+    ]);
+    const [request] = await runner.emit(session.id, attach.nextSeq + 1, [
+      {
+        ...permissionRequest,
+        payload: { ...permissionRequest.payload, toolCallId: 'manual-read' },
+      },
+    ]);
     if (request === undefined) throw new Error('Missing runner event');
     const notification = NotificationFrameSchema.parse(await stream.next(1)).notification;
     expect(notification).toMatchObject({
@@ -426,6 +446,128 @@ function browserSubscription(ending: string): PushSubscriptionRequest {
 }
 
 describe('Web Push', () => {
+  it.each([
+    ['auto_approve', null, false],
+    ['approve_for_me', 'read', false],
+    ['auto', 'edit', false],
+    ['auto', 'edit', true],
+  ] as const)(
+    'suppresses auto-approved permissions in %s with tool %s and a configuration change %s',
+    async (approvalMode, kind, configure) => {
+      await start(randomBytes(32).toString('base64url'));
+      const transport = server.app.get(PushTransport);
+      vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
+      const send = vi.spyOn(transport, 'send').mockResolvedValue(201);
+      await owner.json('POST', PUSH + '/subscriptions', browserSubscription('automatic'));
+      const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+        name: 'Automatic approvals',
+        ...(configure ? {} : { approvalMode }),
+      });
+      const sandboxId = session.sandboxId ?? '';
+      await waitForSandboxStart(owner, session.id);
+      const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+      cleanups.push(() => runner.close());
+      await runner.connect([], ['session.configure', 'approval_modes']);
+      const attach = await runner.nextCommand('session.attach');
+
+      let seq = attach.nextSeq;
+      if (configure) {
+        expect(
+          (await owner.request('POST', `/api/sessions/${session.id}/config`, { approvalMode }))
+            .status,
+        ).toBe(202);
+        const command = await runner.nextCommand('session.configure');
+        await runner.emit(session.id, seq++, [
+          {
+            type: 'session.configured',
+            payload: { commandId: command.commandId, model: null, effort: null, approvalMode },
+          },
+        ]);
+      }
+      if (kind !== null) {
+        await runner.emit(session.id, seq++, [
+          {
+            type: 'tool.call',
+            payload: {
+              turnId: 'turn-test',
+              toolCallId: 'call',
+              name: 'tool',
+              title: 'Tool',
+              kind,
+              input: {},
+            },
+          },
+        ]);
+      }
+      await runner.emit(session.id, seq++, [
+        {
+          ...permissionRequest,
+          payload: { ...permissionRequest.payload, toolCallId: kind === null ? null : 'call' },
+        },
+      ]);
+      expect(await owner.json<NotificationList>('GET', CENTRE)).toMatchObject({ total: 0 });
+      await runner.emit(session.id, seq, [
+        {
+          type: 'permission.resolved',
+          payload: {
+            turnId: 'turn-test',
+            requestId: 'perm-test',
+            decision: 'allow',
+            optionId: 'allow',
+            source: 'approval_mode',
+          },
+        },
+      ]);
+
+      expect(await owner.json<NotificationList>('GET', CENTRE)).toMatchObject({ total: 0 });
+      expect(await db.selectFrom('notification_receipts').select('dedupe_key').execute()).toEqual(
+        [],
+      );
+      const queued = await sql<{ exists: boolean }>`select exists(
+      select 1 from pgboss.job where name = 'notifications.push'
+    )`.execute(db);
+      expect(queued.rows[0]?.exists).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('revokes push subscriptions on password reset and refuses a registration already in flight', async () => {
+    await start(randomBytes(32).toString('base64url'));
+    const other = await loginOther();
+    const transport = server.app.get(PushTransport);
+    const validate = vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
+    await owner.json('POST', PUSH + '/subscriptions', browserSubscription('revoked'));
+    const retained = await other.json<PushSubscriptionInfo>(
+      'POST',
+      PUSH + '/subscriptions',
+      browserSubscription('retained'),
+    );
+    const account = await owner.json<Me>('GET', '/api/auth/me');
+    let enter: () => void = () => undefined;
+    let resume: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const resumed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    validate.mockImplementationOnce(async () => {
+      enter();
+      await resumed;
+    });
+    const stale = owner.request('POST', PUSH + '/subscriptions', browserSubscription('stale'));
+    await entered;
+    try {
+      await server.app.get(AuthService).resetPassword(account.email, randomUUID());
+    } finally {
+      resume();
+    }
+    expect(await db.selectFrom('push_subscriptions').select('id').execute()).toEqual([
+      { id: retained.id },
+    ]);
+    expect((await stale).status).toBe(401);
+  });
+
   it('disables registration and leaves the database key table empty without a wrapping key', async () => {
     await start();
     expect(await owner.json<WebPushPublicKey>('GET', PUSH + '/public-key')).toEqual({

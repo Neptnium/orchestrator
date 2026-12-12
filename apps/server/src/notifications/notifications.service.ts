@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  ApprovalModeSchema,
+  decideApproval,
   isTerminalSessionStatus,
   MAX_STORED_NOTIFICATIONS,
   type MarkNotificationsReadRequest,
@@ -13,6 +15,7 @@ import {
   type SessionActivity,
   type SessionEvent,
   type SessionStatus,
+  ToolKindSchema,
 } from '@app/protocol';
 import { type Selectable, sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
@@ -111,6 +114,7 @@ export class NotificationsService {
     projection: { status: SessionStatus; activity: SessionActivity },
   ): Promise<boolean> {
     if (event?.type === 'permission.requested' && projection.activity === 'needs_input') {
+      if (await this.isAutomaticallyAllowed(tx, session.id, event)) return false;
       const row = await this.raise(
         {
           sessionId: session.id,
@@ -120,6 +124,20 @@ export class NotificationsService {
         tx,
       );
       return row !== null;
+    }
+    if (event?.type === 'permission.resolved' && event.payload.source === 'approval_mode') {
+      // The resolution also covers requests whose approval context was incomplete.
+      const result = await tx
+        .deleteFrom('notifications')
+        .where('session_id', '=', session.id)
+        .where('type', '=', 'needs_input')
+        .where(
+          'dedupe_key',
+          '=',
+          permissionKey(session.id, event.payload.turnId, event.payload.requestId),
+        )
+        .executeTakeFirst();
+      return result.numDeletedRows > 0n;
     }
     const pending = tx
       .updateTable('notifications')
@@ -294,6 +312,42 @@ export class NotificationsService {
     });
   }
 
+  private async isAutomaticallyAllowed(
+    tx: Tx,
+    sessionId: string,
+    event: Extract<SessionEvent, { type: 'permission.requested' }>,
+  ): Promise<boolean> {
+    const { turnId, toolCallId, options } = event.payload;
+    if (!options.some((option) => option.kind === 'allow_once')) return false;
+    // The session summary has a default mode even when the runner received
+    // none. Only an explicit attach or a configuration already applied at
+    // this sequence can turn on automatic approvals in the runner.
+    const { rows } = await sql<{ mode: unknown; tool_kind: unknown }>`
+      select coalesce(
+        (select configured.payload->>'approvalMode'
+         from session_events configured
+         join runner_commands command
+           on command.session_id = configured.session_id
+          and command.id::text = configured.payload->>'commandId'
+         where configured.session_id = ${sessionId} and configured.type = 'session.configured'
+           and configured.seq < ${event.seq} and command.kind = 'session.configure'
+           and command.command ? 'approvalMode'
+         order by configured.seq desc limit 1),
+        (select command->>'approvalMode' from runner_commands
+         where session_id = ${sessionId} and kind = 'session.attach'
+         order by position desc limit 1)
+      ) as mode,
+      (select payload->>'kind' from session_events
+       where session_id = ${sessionId} and type = 'tool.call' and seq < ${event.seq}
+         and payload->>'turnId' = ${turnId} and payload->>'toolCallId' = ${toolCallId}
+       order by seq desc limit 1) as tool_kind
+    `.execute(tx);
+    const mode = ApprovalModeSchema.safeParse(rows[0]?.mode);
+    if (!mode.success) return false;
+    const kind = ToolKindSchema.safeParse(rows[0]?.tool_kind);
+    return decideApproval(mode.data, { toolKind: kind.data ?? null, options }).action === 'allow';
+  }
+
   private async insert(
     tx: Tx,
     session: NotificationSession,
@@ -360,7 +414,9 @@ export class NotificationsService {
         await this.jobs.send(
           'notifications.push',
           { notificationId: row.id, subscriptionId: id, revision },
-          { db: tx },
+          // Leave time for an automatic resolution to remove an alert if
+          // the request arrived without the approval context we need above.
+          { db: tx, ...(row.type === 'needs_input' ? { startAfter: 2 } : {}) },
         );
       }
     }
