@@ -887,7 +887,9 @@ describe('branches and pull requests on a server with a GitHub App', () => {
       push(archived);
       await api.json('PATCH', `/api/sessions/${archived.id}`, { archived: true });
       expect((await open(archived.id, { title: 'Archived worker' })).status).toBe(201);
-      expect(await notificationsFor(api, archived.id)).toEqual([]);
+      const archivedNotices = await notificationsFor(api, archived.id);
+      expect(archivedNotices).toMatchObject([{ type: 'pr_opened', readAt: null }]);
+      await subscription.expectOne(server.app.get<Db>(DATABASE), archivedNotices[0]!);
     } finally {
       await subscription.close(api);
     }

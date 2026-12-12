@@ -1732,8 +1732,10 @@ describe('a worker waits', () => {
         permissionRequested('archived', 'approval'),
       );
       await settled();
-      expect(await notificationsFor(api, archived.sessionId)).toEqual([]);
+      const archivedNotices = await notificationsFor(api, archived.sessionId);
+      expect(archivedNotices).toMatchObject([{ type: 'needs_input', readAt: null }]);
       expect(await notices(next.lead.sessionId)).toEqual([]);
+      await subscription.expectOne(db, archivedNotices[0]!);
     } finally {
       await subscription.close(api);
     }

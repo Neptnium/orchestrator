@@ -678,8 +678,12 @@ it('notifies the worker owner and queues one push in the review submission trans
     const archivedRun = await request(archived);
     await api.json('PATCH', `/api/sessions/${archived.id}`, { archived: true });
     await finish(archivedRun, submit(archivedRun.id, 'approved'));
-    expect(await notificationsFor(api, archived.id)).toEqual([]);
-    expect(await notifyCount(archivedRun)).toBe(0);
+    const archivedNotices = await notificationsFor(api, archived.id);
+    expect(archivedNotices).toMatchObject([
+      { type: 'review_completed', description: 'The reviewer approved this pull request.' },
+    ]);
+    expect(await notifyCount(archivedRun)).toBe(1);
+    await push.expectOne(db(), archivedNotices[0]!);
   } finally {
     await push.close(api);
   }
