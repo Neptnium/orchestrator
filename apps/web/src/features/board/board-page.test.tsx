@@ -324,7 +324,11 @@ describe('board page', () => {
     expect(newTask).not.toBeNull();
     expect(column('Ready').querySelector('button')).toBeNull();
     click(newTask!);
-    await waitFor(() => document.querySelector('[role="dialog"][aria-modal="true"]'));
+    // The project's "+ Task" dialog, for this project.
+    const dialog = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-modal="true"]'),
+    );
+    await waitFor(() => dialog.textContent.includes(emptyProject.name));
   });
 
   it('tells a project that does not exist', async () => {
