@@ -757,6 +757,7 @@ it('delivers approved comments on request, deduplicates concurrent deliveries an
   expect(prompt.text).toContain('src/parser.ts [nit]');
   expect(await replies.find((reply) => reply.status === 202)!.json()).toEqual({
     commandId: prompt.commandId,
+    mayBeCancelledOnStop: true,
   });
   for (const reply of replies.filter((reply) => reply.status === 409)) {
     await expectConflict(Promise.resolve(reply), 'already_delivered');
