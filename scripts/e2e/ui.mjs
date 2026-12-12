@@ -262,9 +262,11 @@ async function mobile() {
   await button(page, 'Show the session panel').click();
   const sheet = page.getByRole('dialog', { name: 'Session panel' });
   await sheet.getByRole('tab', { name: 'Info', exact: true }).click();
-  await expect(
-    text(sheet.getByRole('tabpanel', { name: 'Info', exact: true }), 'Idle'),
-  ).toBeVisible();
+  // The status in the session's facts (Activity names the state too).
+  const sheetFacts = sheet
+    .getByRole('tabpanel', { name: 'Info', exact: true })
+    .getByRole('region', { name: 'Session', exact: true });
+  await expect(text(sheetFacts, 'Idle')).toBeVisible();
   await button(sheet, 'Close').click();
   await expect(sheet).toBeHidden();
   const message = 'Send a message from mobile';
