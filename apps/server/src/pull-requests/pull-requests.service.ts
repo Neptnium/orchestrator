@@ -169,11 +169,17 @@ interface Opened {
 
 /**
  * Builds a notification occurrence key using GitHub's case-insensitive repository identity.
+ *
+ * @remarks
+ * `pr_opened` uses it without a head. With a head, it is the key servers
+ * gave `ci_failed` before {@link checksFailedNotificationKey}: a rename
+ * changes it, so it is only checked for receipts those servers stored.
+ *
  * @param host - Git host provider name.
  * @param repository - Repository on the host.
  * @param number - Pull request number.
  * @param headSha - Head commit for a check failure.
- * @returns Stable key for the pull request or its head.
+ * @returns Key for the pull request or its head.
  */
 export function pullRequestNotificationKey(
   host: string,
@@ -183,6 +189,27 @@ export function pullRequestNotificationKey(
 ): string {
   const pull = [host, repository.owner.toLowerCase(), repository.name.toLowerCase(), number];
   return JSON.stringify(headSha === undefined ? pull : [...pull, headSha]);
+}
+
+/**
+ * Builds the `ci_failed` occurrence key: the host's own pull request and the head commit.
+ *
+ * @remarks
+ * The host identifier survives renames and transfers of the repository,
+ * which change the names that sessions store and read it under. Every
+ * session of the owner therefore builds the same key for the same head.
+ *
+ * @param host - Git host provider name.
+ * @param pullRequestId - The pull request's identifier on the host.
+ * @param headSha - Head commit whose checks failed.
+ * @returns Key for the failing head.
+ */
+export function checksFailedNotificationKey(
+  host: string,
+  pullRequestId: string,
+  headSha: string,
+): string {
+  return JSON.stringify([host, 'pull_request', pullRequestId, headSha]);
 }
 
 /** A pull request to link to a session, read from the git host just before. */

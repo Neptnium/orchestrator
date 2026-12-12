@@ -24,6 +24,8 @@ export interface JobPayloads {
   'automation.run': { automationId: string };
   /** Launch a recorded run and queue its prompt. */
   'automation.launch': { runId: string };
+  /** Delete firing receipts no delivery can still need (`AutomationRunsService.pruneFirings`). */
+  'automations.retain': Record<string, never>;
   /** Drain a stopping session, or clean up after ingest failed it (history budget, clock skew). */
   'sandbox.stop': {
     sandboxId: string;
@@ -55,6 +57,7 @@ const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> =
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'automation.run': { retryLimit: 5, expireInSeconds: 30 },
   'automation.launch': { retryLimit: 5, expireInSeconds: 30 },
+  'automations.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
@@ -100,6 +103,7 @@ export class JobsService {
     }
     await boss.schedule('notifications.retain', '17 * * * *', {});
     await boss.schedule('attachments.retain', '*/5 * * * *', {});
+    await boss.schedule('automations.retain', '43 * * * *', {});
     this.boss = boss;
   }
 

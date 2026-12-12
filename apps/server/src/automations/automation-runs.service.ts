@@ -11,7 +11,7 @@ import {
   type AutomationRunPage,
   type AutomationRunTrigger,
 } from '@app/protocol';
-import type { Selectable } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import type { Job } from 'pg-boss';
 import type { z } from 'zod';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -25,6 +25,28 @@ import { followAutomationRun } from './automation-outcome.js';
 import { automationError } from './automation-errors.js';
 import { toAutomationRun } from './automation-records.js';
 import { AUTOMATION_CLOCK, type AutomationClock } from './automation-schedules.service.js';
+
+/**
+ * Days a scheduled firing receipt is kept.
+ *
+ * @remarks
+ * A receipt only rejects a second delivery of the same firing minute.
+ * pg-boss 12.41 keeps a queued `automation.run` job deliverable until its
+ * queue's retention has passed (14 days by default, which `JobsService` does
+ * not override), and a retry postpones that by its backoff, a few minutes at
+ * most. Admission reads the automation row and the run history, never a
+ * receipt. Twice the retention leaves a wide margin over the latest delivery.
+ */
+export const AUTOMATION_FIRING_RETENTION_DAYS = 30;
+
+/**
+ * Most firing receipts one `automations.retain` run deletes. The next hourly
+ * run continues, so one run stays short whatever the backlog.
+ */
+export const AUTOMATION_FIRING_PRUNE_LIMIT = 10_000;
+
+/** Receipts deleted per statement, so no statement holds many row locks for long. */
+const FIRING_PRUNE_BATCH = 1_000;
 
 type RunRow = Selectable<AutomationRunsTable>;
 type LaunchJob = Job<JobPayloads['automation.launch']>;
@@ -88,6 +110,9 @@ export class AutomationRunsService {
     await this.jobs.work('automation.launch', async ({ runId }, job) => {
       await this.launch(runId, job);
     });
+    await this.jobs.work('automations.retain', async () => {
+      await this.pruneFirings();
+    });
     this.timer = setInterval(() => {
       this.tracking ??= this.track()
         .catch((error: unknown) => {
@@ -104,6 +129,38 @@ export class AutomationRunsService {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
     await this.tracking;
+  }
+
+  /**
+   * Deletes the scheduled firing receipts older than
+   * {@link AUTOMATION_FIRING_RETENTION_DAYS}: no delivery of their minute can
+   * still arrive. At most {@link AUTOMATION_FIRING_PRUNE_LIMIT} per call.
+   *
+   * @remarks
+   * Runs as the hourly `automations.retain` job and is idempotent. Receipts
+   * a concurrent transaction holds (a firing, a deleted automation) are left
+   * for a later run.
+   *
+   * @returns The number of receipts deleted.
+   */
+  async pruneFirings(): Promise<number> {
+    let deleted = 0;
+    while (deleted < AUTOMATION_FIRING_PRUNE_LIMIT) {
+      const batch = Math.min(FIRING_PRUNE_BATCH, AUTOMATION_FIRING_PRUNE_LIMIT - deleted);
+      const { rows } = await sql<{ automation_id: string }>`
+        delete from automation_firings where (automation_id, scheduled_for) in (
+          select automation_id, scheduled_for from automation_firings
+          where scheduled_for < now() - make_interval(days => ${AUTOMATION_FIRING_RETENTION_DAYS})
+          limit ${batch}
+          for update skip locked
+        )
+        returning automation_id
+      `.execute(this.db);
+      deleted += rows.length;
+      if (rows.length < batch) break;
+    }
+    if (deleted > 0) this.logger.info('deleted automation firing receipts', { count: deleted });
+    return deleted;
   }
 
   /**

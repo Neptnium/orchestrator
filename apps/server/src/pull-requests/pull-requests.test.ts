@@ -23,6 +23,7 @@ const READ_AT = new Date('2026-12-12T09:00:02.000Z');
 
 function details(changes: Partial<PullRequestDetails> = {}): PullRequestDetails {
   return {
+    id: '9500',
     number: 95,
     url: 'https://github.example/acme/widgets/pull/95',
     title: 'feat: the task',

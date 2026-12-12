@@ -457,12 +457,30 @@ oldest (by registration), and so does a notification for a user still above
 the limit (after an upgrade or a lowered setting) before its pushes are queued.
 Notification receipts (which make a notification appear once even after it
 was cleared) record their session and are deleted with it, except CI failure
-receipts: pull request sync dedupes those by repository, pull request and head
-across the sessions of a branch. The migration marks all but the oldest unread `needs_input` of a
+receipts: pull request sync dedupes those by the git host's own pull request
+identifier and head across the sessions of a branch. A repository rename does
+not change that identifier, whereas sessions created before and after it read
+the repository under different names. A receipt stored under the earlier key
+(repository name, number, head) still counts, and the new receipt is recorded
+beside it, so a later rename cannot lose it. The migration marks all but the oldest unread `needs_input` of a
 session read (the oldest covers the requests made since it), and gives existing receipts their session where it can be known:
 from a permission receipt's key, or from its notification while it is shown.
 Permission receipts of deleted sessions are deleted; other receipts whose
 notification is gone keep no session and stay.
+
+## Automation firing receipts
+
+A scheduled `automation.run` delivery first records a receipt
+(`automation_firings`: the automation and the UTC minute its job was created).
+A second delivery of the same minute finds the receipt and records nothing.
+Admission (overlap, minimum interval) reads the automation row and the run
+history, not the receipts. A receipt therefore matters only while a delivery of
+its minute can still arrive. pg-boss keeps a queued job deliverable for its
+queue's retention (14 days by default, not overridden for `automation.run`),
+and a retry postpones that by a few minutes. The hourly `automations.retain`
+job (`AutomationRunsService.pruneFirings`) deletes receipts older than 30 days
+(`AUTOMATION_FIRING_RETENTION_DAYS`), at most 10,000 per run in batches of
+1,000. The next run continues where it stopped.
 
 ## Pull requests
 

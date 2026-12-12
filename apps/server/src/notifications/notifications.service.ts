@@ -40,6 +40,12 @@ export interface RaiseNotification {
   sessionId: string;
   /** Stable identifier of the occurrence, scoped to the recipient and type. */
   dedupeKey: string;
+  /**
+   * Keys an earlier server gave the same occurrence. A receipt stored under
+   * one of them counts as this one's, so an upgrade does not raise it again.
+   * The receipt under {@link RaiseNotification.dedupeKey} is still recorded.
+   */
+  formerDedupeKeys?: readonly string[];
   subject: Exclude<NotificationSubject, { type: 'needs_input' }> | { type: 'needs_input' };
   /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
   requestSeq?: number;
@@ -67,9 +73,10 @@ export class NotificationsService {
    *
    * @remarks
    * GitHub sync calls this when opening a PR (key by repository and PR) or
-   * recording failed checks (key by PR and head). Review completion calls this
-   * from the run's completion transaction (key by run ID). Pass the owning
-   * worker session for all three and signal its owner only after committing.
+   * recording failed checks (key by the host's PR identifier and head).
+   * Review completion calls this from the run's completion transaction (key
+   * by run ID). Pass the owning worker session for all three and signal its
+   * owner only after committing.
    *
    * @param input - Trigger and safe metadata used by the protocol text helpers.
    * @param tx - Optional caller transaction. Its caller owns post-commit signaling.
@@ -474,7 +481,7 @@ export class NotificationsService {
         user_id: userId,
         type: input.subject.type,
         dedupe_key: input.dedupeKey,
-        // Pull request sync dedupes CI failures by repository, PR and head
+        // Pull request sync dedupes CI failures by the host's PR and head
         // across sessions: their receipts outlive the session.
         session_id: input.subject.type === 'ci_failed' ? null : session.id,
       })
@@ -482,6 +489,18 @@ export class NotificationsService {
       .returning('user_id')
       .executeTakeFirst();
     if (receipt === undefined) return null;
+    if (input.formerDedupeKeys !== undefined && input.formerDedupeKeys.length > 0) {
+      // Raised under a former key: the receipt just stored stands for it from
+      // now on, even where the former key can no longer be built (a rename).
+      const former = await tx
+        .selectFrom('notification_receipts')
+        .select('user_id')
+        .where('user_id', '=', userId)
+        .where('type', '=', input.subject.type)
+        .where('dedupe_key', 'in', input.formerDedupeKeys)
+        .executeTakeFirst();
+      if (former !== undefined) return null;
+    }
     const subject = input.subject;
     const text = notificationText(
       subject.type === 'needs_input'
