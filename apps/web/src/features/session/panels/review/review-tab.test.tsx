@@ -555,6 +555,47 @@ describe('Review tab: live updates and other states', () => {
     expect(panelButton(panel, 'Trigger review').getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('keeps a live frame over an older read that answers after it', async () => {
+    const reads = [hold(), hold()];
+    let read = 0;
+    const { app, panel } = await renderReview(
+      'star-trails',
+      {
+        respond: (request) =>
+          request.method === 'GET' && request.pathname.endsWith('/reviews')
+            ? reads[read++]?.promise
+            : undefined,
+      },
+      '[role="status"]',
+    );
+    // The read started before the review did; the frame says it is running.
+    act(() => {
+      app.streams[0]!.send('reviews', reviewsOf('reviewing', 'star-trails'));
+    });
+    await waitFor(() => loopText(panel).startsWith('Reviewing'));
+    for (const held of reads) await held.release(json(200, reviewsOf('ready', 'star-trails')));
+    await settle();
+    expect(loopText(panel)).toMatch(/^Reviewing/);
+    expect(panelButton(panel, 'Cancel')).toBeDefined();
+  });
+
+  it('keeps a live pull-request frame over an older read', async () => {
+    const held = hold();
+    const { app, panel } = await renderReview('star-trails', {
+      respond: (request) =>
+        request.method === 'GET' && request.pathname.endsWith('/pull-request')
+          ? held.promise
+          : undefined,
+    });
+    const merged = reviewScenario('closed', workerBySlug('star-trails')).pullRequest;
+    act(() => {
+      app.streams[0]!.send('pull-request', merged);
+    });
+    await waitFor(() => loopText(panel) === 'Pull request merged');
+    await held.release(json(200, reviewScenario('ready', workerBySlug('star-trails')).pullRequest));
+    expect(loopText(panel)).toBe('Pull request merged');
+  });
+
   it('reads the reviews again when the panel opens (frames are not replayed)', async () => {
     const { app } = await renderReview('star-trails');
     const reads = (): number =>
