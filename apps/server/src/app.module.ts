@@ -24,6 +24,7 @@ import { CommandsService } from './sessions/commands.service.js';
 import { SessionStreamService } from './sessions/session-stream.service.js';
 import { DriversController } from './sessions/drivers.controller.js';
 import { SessionsController } from './sessions/sessions.controller.js';
+import { WorkspaceController } from './sessions/workspace.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
 
 /** Everything the application module needs from its creator. */
@@ -61,6 +62,7 @@ export class AppModule {
         AuthController,
         AttachmentsController,
         SessionsController,
+        WorkspaceController,
         DriversController,
         SandboxesController,
         HealthController,

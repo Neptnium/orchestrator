@@ -280,6 +280,27 @@ async function main() {
     `3. sandbox ${container} running, runner connected, repo cloned at ${workspace.payload.commit.slice(0, 8)}`,
   );
 
+  // Preview the public repository through the fake driver's runner.
+  const workspaceApi = `/api/sessions/${sessionId}/workspace`;
+  const tree = await client.json('GET', `${workspaceApi}/tree`);
+  assert(
+    tree.entries.some(
+      (entry) => entry.name === 'README' && entry.type === 'file' && entry.git === 'clean',
+    ),
+    'workspace lists the tracked README',
+  );
+  const file = await client.json('GET', `${workspaceApi}/file?path=README`);
+  assert(
+    file.kind === 'text' && file.content.includes('Hello World'),
+    'workspace previews the README',
+  );
+  const git = await client.json('GET', `${workspaceApi}/git`);
+  assert(
+    git.isRepository && git.headCommit === workspace.payload.commit,
+    'workspace reports cloned HEAD',
+  );
+  log('3a. listed the workspace, previewed README and checked Git state');
+
   // 4 + 5. Prompt, stream the scripted reply, approve the permission request.
   const turn1 = await runTurn(client, stream, sessionId, 'Please check the project', 'allow');
   const types1 = turn1.events.map((e) => e.type);
