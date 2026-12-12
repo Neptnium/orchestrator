@@ -41,7 +41,8 @@ rows, the pace sentence, the shared tick line).
   the earliest limit before the reset at the current pace.
 - **Layouts.** Inline (`useShellLayout().panelInline`): branch line above the
   card, author line, account pinned at the bottom. Sheet: head → base in the
-  card, no author line, a "Usage" section after the controls.
+  card, no author line, no merge row while it only says "Checking merge
+  readiness", a "Usage" section after the controls.
 - **Nothing polls.** The pull request and usage are read when the tab opens
   (and on window focus once stale); the stream's frames and events keep them
   current.

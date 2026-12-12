@@ -159,6 +159,8 @@ function PullRequestCard({ pr, detail, branch, layout }: PullRequestCardProps) {
   const now = useNow(60_000);
   const rows = pullRequestStatusRows(pr, detail, now);
   const first = [rows.checks, rows.review].filter((row) => row !== null);
+  // The phone sheet (V2MobilePanel.html) has no merge row while it only says "checking".
+  const merge = layout === 'sheet' && rows.merge.checking && first.length > 0 ? null : rows.merge;
   // Inline, the branch line above the card already says head → base when they agree.
   const refs =
     detail !== null && (layout === 'sheet' || detail.head.ref !== branch)
@@ -212,16 +214,14 @@ function PullRequestCard({ pr, detail, branch, layout }: PullRequestCardProps) {
       </div>
       <Hairline />
       {first.length > 0 && (
-        <>
-          <div className="flex flex-col gap-3">
-            {first.map((row) => (
-              <StatusRowView key={row.id} row={row} />
-            ))}
-          </div>
-          <Hairline />
-        </>
+        <div className="flex flex-col gap-3">
+          {first.map((row) => (
+            <StatusRowView key={row.id} row={row} />
+          ))}
+        </div>
       )}
-      <StatusRowView row={rows.merge} />
+      {first.length > 0 && merge !== null && <Hairline />}
+      {merge !== null && <StatusRowView row={merge} />}
     </div>
   );
 }

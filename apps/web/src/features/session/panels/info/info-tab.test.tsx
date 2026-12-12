@@ -455,6 +455,10 @@ describe('Info tab', () => {
     await waitFor(() => hasText('Now: day 6 of 7 · both reset', usage));
     expect(sheet.querySelector('section[aria-label="Account"]')).toBeNull();
     // The sheet has no branch line above the card: head → base is in the card.
-    expect(hasText('ao/speed-trap/root → main', section(sheet, 'Pull request'))).toBe(true);
+    const pr = section(sheet, 'Pull request');
+    expect(hasText('ao/speed-trap/root → main', pr)).toBe(true);
+    // Nor a merge row that only says "checking" (V2MobilePanel.html).
+    expect(hasText('Checks running', pr)).toBe(true);
+    expect(hasText('Checking merge readiness', pr)).toBe(false);
   });
 });

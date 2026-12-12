@@ -46,6 +46,11 @@ export interface StatusRow {
   explanation: string | null;
   /** Page the label links to (a check run), or null. */
   href: string | null;
+  /**
+   * True for the merge row while the answer is not known yet (`mergeReadiness`
+   * state `checking`): the phone sheet leaves it out when other rows show.
+   */
+  checking: boolean;
 }
 
 /** The rows of a card: the checks and review rows, then the merge row after a hairline. */
@@ -98,6 +103,7 @@ function boardRow(
     inProgress: info.inProgress,
     explanation,
     href,
+    checking: false,
   };
 }
 
@@ -255,6 +261,7 @@ export function pullRequestStatusRows(
           inProgress: false,
           explanation: readiness.explanation,
           href: null,
+          checking: readiness.state === 'checking',
         };
   return { checks, review, merge };
 }

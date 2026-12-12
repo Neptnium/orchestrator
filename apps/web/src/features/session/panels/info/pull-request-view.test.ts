@@ -48,6 +48,7 @@ describe('pull request status rows', () => {
       explanation: '6 of 9 checks passed · build, e2e and lint running',
       // The first running check, as no check failed.
       href: 'https://git.example.com/you/cctf-2/runs/1006',
+      checking: false,
     });
     expect(rows.review).toMatchObject({
       label: 'Awaiting review',
@@ -60,7 +61,15 @@ describe('pull request status rows', () => {
       hue: 'idle',
       inProgress: false,
       explanation: 'Waiting for the latest checks and review state.',
+      checking: true,
     });
+    expect(
+      pullRequestStatusRows(
+        toSessionPullRequest(pullRequestVariants.approved),
+        pullRequestVariants.approved,
+        NOW,
+      ).merge.checking,
+    ).toBe(false);
   });
 
   it.each([
