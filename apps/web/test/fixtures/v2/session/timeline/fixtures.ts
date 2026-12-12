@@ -15,14 +15,20 @@ declare module '../../contracts.ts' {
 export default {
   routes: [
     sessionEndpoint('POST', /\/permissions\/.*/, () =>
-      json(202, { commandId: fixtureId(4, 98) } satisfies CommandAccepted),
+      json(202, {
+        commandId: fixtureId(4, 98),
+        mayBeCancelledOnStop: true,
+      } satisfies CommandAccepted),
     ),
     {
       method: 'POST',
       path: `/api${fixtureSessionPath('santa-badge')}/tasks/bg-1/stop`,
       respond: (_request, { taskStopConflict }) =>
         taskStopConflict === undefined
-          ? json(202, { commandId: fixtureId(4, 99) } satisfies CommandAccepted)
+          ? json(202, {
+              commandId: fixtureId(4, 99),
+              mayBeCancelledOnStop: true,
+            } satisfies CommandAccepted)
           : error(409, 'Conflict', taskStopConflict),
     },
   ],

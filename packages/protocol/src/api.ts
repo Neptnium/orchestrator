@@ -276,7 +276,11 @@ export const EventsPageSchema = z.object({
 export type EventsPage = z.infer<typeof EventsPageSchema>;
 
 /** Schema of the response to `POST /api/sessions/:id/prompts` and other commands. */
-export const CommandAcceptedSchema = z.object({ commandId: IdSchema });
+export const CommandAcceptedSchema = z.object({
+  commandId: IdSchema,
+  /** Stopping the session can cancel a queued command before it takes effect. */
+  mayBeCancelledOnStop: z.literal(true).default(true),
+});
 
 /** Response to a request that queued a runner command. */
 export type CommandAccepted = z.infer<typeof CommandAcceptedSchema>;

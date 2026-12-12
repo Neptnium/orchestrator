@@ -24,9 +24,8 @@ export type NewRunnerCommand = RunnerCommand extends infer C
  * @remarks
  * A command is a row first and a WebSocket frame second: it survives server
  * restarts and runner reconnections, and is resent on every connection until
- * the runner acks or rejects it (brief rules 5 and 6). The bus signal
- * `sandbox.commands` only tells the instance holding the runner's socket to
- * look at the table.
+ * the runner acks or rejects it. The bus signal `sandbox.commands` wakes the
+ * instance holding the runner's socket between outbox polls.
  */
 @Injectable()
 export class CommandsService {
@@ -228,6 +227,23 @@ export class CommandsService {
       .where('status', '=', 'pending')
       .executeTakeFirst();
     return result.numUpdatedRows > 0n;
+  }
+
+  /**
+   * Looks up durable settlements in the authenticated sandbox's outbox.
+   *
+   * @param sandboxId - Sandbox of the runner asking.
+   * @param commandIds - Command receipts to reconcile.
+   * @returns Requested commands that are already settled, with their sessions.
+   */
+  settled(sandboxId: string, commandIds: string[]): Promise<{ id: string; session_id: string }[]> {
+    return this.db
+      .selectFrom('runner_commands')
+      .select(['id', 'session_id'])
+      .where('sandbox_id', '=', sandboxId)
+      .where('id', 'in', commandIds)
+      .where('status', '!=', 'pending')
+      .execute();
   }
 
   /**

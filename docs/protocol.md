@@ -1051,6 +1051,7 @@ resent on every connection):
 | `environment`           | gets the project's environment from the server, registers each value for redaction, stores none                   |
 | `artifacts`             | gives the agent its artifact tool, uploads the files (see "Artifacts"), writes `artifact.created`                 |
 | `automation.prompts`    | copies the prompt source `automation` into `user.message`                                                         |
+| `command.receipts`      | persists command receipts until settlement and reconciles them on reconnect                                       |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
@@ -1125,15 +1126,39 @@ older server never sends.
 4. Only the current connection of a sandbox may write events or ack commands:
    when a new connection replaces an older one, messages still queued from
    the older one are dropped (one server instance).
-5. Commands are resent on every connection until `command.ack` or
-   `command.reject`; the runner ignores command ids it remembers having
-   processed (the last 1,000 only). A command is not resent within one
-   connection, so a lost wake-up can delay it until the next reconnection.
+5. The server reads pending commands in outbox order on hello, on a bus
+   signal, and every two seconds. It sends a pending id once per connection.
+   For a runner with `command.receipts`, if an id is still pending ten
+   seconds after dispatch, the next poll closes the connection for resync.
+   The runner reconnects with backoff and the server resends pending ids.
+   Older runners keep their existing reconnect and receipt-cache behavior.
+   See "Command receipt settlement" below.
 
 These rules give one ordered, duplicate-free history while the runner's disk
 and volume are healthy. They do not recover events lost to a crash or a
 forced stop (a `session.history_incomplete` marker records the possibility)
 or to a lost or corrupt runner volume.
+
+### Command receipt settlement
+
+A runner advertising `command.receipts` atomically persists the processed
+id with the command's recoverable state before sending `command.ack`. It
+keeps that receipt across restarts and deduplicates redelivery until the
+server confirms settlement.
+
+A supporting server replies with optional `welcome.commandReceipts: true`
+only when the runner announced the capability. After committing an ack, the
+server sends `command.settled`. The message carries `sessionId` and a list
+of settled `commandIds`. The runner can then remove those ids from its
+receipt store.
+
+On each connection with `welcome.commandReceipts: true`, the runner sends
+`command.receipts` with its remaining `commandIds`, in batches of at most 500. The server sends `command.settled` only for ids in that sandbox whose
+outbox rows are already acked or rejected. A pending id is still eligible
+for ordinary redelivery. A receipt missing from the response stays on disk.
+This recovers a confirmation lost after the server committed, including
+across a restart of either process. A newer runner connected to an older
+server keeps receipts until it can reconcile them with a supporting server.
 
 ## REST API
 
@@ -1142,44 +1167,44 @@ All routes are under `/api`. JSON bodies; errors are
 except login, first-run setup, health and the git host webhook require the
 session cookie. Routes under `/api/runner` use a runner token.
 
-| Method and path                                  | Body                                | Response                                                                      |
-| ------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------------------- |
-| `GET /api/health`                                |                                     | `{ "status": "ok" }`                                                          |
-| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                         |
-| `POST /api/auth/logout`                          |                                     | 204                                                                           |
-| `GET /api/auth/me`                               |                                     | `Me`                                                                          |
-| `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                    |
-| `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists |
-| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                        |
-| `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included            |
-| `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                 |
-| `GET /api/projects/:id`                          |                                     | `Project`                                                                     |
-| `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                     |
-| `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                        |
-| `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                 |
-| `GET /api/projects/:id/orchestrator`             |                                     | `OrchestratorHome`, see "Orchestrator agent"                                  |
-| `POST /api/projects/:id/orchestrator`            | `EnsureOrchestratorRequest`         | 201 `OrchestratorHome` when the session was created, 200 when it existed      |
-| `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                 |
-| `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                           |
-| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                               |
-| `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                               |
-| `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 without a git host    |
-| `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                             |
-| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                  |
-| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                           |
-| `GET /api/usage`                                 |                                     | `UsageReport[]` for the signed-in user, see "Usage meters"                    |
-| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                                           |
-| `DELETE /api/sessions/:id/prompts/:commandId`    |                                     | 202 `{ commandId }`; 409 when the prompt is not queued                        |
-| `POST /api/sessions/:id/config`                  | `SessionConfigRequest`              | 202 `{ commandId }` (`session.configure`)                                     |
-| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`; 409 when `optionId` is unknown or contradicts `decision` |
-| `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                                                           |
-| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                           |
-| `POST /api/sessions/:id/pull-request`            | `OpenPullRequestRequest`            | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request")   |
-| `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")            |
-| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
-| `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                           |
-| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
-| `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the GitHub App only, see [github.md](github.md), "Webhook"           |
+| Method and path                                  | Body                                | Response                                                                        |
+| ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------- |
+| `GET /api/health`                                |                                     | `{ "status": "ok" }`                                                            |
+| `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                           |
+| `POST /api/auth/logout`                          |                                     | 204                                                                             |
+| `GET /api/auth/me`                               |                                     | `Me`                                                                            |
+| `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                      |
+| `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists   |
+| `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                          |
+| `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included              |
+| `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                   |
+| `GET /api/projects/:id`                          |                                     | `Project`                                                                       |
+| `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                       |
+| `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                          |
+| `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                   |
+| `GET /api/projects/:id/orchestrator`             |                                     | `OrchestratorHome`, see "Orchestrator agent"                                    |
+| `POST /api/projects/:id/orchestrator`            | `EnsureOrchestratorRequest`         | 201 `OrchestratorHome` when the session was created, 200 when it existed        |
+| `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                   |
+| `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                             |
+| `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                                 |
+| `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                                 |
+| `GET /api/sessions/:id/pull-request`             |                                     | `PullRequestDetail`; 404 when the session has none, 501 without a git host      |
+| `GET /api/sessions/:id/activity?limit=`          |                                     | `ActivityEntry[]`, see "Activity"                                               |
+| `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                    |
+| `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                             |
+| `GET /api/usage`                                 |                                     | `UsageReport[]` for the signed-in user, see "Usage meters"                      |
+| `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `CommandAccepted`                                                           |
+| `DELETE /api/sessions/:id/prompts/:commandId`    |                                     | 202 `CommandAccepted`; 409 when the prompt is not queued                        |
+| `POST /api/sessions/:id/config`                  | `SessionConfigRequest`              | 202 `CommandAccepted` (`session.configure`)                                     |
+| `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `CommandAccepted`; 409 when `optionId` is unknown or contradicts `decision` |
+| `POST /api/sessions/:id/cancel`                  |                                     | 202 `CommandAccepted`                                                           |
+| `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                             |
+| `POST /api/sessions/:id/pull-request`            | `OpenPullRequestRequest`            | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request")     |
+| `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")              |
+| `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                                 |
+| `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                             |
+| `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                                |
+| `POST /api/webhooks/github`                      | a signed GitHub webhook delivery    | 202; for the GitHub App only, see [github.md](github.md), "Webhook"             |
 
 Login returns `429 Too Many Requests` with `Retry-After: 60` after five
 admitted attempts per case-insensitive email in a fixed 60-second window.
@@ -1196,6 +1221,10 @@ rules (400). Attempts share one global quota, five per 60 seconds
 
 Bodies extended with the projects, board and composer contracts:
 
+- `CommandAccepted` contains `commandId` and `mayBeCancelledOnStop: true`
+  (also the default when parsing older responses). The 202 confirms the
+  command was queued. Stopping can cancel a queued command before it
+  takes effect. Session input commands that lose the race to stop return 409.
 - `POST /api/sessions` (`CreateSessionRequest`) also takes `projectId`,
   `role` (default `worker`), `title`, `parentSessionId`, `model`, `effort`
   (null: default) and `approvalMode` (default `approve_for_me`). With a
@@ -1255,19 +1284,19 @@ contains fewer events than requested.
 
 ### Project settings routes
 
-| Method and path                                  | Body                                     | Response                                                          |
-| ------------------------------------------------ | ---------------------------------------- | ----------------------------------------------------------------- |
-| `GET /api/projects/:id/environment`              |                                          | `EnvironmentVariable[]` (no value), see "Environment"             |
-| `PUT /api/projects/:id/environment/:name`        | `PutEnvironmentVariableRequest`          | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`       |
-| `POST /api/projects/:id/environment/import`      | `ImportEnvironmentRequest`               | `EnvironmentVariable[]`; 409 `EnvironmentApiError`                |
-| `DELETE /api/projects/:id/environment/:name`     |                                          | 204                                                               |
-| `POST /api/runner/sessions/:id/environment`      | runner token, `RunnerEnvironmentRequest` | `RunnerEnvironmentResponse`, for runners only (see "Environment") |
-| `GET /api/projects/:id/cues`                     |                                          | `Cue[]`, oldest first, see "Cues"                                 |
-| `POST /api/projects/:id/cues`                    | `CreateCueRequest`                       | 201 `Cue`; 409 `CueApiError`                                      |
-| `PATCH /api/cues/:id`                            | `UpdateCueRequest`                       | `Cue`                                                             |
-| `DELETE /api/cues/:id`                           |                                          | 204                                                               |
-| `POST /api/sessions/:id/cues/:cueId/run`         |                                          | 202 `CueRunAccepted`; 409 `CueApiError`                           |
-| `POST /api/sessions/:id/scripts/:commandId/stop` |                                          | 202 `{ commandId }` (`session.stop_script`); 409 when not running |
+| Method and path                                  | Body                                     | Response                                                            |
+| ------------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------- |
+| `GET /api/projects/:id/environment`              |                                          | `EnvironmentVariable[]` (no value), see "Environment"               |
+| `PUT /api/projects/:id/environment/:name`        | `PutEnvironmentVariableRequest`          | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`         |
+| `POST /api/projects/:id/environment/import`      | `ImportEnvironmentRequest`               | `EnvironmentVariable[]`; 409 `EnvironmentApiError`                  |
+| `DELETE /api/projects/:id/environment/:name`     |                                          | 204                                                                 |
+| `POST /api/runner/sessions/:id/environment`      | runner token, `RunnerEnvironmentRequest` | `RunnerEnvironmentResponse`, for runners only (see "Environment")   |
+| `GET /api/projects/:id/cues`                     |                                          | `Cue[]`, oldest first, see "Cues"                                   |
+| `POST /api/projects/:id/cues`                    | `CreateCueRequest`                       | 201 `Cue`; 409 `CueApiError`                                        |
+| `PATCH /api/cues/:id`                            | `UpdateCueRequest`                       | `Cue`                                                               |
+| `DELETE /api/cues/:id`                           |                                          | 204                                                                 |
+| `POST /api/sessions/:id/cues/:cueId/run`         |                                          | 202 `CueRunAccepted`; 409 `CueApiError`                             |
+| `POST /api/sessions/:id/scripts/:commandId/stop` |                                          | 202 `CommandAccepted` (`session.stop_script`); 409 when not running |
 
 ### Planned routes
 
@@ -1279,12 +1308,12 @@ pull request.
 | `GET /api/sessions/:id/workspace/tree?path=`              | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                                     |
 | `GET /api/sessions/:id/workspace/file?path=`              | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                                             |
 | `GET /api/sessions/:id/workspace/git`                     |                                  | `WorkspaceGitSummary`                                                       |
-| `POST /api/sessions/:id/tasks/:taskId/stop`               |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
+| `POST /api/sessions/:id/tasks/:taskId/stop`               |                                  | 202 `CommandAccepted` (`session.stop_task`); 409, see below                 |
 | `GET /api/runner/sessions/:id/attachments/:attachmentId`  | runner token (see "Attachments") | the attachment's bytes, for runners only                                    |
 | `GET /api/sessions/:id/reviews`                           |                                  | `SessionReviews`, see "Review"                                              |
 | `POST /api/sessions/:id/reviews`                          | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
 | `POST /api/reviews/:id/cancel`                            |                                  | `ReviewRun` (cancelled); 409 `already_finished`                             |
-| `POST /api/reviews/:id/deliver`                           |                                  | 202 `{ commandId }`: its comments sent to the worker; 409                   |
+| `POST /api/reviews/:id/deliver`                           |                                  | 202 `CommandAccepted` for the worker prompt; 409                            |
 | `PATCH /api/reviews/:id`                                  | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                                             |
 | `GET /api/notifications?limit=&before=`                   | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                                     |
 | `POST /api/notifications/read`                            | `MarkNotificationsReadRequest`   | `NotificationCounts`                                                        |
@@ -1783,7 +1812,7 @@ terminal events end every task. `runningTasks(events)` lists the running
 ones for the strip above the composer (title, duration since
 `task.started.ts`, a "Stop task" button when `canStop`). The button posts
 `POST /api/sessions/:id/tasks/:taskId/stop`, which queues
-`session.stop_task` and answers 202 `{ commandId }`; it answers 409 when the
+`session.stop_task` and answers 202 `CommandAccepted`; it answers 409 when the
 task is not running or the session's runner did not announce `tasks`. The
 runner then writes `task.ended` with status `stopped` and that `commandId`.
 

@@ -17,6 +17,7 @@ import {
   browserState,
   BrowserViewerMessageSchema,
   CLOSED_BROWSER_STATE,
+  CommandAcceptedSchema,
   CreateAutomationRequestSchema,
   CreateCueRequestSchema,
   CreateSessionRequestSchema,
@@ -124,6 +125,14 @@ const settingsArtifacts = fixture('settings-artifacts-v1.json') as {
   commands: unknown[];
   bodies: Record<string, unknown>;
 };
+
+it('defaults the cancellation notice when parsing an older command receipt', () => {
+  const commandId = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
+  expect(CommandAcceptedSchema.parse({ commandId })).toEqual({
+    commandId,
+    mayBeCancelledOnStop: true,
+  });
+});
 
 /** How the server reads a worker whose runner redacts its text as a stream. */
 const streamRedacted = { redactor: new SecretRedactor(), streamRedacted: true };
