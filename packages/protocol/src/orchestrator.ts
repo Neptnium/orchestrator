@@ -74,6 +74,27 @@ export const ORCHESTRATOR_TOOL_OPS = [
 export type OrchestratorToolOp = (typeof ORCHESTRATOR_TOOL_OPS)[number];
 
 /**
+ * The tools that change something. Their requests are idempotent by
+ * `requestId` ({@link ORCHESTRATOR_REQUEST_REPLAY_MS}), and a session that is
+ * stopping may no longer make them ({@link decideOrchestratorTool}).
+ */
+export const ORCHESTRATOR_MUTATING_TOOL_OPS = [
+  'create_worker',
+  'message_worker',
+  'stop_worker',
+] as const satisfies readonly OrchestratorToolOp[];
+
+/**
+ * Tells whether a tool changes something.
+ *
+ * @param op - The tool.
+ * @returns True for the tools of {@link ORCHESTRATOR_MUTATING_TOOL_OPS}.
+ */
+export function isMutatingOrchestratorTool(op: OrchestratorToolOp): boolean {
+  return (ORCHESTRATOR_MUTATING_TOOL_OPS as readonly string[]).includes(op);
+}
+
+/**
  * Most workers an orchestrator session has alive at once, among those it
  * created. One more `create_worker` fails with `limit_reached`.
  *
@@ -135,6 +156,10 @@ export const MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT = 8;
  * this time, has the effect of the first request once and gets its answer
  * again. A runner that got no answer repeats the request with the same id,
  * and never creates a second worker for one tool call.
+ *
+ * The server looks for a stored outcome first and answers it as it is,
+ * before {@link decideOrchestratorTool}: replaying an answer changes nothing,
+ * so it is given also to a session that has started to stop since.
  */
 export const ORCHESTRATOR_REQUEST_REPLAY_MS = 10 * 60_000;
 
@@ -358,7 +383,8 @@ export type OrchestratorToolResponse = z.infer<typeof OrchestratorToolResponseSc
  *   project and owner. One code whatever the reason (unknown, another
  *   project, another user, an orchestrator or a reviewer), so an agent
  *   learns nothing about what it may not see.
- * - `session_closed`: the asking session ended.
+ * - `session_closed`: the asking session ended, or it is stopping and the
+ *   request would change something.
  * - `worker_closed`: the worker is stopping or ended; it takes no message.
  * - `limit_reached`: the orchestrator already has
  *   {@link MAX_ORCHESTRATOR_LIVE_WORKERS} workers alive.
@@ -503,7 +529,10 @@ export type OrchestratorToolDecision =
  *
  * @remarks
  * What makes the tools safe by construction:
- * 1. a session that ended gets nothing (`session_closed`);
+ * 1. a session that ended gets nothing, and one that is stopping can only
+ *    read (`session_closed`): once the user asked to stop it, its agent
+ *    creates, messages and stops no worker, although its runner stays
+ *    attached until it detaches;
  * 2. only a session with the `orchestrator` role, in a project, may ask
  *    (`forbidden`): a worker or a reviewer that sends the message gets no
  *    tool, whatever its runner claims;
@@ -522,6 +551,10 @@ export type OrchestratorToolDecision =
  * session's permission requests, a pull request, an archive or a deletion:
  * an orchestrator has no tool for them.
  *
+ * This decides new requests. A request whose outcome the server has stored
+ * (the same session and `requestId`) is answered from that outcome first,
+ * see {@link ORCHESTRATOR_REQUEST_REPLAY_MS}.
+ *
  * @param caller - The session that asks.
  * @param op - The tool.
  * @param target - The session the request names (`workerSessionId`); null
@@ -537,6 +570,9 @@ export function decideOrchestratorTool(
   maxLiveWorkers = MAX_ORCHESTRATOR_LIVE_WORKERS,
 ): OrchestratorToolDecision {
   if (isTerminalSessionStatus(caller.status)) return { allowed: false, code: 'session_closed' };
+  if (caller.status === 'stopping' && isMutatingOrchestratorTool(op)) {
+    return { allowed: false, code: 'session_closed' };
+  }
   if (caller.role !== 'orchestrator' || caller.projectId === null) {
     return { allowed: false, code: 'forbidden' };
   }
@@ -655,7 +691,10 @@ function cutToTail(text: string, max: number): string {
 export interface WorkerOutputView {
   /** The newest entries that fit, oldest first. */
   entries: OrchestratorOutputEntry[];
-  /** True when older output was left out. */
+  /**
+   * True when the entries are not all of the worker's output: older ones did
+   * not fit, or events were missing from what the fold was given.
+   */
   truncated: boolean;
 }
 
@@ -676,6 +715,12 @@ export interface WorkerOutputView {
  * {@link MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS} per entry; a text that is too
  * long keeps its end, where a conclusion or a question usually is.
  *
+ * `events` are consecutive events of the worker: its whole log, or the end
+ * of it. A log's `seq` starts at 1 and has no gaps, so the fold sees by
+ * itself when events are missing, before the first one it was given or
+ * between two, and then reports `truncated`. No caller has to say so, and
+ * none can forget to.
+ *
  * Secrets: the output leaves the worker's sandbox for the orchestrator's,
  * which holds less (a worker may push to the repository, an orchestrator
  * may not). Stored events are redacted one at a time, and a secret that
@@ -687,28 +732,31 @@ export interface WorkerOutputView {
  * - when another entry separates two runs of one message (a prompt queued
  *   while the agent writes) and a secret spans the gap, the message is
  *   returned whole, redacted, at its first run;
- * - when `events` is the end of a log and not the whole log, the first run
- *   of text in it is left out, unless the `turn.started` of its turn is in
- *   `events` before it: its first chunks may be missing, and a secret that
- *   started in them could not be recognised. `truncated` says so. An agent
- *   writes one message at a time, so the messages after that one began
- *   inside `events`.
+ * - after missing events, the first run of text is left out, unless the
+ *   `turn.started` of its turn comes after them and before it: its first
+ *   chunks may be among the missing ones, and a secret that started in them
+ *   could not be recognised. An agent writes one message at a time, so the
+ *   messages after that one began later;
+ * - the run the agent may still be writing (the last one of a turn that has
+ *   not completed, or the one before missing events) also loses an ending
+ *   that is the start of a secret: the rest may be in the next chunk.
  *
  * What this cannot do: the redactor only knows the values it holds. The
  * server's registry holds its configuration secrets and the repository
  * tokens it issued since it started; a value only the worker's runner knew
  * is caught only where a single stored event held it whole.
  *
- * @param events - The worker's events, in seq order (the server passes the
- *   last {@link MAX_ORCHESTRATOR_OUTPUT_EVENTS}).
+ * @param events - Consecutive events of the worker, in seq order (the
+ *   server passes the last {@link MAX_ORCHESTRATOR_OUTPUT_EVENTS}).
  * @param redactor - The caller's secret registry: the server's. Required,
  *   so that no caller returns output it did not redact.
  * @param maxChars - Most characters to return in total.
- * @returns The entries, oldest first, and whether older output was left out.
+ * @returns The entries, oldest first, and whether they are only a part of
+ *   the worker's output.
  */
 export function recentWorkerOutput(
   events: readonly SessionEvent[],
-  redactor: Pick<SecretRedactor, 'redact'>,
+  redactor: Pick<SecretRedactor, 'redact' | 'redactPartialTail'>,
   maxChars = DEFAULT_ORCHESTRATOR_OUTPUT_CHARS,
 ): WorkerOutputView {
   interface Draft {
@@ -718,18 +766,37 @@ export function recentWorkerOutput(
     text: string;
     /** Message of an `assistant` draft, so its next chunks join it. */
     message: string | null;
-    /** True for a run of text whose first chunks may not be in `events`. */
+    /** True for a run of text whose first chunks may be missing. */
     cut: boolean;
+    /** True for a run of text whose last chunks may be missing, or not written yet. */
+    open: boolean;
   }
-  // Whether `events` is the end of a log: its first runs of text may have begun before it.
-  const windowed = events[0] !== undefined && events[0].seq > 1;
-  const turnsStarted = new Set<string>();
-  let sawText = false;
+  /** The run of text the agent may still be writing, and its turn. */
+  interface Writing {
+    run: Draft;
+    turnId: string;
+  }
   let drafts: Draft[] = [];
   const tools = new Map<string, Draft>();
   const waiting = new Map<string, Draft>();
+  // Events are missing before the first one given, or between two.
+  let missing = false;
+  // After missing events, the next run of text may have begun in them...
+  let doubtful = false;
+  // ...unless its turn started after them.
+  const turnsStarted = new Set<string>();
+  let writing = null as Writing | null;
+  let previousSeq = 0;
   const add = (event: SessionEvent, kind: OrchestratorOutputKind, text: string): Draft => {
-    const draft: Draft = { seq: event.seq, ts: event.ts, kind, text, message: null, cut: false };
+    const draft: Draft = {
+      seq: event.seq,
+      ts: event.ts,
+      kind,
+      text,
+      message: null,
+      cut: false,
+      open: false,
+    };
     drafts.push(draft);
     return draft;
   };
@@ -740,6 +807,15 @@ export function recentWorkerOutput(
     waiting.clear();
   };
   for (const event of events) {
+    if (event.seq !== previousSeq + 1) {
+      missing = true;
+      doubtful = true;
+      turnsStarted.clear();
+      // The end of the text being written may be among the missing events.
+      if (writing !== null) writing.run.open = true;
+      writing = null;
+    }
+    previousSeq = event.seq;
     switch (event.type) {
       case 'user.message': {
         const { source, text } = event.payload;
@@ -753,15 +829,16 @@ export function recentWorkerOutput(
         break;
       }
       case 'assistant.delta': {
-        const message = `${event.payload.turnId}:${event.payload.messageId}`;
-        const last = drafts.at(-1);
-        if (last?.kind === 'assistant' && last.message === message) {
-          last.text += event.payload.text;
+        const { turnId, text } = event.payload;
+        const message = `${turnId}:${event.payload.messageId}`;
+        if (writing !== null && writing.run === drafts.at(-1) && writing.run.message === message) {
+          writing.run.text += text;
         } else {
-          const run = add(event, 'assistant', event.payload.text);
+          const run = add(event, 'assistant', text);
           run.message = message;
-          run.cut = windowed && !sawText && !turnsStarted.has(event.payload.turnId);
-          sawText = true;
+          run.cut = doubtful && !turnsStarted.has(turnId);
+          doubtful = false;
+          writing = { run, turnId };
         }
         break;
       }
@@ -804,41 +881,59 @@ export function recentWorkerOutput(
         turnsStarted.add(event.payload.turnId);
         break;
       case 'turn.completed':
+        // No chunk of that turn can follow: its text is complete.
+        if (writing?.turnId === event.payload.turnId) writing = null;
+        dropWaiting();
+        break;
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':
       case 'session.failed':
+        writing = null;
         dropWaiting();
         break;
       default:
         break;
     }
   }
+  if (writing !== null) writing.run.open = true;
+
   // Runs of one message that another entry separates would be redacted apart.
-  const runsByMessage = new Map<string, Draft[]>();
+  // They are compared in groups of runs that follow one another in the
+  // message: a run whose start is missing does not continue the one before.
+  const messages = new Map<string, Draft[][]>();
   for (const draft of drafts) {
     if (draft.message === null) continue;
-    const runs = runsByMessage.get(draft.message);
-    if (runs === undefined) runsByMessage.set(draft.message, [draft]);
-    else runs.push(draft);
+    let groups = messages.get(draft.message);
+    if (groups === undefined) {
+      groups = [];
+      messages.set(draft.message, groups);
+    }
+    const group = groups.at(-1);
+    if (group === undefined || draft.cut) groups.push([draft]);
+    else group.push(draft);
   }
-  for (const runs of runsByMessage.values()) {
-    const [first, ...later] = runs;
-    if (first === undefined || later.length === 0) continue;
-    const joined = runs.map((run) => run.text).join('');
-    const apart = runs.map((run) => redactor.redact(run.text)).join('');
-    if (redactor.redact(joined) === apart) continue;
-    // A secret spans a gap: the message goes out whole, or not at all when its start is missing.
-    first.text = joined;
-    for (const run of later) run.text = '';
+  for (const groups of messages.values()) {
+    for (const runs of groups) {
+      const [first, ...later] = runs;
+      if (first === undefined || later.length === 0) continue;
+      const joined = runs.map((run) => run.text).join('');
+      const apart = runs.map((run) => redactor.redact(run.text)).join('');
+      if (redactor.redact(joined) === apart) continue;
+      // A secret spans a gap: the text goes out whole, or not at all when its start is missing.
+      first.text = joined;
+      first.open = runs.some((run) => run.open);
+      for (const run of later) run.text = '';
+    }
   }
+
   const whole = drafts.filter((draft) => !draft.cut);
   const entries: OrchestratorOutputEntry[] = [];
   // NaN compares false with everything, so it would pass every limit below.
   let budget = Number.isNaN(maxChars)
     ? 0
     : Math.max(0, Math.min(Math.floor(maxChars), MAX_ORCHESTRATOR_OUTPUT_CHARS));
-  let truncated = whole.length < drafts.length;
+  let truncated = missing;
   for (let index = whole.length - 1; index >= 0; index--) {
     const draft = whole[index];
     if (draft === undefined || draft.text === '') continue;
@@ -851,7 +946,9 @@ export function recentWorkerOutput(
       break;
     }
     // Joined, then redacted, then cut: in that order, see the remarks.
-    const redacted = redactor.redact(draft.text);
+    const redacted = draft.open
+      ? redactor.redactPartialTail(draft.text)
+      : redactor.redact(draft.text);
     if (redacted === '') continue;
     const text = cutToTail(redacted, limit);
     if (text === '') {

@@ -2639,6 +2639,12 @@ WebSocket, answered by one `orchestrator.response` with the same
   outputs are left out. The newest entries are kept within `maxChars`; an
   entry longer than 8,000 characters keeps its end (`truncated: true` on the
   entry).
+- **Partial output.** `truncated` is true when the entries are not all of
+  the worker's output: older ones did not fit, or events were missing from
+  what the fold was given. The fold is given consecutive events (the whole
+  log, or its last 2,000) and sees the second case by itself, since `seq`
+  starts at 1 and has no gaps: no caller has to pass a flag, and none can
+  forget to.
 - **Secrets in the output.** The output leaves the worker's sandbox for the
   orchestrator's, which holds less: a worker may push to the repository, an
   orchestrator may not. Stored events are redacted one at a time, and a
@@ -2651,11 +2657,13 @@ WebSocket, answered by one `orchestrator.response` with the same
   - returns a message whole, redacted, at its first run, when another entry
     separates two runs of it (a prompt queued while the agent writes) and a
     secret spans the gap;
-  - leaves out the first run of text of the events it is given when they are
-    the end of a log and not the whole log, unless the `turn.started` of its
-    turn is among them before it: its first chunks may be missing, and a
-    secret that started in them could not be recognised. `truncated` says
-    so.
+  - after missing events (the start of a log it was given the end of),
+    leaves out the first run of text, unless the `turn.started` of its turn
+    comes after them and before it: its first chunks may be among the
+    missing ones, and a secret that started in them could not be recognised;
+  - replaces an ending that is the start of a secret in the run the agent
+    may still be writing (the last one of a turn that has not completed):
+    the rest may be in the next chunk (`redactPartialTail`).
 - **Texts.** A first prompt and a message are 1 to 20,000 characters after
   trimming (`MAX_ORCHESTRATOR_MESSAGE_LENGTH`, the limit of a prompt of the
   user).
@@ -2664,7 +2672,9 @@ WebSocket, answered by one `orchestrator.response` with the same
 its answer can be lost after the server acted. So for `create_worker`,
 `message_worker` and `stop_worker`, the same `requestId` from the same
 session has the effect of the first request once and gets its answer again,
-for at least 10 minutes (`ORCHESTRATOR_REQUEST_REPLAY_MS`). A runner waits
+for at least 10 minutes (`ORCHESTRATOR_REQUEST_REPLAY_MS`). The server looks
+for a stored outcome first and answers it as it is, before the rules of
+"What an orchestrator may do": replaying an answer changes nothing. A runner waits
 30 s for an answer (`ORCHESTRATOR_REQUEST_TIMEOUT_MS`), then may repeat the
 request with the same id; it never asks again under a new id for one tool
 call. The server keeps what this needs in Postgres, not in memory.
@@ -2681,7 +2691,10 @@ session is attached to the sandbox of the runner connection
 (`decideOrchestratorTool`). Nothing a runner sends is trusted: a request
 names no project, no owner and no role, and such fields are dropped.
 
-1. A session that ended gets nothing (`session_closed`).
+1. A session that ended gets nothing, and one that is stopping can only
+   read (`session_closed`). Once the user asked to stop the orchestrator, its
+   agent creates, messages and stops no worker, although its runner stays
+   attached until it detaches (`ORCHESTRATOR_MUTATING_TOOL_OPS`).
 2. Only a session with the `orchestrator` role, in a project, may ask
    (`forbidden`). A worker or a reviewer that sends the message gets no
    tool, whatever its runner claims.
@@ -2744,20 +2757,20 @@ itself.
 `{ status: "error", error: { code, message } }`; the message is for the
 agent.
 
-| Code                 | From   | Meaning                                                                   |
-| -------------------- | ------ | ------------------------------------------------------------------------- |
-| `forbidden`          | server | the asking session is not an orchestrator, or belongs to no project       |
-| `not_found`          | server | the session named is not a worker of the orchestrator's project and owner |
-| `session_closed`     | server | the asking session ended                                                  |
-| `worker_closed`      | server | the worker is stopping or ended; it takes no message                      |
-| `limit_reached`      | server | the orchestrator already has as many workers alive as allowed             |
-| `driver_unavailable` | server | the server cannot start a session with the driver asked for               |
-| `unsupported`        | server | the worker's runner did not announce `orchestrator.prompts`               |
-| `invalid_request`    | server | the request cannot be served as asked                                     |
-| `busy`               | server | already 8 requests in progress for this connection                        |
-| `internal`           | server | anything else                                                             |
-| `server_unavailable` | runner | no connection to the server; never sent, the tool reports it              |
-| `timeout`            | runner | no answer within 30 s; never sent, the tool reports it                    |
+| Code                 | From   | Meaning                                                                         |
+| -------------------- | ------ | ------------------------------------------------------------------------------- |
+| `forbidden`          | server | the asking session is not an orchestrator, or belongs to no project             |
+| `not_found`          | server | the session named is not a worker of the orchestrator's project and owner       |
+| `session_closed`     | server | the asking session ended, or is stopping and the request would change something |
+| `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
+| `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |
+| `driver_unavailable` | server | the server cannot start a session with the driver asked for                     |
+| `unsupported`        | server | the worker's runner did not announce `orchestrator.prompts`                     |
+| `invalid_request`    | server | the request cannot be served as asked                                           |
+| `busy`               | server | already 8 requests in progress for this connection                              |
+| `internal`           | server | anything else                                                                   |
+| `server_unavailable` | runner | no connection to the server; never sent, the tool reports it                    |
+| `timeout`            | runner | no answer within 30 s; never sent, the tool reports it                          |
 
 A runner treats a response whose `op` differs from the request's as
 `internal`, and ignores one it no longer waits for.
