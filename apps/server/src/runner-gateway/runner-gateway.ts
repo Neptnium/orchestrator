@@ -575,7 +575,8 @@ export class RunnerGateway {
             // An older runner would drop the source and record the prompt as
             // the user's. `reviews` implies `prompt.source`.
             const review = command.source.kind === 'review_request';
-            const builtIn = command.source.kind === 'review_comments' && command.source.origin === 'built_in';
+            const builtIn =
+              command.source.kind === 'review_comments' && command.source.origin === 'built_in';
             const capability = review ? 'reviews' : 'prompt.source';
             if (!supports(capability) && (review || !supports('reviews'))) {
               if (!this.isCurrent(connection)) return;
@@ -609,7 +610,6 @@ export class RunnerGateway {
               continue;
             }
             if (
-              !review &&
               !(await this.commands.reserveAutomationPrompt(
                 connection.sandboxId,
                 command.commandId,

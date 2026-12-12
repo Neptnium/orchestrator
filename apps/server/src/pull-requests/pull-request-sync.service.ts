@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type AutoFixSource,
@@ -24,6 +25,7 @@ import {
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
   actionId,
@@ -263,7 +265,7 @@ interface SyncOutcome {
 export class PullRequestSyncService {
   private readonly logger: JsonLogger;
   private timer: NodeJS.Timeout | null = null;
-  private unsubscribe: (() => void) | null = null;
+  private readonly subscriptions: (() => void)[] = [];
   private ticks: Promise<void> = Promise.resolve();
   private ticksWaiting = 0;
   /**
@@ -287,6 +289,7 @@ export class PullRequestSyncService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
+    @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -302,9 +305,19 @@ export class PullRequestSyncService {
       return;
     }
     await this.jobs.work('pull_request.sync', (data, job) => this.sync(data, job));
-    this.unsubscribe = this.bus.subscribe('session.events', ({ sessionId }) => {
-      this.onSessionEvents(sessionId);
-    });
+    this.subscriptions.push(
+      this.bus.subscribe('session.events', ({ sessionId }) => {
+        this.onSessionEvents(sessionId);
+      }),
+      this.bus.subscribe('session.review_completed', ({ sessionId }) => {
+        void this.pullRequests.requestSync(this.db, [sessionId]).catch((error: unknown) => {
+          this.logger.warn('could not schedule pull request sync after review', {
+            sessionId,
+            error: String(error),
+          });
+        });
+      }),
+    );
     this.timer = setInterval(() => {
       // A pass still running covers this one.
       if (this.ticksWaiting === 0) void this.tick();
@@ -315,8 +328,7 @@ export class PullRequestSyncService {
   stop(): void {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+    for (const unsubscribe of this.subscriptions.splice(0)) unsubscribe();
     for (const timer of this.projections.values()) clearTimeout(timer);
     this.projections.clear();
   }
@@ -455,6 +467,7 @@ export class PullRequestSyncService {
     const before = await this.target(sessionId);
     const read = before === null ? null : await this.readHost(before, signal);
     const outcome = await this.db.transaction().execute(async (tx) => {
+      if (read?.kind === 'found') await this.pullRequests.lockChanges(tx);
       const result = await this.store(tx, sessionId, before, read);
       await this.jobs.complete(tx, job, signal);
       return result;
@@ -699,10 +712,18 @@ export class PullRequestSyncService {
       if (read.kind === 'none') {
         next = this.nextTime(session, row, null, now);
       } else {
+        const builtInReviews = await this.reviews.builtInReviews(
+          tx,
+          sessionId,
+          read.snapshot.pull.number,
+        );
+        const builtInReviewsValidator = createHash('sha256')
+          .update(JSON.stringify(builtInReviews))
+          .digest('hex');
         let copy: PullRequestCopy | null = null;
         let unusable = '';
         try {
-          copy = toPullRequestCopy(read.snapshot);
+          copy = toPullRequestCopy(read.snapshot, builtInReviews);
         } catch (error) {
           if (!(error instanceof UnusablePullRequestError)) throw error;
           unusable = error.message;
@@ -724,6 +745,7 @@ export class PullRequestSyncService {
             row,
             read,
             copy,
+            builtInReviewsValidator,
             superseded,
             patch,
             outcome,
@@ -757,6 +779,7 @@ export class PullRequestSyncService {
    * @param row - The locked `pull_requests` row.
    * @param read - The reading.
    * @param copy - The copy built from it.
+   * @param builtInReviewsValidator - Fingerprint of the local review entries in the copy.
    * @param superseded - True when a sync was asked for while the git host was
    *   read: the copy is stored, and nothing is done by itself on it.
    * @param patch - Receives the columns to update.
@@ -770,6 +793,7 @@ export class PullRequestSyncService {
     row: PullRequestRow,
     read: Extract<HostRead, { kind: 'found' }>,
     copy: PullRequestCopy,
+    builtInReviewsValidator: string,
     superseded: boolean,
     patch: Updateable<PullRequestsTable>,
     outcome: SyncOutcome,
@@ -788,18 +812,25 @@ export class PullRequestSyncService {
     // Decided against the locked row: what happened since the stored copy.
     const changes: PullRequestChange[] = pullRequestChanges(row, number, copy);
     const stored: Updateable<PullRequestsTable> = {};
+    const etags = {
+      ...mergeValidators(discovered ? {} : row.etags, snapshot.validators),
+      builtInReviews: builtInReviewsValidator,
+    };
     if (discovered) {
       Object.assign(stored, linkColumns(number, 'detected', copy, now), {
-        etags: JSON.stringify(mergeValidators({}, snapshot.validators)),
+        etags: JSON.stringify(etags),
       });
       outcome.changed = true;
       this.logger.info('pull request found for the session branch', {
         sessionId: session.id,
         number,
       });
-    } else if (!sameValidators(row.etags, snapshot.validators)) {
+    } else if (
+      !sameValidators(row.etags, snapshot.validators) ||
+      row.etags.builtInReviews !== builtInReviewsValidator
+    ) {
       Object.assign(stored, copyColumns(copy), {
-        etags: JSON.stringify(mergeValidators(row.etags, snapshot.validators)),
+        etags: JSON.stringify(etags),
       });
       if (!sameCopy(row, copy)) {
         stored.changed_at = now;
@@ -814,7 +845,21 @@ export class PullRequestSyncService {
         .where('session_id', '=', session.id)
         .execute();
     }
-    outcome.afterCommit.push(...this.pullRequests.announce(session.id, number, changes));
+    if (superseded) {
+      patch.review_change_pending = row.review_change_pending || changes.length > 0;
+    } else {
+      // Reconcile deferred changes against the confirmed snapshot. A review
+      // request for this head is idempotent and a draft still blocks it.
+      if (changes.length === 0 && row.review_change_pending) {
+        changes.push(
+          copy.state === 'closed' || copy.state === 'merged' ? copy.state : 'head_changed',
+        );
+      }
+      outcome.afterCommit.push(
+        ...(await this.pullRequests.announce(tx, session.id, number, changes)),
+      );
+      patch.review_change_pending = false;
+    }
 
     const pr: AutomationPullRequest = {
       number,

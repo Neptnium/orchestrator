@@ -11,6 +11,8 @@ import {
   type PullRequestDetails,
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
+import { ReviewsService } from '../reviews/reviews.service.js';
+import { SessionsService } from '../sessions/sessions.service.js';
 import type { ActionKey } from './pull-request-automation.js';
 import {
   type HostSnapshot,
@@ -51,6 +53,33 @@ export type LinkedPullRequest = Pick<PullRequestDetail, 'state' | 'draft' | 'num
 };
 
 /**
+ * Reads the current linked pull request using the caller's database snapshot.
+ * @param db - Connection or transaction, including one that just updated the link.
+ * @param sessionId - Session id.
+ * @returns The stored pull request, or null until one has been linked.
+ */
+export async function findLinkedPullRequest(
+  db: DbOrTx,
+  sessionId: string,
+): Promise<LinkedPullRequest | null> {
+  const row = await db
+    .selectFrom('pull_requests')
+    .select(['number', 'title', 'state', 'draft', 'head_sha'])
+    .where('session_id', '=', sessionId)
+    .executeTakeFirst();
+  if (row === undefined || row.number === null || row.state === null || row.head_sha === null) {
+    return null;
+  }
+  return {
+    number: row.number,
+    title: row.title ?? '',
+    state: row.state,
+    draft: row.draft ?? false,
+    headCommit: row.head_sha,
+  };
+}
+
+/**
  * The pull request of each session, as stored: reads for the API, the link
  * between a session and a pull request, and requests for an immediate sync.
  *
@@ -68,6 +97,8 @@ export class PullRequestsService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(GIT_HOST_PROVIDER) private readonly provider: GitHostProvider,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -107,22 +138,18 @@ export class PullRequestsService {
    * @param sessionId - Session id.
    * @returns The pull request, or null when none is linked.
    */
-  async find(db: DbOrTx, sessionId: string): Promise<LinkedPullRequest | null> {
-    const row = await db
-      .selectFrom('pull_requests')
-      .select(['number', 'title', 'state', 'draft', 'head_sha'])
-      .where('session_id', '=', sessionId)
-      .executeTakeFirst();
-    if (row === undefined || row.number === null || row.state === null || row.head_sha === null) {
-      return null;
-    }
-    return {
-      number: row.number,
-      title: row.title ?? '',
-      state: row.state,
-      draft: row.draft ?? false,
-      headCommit: row.head_sha,
-    };
+  find(db: DbOrTx, sessionId: string): Promise<LinkedPullRequest | null> {
+    return findLinkedPullRequest(db, sessionId);
+  }
+
+  /**
+   * Takes the creation lock before locking the worker or its pull request. A
+   * linked or updated pull request may create a reviewer in this transaction.
+   * @param tx - Open transaction before any session locks are acquired.
+   * @returns Resolves when the transaction holds the creation lock.
+   */
+  lockChanges(tx: Tx): Promise<void> {
+    return this.sessions.lockCreation(tx);
   }
 
   /**
@@ -134,28 +161,32 @@ export class PullRequestsService {
    * The one place every such change goes through, called inside the
    * transaction that stores the new copy and after it is written, so a
    * listener reads the pull request as it is now
-   * ({@link PullRequestsService.find}). Nothing listens yet: the changes
-   * are logged. The review backend plugs in here (a review for a new head
-   * commit, the end of a review whose pull request was closed); since it
-   * takes the session-creation lock before the session row, a caller that
-   * holds the session row must then take that lock first.
+   * ({@link PullRequestsService.find}). The caller already holds the
+   * session-creation lock, as applying changes can start a reviewer.
    *
+   * @param tx - The transaction that wrote the pull request.
    * @param sessionId - Session whose pull request changed.
    * @param number - Number of the pull request.
    * @param changes - What happened; nothing is done for an empty list.
    * @returns What to run once the transaction committed.
    */
-  announce(
+  async announce(
+    tx: Tx,
     sessionId: string,
     number: number,
     changes: readonly PullRequestChange[],
-  ): (() => void)[] {
+  ): Promise<(() => void)[]> {
     if (changes.length === 0) return [];
-    return [
+    const callbacks = [
       () => {
         this.logger.info('pull request changed', { sessionId, number, changes });
       },
     ];
+    for (const change of changes) {
+      const callback = await this.reviews.applyPullRequestChange(tx, sessionId, change);
+      if (callback !== undefined) callbacks.push(callback);
+    }
+    return callbacks;
   }
 
   /**
@@ -166,9 +197,8 @@ export class PullRequestsService {
    * The session's summary and detail show it at once; checks, reviews and
    * commits follow with the sync, which is asked to run now. A session
    * already linked to another pull request is linked to this one instead.
-   * A caller that also locks the session row must lock it before calling:
-   * the sync locks the session, then its pull request row, and the opposite
-   * order could deadlock.
+   * Callers that already lock the session must call {@link lockChanges} first
+   * so sync, linking and review requests acquire locks in the same order.
    *
    * @param tx - Open transaction.
    * @param link - Session, repository, origin, pull request and the command stored.
@@ -178,10 +208,12 @@ export class PullRequestsService {
    *   request (a page that is not `https`); nothing is written.
    */
   async link(tx: Tx, link: PullRequestLink): Promise<() => void> {
+    await this.lockChanges(tx);
     const session = await tx
       .selectFrom('sessions')
       .select('project_id')
       .where('id', '=', link.sessionId)
+      .forUpdate()
       .executeTakeFirstOrThrow();
     const before = await tx
       .selectFrom('pull_requests')
@@ -227,7 +259,7 @@ export class PullRequestsService {
       link.pull.number,
       copy,
     );
-    const announced = this.announce(link.sessionId, link.pull.number, changes);
+    const announced = await this.announce(tx, link.sessionId, link.pull.number, changes);
     return () => {
       this.notifyChanged(link.sessionId, session.project_id);
       for (const run of announced) run();
@@ -311,6 +343,7 @@ export function linkColumns(
     conflict_fix_attempts: 0,
     conflict_episode: 0,
     was_mergeable: true,
+    review_change_pending: false,
   };
 }
 

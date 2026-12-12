@@ -21,6 +21,7 @@ import {
   type SessionAutomation,
   type SessionDetail,
   SessionDetailSchema,
+  SessionReviewsSchema,
   toSessionPullRequest,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -582,6 +583,7 @@ describe('discovery and the stored copy', () => {
       const commandId = randomUUID();
       const published = await stack.db.transaction().execute(async (tx) => {
         // What the route that opens a pull request does: its own command, then the link.
+        await stack.pullRequests.lockChanges(tx);
         await tx
           .insertInto('runner_commands')
           .values({
@@ -625,7 +627,9 @@ describe('discovery and the stored copy', () => {
         commits: [],
       });
       // The link is announced like one the sync finds, and published after the commit.
-      expect(announce.mock.calls).toEqual([[worker.id, pull.number, ['linked']]]);
+      expect(announce.mock.calls.map(([, ...args]) => args)).toEqual([
+        [worker.id, pull.number, ['linked']],
+      ]);
       const stream = new SseReader();
       await stream.open(
         `${stack.server.url}/api/sessions/${worker.id}/stream`,
@@ -654,14 +658,79 @@ describe('discovery and the stored copy', () => {
     }
   });
 
+  it('starts auto-review from the synced head and combines the completed review with host reviews', async () => {
+    const worker = await startWorker('sync with built-in review');
+    let reviewer: FakeRunner | undefined;
+    try {
+      await stack.api.json('PATCH', `/api/sessions/${worker.id}`, {
+        automation: { autoReview: true },
+      });
+      const pull = openPull(worker.branch);
+      fake.addReview(pull, { user: 'octocat', state: 'COMMENTED' });
+      await syncNow(worker.id);
+      const history = SessionReviewsSchema.parse(
+        await stack.api.json('GET', `/api/sessions/${worker.id}/reviews`),
+      );
+      expect(history.runs).toHaveLength(1);
+      const run = history.runs[0]!;
+      expect(run).toMatchObject({
+        trigger: 'auto',
+        headCommit: pull.head.sha,
+        pullRequestNumber: pull.number,
+      });
+      const reviewerId = run.reviewerSessionId!;
+      await waitForSandboxStart(stack.api, reviewerId);
+      const { sandboxId } = await sessionOf(reviewerId);
+      reviewer = new FakeRunner(stack.server.url, sandboxId!, sandboxes.tokenOf(sandboxId!));
+      await reviewer.connect([], ['reviews']);
+      await reviewer.nextCommand('session.attach');
+      await reviewer.emit(reviewerId, 2, [
+        {
+          type: 'session.ready',
+          payload: { workdir: '/w', runnerVersion: 'test', driver: 'fake' },
+        },
+      ]);
+      const prompt = await reviewer.nextCommand('session.prompt');
+      await reviewer.emit(reviewerId, 3, [
+        { type: 'turn.started', payload: { turnId: 'review', commandId: prompt.commandId } },
+        {
+          type: 'review.submitted',
+          payload: {
+            reviewId: run.id,
+            turnId: 'review',
+            verdict: 'approved',
+            summary: 'Looks good.',
+            comments: [],
+          },
+        },
+      ]);
+      const firstReading = await existingRow(worker.id);
+      const completed = await syncNow(worker.id);
+      expect(completed.etags.parts).toEqual(firstReading.etags.parts);
+      const { reviews } = await detailOf(worker.id);
+      expect(reviews.state).toBe('approved');
+      expect(reviews.items.find((review) => review.source === 'host')).toMatchObject({
+        author: 'octocat',
+      });
+      expect(reviews.items.find((review) => review.source === 'built_in')).toMatchObject({
+        id: run.id,
+        commitSha: pull.head.sha,
+      });
+      expect(await cardOf(worker.id)).toMatchObject({ stage: 'ready', state: 'approved' });
+    } finally {
+      await reviewer?.close();
+      await worker.runner.close();
+    }
+  });
+
   it('announces what happens to the pull request, once each, and reads it back from the copy', async () => {
     const session = await createSession('changes');
     const seen: string[][] = [];
     const announce = vi
       .spyOn(stack.pullRequests, 'announce')
-      .mockImplementation((sessionId, _number, changes) => {
+      .mockImplementation((_tx, sessionId, _number, changes) => {
         if (sessionId === session.id && changes.length > 0) seen.push([...changes]);
-        return [];
+        return Promise.resolve([]);
       });
     try {
       await syncNow(session.id);

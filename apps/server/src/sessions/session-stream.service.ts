@@ -163,7 +163,10 @@ export class SessionStreamService {
         if (keepAlive) await write(': keep-alive\n\n');
         while (
           !isClosed() &&
-          (state.statusPending || state.reviewsPending || state.pullRequestPending || state.eventsPending)
+          (state.statusPending ||
+            state.reviewsPending ||
+            state.pullRequestPending ||
+            state.eventsPending)
         ) {
           if (state.statusPending) {
             state.statusPending = false;

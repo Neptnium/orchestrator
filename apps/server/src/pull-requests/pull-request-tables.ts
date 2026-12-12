@@ -45,6 +45,8 @@ export interface StoredValidators {
   version?: number;
   /** ETag of each part's answer. */
   parts?: Partial<Record<PullRequestPart, string | null>>;
+  /** Validator for the built-in reviews combined with the host's reviews. */
+  builtInReviews?: string;
 }
 
 /**
@@ -92,6 +94,8 @@ export interface PullRequestsTable {
   state: PullRequestState | null;
   checks_state: ChecksState | null;
   review_state: ReviewState | null;
+  /** A superseded read updated the copy before reviews could act on the change. */
+  review_change_pending: Generated<boolean>;
   mergeability: Mergeability | null;
   /** Projection of the session's log, see `autoFixProgress`. */
   auto_fix_in_progress: Generated<boolean>;

@@ -12,6 +12,8 @@ export interface BusSignals {
   'session.events': { sessionId: string };
   /** The session's review snapshot changed. */
   'session.reviews': { sessionId: string };
+  /** A built-in review completed. Re-read the pull request projection. */
+  'session.review_completed': { sessionId: string };
   /** The session row or its sandbox row changed (status, activity, runner connection). */
   'session.changed': { sessionId: string };
   /**

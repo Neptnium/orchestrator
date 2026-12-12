@@ -184,12 +184,12 @@ stopped through the normal detach and cleanup path, which preserves the
 review session's history. A fenced recovery job also settles runs whose
 reviewer or prompt disappeared during an interruption.
 
-Pull request sync supplies the `ReviewPullRequests` snapshot adapter, then
+Pull request sync supplies the `ReviewPullRequests` snapshot adapter and
 calls `ReviewsService.applyPullRequestChange` in the same transaction for
-link, ready, head, close and merge changes. It can combine `builtInReviews` with host reviews using
-`reviewStateOf`. The current default reports no linked pull request. The
-`ReviewNotifications` adapter writes one `review_completed` notification
-per run in the job transaction. Its current default is a no-op.
+link, ready, head, close and merge changes. Completed built-in reviews are
+combined with host reviews using `reviewStateOf`. The optional
+`ReviewNotifications` adapter can write one `review_completed` notification
+per run in the job transaction.
 
 ## Orchestrator agent
 
@@ -321,13 +321,16 @@ toggles changed (`pull_requests.automation_seen`) and reads its pull request.
 
 - **One sync** = one pg-boss job: read the git host, then one transaction
   that locks the session and its row, stores the copy, the next time and the
-  actions, and completes the job (`JobsService.complete`). Lock order:
-  session, then pull request row.
+  actions, and completes the job (`JobsService.complete`). Successful reads
+  take the session-creation lock before the session and pull request rows
+  because they may start a reviewer.
 - **Once.** An automatic action is a row of `pull_request_actions`, unique
   per `(session_id, kind, key)`, inserted in the transaction that stores its
   command. A second insert fails and rolls the transaction back. A reading
   that a newer request superseded (`sync_requested_at` moved while the git
-  host was read) stores its copy and takes no action.
+  host was read) stores its copy and defers action until a fresh read. An
+  obsolete prompt's action record is released if delivery has never been
+  reserved, freeing the session to act on the current pull request.
 - **Deadline.** `not_before` holds the end of the git host's rate limit; a
   request for an immediate sync never makes a row due before it.
 - **`link()`** is for the code that opens a pull request for a session: it

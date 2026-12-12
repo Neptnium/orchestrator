@@ -1,4 +1,3 @@
-import { SESSION_AUTOMATION_OFF } from '@app/protocol';
 import { type Kysely, sql } from 'kysely';
 
 /**
@@ -16,22 +15,9 @@ import { type Kysely, sql } from 'kysely';
  *   once per `(session_id, kind, key)`: the unique index is what makes an
  *   action fire once, across restarts and concurrent jobs.
  *
- * TEMPORARY, TO DELETE AT THE FINAL REBASE: the first statement adds
- * `sessions.automation`, the column of the session toggles. It belongs to
- * the migration of the review backend (`reviews`), which is not on `main`
- * yet and creates it with this very definition. It is here only so this
- * change and its tests run alone; once that migration is on `main`, remove
- * the statement here and the matching one in {@link down}.
- *
  * @param db - Database to migrate.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
-  // TEMPORARY (see above): owned by the review backend's migration.
-  await sql`
-    alter table sessions
-      add column if not exists automation jsonb not null
-        default ${sql.lit(JSON.stringify(SESSION_AUTOMATION_OFF))}::jsonb
-  `.execute(db);
   await sql`
     alter table runner_commands add column first_dispatched_at timestamptz;
 
@@ -65,6 +51,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       state text,
       checks_state text,
       review_state text,
+      review_change_pending boolean not null default false,
       mergeability text,
       auto_fix_in_progress boolean not null default false,
       host_created_at timestamptz,
@@ -122,6 +109,4 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     drop table pull_requests;
     alter table runner_commands drop column first_dispatched_at;
   `.execute(db);
-  // TEMPORARY (see `up`): owned by the review backend's migration.
-  await sql`alter table sessions drop column if exists automation`.execute(db);
 }

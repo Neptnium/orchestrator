@@ -27,7 +27,7 @@ import {
   MIGRATIONS,
   migrateToLatest,
 } from '../src/db/database.js';
-import * as pullRequestsMigration from '../src/db/migrations/0091-pull-requests.js';
+import * as pullRequestsMigration from '../src/db/migrations/0012-pull-requests.js';
 import type { JobPayloads } from '../src/jobs/jobs.service.js';
 import {
   PullRequestSyncService,
@@ -653,7 +653,7 @@ describe('a GitHub App without a webhook secret', () => {
   });
 });
 
-describe('migration 0091-pull-requests', () => {
+describe('migration 0012-pull-requests', () => {
   let database: TestDatabase | undefined;
   let db: Db | undefined;
   let server: RunningServer | undefined;
@@ -744,6 +744,7 @@ describe('migration 0091-pull-requests', () => {
       where table_schema = current_schema() and table_name like 'pull_request%'
     `.execute(pool);
     expect(tables.rows).toEqual([]);
+    await expect(pool.selectFrom('sessions').select('automation').execute()).resolves.toEqual([]);
     expect((await migrator.migrateToLatest()).error).toBeUndefined();
   });
 });

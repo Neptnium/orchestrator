@@ -38,6 +38,7 @@ import type {
   Review,
   ReviewComment,
 } from '../git-host/git-host-provider.js';
+import type { BuiltInReview } from '../reviews/review-inputs.js';
 import {
   PULL_REQUEST_PARTS,
   type PullRequestPart,
@@ -368,12 +369,16 @@ export function toCommits(commits: readonly HostCommit[]): PullRequestCommit[] {
  * review) and `mergeabilityOf`.
  *
  * @param snapshot - What the sync read.
+ * @param builtInReviews - Completed built-in reviews of this pull request.
  * @returns The copy columns.
  * @throws UnusablePullRequestError when the protocol cannot carry the pull
  *   request: its page is not an `https` URL of at most 500 characters, a
  *   branch has no usable name or commit id, or a date is missing.
  */
-export function toPullRequestCopy(snapshot: HostSnapshot): PullRequestCopy {
+export function toPullRequestCopy(
+  snapshot: HostSnapshot,
+  builtInReviews: readonly BuiltInReview[] = [],
+): PullRequestCopy {
   const { pull } = snapshot;
   if (!PullRequestUrlSchema.safeParse(pull.url).success) {
     throw new UnusablePullRequestError('The page of the pull request is not an https URL');
@@ -386,6 +391,10 @@ export function toPullRequestCopy(snapshot: HostSnapshot): PullRequestCopy {
   const head = branchOf(pull.head.ref, pull.head.sha);
   const base = branchOf(pull.base.ref, pull.base.sha);
   const reviews = toReviews(snapshot.reviews);
+  if (builtInReviews.length > 0) {
+    reviews.push(...builtInReviews);
+    reviews.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
+  }
   const checks = checksOutcome(snapshot.checkRuns, snapshot.status);
   const mergeState: HostMergeState = pull.mergeability.state;
   return {

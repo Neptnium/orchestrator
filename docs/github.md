@@ -379,9 +379,9 @@ pull requests whose head is the session's branch in that repository (forks
 excluded) and links the newest. The runner is told once
 (`session.link_pull_request`, origin `detected`) when it announced
 `pull_requests`; a command stored for a runner that comes back without the
-capability waits for one that has it. When the linked pull request is closed or merged and a sync
-is asked for, the branch is searched again, so a new pull request of the same
-branch replaces it (a worker that goes on after a merge).
+capability waits for one that has it. When a read first sees the linked pull
+request close or merge, the next pass searches the branch for a successor.
+A later sync request also searches that branch for a new pull request.
 
 **What one sync reads**, one call after the other:
 
@@ -418,13 +418,18 @@ say what is due; nothing is kept in memory.
 | open and quiet                                                               | 5 min     |
 | no pull request yet, session active in the last 10 minutes                   | 30 s      |
 | no pull request yet, session idle                                            | 5 min     |
-| closed or merged; no pull request and the session ended; archived session    | not read  |
+| just closed or merged, session remains unarchived                            | next pass |
+| terminal after the branch search, ended without a pull request, or archived  | not read  |
 
 A session that is unarchived is due at once. A request (a webhook delivery,
 the end of an automatic fix) makes a row due now, also a closed or merged
 one, which is then read once. So does a change of the session's toggles,
 which a dispatcher pass notices by itself: the row remembers the toggles a
 sync was last asked for (`automation_seen`).
+
+A completed built-in review also makes the pull request due. Its verdict is
+combined with the host's reviews for the PR detail and board. A built-in
+verdict counts towards the review state while it belongs to the current head.
 
 A request that arrives while the git host is being read marks that reading
 as superseded: its copy is stored, no automatic action is taken on it (the
@@ -531,9 +536,8 @@ GitHub and a scripted runner.
   branch, in the repository of its URL. Pull requests from forks, and a
   second pull request of the same branch while the first is open, are not
   followed.
-- A closed or merged pull request is read again only when something asks (a
-  webhook delivery, a toggle): without webhooks a reopened one stays
-  "closed", and a second pull request of the same branch is not seen.
+- After the final branch search, later changes to a terminal pull request or
+  a successor opened later need another sync request, such as a webhook.
 - GitHub does not say which checks a branch requires, nor whether a review
   is required: every check counts, and a review is always expected.
 - Review threads cannot be told resolved through this API: "Automatically
