@@ -25,20 +25,32 @@ const FAR_FUTURE = '2099-01-01T00:00:00.000Z';
 
 type UsageEvent = Extract<SessionEvent, { type: 'usage.updated' }>;
 
-/** The body of a `usage.updated` event of the fake driver with no meters. */
-function usage(accountLabel: string, planLabel: string): Omit<UsageEvent, 'seq' | 'ts'> {
+type Driver = UsageEvent['payload']['driver'];
+
+/** The body of a `usage.updated` event with no meters. */
+function usage(
+  accountLabel: string,
+  planLabel: string,
+  driver: Driver = 'fake',
+): Omit<UsageEvent, 'seq' | 'ts'> {
   return {
     type: 'usage.updated',
-    payload: { driver: 'fake', accountLabel, planLabel, meters: [] },
+    payload: { driver, accountLabel, planLabel, meters: [] },
   };
 }
 
 /** A numbered and stamped {@link usage} event. */
-function reading(seq: number, ts: string, accountLabel: string, planLabel: string): UsageEvent {
-  return { ...usage(accountLabel, planLabel), seq, ts };
+function reading(
+  seq: number,
+  ts: string,
+  accountLabel: string,
+  planLabel: string,
+  driver: Driver = 'fake',
+): UsageEvent {
+  return { ...usage(accountLabel, planLabel, driver), seq, ts };
 }
 
-describe('SEC-09: a sandbox cannot stamp the future', () => {
+describe('SEC-09: what a sandbox can make the server keep', () => {
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
   let config: ReturnType<typeof testConfig>;
   let server: RunningServer;
@@ -91,6 +103,19 @@ describe('SEC-09: a sandbox cannot stamp the future', () => {
       },
     ]);
     return { session, sandboxId, runner };
+  }
+
+  /** Account labels of a user's usage rows for a driver, oldest reading first. */
+  async function labels(userId: string, driver: Driver): Promise<(string | null)[]> {
+    const rows = await db
+      .selectFrom('usage_reports')
+      .select('account_label')
+      .where('user_id', '=', userId)
+      .where('driver', '=', driver)
+      .orderBy('reported_at')
+      .orderBy('seq')
+      .execute();
+    return rows.map((row) => row.account_label);
   }
 
   function sessionRow(sessionId: string) {
@@ -187,6 +212,73 @@ describe('SEC-09: a sandbox cannot stamp the future', () => {
       rejected: null,
       conflictSeq: null,
     });
+  });
+
+  it('keeps the newest readings of at most 10 accounts per user and driver by default', async () => {
+    const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'usage flood',
+      driver: 'codex',
+    });
+    const sandboxId = session.sandboxId ?? '';
+    const log = server.app.get(EventLogService);
+    const ingest = async (...events: UsageEvent[]) => {
+      expect(await log.ingestRunnerEvents(sandboxId, session.id, events)).toMatchObject({
+        upToSeq: events.at(-1)?.seq,
+        rejected: null,
+        closedReason: null,
+        conflictSeq: null,
+        gap: false,
+      });
+    };
+    const { owner_id: ownerId } = await db
+      .selectFrom('sessions')
+      .select('owner_id')
+      .where('id', '=', session.id)
+      .executeTakeFirstOrThrow();
+    // Readings of another driver (the tests above) and of another user are
+    // outside this cap.
+    const fakeLabels = await labels(ownerId, 'fake');
+    expect(fakeLabels.length).toBeGreaterThan(0);
+    const otherId = randomUUID();
+    await db
+      .insertInto('users')
+      .values({ id: otherId, email: 'other-owner@example.test', password_hash: 'unused' })
+      .execute();
+    await db
+      .insertInto('usage_reports')
+      .values({
+        user_id: otherId,
+        driver: 'codex',
+        account_label: 'other@x.test',
+        plan_label: null,
+        meters: '[]',
+        session_id: randomUUID(),
+        reported_at: new Date(Date.now() - 120 * MINUTE).toISOString(),
+        seq: 1,
+      })
+      .execute();
+
+    const base = Date.now() - 60 * MINUTE;
+    const at = (seconds: number) => new Date(base + seconds * 1000).toISOString();
+    const invented = (index: number) => `invented-${String(index).padStart(2, '0')}@x.test`;
+    const newestInvented = (from: number) =>
+      Array.from({ length: 25 - from }, (_, i) => invented(from + i));
+    await ingest(reading(2, at(0), 'real@example.test', 'first', 'codex'));
+    await ingest(
+      ...Array.from({ length: 25 }, (_, i) => reading(3 + i, at(1 + i), invented(i), 'x', 'codex')),
+    );
+    expect(await labels(ownerId, 'codex')).toEqual(newestInvented(15));
+
+    // The honest reading is the newest again: it is back, the oldest invented one goes.
+    await ingest(reading(28, new Date().toISOString(), 'real@example.test', 'honest', 'codex'));
+    expect(await labels(ownerId, 'codex')).toEqual([...newestInvented(16), 'real@example.test']);
+
+    // A new account with a reading older than the ten kept ones is not kept.
+    await ingest(reading(29, at(-10), 'late@x.test', 'late', 'codex'));
+    expect(await labels(ownerId, 'codex')).toEqual([...newestInvented(16), 'real@example.test']);
+
+    expect(await labels(ownerId, 'fake')).toEqual(fakeLabels);
+    expect(await labels(otherId, 'codex')).toEqual(['other@x.test']);
   });
 });
 

@@ -123,6 +123,20 @@ describe('config', () => {
     );
   });
 
+  it('SEC-09: keeps 10 usage accounts per user and driver by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).usage.maxAccountsPerDriver).toBe(10);
+    expect(Number(example.ORCH_USAGE_ACCOUNTS_PER_DRIVER)).toBe(10);
+    expect(
+      loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '3' }).usage.maxAccountsPerDriver,
+    ).toBe(3);
+    expect(() => loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '0' })).toThrow(
+      /ORCH_USAGE_ACCOUNTS_PER_DRIVER/,
+    );
+  });
+
   it('lists every invalid variable', () => {
     expect(() =>
       loadConfig({ ORCH_ADMIN_EMAIL: 'not-an-email', ORCH_ADMIN_PASSWORD: 'short' }),
