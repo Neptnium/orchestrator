@@ -18,7 +18,6 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
-import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
   SANDBOX_PROVIDER,
@@ -823,11 +822,11 @@ export class SandboxesService {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const detach = await this.commands.findDetach(this.db, sessionId);
-    const deadline =
-      (detach?.created_at.getTime() ?? Date.now()) +
-      this.config.sandbox.stopTimeoutSeconds * 1000 +
-      (await cleanupAllowanceMs(this.db, sessionId));
+    const deadline = await this.commands.detachDeadline(
+      this.db,
+      sessionId,
+      this.config.sandbox.stopTimeoutSeconds,
+    );
     for (;;) {
       signal?.throwIfAborted();
       const session = await this.db
