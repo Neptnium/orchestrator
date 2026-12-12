@@ -103,7 +103,9 @@ export function grantRefusal(
  * the sandbox ended. Only those two lock the token rows: the sandbox row
  * itself is not locked, so liveness updates and the commands stored for the
  * sandbox (whose foreign key reads its row) never wait for a runner's write.
- * Take it before any session lock.
+ * Take it before any lock on a session of the grant's sandbox. Only a lock
+ * in another sandbox may come first (a review submission locks its worker):
+ * the end of this sandbox does not need it, so it never waits for it.
  *
  * @param db - Connection, or the transaction that writes for the grant.
  * @param grant - The grant to check.
@@ -142,7 +144,7 @@ export async function checkRunnerGrant(
  * @remarks
  * Take it after the sandbox row's lock and before any session lock, the
  * order every lifecycle transaction follows; a runner write takes its token
- * lock first and then its session.
+ * lock before its own sandbox's sessions.
  *
  * @param tx - Open transaction.
  * @param sandboxId - Sandbox.

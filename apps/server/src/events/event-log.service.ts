@@ -232,16 +232,20 @@ export class EventLogService {
     );
     const write = (prefix: string | null) =>
       this.db.transaction().execute(async (tx) => {
-        // First, before any session lock, as lifecycle code locks the tokens
-        // before sessions. Held until commit: the end of the sandbox waits for this batch.
+        // A submission waits for its worker (another sandbox) before it takes
+        // its own token lock: the end of this sandbox, which needs that token
+        // lock and not the worker, never waits for a busy worker.
+        if (clean.some((event) => event.type === 'review.submitted')) {
+          await this.reviews.lockSubmissionWorker(tx, sessionId, sandboxId);
+        }
+        // Then before anything is written or any session of this sandbox is
+        // locked, as lifecycle code locks the tokens before sessions. Held
+        // until commit: the end of the sandbox waits for this batch.
         if (grant !== null) {
           const refused = await checkRunnerGrant(tx, grant, true);
           if (refused !== null) return { ...nothing, upToSeq: 0, closedReason: null, refused };
         }
         if (prefix !== null) await this.blobCleanup.keepOnCommit(tx, prefix);
-        if (clean.some((event) => event.type === 'review.submitted')) {
-          await this.reviews.lockSubmissionWorker(tx, sessionId, sandboxId);
-        }
         const session = await this.lockSession(tx, sessionId);
         // Checked under the lock: a connection replaced while this batch waited
         // must not write (F10).

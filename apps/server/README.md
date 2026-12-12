@@ -53,7 +53,7 @@ next generation; stopping, a crash and a failure move it on in the same
 update as the status. Those transactions, and deleting a sandbox, lock its
 `runner_tokens` rows `FOR UPDATE` right after the sandbox row and before
 any session; the runner's writes and each command sent lock their own
-token rows `FOR SHARE` first (`src/sandboxes/runner-tokens.ts`,
+token rows `FOR SHARE` before any of their sandbox's sessions (`src/sandboxes/runner-tokens.ts`,
 `checkRunnerGrant`, `lockRunnerTokens`). So the end waits for writes in
 progress and nothing is stored or sent after it, while the sandbox row
 keeps its usual `FOR NO KEY UPDATE`.

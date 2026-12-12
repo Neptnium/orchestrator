@@ -632,6 +632,85 @@ describe('writes and sends check the generation under the token lock', () => {
     expect(runner.received.some((message) => message.type === 'command')).toBe(false);
   });
 
+  it("a reviewer's submission waiting for its worker does not hold up the reviewer's end", async () => {
+    const worker = await started('review worker');
+    const reviewer = await started('reviewer');
+    const reviewId = randomUUID();
+    await db
+      .insertInto('review_runs')
+      .values({
+        id: reviewId,
+        session_id: worker.sessionId,
+        reviewer_session_id: reviewer.sessionId,
+        pull_request_number: 1,
+        pull_request_title: 'Change',
+        head_commit: 'a'.repeat(40),
+        agent: JSON.stringify({ driver: 'fake' }),
+        trigger: 'manual',
+        status: 'running',
+      })
+      .execute();
+    // A slow batch of the worker holds the worker's session row.
+    const blocker = new pg.Client({ connectionString: database.url });
+    await blocker.connect();
+    cleanups.push(async () => {
+      await blocker.end().catch(() => undefined);
+    });
+    await blocker.query('begin');
+    await blocker.query('select id from sessions where id = $1 for update', [worker.sessionId]);
+    const before = await lastSeq(reviewer.sessionId);
+    const submission = server.app.get(EventLogService).ingestRunnerEvents(
+      reviewer.sandboxId,
+      reviewer.sessionId,
+      [
+        {
+          seq: before + 1,
+          ts: new Date().toISOString(),
+          type: 'review.submitted',
+          payload: {
+            reviewId,
+            turnId: 'review',
+            verdict: 'approved',
+            summary: 'Fine.',
+            comments: [],
+          },
+        },
+      ],
+      () => true,
+      { sandboxId: reviewer.sandboxId, generation: 1 },
+    );
+    // The submission waits for the worker.
+    await waitFor(async () => {
+      const { rows } = await blocker.query<{ waiting: number }>(
+        `select count(*)::int as waiting from pg_stat_activity
+         where wait_event_type = 'Lock' and datname = current_database()`,
+      );
+      return (rows[0]?.waiting ?? 0) > 0 ? true : undefined;
+    }, 'the submission to wait for the worker');
+    // The reviewer's sandbox ends meanwhile (a forced stop, a failure).
+    const ending = sandboxes.fail(
+      reviewer.sandboxId,
+      'provision_failed',
+      'Ended during a submission',
+    );
+    const first = await Promise.race([
+      ending.then(() => 'ended' as const),
+      sleep(3_000).then(() => 'still waiting' as const),
+    ]);
+    await blocker.query('rollback');
+    await ending;
+    expect(first).toBe('ended');
+    expect(await submission).toMatchObject({ refused: 'token_superseded' });
+    // The end wrote its own `session.failed`; the submission stored nothing.
+    const types = await db
+      .selectFrom('session_events')
+      .select('type')
+      .where('session_id', '=', reviewer.sessionId)
+      .where('seq', '>', before)
+      .execute();
+    expect(types.map(({ type }) => type)).toEqual(['session.failed']);
+  });
+
   it('a current grant writes as before', async () => {
     const { sessionId, sandboxId } = await started('current');
     const before = await lastSeq(sessionId);
