@@ -736,16 +736,24 @@ describe('writes and sends check the generation under the token lock', () => {
       batch.then((result) => result.closedReason),
       sleep(3_000).then(() => 'still waiting'),
     ]);
-    // The sender's sandbox ends meanwhile.
-    const ending = sandboxes.fail(sender.sandboxId, 'provision_failed', 'Ended during a batch');
-    const first = await Promise.race([
-      ending.then(() => 'ended' as const),
-      sleep(3_000).then(() => 'still waiting' as const),
-    ]);
+    // The sender's session is stopped meanwhile. No runner is connected to
+    // detach it, so the stop job forces it at once, as after the detach
+    // deadline: it ends the sandbox (`stopForSession`, `lockForEnd`).
+    await api.json('POST', `/api/sessions/${sender.sessionId}/stop`);
+    const first = await waitFor(
+      async () =>
+        (await sandboxes.find(sender.sandboxId))?.status === 'stopped' ? true : undefined,
+      'the forced stop',
+      5_000,
+    ).then(
+      () => 'stopped',
+      () => 'still waiting',
+    );
     await blocker.query('rollback');
-    await Promise.all([batch, ending]);
+    await batch;
     expect(answered).toBe('unknown session');
-    expect(first).toBe('ended');
+    expect(first).toBe('stopped');
+    expect((await sandboxes.find(sender.sandboxId))?.generation).toBe(2);
     expect(await lastSeq(other.sessionId)).toBe(before);
   });
 
