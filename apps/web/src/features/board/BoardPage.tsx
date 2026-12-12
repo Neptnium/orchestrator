@@ -269,16 +269,16 @@ export function BoardPage({ projectId }: BoardPageProps) {
               </span>
             </div>
           )}
-          {archivedProject === null ? (
-            content
-          ) : (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Always mounted: the banner comes and goes without remounting the
+              columns, so their scroll positions stay. */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {archivedProject !== null && (
               <div className="flex-none p-3 pb-0">
                 <ArchivedProjectNotice project={archivedProject} />
               </div>
-              {content}
-            </div>
-          )}
+            )}
+            {content}
+          </div>
         </div>
       </ContentPanel>
     </>

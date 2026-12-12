@@ -395,8 +395,11 @@ describe('board page', () => {
     });
     await waitFor(() => hasText('This project is archived'));
     expect(cards()).toHaveLength(9);
+    const building = column('Building');
     click(button('Restore project'));
     await waitFor(() => !hasText('This project is archived'));
+    // The banner comes and goes without remounting the columns (their scroll stays).
+    expect(column('Building')).toBe(building);
     expect(requests.find((request) => request.method === 'PATCH')).toEqual({
       method: 'PATCH',
       path: `/api/projects/${project.id}`,
