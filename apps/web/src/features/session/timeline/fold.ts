@@ -95,6 +95,12 @@ interface FoldState {
   openCalls: Map<string, Set<string>>;
   /** Permission requests still pending, by turn: marked abandoned when the turn stops being active. */
   openPermissions: Map<string, Set<string>>;
+  /**
+   * Indexes of the plan cards not ended yet, by turn (null: reported between
+   * turns): ended when the turn stops being active, all of them when the
+   * session ends.
+   */
+  openPlans: Map<string | null, Set<number>>;
   activeTurnId: string | null;
   terminal: TerminalItem | null;
   status: SessionStatus;
@@ -154,6 +160,7 @@ function emptyState(rich: boolean): FoldState {
     turnStarts: new Map(),
     openCalls: new Map(),
     openPermissions: new Map(),
+    openPlans: new Map(),
     activeTurnId: null,
     terminal: null,
     status: 'provisioning',
@@ -404,10 +411,22 @@ function addOpen(map: Map<string, Set<string>>, turnId: string, id: string): voi
 }
 
 /**
+ * Ends the plan cards of a turn, or those reported between turns (see
+ * {@link PlanItem.ended}).
+ *
+ * @param state - Fold state.
+ * @param turnId - The turn, or null for the plans reported between turns.
+ */
+function endPlans(state: FoldState, turnId: string | null): void {
+  for (const index of state.openPlans.get(turnId) ?? []) own<PlanItem>(state, index).ended = true;
+  state.openPlans.delete(turnId);
+}
+
+/**
  * Changes the turn in progress. The tool calls still running and the
  * permission requests still pending in the turn that stops being active are
  * cut short: `interrupted` and `abandoned` (a later result or resolution
- * still applies).
+ * still applies). Its plans end: nothing updates them any more.
  *
  * @param state - Fold state.
  * @param next - New active turn, or null.
@@ -426,6 +445,7 @@ function setActiveTurn(state: FoldState, next: string | null): void {
     if (index !== undefined) own<PermissionItem>(state, index).state = 'abandoned';
   }
   state.openPermissions.delete(previous);
+  endPlans(state, previous);
 }
 
 /**
@@ -453,7 +473,8 @@ function markStreaming(state: FoldState): void {
 
 /**
  * Records the terminal event; only the first one counts (terminal is final).
- * The sandbox is gone, so no turn and no task runs any more.
+ * The sandbox is gone, so no turn and no task runs any more, and no plan is
+ * updated any more.
  *
  * @param state - Fold state.
  * @param item - Terminal item.
@@ -462,6 +483,7 @@ function pushTerminal(state: FoldState, item: TerminalItem): void {
   if (state.terminal !== null) return;
   state.terminal = item;
   setActiveTurn(state, null);
+  for (const turnId of [...state.openPlans.keys()]) endPlans(state, turnId);
   state.prompts.clear();
   clearTasks(state);
   push(state, item);
@@ -576,7 +598,8 @@ function applyTurnCompleted(
 
 /**
  * Applies a plan update: creates the plan card of the plan id and turn, or
- * replaces its steps.
+ * replaces its steps. A new card is ended at once when its turn is not the
+ * one running, or the session ended (as a tool call is `interrupted`).
  *
  * @param state - Fold state.
  * @param event - The `plan.updated` event.
@@ -589,6 +612,7 @@ function applyPlan(state: FoldState, event: SessionEvent & { type: 'plan.updated
     Object.assign(own<PlanItem>(state, index), { entries, explanation, updatedSeq: event.seq });
     return;
   }
+  const ended = state.terminal !== null || (turnId !== null && turnId !== state.activeTurnId);
   const item: PlanItem = {
     key: `e${event.seq}`,
     seq: event.seq,
@@ -599,8 +623,17 @@ function applyPlan(state: FoldState, event: SessionEvent & { type: 'plan.updated
     entries,
     explanation,
     updatedSeq: event.seq,
+    ended,
   };
-  state.plans.set(id, push(state, item));
+  const row = push(state, item);
+  state.plans.set(id, row);
+  if (ended) return;
+  let open = state.openPlans.get(turnId);
+  if (open === undefined) {
+    open = new Set();
+    state.openPlans.set(turnId, open);
+  }
+  open.add(row);
 }
 
 /**

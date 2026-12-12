@@ -33,6 +33,8 @@ describe('V2 rich-timeline fixtures', () => {
       { done: 3, total: 3 },
       { done: 2, total: 5 },
     ]);
+    // The finished turn's plan ended; the running turn's plan keeps its step in progress.
+    expect(plans.map((plan) => plan.ended)).toEqual([true, false]);
 
     const groups = ofKind(timeline.items, 'tool-group');
     expect(groups.map((group) => group.calls.map(toolLabel))).toEqual([
@@ -97,6 +99,8 @@ describe('V2 rich-timeline fixtures', () => {
       'in_progress',
       'pending',
     ]);
+    // Its turn ended, so the chat draws that step as not finished.
+    expect(plan?.ended).toBe(true);
     expect(ofKind(timeline.items, 'tool-group').map((group) => group.calls.map(toolLabel))).toEqual(
       [['Blur the plate'], ['Ran python3 tools/gzctf.py check osint_multi_speed-trap_qr']],
     );

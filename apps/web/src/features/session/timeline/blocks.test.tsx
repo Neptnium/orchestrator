@@ -256,9 +256,10 @@ describe('ToolGroup', () => {
  * A plan with steps of the given statuses.
  *
  * @param statuses - One status per step.
+ * @param ended - Whether its turn (or the session) ended.
  * @returns The plan item.
  */
-function plan(statuses: PlanItem['entries'][number]['status'][]): PlanItem {
+function plan(statuses: PlanItem['entries'][number]['status'][], ended = false): PlanItem {
   return {
     key: 'e6',
     seq: 6,
@@ -273,6 +274,7 @@ function plan(statuses: PlanItem['entries'][number]['status'][]): PlanItem {
     })),
     explanation: null,
     updatedSeq: 6,
+    ended,
   };
 }
 
@@ -294,6 +296,28 @@ describe('PlanCard', () => {
     expect(steps.querySelector('[aria-current="step"]')?.textContent).toBe('In progress: Step 3');
     click(header);
     expect(steps.hidden).toBe(true);
+  });
+
+  it('draws the step an ended plan left in progress as not finished', () => {
+    show(<PlanCard item={plan(['completed', 'in_progress', 'pending'], true)} />);
+    const header = buttonWith('Plan');
+    expect(header.textContent).toBe('Plan, 1/3 done');
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    const steps = controlled(header);
+    expect(Array.from(steps.querySelectorAll('li')).map((li) => li.textContent)).toEqual([
+      'Done: Step 1',
+      'Not finished: Step 2',
+      'Pending: Step 3',
+    ]);
+    expect(steps.querySelector('[aria-current]')).toBeNull();
+    expect(steps.querySelector('.spin')).toBeNull();
+    // The pending look: the same dashed circle and ink as the pending step.
+    const [, unfinished, pending] = Array.from(steps.querySelectorAll('li'));
+    expect(unfinished?.querySelector('circle[stroke-dasharray]')).not.toBeNull();
+    expect(unfinished?.querySelector('svg')?.outerHTML).toBe(
+      pending?.querySelector('svg')?.outerHTML,
+    );
+    expect(unfinished?.lastElementChild?.className).toBe(pending?.lastElementChild?.className);
   });
 
   it('starts folded to its header once every step is done', () => {
