@@ -68,7 +68,7 @@ export class NotificationsService {
    *
    * @param input - Trigger and safe metadata used by the protocol text helpers.
    * @param tx - Optional caller transaction. Its caller owns post-commit signaling.
-   * @returns The new notification, or null for a duplicate or missing session.
+   * @returns The new notification, or null for a duplicate, archived or missing session.
    */
   async raise(input: RaiseNotification, tx?: Tx): Promise<Notification | null> {
     const insert = async (writing: Tx) => {
@@ -88,7 +88,8 @@ export class NotificationsService {
           'project.name as project_name',
         ])
         .where('session.id', '=', input.sessionId)
-        .forKeyShare('session')
+        .where('session.archived_at', 'is', null)
+        .forShare('session')
         .executeTakeFirst();
       if (session === undefined) return null;
       const row = await this.insert(writing, session, input);

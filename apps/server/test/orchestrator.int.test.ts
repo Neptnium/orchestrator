@@ -2,7 +2,7 @@
 // of its agent, every refusal, idempotency by request id, a server restart,
 // the timeline events and the waiting-worker link. Through the HTTP API and
 // a scripted runner, against a real Postgres.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   type CommandAccepted,
@@ -45,6 +45,7 @@ import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { EventLogService } from '../src/events/event-log.service.js';
 import { OrchestratorToolsService } from '../src/orchestrator/orchestrator-tools.service.js';
 import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
@@ -61,6 +62,7 @@ import {
   waitFor,
   waitForSandboxStart,
 } from './harness.js';
+import { notificationsFor, subscribeToTestPush } from './notification-fixtures.js';
 
 const REPO = 'https://example.com/acme/app.git';
 const SECOND_USER = { email: 'second@example.com', password: 'second-user-password' };
@@ -108,6 +110,7 @@ beforeAll(async () => {
     ORCH_MAX_SANDBOXES: '1000',
     ORCH_SANDBOX_IMAGE: 'test-orchestrator-runner',
     ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'test-orchestrator-runner',
+    ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
   });
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
@@ -1682,6 +1685,60 @@ describe('in the timelines', () => {
 });
 
 describe('a worker waits', () => {
+  it('links one owner permission notification and push across restart, including replay', async () => {
+    const subscription = await subscribeToTestPush(api);
+    try {
+      const { lead } = await startOrchestrator();
+      const worker = await spawn(lead, { title: 'permission notice' });
+      const attached = await startWorker(worker);
+      const first = await attached.nextPrompt();
+      const events = await attached.runner.emit(worker.sessionId, attached.lastSeq + 1, [
+        userMessage(first),
+        turnStarted('manual', first.commandId),
+        permissionRequested('manual', 'approval'),
+      ]);
+      const command = await lead.nextPrompt();
+      const [notice, ...more] = await notificationsFor(api, worker.sessionId);
+      expect(more).toEqual([]);
+      expect(notice).toMatchObject({
+        type: 'needs_input',
+        description: 'Your agent is waiting on you to continue.',
+        pullRequest: null,
+        readAt: null,
+      });
+      expect(command.source).toMatchObject({ kind: 'worker_waiting', notificationId: notice?.id });
+      expect(await notificationsFor(other, worker.sessionId)).toEqual([]);
+      await subscription.expectOne(db, notice!);
+
+      await restartServer();
+      const replay = await server.app
+        .get(EventLogService)
+        .ingestRunnerEvents(attached.runner.sandboxId, worker.sessionId, events);
+      expect(replay).toMatchObject({ upToSeq: events.at(-1)?.seq, conflictSeq: null });
+      await server.app.get(WorkerWaitingService).sweep();
+      await settled();
+      expect(await notices(lead.sessionId)).toEqual([command.source]);
+      expect(await notificationsFor(api, worker.sessionId)).toEqual([notice]);
+      await subscription.expectOne(db, notice!);
+
+      const next = await startOrchestrator();
+      const archived = await spawn(next.lead, { title: 'archived worker' });
+      const archivedRunner = await startWorker(archived);
+      const prompt = await archivedRunner.nextPrompt();
+      await api.json('PATCH', `/api/sessions/${archived.sessionId}`, { archived: true });
+      await archivedRunner.emit(
+        userMessage(prompt),
+        turnStarted('archived', prompt.commandId),
+        permissionRequested('archived', 'approval'),
+      );
+      await settled();
+      expect(await notificationsFor(api, archived.sessionId)).toEqual([]);
+      expect(await notices(next.lead.sessionId)).toEqual([]);
+    } finally {
+      await subscription.close(api);
+    }
+  });
+
   it('tells the orchestrator once per change, and not while a notice is queued', async () => {
     const { project, lead } = await startOrchestrator();
     const stream = await openStream(project.id);

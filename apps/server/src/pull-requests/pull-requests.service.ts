@@ -9,6 +9,7 @@ import {
   type PullRequestDetail,
   type PullRequestErrorCode,
   type PullRequestLinkOrigin,
+  PullRequestUrlSchema,
   RunnerCommandSchema,
 } from '@app/protocol';
 import { sql, type Updateable } from 'kysely';
@@ -27,6 +28,7 @@ import {
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { CommandsService, type NewRunnerCommand } from '../sessions/commands.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
@@ -165,6 +167,24 @@ interface Opened {
   details: PullRequestDetails;
 }
 
+/**
+ * Builds a notification occurrence key using GitHub's case-insensitive repository identity.
+ * @param host - Git host provider name.
+ * @param repository - Repository on the host.
+ * @param number - Pull request number.
+ * @param headSha - Head commit for a check failure.
+ * @returns Stable key for the pull request or its head.
+ */
+export function pullRequestNotificationKey(
+  host: string,
+  repository: RepositoryRef,
+  number: number,
+  headSha?: string,
+): string {
+  const pull = [host, repository.owner.toLowerCase(), repository.name.toLowerCase(), number];
+  return JSON.stringify(headSha === undefined ? pull : [...pull, headSha]);
+}
+
 /** A pull request to link to a session, read from the git host just before. */
 export interface PullRequestLink {
   /** The session. */
@@ -260,6 +280,7 @@ export class PullRequestsService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -786,7 +807,7 @@ export class PullRequestsService {
     requestId: string | null,
   ): Promise<void> {
     const { details, repository } = opened;
-    const { sandboxId, publishSnapshot } = await this.db.transaction().execute(async (tx) => {
+    const outcome = await this.db.transaction().execute(async (tx) => {
       const current = await this.lockLink(tx, session.id);
       const { before } = current;
       const same = before !== undefined && this.sameLink(before, repository, details.number);
@@ -822,10 +843,27 @@ export class PullRequestsService {
         },
         current,
       );
-      return { sandboxId: stored === null ? null : target, publishSnapshot };
+      const url = PullRequestUrlSchema.safeParse(details.url);
+      const notification = opened.created
+        ? await this.notifications.raise(
+            {
+              sessionId: session.id,
+              dedupeKey: pullRequestNotificationKey(this.provider.name, repository, details.number),
+              subject: {
+                type: 'pr_opened',
+                pullRequestNumber: details.number,
+                baseRef: details.base.ref,
+              },
+              ...(url.success && { pullRequest: { number: details.number, url: url.data } }),
+            },
+            tx,
+          )
+        : null;
+      return { sandboxId: stored === null ? null : target, publishSnapshot, notification };
     });
-    if (sandboxId !== null) this.commands.notify(sandboxId);
-    publishSnapshot();
+    if (outcome.sandboxId !== null) this.commands.notify(outcome.sandboxId);
+    outcome.publishSnapshot();
+    if (outcome.notification !== null) this.notifications.signal(session.owner_id);
     this.logger.info('pull request linked', {
       sessionId: session.id,
       repository: `${repository.owner}/${repository.name}`,
@@ -833,7 +871,7 @@ export class PullRequestsService {
       origin,
       requestId,
       opened: opened.created,
-      answered: sandboxId !== null,
+      answered: outcome.sandboxId !== null,
     });
   }
 

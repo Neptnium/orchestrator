@@ -26,6 +26,7 @@ import {
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
@@ -60,6 +61,7 @@ import {
   copyColumns,
   databaseNow,
   linkColumns,
+  pullRequestNotificationKey,
   PullRequestsService,
   recordActions,
 } from './pull-requests.service.js';
@@ -187,8 +189,8 @@ type HostRead =
   | {
       /** A pull request, read in full. */
       kind: 'found';
-      /** The repository as the git host names it, when it was just checked. */
-      repository: RepositoryRef | null;
+      /** The repository used to read the pull request. */
+      repository: RepositoryRef;
       /** True when this reading found the pull request on the session's branch. */
       discovered: boolean;
       /** What was read. */
@@ -291,6 +293,7 @@ export class PullRequestSyncService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -607,7 +610,7 @@ export class PullRequestSyncService {
           : null;
       return {
         kind: 'found',
-        repository: checked,
+        repository,
         discovered,
         snapshot: { pull, commits, checkRuns, status, reviews, comments, validators },
       };
@@ -703,7 +706,7 @@ export class PullRequestSyncService {
         sync_error_kind: null,
         sync_error_at: null,
       });
-      if (read.repository !== null) {
+      if (read.repository !== null && row.repository_checked_at === null) {
         Object.assign(patch, {
           repo_owner: read.repository.owner,
           repo_name: read.repository.name,
@@ -925,6 +928,33 @@ export class PullRequestSyncService {
       if (action !== null) {
         await this.act(tx, session, action, memory, patch, outcome);
         archived = action.kind === 'archive';
+      }
+      if (copy.host_state === 'open' && copy.checks_state === 'failing' && copy.head_sha !== null) {
+        // A superseded read can already have stored the failing state. Let the
+        // durable receipt decide whether this confirmed read is the first.
+        const fixing =
+          outcome.autoFixStarted &&
+          action?.kind === 'prompt' &&
+          action.source.kind === 'ci_failure';
+        const notification = await this.notifications.raise(
+          {
+            sessionId: session.id,
+            dedupeKey: pullRequestNotificationKey(
+              this.provider.name,
+              read.repository,
+              number,
+              copy.head_sha,
+            ),
+            subject: { type: 'ci_failed', pullRequestNumber: number, fixing },
+            ...(copy.url === null ? {} : { pullRequest: { number, url: copy.url } }),
+          },
+          tx,
+        );
+        if (notification !== null) {
+          outcome.afterCommit.push(() => {
+            this.notifications.signal(session.owner_id);
+          });
+        }
       }
     }
 

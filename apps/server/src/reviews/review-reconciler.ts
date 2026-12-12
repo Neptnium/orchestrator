@@ -7,7 +7,6 @@ import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
-import { REVIEW_NOTIFICATIONS, type ReviewNotifications } from './review-inputs.js';
 import { ReviewProjection } from './review-projection.js';
 import { ACTIVE_REVIEW_STATUSES } from './review-row.js';
 import { ReviewsService } from './reviews.service.js';
@@ -28,7 +27,6 @@ export class ReviewReconciler {
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
-    @Inject(REVIEW_NOTIFICATIONS) private readonly notifications: ReviewNotifications,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('reviews');
@@ -248,7 +246,6 @@ export class ReviewReconciler {
       const delivery = await this.reviews.deliverIn(tx, run, context);
       if ('sandboxId' in delivery) sandboxId = delivery.sandboxId;
     }
-    const notify = await this.notifications.completed(tx, context.worker.owner_id, run);
     await tx
       .updateTable('review_runs')
       .set({ effects_at: sql<Date>`now()` })
@@ -257,7 +254,6 @@ export class ReviewReconciler {
     return () => {
       if (sandboxId !== null) this.commands.notify(sandboxId);
       this.reviews.notifyChanged(run);
-      notify?.();
     };
   }
 }

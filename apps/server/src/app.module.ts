@@ -36,12 +36,7 @@ import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
-import {
-  noReviewNotifications,
-  REVIEW_NOTIFICATIONS,
-  REVIEW_PULL_REQUESTS,
-  type ReviewInputs,
-} from './reviews/review-inputs.js';
+import { REVIEW_PULL_REQUESTS, type ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewProjection } from './reviews/review-projection.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
 import { ReviewsController } from './reviews/reviews.controller.js';
@@ -74,7 +69,7 @@ export interface AppModuleOptions {
   logger: JsonLogger;
   /** The sandbox provider selected by `config.sandbox.provider` (or a test double). */
   sandboxProvider: SandboxProvider;
-  /** Optional adapters supplied by pull request sync and notifications. */
+  /** Optional adapter for pull request snapshots. */
   reviewInputs?: ReviewInputs;
 }
 
@@ -156,10 +151,6 @@ export class AppModule {
         {
           provide: REVIEW_PULL_REQUESTS,
           useValue: reviewInputs?.pullRequests ?? { find: findLinkedPullRequest },
-        },
-        {
-          provide: REVIEW_NOTIFICATIONS,
-          useValue: reviewInputs?.notifications ?? noReviewNotifications,
         },
         ReviewProjection,
         ReviewReconciler,
