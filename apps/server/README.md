@@ -346,6 +346,7 @@ keeps its workspace volume.
 | `ORCH_BLOB_MAX_STORE_BYTES`              |  `8589934592` (8 GiB) | All blob bytes under the local store directory                           |
 | `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments no prompt used yet, per user                        |
 | `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user           |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT`   |               `10000` | Composer attachments one user keeps, used ones included                  |
 | `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`   |  `2147483648` (2 GiB) | Bytes of all the composer attachments one user keeps, used ones included |
 | `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` |                   `6` | Hours an attachment no prompt used is kept after its upload              |
 | `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |             `0` (off) | Hours an attachment a prompt used is kept after its last use             |
@@ -363,8 +364,10 @@ Pending events written under larger limits retain their original size on resend.
 
 The attachment draft quotas (SEC-08) count the user's attachments no prompt
 has used yet (pending or ready). Used ones stay with the session history and
-leave the draft quotas, but `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES` bounds the
-bytes of all of them, used ones included. The server never deletes a used one
+leave the draft quotas, but `ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT` and
+`ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES` bound the number and bytes of all of
+them, used ones included (an empty file weighs nothing but still takes a
+directory on the blob volume). The server never deletes a used one
 to make room: above the total, uploads are refused until retention frees space.
 The server checks the quotas before it reads the body (from `Content-Length`) and again,
 under a lock on the user's row, before it stores the bytes. An upload above

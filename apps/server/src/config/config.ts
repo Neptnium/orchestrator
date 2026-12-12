@@ -147,6 +147,7 @@ const ConfigSchema = z.object({
     .int()
     .positive()
     .default(1024 ** 3),
+  ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT: z.coerce.number().int().positive().default(10_000),
   ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: z.coerce
     .number()
     .int()
@@ -312,13 +313,14 @@ export interface AppConfig {
   };
   /**
    * Composer attachments no prompt has used yet that each user may hold at
-   * once, the bytes of all their attachments, used ones included, and how long the retention job keeps an upload no prompt used (from
+   * once, the number and bytes of all their attachments, used ones included, and how long the retention job keeps an upload no prompt used (from
    * its upload) and one a prompt used (from its last use; 0 keeps it while its
    * owner exists) (SEC-08).
    */
   attachments: {
     maxUserCount: number;
     maxUserBytes: number;
+    maxUserTotalCount: number;
     maxUserTotalBytes: number;
     unreferencedTtlHours: number;
     referencedTtlHours: number;
@@ -446,6 +448,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     attachments: {
       maxUserCount: c.ORCH_ATTACHMENT_MAX_USER_COUNT,
       maxUserBytes: c.ORCH_ATTACHMENT_MAX_USER_BYTES,
+      maxUserTotalCount: c.ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT,
       maxUserTotalBytes: c.ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES,
       unreferencedTtlHours: c.ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS,
       referencedTtlHours: c.ORCH_ATTACHMENT_REFERENCED_TTL_HOURS,

@@ -172,9 +172,11 @@ export class AttachmentsController {
   }
 
   private async assertQuota(db: DbOrTx, ownerId: string, size: number): Promise<void> {
-    const { maxUserCount, maxUserBytes, maxUserTotalBytes } = this.config.attachments;
+    const { maxUserCount, maxUserBytes, maxUserTotalCount, maxUserTotalBytes } =
+      this.config.attachments;
     // The draft quota counts uploads no prompt used yet; used ones stay with
-    // the session history, and only the total cap bounds them.
+    // the session history, and only the total caps bound them (files and
+    // bytes: an empty file weighs nothing but still takes a directory).
     const held = await db
       .selectFrom('attachments')
       .select([
@@ -182,14 +184,15 @@ export class AttachmentsController {
         sql<number>`coalesce(sum(size) filter (where referenced_at is null), 0)::float8`.as(
           'bytes',
         ),
+        sql<number>`count(*)::integer`.as('totalCount'),
         sql<number>`coalesce(sum(size), 0)::float8`.as('totalBytes'),
       ])
       .where('owner_id', '=', ownerId)
       .executeTakeFirstOrThrow();
-    if (held.totalBytes + size > maxUserTotalBytes)
+    if (held.totalCount >= maxUserTotalCount || held.totalBytes + size > maxUserTotalBytes)
       throw quotaError(
-        `Attachment storage full: at most ${formatBytes(maxUserTotalBytes)} per user, ` +
-          'including files already sent in prompts',
+        `Attachment storage full: at most ${maxUserTotalCount.toString()} files and ` +
+          `${formatBytes(maxUserTotalBytes)} per user, including files already sent in prompts`,
       );
     if (held.count < maxUserCount && held.bytes + size <= maxUserBytes) return;
     throw quotaError(
