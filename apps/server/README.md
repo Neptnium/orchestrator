@@ -27,6 +27,7 @@ through the socket proxy.
 | `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, command delivery           |
 | `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
 | `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
+| `src/pull-requests/`    | Pull request of each worker: sync job, stored copy, toggles, webhook    |
 | `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration     |
 | `src/github/`           | GitHub App: JWT, single-repository tokens, REST client, webhook check   |
 | `src/git-credentials/`  | Git credentials for sandboxes: the runner route, rules, limit, record   |
@@ -120,12 +121,13 @@ project and get their activity from their history.
   `stopping` through `setStatusWithoutEvent`.
 - **Reads.** Every read that becomes a `SessionSummary` (lists, details, the
   board, the project stream) starts from `selectSessions`
-  (`src/sessions/session-query.ts`): the pull request columns will be joined
-  there. Lists return at most 500 sessions, newest first.
+  (`src/sessions/session-query.ts`), which joins the session's pull request
+  (`pull_requests`). Lists return at most 500 sessions, newest first.
 - **Signals.** `session.changed {sessionId}` for status and activity changes,
   `project.changed {projectId}` (null: project-less sessions) when a session
-  of the scope is created, removed or has its metadata changed, or the
-  project changes.
+  of the scope is created, removed or has its metadata or its pull request
+  changed, or the project changes, and `pull_request.changed {sessionId}`
+  for the `pull-request` frame of the session stream.
 - **Project stream** (`GET /api/projects/:scope/stream`, `project-stream.ts`):
   each connection holds only what its client holds (the JSON of each active
   session sent, the ids of the archived ones, the project) and sends the
@@ -290,6 +292,53 @@ intent with the database deletion. The server processes both kinds of intent in
 the background and retries failures across restarts. Files orphaned before this
 migration require manual cleanup.
 
+## Pull requests
+
+`src/pull-requests/` follows the pull request of each worker session and
+acts on the session's automation toggles. Nothing in it runs without a git
+host. What it does, its periods and its failure handling are in
+[docs/github.md](../../docs/github.md), "Pull request sync"; the contracts
+are in `docs/protocol.md`.
+
+| File                        | Content                                                                  |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `pull-request-sync.service` | Dispatcher pass, the `pull_request.sync` job, the automatic fix          |
+|                             | projection, webhook matching                                             |
+| `pull-requests.service`     | Reads for the API, `link()` for a request that opens a pull request,     |
+|                             | sync requests, signals                                                   |
+| `pull-request-mapping`      | Git host answers to the stored copy, the summary and `PullRequestDetail` |
+| `pull-request-automation`   | Which action a reading calls for, the prompt texts, a prompt's progress  |
+| `pull-request-schedule`     | When to read next, and how long to wait after a failure                  |
+| `pull-requests.controller`  | `GET /api/sessions/:id/pull-request`                                     |
+| `github-webhook.controller` | `POST /api/webhooks/github`                                              |
+| `session-activity.service`  | `GET /api/sessions/:id/activity`: the Activity section from the log      |
+| `session-automation`        | Reads the session's toggles (`sessions.automation`)                      |
+
+Migration `pull-requests` adds `pull_requests` and `pull_request_actions`.
+The toggles are a column of `sessions` that the session API owns; the sync
+only reads it (`automationOf`), and a dispatcher pass notices a session whose
+toggles changed (`pull_requests.automation_seen`) and reads its pull request.
+
+- **One sync** = one pg-boss job: read the git host, then one transaction
+  that locks the session and its row, stores the copy, the next time and the
+  actions, and completes the job (`JobsService.complete`). Lock order:
+  session, then pull request row.
+- **Once.** An automatic action is a row of `pull_request_actions`, unique
+  per `(session_id, kind, key)`, inserted in the transaction that stores its
+  command. A second insert fails and rolls the transaction back.
+- **`link()`** is for the code that opens a pull request for a session: it
+  writes the link and the first copy in the caller's transaction and records
+  the caller's `session.link_pull_request` command, so the sync does not
+  announce the pull request again. It returns what to run after the commit.
+- **Changes.** A link, a pull request marked ready, a new head commit, a
+  close and a merge are detected in one function (`pullRequestChanges`) and
+  go through `PullRequestsService.announce`, inside the transaction that
+  stored the new copy; `PullRequestsService.find` reads that copy back.
+  That is where another module (reviews) listens.
+- **Tests** drive the dispatcher themselves (`tick()` after `stop()`), so
+  nothing happens between two steps; `test/pull-requests-wiring.int.test.ts`
+  leaves the timer and the bus running for one flow.
+
 ## Commands
 
 ```bash
@@ -413,7 +462,8 @@ Optional. With `ORCH_GITHUB_APP_ID` and a private key the server acts as a
 GitHub App: it issues short-lived tokens limited to one repository and to the
 permissions a caller names, opens pull requests and reads their commits,
 checks, statuses, reviews and mergeability. Without them the provider reports
-"not configured" and everything else works. Setup, variables and behaviour:
+"not configured", the pull request routes answer 501, no sync job runs, and
+everything else works. Setup, variables and behaviour:
 [docs/github.md](../../docs/github.md). Tests use the fake server in
 `test/fake-github.ts`; none calls github.com.
 

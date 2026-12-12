@@ -15,7 +15,8 @@ for people and coding agents changing the code. Wire formats are in
                           │  WebSocket /api/runner  ◀──────────── runner (in each sandbox)
                           │
                           ├──▶ Postgres (only source of truth, pg-boss jobs)
-                          └──▶ socket proxy ──▶ Docker Engine ──▶ sandbox containers
+                          ├──▶ socket proxy ──▶ Docker Engine ──▶ sandbox containers
+                          └──▶ git host (GitHub App, optional) ──webhook──▶ /api/webhooks/github
 ```
 
 | Component     | Path                | Role                                                                                                                  |
@@ -63,6 +64,14 @@ waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
   server tells that session with a prompt whose source is `worker_waiting`.
   The answer of every request that changed something is stored, so a
   repeated request acts once, also across a restart.
+
+- **Pull request**: the pull request of a worker's branch, one per session
+  (`pull_requests` table, keyed by the session): the link, a copy of what
+  the git host says (state, commits, checks, reviews, mergeability), the
+  board's inputs derived from the same reading, and when to read it next.
+  The session's automation toggles (`sessions.automation`) are read at each
+  reading; what the server did by itself is in `pull_request_actions`. See "Pull requests"
+  below.
 
 Tonight creating a session creates one sandbox. Nothing in the schema, the
 protocol or the runner assumes one session per sandbox: every runner message
@@ -125,6 +134,40 @@ belongs to the sandbox.
     (`session_pull_request_links`) and a `session.link_pull_request` or
     `session.fail_pull_request` command; the runner writes the event.
 
+## Pull requests
+
+Optional: everything here is off without a git host (`ORCH_GIT_HOST`).
+
+1. **Follow.** A dispatcher pass every 5 s starts to follow each worker that
+   has a branch and a repository (a `pull_requests` row), claims the rows
+   that are due and enqueues one `pull_request.sync` job per session, in one
+   transaction.
+2. **Read.** The job reads the git host through `GitHostProvider`, outside
+   any transaction: the open pull request of the session's branch until one
+   is linked, then the pull request, its commits, the checks of its head
+   commit, its reviews and review comments. Reads are conditional requests;
+   an unchanged answer costs no rate limit.
+3. **Store.** One transaction, with the session and the row locked, writes
+   the copy and the board's inputs (the protocol's mapping functions), the
+   next time (often while checks run, rarely when quiet, never once closed
+   or merged, later after a failure), the automatic actions, and the
+   completion of the job. An attempt that lost its claim commits nothing.
+4. **Act.** With a toggle on: a prompt to the worker when the checks failed,
+   the pull request conflicts, or review comments arrived (a `session.prompt`
+   command with a `source`), or the session archived when the pull request is
+   merged. Each action is first recorded under a unique key, so it happens
+   once across restarts, retries and server instances.
+5. **Show.** `SessionSummary.pullRequest` is joined from the row wherever
+   sessions are read, so the board and the sidebar move with it;
+   `GET /api/sessions/:id/pull-request` and the `pull-request` frame of the
+   session stream carry the detail. `autoFixInProgress` is a projection of
+   the session's log, refreshed on the bus signal of each ingest.
+6. **Webhook.** A signed delivery of the GitHub App makes the pull requests
+   it names due now. It carries no data into the system; polling continues
+   without it.
+
+Details, periods and failure handling: docs/github.md.
+
 ## The pluggable interfaces
 
 Each interface lives with its implementations and is selected by configuration
@@ -148,8 +191,9 @@ add tests that run the shared contract tests if they exist.
 - **SandboxProvider** creates, starts, stops, inspects, lists and removes
   sandboxes. The server never talks to agents through it: no exec, no attach.
 - **EventBus** carries small signals, never data: "events appended for session
-  X", "session X changed", "project scope X changed", "commands pending for
-  sandbox Y". Receivers re-read Postgres. Project streams compare each fresh
+  X", "session X changed", "the pull request of session X changed", "project
+  scope X changed", "commands pending for sandbox Y". Receivers re-read
+  Postgres. Project streams compare each fresh
   read with what their client holds and send the differences. For SSE a
   lost signal only costs latency (streams also re-read every 10 s). For
   commands it can cost more: delivery is woken only by a signal or a runner
@@ -378,6 +422,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   an hour after its last request, on any branch the git host lets the App
   push to (a token is bound to a repository, not to a branch: protect the
   default branch on the host). Tokens are not revoked when a session ends.
+- **GitHub webhooks**: `POST /api/webhooks/github` checks the HMAC of a
+  request body up to 5 MB and schedules a fresh host read. Check output and
+  review comments included in prompts go through secret redaction.
 - **Redaction**: the runner replaces known secret environment values,
   including its own token, in logs and outgoing frames. The server redacts
   configured secrets (including credential environment variables, admin and
@@ -426,11 +473,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - Protect the agent process from the OOM killer so heavy commands die first;
   restart a crashed sandbox on its volume to resume the session (the runner
   buffer already survives on the volume).
-- Git in sandboxes: the server issues the credentials and opens the pull
-  requests (docs/github.md). Next: the runner side (credential helper,
-  branch, the agent's pull request tool), following a pull request (checks,
-  reviews, mergeability, `SessionSummary.pullRequest`), webhooks, and
-  revoking a session's tokens when it ends.
+- Git in sandboxes: revoking a session’s short-lived credentials when it ends.
 - Optional mode where the agent runs in a separate host service and executes
   tools in remote sandboxes.
 - Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,
