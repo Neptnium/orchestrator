@@ -37,7 +37,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 
 RUN pnpm --filter @app/runner bundle \
  && test -s apps/runner/dist/runner.mjs \
- && test -s apps/runner/dist/tools.mjs
+ && test -s apps/runner/dist/tools.mjs \
+ && test -s apps/runner/dist/orch-browser.cjs
 
 # ---------------------------------------------------------------------------
 # runtime: Node, git, sudo and the bundle. No build tools, no agent CLIs.
@@ -66,6 +67,27 @@ RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/
       sudo=1.9.13p3-1+deb12u4 \
  && rm -rf /var/lib/apt/lists/*
 
+# Headless Chromium for the live browser (docs/protocol.md, "Live browser"):
+# Debian's headless-only build and one font family, from the same snapshot.
+# Its own layer, before anything that changes with the runner's source.
+# chromium-common depends on x11-utils, which pulls Mesa and LLVM (208 MB)
+# that a headless browser never loads: a placeholder with a lower version
+# satisfies the dependency, and installing the real package with apt
+# replaces it.
+RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/apt/sources.list.d/debian.sources \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && mkdir -p /tmp/x11-utils/DEBIAN \
+ && printf 'Package: x11-utils\nVersion: 7.7+5~orch0\nArchitecture: all\nMaintainer: sandbox image\nDescription: placeholder; install x11-utils with apt to replace it\n' > /tmp/x11-utils/DEBIAN/control \
+ && dpkg-deb --build /tmp/x11-utils /tmp/x11-utils.deb \
+ && dpkg -i /tmp/x11-utils.deb \
+ && rm -rf /tmp/x11-utils /tmp/x11-utils.deb \
+ && apt-get install -y --no-install-recommends \
+      chromium-headless-shell=156.0.8078.129-1~deb12u1 \
+      chromium-common=156.0.8078.129-1~deb12u1 \
+      fonts-liberation=1:1.07.4-11 \
+ && rm -rf /var/lib/apt/lists/* \
+ && /usr/lib/chromium/chromium-headless-shell --version
+
 # uid 1001: the base image already uses 1000 for `node`.
 RUN groupadd --gid 1001 agent \
  && useradd --uid 1001 --gid 1001 --create-home --home-dir /home/agent --shell /bin/bash agent \
@@ -83,13 +105,20 @@ COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runne
 # (the runner puts `orch-pr` on the agent's PATH). They talk to the runner
 # over a Unix socket; no credential is ever written to the image or the volume.
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/tools.mjs /opt/runner/tools.mjs
+# How an agent drives the sandbox's browser: `orch-browser --help`.
+COPY --from=builder --chown=root:root --chmod=0755 /build/apps/runner/dist/orch-browser.cjs /usr/local/bin/orch-browser
 
 # /data is where the provider mounts the sandbox volume. A fresh named volume
 # copies this directory's content and ownership on first mount, so `agent`
 # owns it. No VOLUME instruction: it would create unlabeled anonymous volumes
 # whenever the image runs without the provider's mount.
 
+# ORCH_BROWSER_NO_SANDBOX: with Docker's default seccomp profile and
+# capabilities Chromium's own sandbox cannot start; the container is the
+# boundary (ARCHITECTURE.md, "Security model").
 ENV ORCH_DATA_DIR=/data \
+    ORCH_BROWSER_EXECUTABLE=/usr/lib/chromium/chromium-headless-shell \
+    ORCH_BROWSER_NO_SANDBOX=1 \
     NODE_ENV=production
 
 USER agent
