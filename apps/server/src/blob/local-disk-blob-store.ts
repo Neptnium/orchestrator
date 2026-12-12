@@ -1,4 +1,5 @@
-import { lstat, mkdir, open, opendir, readFile, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, opendir, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MAX_ARTIFACT_BYTES } from '@app/protocol';
 import { Readable } from 'node:stream';
@@ -30,6 +31,8 @@ interface BlobUsage {
 export class LocalDiskBlobStore implements BlobStore {
   private mutations = Promise.resolve();
   private usage: BlobUsage | null = null;
+  private readonly pending: BlobUsage = { storeBytes: 0, sessions: new Map() };
+  private readonly activeStagingKeys = new Set<string>();
 
   /**
    * Creates a store rooted at a directory.
@@ -65,47 +68,70 @@ export class LocalDiskBlobStore implements BlobStore {
    * @param data - Validated byte stream.
    * @returns Resolves after the blob is published.
    */
-  putStream(key: string, bytes: number, data: AsyncIterable<Buffer>): Promise<void> {
-    return this.mutate(async () => {
-      const path = this.pathOf(key);
-      if (bytes > this.limits.maxObjectBytes)
-        throw new BlobLimitError('Blob object byte limit exceeded');
-      const usage = (this.usage ??= await diskUsage(this.root));
-      const sessionId = sessionOf(key);
-      // The old blob and the temporary replacement coexist until rename.
+  async putStream(key: string, bytes: number, data: AsyncIterable<Buffer>): Promise<void> {
+    const path = this.pathOf(key);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new RangeError('Expected a non-negative integer blob size');
+    }
+    if (bytes > this.limits.maxObjectBytes) {
+      throw new BlobLimitError('Blob object byte limit exceeded');
+    }
+    const sessionId = sessionOf(key);
+    const stagedKey = `${STAGING}/${key}/${randomUUID()}`;
+    const tmp = join(this.root, stagedKey);
+    const file = await this.mutate(async () => {
+      const usage = await this.loadUsage();
+      // Reserve all declared bytes while the old blob and the staged file coexist.
       if (
         sessionId !== undefined &&
-        (usage.sessions.get(sessionId) ?? 0) + bytes > this.limits.maxSessionBytes
+        (usage.sessions.get(sessionId) ?? 0) + (this.pending.sessions.get(sessionId) ?? 0) + bytes >
+          this.limits.maxSessionBytes
       ) {
         throw new BlobLimitError('Session blob byte limit exceeded');
       }
-      if (usage.storeBytes + bytes > this.limits.maxStoreBytes) {
+      if (usage.storeBytes + this.pending.storeBytes + bytes > this.limits.maxStoreBytes) {
         throw new BlobLimitError('Blob store byte limit exceeded');
       }
-      const tmp = join(this.root, STAGING, key);
-      const [previous, interrupted] = await Promise.all([
-        lstatIfPresent(path),
-        lstatIfPresent(tmp),
-      ]);
-      await mkdir(dirname(path), { recursive: true });
       await mkdir(dirname(tmp), { recursive: true });
-      try {
-        const file = await open(tmp, 'w');
-        await pipeline(Readable.from(exactSize(data, bytes)), file.createWriteStream());
-        await rename(tmp, path);
-      } catch (error) {
-        // A failed write or failed temporary-file cleanup can leave bytes on disk.
-        this.usage = null;
-        await rm(tmp, { force: true }).catch(() => undefined);
-        throw error;
-      }
-      const change =
-        bytes -
-        (previous?.isFile() ? previous.size : 0) -
-        (interrupted?.isFile() ? interrupted.size : 0);
-      usage.storeBytes += change;
-      adjustSession(usage, sessionId, change);
+      const file = await open(tmp, 'wx');
+      this.activeStagingKeys.add(stagedKey);
+      this.pending.storeBytes += bytes;
+      adjustSession(this.pending, sessionId, bytes);
+      return file;
     });
+
+    const release = async () => {
+      this.activeStagingKeys.delete(stagedKey);
+      this.pending.storeBytes -= bytes;
+      adjustSession(this.pending, sessionId, -bytes);
+      // A concurrent write to the same key can still own a file in this directory.
+      await rmdir(dirname(tmp)).catch(() => undefined);
+    };
+    try {
+      await pipeline(Readable.from(exactSize(data, bytes)), file.createWriteStream());
+      await this.mutate(async () => {
+        const usage = await this.loadUsage();
+        const previous = await lstatIfPresent(path);
+        await mkdir(dirname(path), { recursive: true });
+        await rename(tmp, path);
+        const change = bytes - (previous?.isFile() ? previous.size : 0);
+        usage.storeBytes += change;
+        adjustSession(usage, sessionId, change);
+        await release();
+      });
+    } catch (error) {
+      await this.mutate(async () => {
+        try {
+          await rm(tmp, { force: true });
+        } catch {
+          // A surviving staging file is counted on the next scan.
+          this.usage = null;
+        } finally {
+          await release();
+        }
+      });
+      throw error;
+    }
   }
 
   /**
@@ -155,7 +181,10 @@ export class LocalDiskBlobStore implements BlobStore {
       const removed =
         usage === null || wholeSession
           ? []
-          : await Promise.all([diskUsage(this.root, prefix), diskUsage(this.root, staged)]);
+          : await Promise.all([
+              diskUsage(this.root, prefix, this.activeStagingKeys),
+              diskUsage(this.root, staged, this.activeStagingKeys),
+            ]);
       try {
         await rm(path, { recursive: true, force: true });
         await rm(join(this.root, staged), { recursive: true, force: true });
@@ -177,9 +206,16 @@ export class LocalDiskBlobStore implements BlobStore {
     });
   }
 
-  private mutate(task: () => Promise<void>): Promise<void> {
+  private async loadUsage(): Promise<BlobUsage> {
+    return (this.usage ??= await diskUsage(this.root, '', this.activeStagingKeys));
+  }
+
+  private mutate<T>(task: () => Promise<T>): Promise<T> {
     const operation = this.mutations.then(task);
-    this.mutations = operation.catch(() => undefined);
+    this.mutations = operation.then(
+      () => undefined,
+      () => undefined,
+    );
     return operation;
   }
 
@@ -219,14 +255,20 @@ function adjustSession(usage: BlobUsage, sessionId: string | undefined, change: 
  * Counts regular files on disk, including legacy blobs and temporary files.
  * @param root - Store root.
  * @param prefix - Relative subtree to measure, or empty for the entire store.
+ * @param activeStagingKeys - Files already covered by an outstanding reservation.
  * @returns The totals for the store and session namespaces in that subtree.
  */
-async function diskUsage(root: string, prefix = ''): Promise<BlobUsage> {
+async function diskUsage(
+  root: string,
+  prefix: string,
+  activeStagingKeys: ReadonlySet<string>,
+): Promise<BlobUsage> {
   const usage: BlobUsage = { storeBytes: 0, sessions: new Map() };
   await count(prefix);
   return usage;
 
   async function count(key: string): Promise<void> {
+    if (activeStagingKeys.has(key)) return;
     const path = join(root, key);
     const entry = await lstatIfPresent(path);
     if (entry?.isFile()) {

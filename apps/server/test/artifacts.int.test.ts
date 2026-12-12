@@ -377,7 +377,7 @@ it('accepts runner events while artifact bytes are still being uploaded', async 
 it('drains a durable cleanup intent for a partial blob left by an interrupted upload', async () => {
   const worker = await session();
   const blobKey = artifactBlobKey(worker.session.id, randomUUID());
-  const partial = join(config.blob.dir, '.staging', blobKey);
+  const partial = join(config.blob.dir, '.staging', blobKey, randomUUID());
   await mkdir(dirname(partial), { recursive: true });
   await writeFile(partial, bytes.subarray(0, 3));
   await db.insertInto('blob_deletions').values({ prefix: blobKey }).execute();
@@ -434,4 +434,127 @@ it('rejects a runner-supplied script output key even when the file exists', asyn
       .where('type', '=', 'script.finished')
       .execute(),
   ).toEqual([]);
+});
+
+it('leaves the database available while ten artifact bodies are pending', async () => {
+  const workers = [];
+  for (let index = 0; index < 10; index++) workers.push(await session());
+  const putStream = blobs.putStream.bind(blobs);
+  let transfers = 0;
+  let resume: () => void = () => undefined;
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const put = vi.spyOn(blobs, 'putStream').mockImplementation(async (key, size, data) => {
+    transfers++;
+    await paused;
+    await putStream(key, size, data);
+  });
+  const replies = workers.map((worker) => upload(worker.session.id, worker.token));
+  try {
+    await waitFor(() => (transfers === workers.length ? true : undefined), 'uploads in progress');
+    const response = await fetch(`${server.url}/api/health`, {
+      signal: AbortSignal.timeout(1_500),
+    });
+    expect(response.status).toBe(200);
+  } finally {
+    resume();
+    const results = await Promise.all(replies);
+    put.mockRestore();
+    expect(results.every((reply) => reply.status === 201)).toBe(true);
+  }
+});
+
+it('acknowledges a verified artifact event after its upload is deleted', async () => {
+  const worker = await session();
+  const options = { requestId: randomUUID() };
+  const artifact = ArtifactSchema.parse(
+    (await upload(worker.session.id, worker.token, options)).body,
+  );
+  expect((await api.request('DELETE', `/api/artifacts/${artifact.id}`)).status).toBe(204);
+  await waitFor(
+    async () => ((await blobs.get(key(artifact))) === null ? true : undefined),
+    'deleted blob',
+  );
+  const runner = new FakeRunner(server.url, worker.sandboxId, worker.token);
+  runners.push(runner);
+  await runner.connect([], ['artifacts']);
+  await runner.nextCommand('session.attach');
+  runner.send({
+    type: 'events',
+    sessionId: worker.session.id,
+    events: [
+      {
+        type: 'artifact.created',
+        seq: 2,
+        ts: new Date().toISOString(),
+        payload: { artifact, toolCallId: null, turnId: null },
+      },
+      {
+        type: 'session.ready',
+        seq: 3,
+        ts: new Date().toISOString(),
+        payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+      },
+    ],
+  });
+  await waitFor(
+    () =>
+      (runner.acked.get(worker.session.id) ?? 0) >= 3 || runner.socket?.readyState === 3
+        ? true
+        : undefined,
+    'runner outcome for delayed artifact event',
+  );
+  expect(runner.acked.get(worker.session.id)).toBe(3);
+  const retry = await upload(worker.session.id, worker.token, options);
+  expect(retry).toEqual({ status: 200, body: artifact });
+  expect((await api.request('GET', `/api/artifacts/${artifact.id}`)).status).toBe(404);
+  expect(await api.json('GET', `/api/artifacts?sessionId=${worker.session.id}`)).toEqual({
+    artifacts: [],
+    hasMore: false,
+  });
+});
+
+it('rechecks the live artifact limit when concurrent uploads publish', async () => {
+  const worker = await session();
+  await db
+    .insertInto('artifacts')
+    .values(
+      Array.from({ length: MAX_ARTIFACTS_PER_SESSION - 1 }, () => ({
+        id: randomUUID(),
+        request_id: randomUUID(),
+        name: 'existing',
+        session_id: worker.session.id,
+        size: 0,
+        media_type: 'text/plain',
+        sha256: digest,
+      })),
+    )
+    .execute();
+  const putStream = blobs.putStream.bind(blobs);
+  let transfers = 0;
+  let resume: () => void = () => undefined;
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  vi.spyOn(blobs, 'putStream').mockImplementation(async (key, size, data) => {
+    await putStream(key, size, data);
+    transfers++;
+    await paused;
+  });
+  const result = Promise.all([
+    upload(worker.session.id, worker.token),
+    upload(worker.session.id, worker.token),
+  ]);
+  let replies: Awaited<typeof result>;
+  try {
+    await waitFor(() => (transfers === 2 ? true : undefined), 'both uploads verified');
+  } finally {
+    resume();
+    replies = await result;
+  }
+  expect(replies.map((reply) => reply.status).sort()).toEqual([201, 409]);
+  expect(
+    ArtifactUploadErrorSchema.parse(replies.find((reply) => reply.status === 409)?.body).code,
+  ).toBe('limit_reached');
 });

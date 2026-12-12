@@ -56,9 +56,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       size integer not null,
       sha256 text not null,
       created_at timestamptz not null default now(),
+      deleted_at timestamptz,
       unique (session_id, request_id)
     );
-    create index artifacts_session_history on artifacts (session_id, created_at desc, id desc);
+    create index artifacts_session_history
+      on artifacts (session_id, created_at desc, id desc) where deleted_at is null;
   `.execute(db);
 }
 

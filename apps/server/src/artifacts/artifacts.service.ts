@@ -18,7 +18,7 @@ import type { Request } from 'express';
 import { sql, type Selectable } from 'kysely';
 import type { z } from 'zod';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { ArtifactsTable } from '../db/schema.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -112,53 +112,57 @@ export class ArtifactsService {
           ? undefined
           : await this.sandboxes.authenticateRunner(token, request.socket.remoteAddress);
       if (sandbox === undefined) throw uploadError('unauthorized');
+      const attached = (db: DbOrTx) =>
+        db
+          .selectFrom('sessions')
+          .select(['project_id', 'status'])
+          .where('id', '=', sessionId)
+          .where('sandbox_id', '=', sandbox.id);
+      const session = await attached(this.db).executeTakeFirst();
+      if (session === undefined) throw uploadError('not_found');
+      const existing = await this.findUpload(this.db, sessionId, query.requestId);
+      if (existing !== undefined) {
+        return {
+          artifact: toArtifact({ ...existing, project_id: session.project_id }),
+          retry: true,
+        };
+      }
+      if (isTerminalSessionStatus(session.status)) throw uploadError('session_closed');
+      const length = request.get('Content-Length') ?? '';
+      if (!/^\d+$/.test(length)) throw uploadError('size_mismatch');
+      const size = Number(length);
+      if (size > MAX_ARTIFACT_BYTES) throw uploadError('too_large');
+      await this.requireCapacity(this.db, sessionId);
+
       const id = randomUUID();
       const key = artifactBlobKey(sessionId, id);
-      return await this.cleanup.stagePrefix(key, () =>
-        this.db.transaction().execute(async (tx) => {
-          // Serialize uploads for this session without holding its event-ingest lock
-          // while waiting for the runner to send the bytes.
-          await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.artifact.upload:${sessionId}`}, 0))`.execute(
-            tx,
-          );
-          const attached = tx
-            .selectFrom('sessions')
-            .select(['project_id', 'status'])
-            .where('id', '=', sessionId)
-            .where('sandbox_id', '=', sandbox.id);
-          const session = await attached.executeTakeFirst();
-          if (session === undefined) throw uploadError('not_found');
-          const existing = await tx
-            .selectFrom('artifacts')
-            .selectAll()
-            .where('session_id', '=', sessionId)
-            .where('request_id', '=', query.requestId)
-            .executeTakeFirst();
-          if (existing !== undefined) {
+      const ref = redactArtifact({ ...query, id, size });
+      return await this.cleanup.stagePrefix(key, async () => {
+        try {
+          await this.blobs.putStream(key, size, verifiedBytes(request, size, ref.sha256));
+        } catch (error) {
+          if (!(error instanceof HttpException)) {
+            // Session deletion can remove the staging file while bytes are still arriving.
+            const current = await attached(this.db).executeTakeFirst();
+            if (current === undefined) throw uploadError('not_found');
+            if (isTerminalSessionStatus(current.status)) throw uploadError('session_closed');
+          }
+          throw error;
+        }
+        // Only publication holds a connection and lock. A losing duplicate or
+        // closed session leaves the staged blob to its durable cleanup intent.
+        return this.db.transaction().execute(async (tx) => {
+          const current = await attached(tx).forUpdate().executeTakeFirst();
+          if (current === undefined) throw uploadError('not_found');
+          const duplicate = await this.findUpload(tx, sessionId, query.requestId);
+          if (duplicate !== undefined) {
             return {
-              artifact: toArtifact({ ...existing, project_id: session.project_id }),
+              artifact: toArtifact({ ...duplicate, project_id: current.project_id }),
               retry: true,
             };
           }
-          if (isTerminalSessionStatus(session.status)) throw uploadError('session_closed');
-          const length = request.get('Content-Length') ?? '';
-          if (!/^\d+$/.test(length)) throw uploadError('size_mismatch');
-          const size = Number(length);
-          if (size > MAX_ARTIFACT_BYTES) throw uploadError('too_large');
-          const { count } = await tx
-            .selectFrom('artifacts')
-            .select((eb) => eb.fn.countAll<number>().as('count'))
-            .where('session_id', '=', sessionId)
-            .executeTakeFirstOrThrow();
-          if (count >= MAX_ARTIFACTS_PER_SESSION) throw uploadError('limit_reached');
-          const ref = redactArtifact({ ...query, id, size });
-          await this.cleanup.keepOnCommit(tx, key);
-          await this.blobs.putStream(key, size, verifiedBytes(request, size, ref.sha256));
-          // The session could have ended during the upload. The cleanup
-          // intent survives any rollback, including a concurrent deletion.
-          const current = await attached.forUpdate().executeTakeFirst();
-          if (current === undefined) throw uploadError('not_found');
           if (isTerminalSessionStatus(current.status)) throw uploadError('session_closed');
+          await this.requireCapacity(tx, sessionId);
           const row = await tx
             .insertInto('artifacts')
             .values({
@@ -172,9 +176,10 @@ export class ArtifactsService {
             })
             .returningAll()
             .executeTakeFirstOrThrow();
+          await this.cleanup.keepOnCommit(tx, key);
           return { artifact: toArtifact({ ...row, project_id: current.project_id }), retry: false };
-        }),
-      );
+        });
+      });
     } catch (error) {
       if (error instanceof HttpException) throw error;
       throw uploadError('internal');
@@ -220,6 +225,7 @@ export class ArtifactsService {
       owned = owned.where(sql<boolean>`(artifacts.created_at, artifacts.id) < (${cursor})`);
     }
     const rows = await owned
+      .where('artifacts.deleted_at', 'is', null)
       .selectAll('artifacts')
       .select('sessions.project_id')
       .orderBy('artifacts.created_at', 'desc')
@@ -241,6 +247,7 @@ export class ArtifactsService {
   async get(ownerId: string, id: string): Promise<Artifact> {
     const row = await this.owned(ownerId)
       .where('artifacts.id', '=', id)
+      .where('artifacts.deleted_at', 'is', null)
       .selectAll('artifacts')
       .select('sessions.project_id')
       .executeTakeFirst();
@@ -262,15 +269,17 @@ export class ArtifactsService {
   }
 
   /**
-   * Removes one artifact and durably queues blob removal.
+   * Hides an artifact and queues blob removal, retaining its verified upload metadata.
    * @param ownerId - Authenticated user.
    * @param id - Artifact id.
    */
   async delete(ownerId: string, id: string): Promise<void> {
     await this.db.transaction().execute(async (tx) => {
       const row = await tx
-        .deleteFrom('artifacts')
+        .updateTable('artifacts')
+        .set({ deleted_at: sql<Date>`now()` })
         .where('id', '=', id)
+        .where('deleted_at', 'is', null)
         .where(
           'session_id',
           'in',
@@ -281,6 +290,25 @@ export class ArtifactsService {
       if (row === undefined) throw new NotFoundException('Artifact not found');
       await this.cleanup.enqueue(tx, artifactBlobKey(row.session_id, id));
     });
+  }
+
+  private findUpload(db: DbOrTx, sessionId: string, requestId: string) {
+    return db
+      .selectFrom('artifacts')
+      .selectAll()
+      .where('session_id', '=', sessionId)
+      .where('request_id', '=', requestId)
+      .executeTakeFirst();
+  }
+
+  private async requireCapacity(db: DbOrTx, sessionId: string): Promise<void> {
+    const { count } = await db
+      .selectFrom('artifacts')
+      .select((eb) => eb.fn.countAll<number>().as('count'))
+      .where('session_id', '=', sessionId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    if (count >= MAX_ARTIFACTS_PER_SESSION) throw uploadError('limit_reached');
   }
 
   private owned(ownerId: string) {

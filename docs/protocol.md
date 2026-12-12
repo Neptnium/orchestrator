@@ -3883,7 +3883,9 @@ Content-Length: 1834
   connection, as for a runner-supplied blob key) when its `id` is not an
   artifact of the session, or its `size` or `sha256` differ from the row;
   the name and media type may differ only by redaction. The artifact's row
-  is the truth: one whose event never arrived is still listed.
+  is the truth. An upload is listed as soon as it succeeds, even if its event
+  never arrives. After deletion, the server retains the upload metadata for
+  delayed events and retries until the session is deleted.
 
 **Reading them (browser).** `GET /api/artifacts` lists the user's
 artifacts newest first, filtered by `projectId` (a project, or `none`) or

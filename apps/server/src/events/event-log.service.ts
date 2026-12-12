@@ -227,19 +227,20 @@ export class EventLogService {
           const ref = redactArtifact(event.payload.artifact);
           const artifact = await tx
             .selectFrom('artifacts')
-            .select(['id', 'name', 'size', 'sha256', 'media_type as mediaType'])
+            .select(['id', 'name', 'size', 'sha256', 'media_type as mediaType', 'deleted_at'])
             .where('id', '=', ref.id)
             .where('session_id', '=', sessionId)
-            .forKeyShare()
+            .forShare()
             .executeTakeFirst();
           const expected = artifact === undefined ? undefined : redactArtifact(artifact);
           if (
+            artifact === undefined ||
             expected === undefined ||
             ref.size !== expected.size ||
             ref.sha256 !== expected.sha256 ||
             ref.name !== expected.name ||
             ref.mediaType !== expected.mediaType ||
-            !(await this.hasArtifactBlob(sessionId, ref.id))
+            (artifact.deleted_at === null && !(await this.hasArtifactBlob(sessionId, ref.id)))
           ) {
             return {
               ...nothing,

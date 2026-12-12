@@ -377,6 +377,8 @@ export interface ArtifactsTable {
   size: number;
   sha256: string;
   created_at: GeneratedTimestamp;
+  /** Retains upload evidence for delayed events and retries after user deletion. */
+  deleted_at: ColumnType<Date | null, undefined, Date | string>;
 }
 
 /** Kysely database type: every table of the schema. */
