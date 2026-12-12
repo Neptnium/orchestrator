@@ -192,10 +192,11 @@ export async function inspectGit(
   }
 
   const changedPaths = [...changed.keys()].sort();
-  const trackedPaths = index
-    .split('\0')
-    .concat(changedPaths.filter((path) => changed.get(path) !== 'new'))
-    .sort();
+  const indexedPaths = new Set(index.split('\0'));
+  const trackedPaths = [
+    ...indexedPaths,
+    ...changedPaths.filter((path) => changed.get(path) !== 'new'),
+  ].sort();
 
   return {
     summary,
@@ -209,8 +210,11 @@ export async function inspectGit(
       }
       const change = changed.get(path);
       if (directory) {
+        // A submodule is tracked at the directory path itself.
         const tracked =
-          (change !== undefined && change !== 'new') || hasDescendant(trackedPaths, path);
+          indexedPaths.has(path) ||
+          (change !== undefined && change !== 'new') ||
+          hasDescendant(trackedPaths, path);
         if (!tracked) return 'new';
         return change !== undefined || hasDescendant(changedPaths, path) ? 'modified' : 'clean';
       }

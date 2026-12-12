@@ -135,6 +135,25 @@ describe('workspace RPC', () => {
     });
   });
 
+  it('marks an uninitialized tracked submodule directory as clean', async () => {
+    initRepo();
+    git('commit', '--allow-empty', '-m', 'submodule target');
+    const target = git('rev-parse', 'HEAD');
+    git('update-index', '--add', '--cacheinfo', `160000,${target},sub`);
+    await writeFile(join(root, '.gitmodules'), '[submodule "sub"]\n  path = sub\n  url = ../sub\n');
+    git('add', '.gitmodules');
+    git('commit', '-m', 'track the submodule');
+    // A clone without recursive submodule initialization leaves this directory empty.
+    await mkdir(join(root, 'sub'));
+
+    expect((await listing()).entries).toContainEqual({
+      name: 'sub',
+      type: 'directory',
+      size: null,
+      git: 'clean',
+    });
+  });
+
   it('reports an unborn branch and marks an unmerged entry as conflicted', async () => {
     initRepo();
     expect(await rpc({ op: 'git_summary' })).toMatchObject({
