@@ -1,4 +1,4 @@
-// Migration 0013-orchestrator on a database written before it: nothing
+// Migration 0012-orchestrator on a database written before it: nothing
 // refused a second orchestrator session per project then.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { afterAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
 import { createDatabase, type Db, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
-import * as orchestratorMigration from '../src/db/migrations/0013-orchestrator.js';
+import * as orchestratorMigration from '../src/db/migrations/0012-orchestrator.js';
 import { ORCHESTRATOR_SESSION_INDEX } from '../src/orchestrator/orchestrator-session.js';
 import type { RunningServer } from '../src/server.js';
 import {

@@ -193,7 +193,7 @@ per run in the job transaction. Its current default is a no-op.
 
 Each project has one orchestrator session, whose agent creates workers and
 talks to them (`src/orchestrator/`; the contract is "Orchestrator agent" in
-`docs/protocol.md`). Migration `0013-orchestrator` adds the unique index,
+`docs/protocol.md`). Migration `0012-orchestrator` adds the unique index,
 the request and cursor tables, and per-session worker start and redaction state.
 
 - **Home.** `GET /api/projects/:id/orchestrator` reads the project's

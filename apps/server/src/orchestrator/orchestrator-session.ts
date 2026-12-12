@@ -5,7 +5,7 @@ import { selectSessions, type SessionSummaryRow } from '../sessions/session-quer
 
 /**
  * Name of the unique index that allows one live orchestrator session per
- * project and owner (migration `0013-orchestrator`).
+ * project and owner (migration `0012-orchestrator`).
  */
 export const ORCHESTRATOR_SESSION_INDEX = 'sessions_project_orchestrator_idx';
 
