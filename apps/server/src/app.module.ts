@@ -1,10 +1,20 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { ArtifactsController } from './artifacts/artifacts.controller.js';
+import { ArtifactsService } from './artifacts/artifacts.service.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthService } from './auth/auth.service.js';
 import { SetupController } from './auth/setup.controller.js';
 import { SetupService } from './auth/setup.service.js';
+import { AutomationRunsService } from './automations/automation-runs.service.js';
+import {
+  AUTOMATION_CLOCK,
+  AutomationSchedules,
+  type AutomationClock,
+} from './automations/automation-schedules.service.js';
+import { AutomationsController } from './automations/automations.controller.js';
+import { AutomationsService } from './automations/automations.service.js';
 import { AttachmentsController } from './blob/attachments.controller.js';
 import { BLOB_STORE } from './blob/blob-store.js';
 import { LocalDiskBlobStore } from './blob/local-disk-blob-store.js';
@@ -77,6 +87,8 @@ export interface AppModuleOptions {
   config: AppConfig;
   /** Root logger. */
   logger: JsonLogger;
+  /** Optional reference clock for automation runs and previews. */
+  automationClock?: AutomationClock;
   /** The sandbox provider selected by `config.sandbox.provider` (or a test double). */
   sandboxProvider: SandboxProvider;
   /** Optional adapter for pull request snapshots. */
@@ -109,6 +121,8 @@ export class AppModule {
         SetupController,
         AttachmentsController,
         RunnerAttachmentsController,
+        ArtifactsController,
+        AutomationsController,
         SessionsController,
         WorkspaceController,
         ProjectsController,
@@ -157,6 +171,11 @@ export class AppModule {
         NotificationStream,
         PushService,
         PushTransport,
+        ArtifactsService,
+        { provide: AUTOMATION_CLOCK, useValue: options.automationClock ?? (() => new Date()) },
+        AutomationSchedules,
+        AutomationsService,
+        AutomationRunsService,
         SandboxesService,
         GitCredentialsService,
         SessionsService,

@@ -12,6 +12,7 @@ import {
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
+import { AutomationSchedules } from '../automations/automation-schedules.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
@@ -38,6 +39,7 @@ const NAME_ORDER = new Intl.Collator('en', { sensitivity: 'base', numeric: true 
 @Injectable()
 export class ProjectsService {
   constructor(
+    @Inject(AutomationSchedules) private readonly schedules: AutomationSchedules,
     @Inject(DATABASE) private readonly db: Db,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(DefaultBranchResolver) private readonly branches: DefaultBranchResolver,
@@ -149,6 +151,7 @@ export class ProjectsService {
     const head =
       request.defaultBranchAuto === true ? await this.branches.lookup(current.repo_url) : null;
     const row = await this.db.transaction().execute(async (tx) => {
+      if (request.archived !== undefined) await this.schedules.lock(tx);
       const locked = await tx
         .selectFrom('projects')
         .selectAll()
@@ -178,12 +181,16 @@ export class ProjectsService {
           applyProjectSettingsPatch(projectSettingsOf(locked), request.settings),
         );
       }
-      return tx
+      const updated = await tx
         .updateTable('projects')
         .set(changes)
         .where('id', '=', projectId)
         .returningAll()
         .executeTakeFirstOrThrow();
+      if (request.archived !== undefined) {
+        await this.schedules.syncProject(tx, projectId, updated.archived_at !== null);
+      }
+      return updated;
     });
     this.bus.publish('project.changed', { projectId });
     return toProject(row);

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { MAX_ARTIFACT_BYTES } from '@app/protocol';
 import { z } from 'zod';
 import { type EnvironmentKeys, readEnvironmentKeys } from '../environment/environment-cipher.js';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
@@ -126,11 +127,7 @@ const ConfigSchema = z.object({
     .default(64 * 1024 ** 2),
   ORCH_BLOB_STORE: z.enum(['local']).default('local'),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
-  ORCH_BLOB_MAX_OBJECT_BYTES: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(32 * 1024 ** 2),
+  ORCH_BLOB_MAX_OBJECT_BYTES: z.coerce.number().int().positive().default(MAX_ARTIFACT_BYTES),
   ORCH_BLOB_MAX_SESSION_BYTES: z.coerce
     .number()
     .int()

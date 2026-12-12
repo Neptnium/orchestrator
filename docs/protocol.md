@@ -590,7 +590,8 @@ pairs the two. `title` is 1 to 200 characters, `command` 1 to 4,000,
 when it could not start), `timed_out`, `stopped` or `interrupted`.
 `output` is standard output and error interleaved; as for `tool.result`, a
 long one is cut by the server, which keeps the whole text in the blob store
-(`truncated: true`, `blobKey`); a runner always sends `blobKey: null`.
+(`truncated: true`, `blobKey`); the server rejects an event from a runner
+whose `blobKey` is non-null.
 Every field is required.
 
 ```json
@@ -605,7 +606,8 @@ Every field is required.
 `artifact.created` (runner): the agent saved a file as an artifact and its
 upload succeeded (see "Artifacts"). `artifact` is the reference the upload
 answered; `turnId` and `toolCallId` are `null` when the runner cannot tell.
-The live server rejects this event until artifact upload verification lands (O1).
+The server verifies the reference against the session’s stored upload before
+appending this event.
 
 ```json
 {
@@ -3576,10 +3578,11 @@ the protocol: `driver_unavailable` when the driver is not available,
 "reported"`) and the model is not among them (a static list is not trusted
 to be complete), `unsupported_effort` when the catalog lists the model (for
 a `null` model, the driver's default one) and its `supportedEfforts` lack
-the effort. The server checks each role a settings change names, and the
-resolved agent of an automation when it is saved; any problem refuses the
-request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and
-every problem with its `role` and `field`).
+the effort. The server checks each role a settings change names. It checks
+an automation's resolved agent when creating the automation or when a
+`PATCH` includes `agent` or sets `enabled: true`. Any problem refuses the
+request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and every
+problem with its `role` and `field`).
 
 ### Scripts
 
@@ -3828,9 +3831,14 @@ up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
 1. skips it when the project is archived (`project_archived`) or the
    automation's previous run is still `starting` or `running`
    (`previous_run_active`): runs never overlap, and a manual run then
-   answers 409 `run_in_progress`. Under the same per-automation lock, compare
+   answers 409 `run_in_progress`. If a previous run is still `starting`
+   with no pending launch job, mark it failed with `session_not_created`
+   before checking for overlap. Under the same per-automation lock, compare
    the prospective start with the last admitted run's `startedAt` using
-   `hasAutomationRunIntervalElapsed`. If the interval has not elapsed,
+   `hasAutomationRunIntervalElapsed`. Between two scheduled runs, compare
+   their starts at UTC minute precision so sub-minute pickup jitter does not
+   skip an on-time firing. When either run is manual, compare the exact
+   timestamps. If the interval has not elapsed,
    record `skipped` with `minimum_interval` and answer a manual request with
    409 `run_too_soon`. A skip leaves the last admitted start untouched, and
    pruning run history must preserve that timestamp. Otherwise reserve the
@@ -3901,7 +3909,8 @@ Content-Length: 1834
   Errors are `ArtifactUploadError` bodies: `unauthorized` 401, `not_found`
   404, `session_closed` 410, `too_large` 413, `size_mismatch` 400 (the body
   is not its `Content-Length`), `digest_mismatch` 422, `limit_reached` 409
-  (100 artifacts per session), `internal` 500. The runner tries a file 3
+  (100 artifacts per session or a configured BlobStore object, session or
+  store byte quota), `internal` 500. The runner tries a file 3
   times after `size_mismatch`, `digest_mismatch`, `internal` or a network
   error (`isRetryableArtifactUploadError`), gives each try 10 minutes, and
   runs 2 uploads at once at most; then the agent's tool fails.
@@ -3910,7 +3919,9 @@ Content-Length: 1834
   connection, as for a runner-supplied blob key) when its `id` is not an
   artifact of the session, or its `size` or `sha256` differ from the row;
   the name and media type may differ only by redaction. The artifact's row
-  is the truth: one whose event never arrived is still listed.
+  is the truth. An upload is listed as soon as it succeeds, even if its event
+  never arrives. After deletion, the server retains the upload metadata for
+  delayed events and retries until the session is deleted.
 
 **Reading them (browser).** `GET /api/artifacts` lists the user's
 artifacts newest first, filtered by `projectId` (a project, or `none`) or

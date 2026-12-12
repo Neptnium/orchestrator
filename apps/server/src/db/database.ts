@@ -19,6 +19,7 @@ import * as modelCatalogPerUser from './migrations/0015-model-catalog-per-user.j
 import * as sessionProjection from './migrations/0016-f19-session-projection.js';
 import * as settings from './migrations/0017-settings.js';
 import * as attachmentsRetention from './migrations/0018-attachments-retention.js';
+import * as automationsArtifacts from './migrations/0019-automations-artifacts.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -59,6 +60,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0016-f19-session-projection': sessionProjection,
   '0017-settings': settings,
   '0018-attachments-retention': attachmentsRetention,
+  '0019-automations-artifacts': automationsArtifacts,
 };
 
 /** Receives errors of idle pooled connections. */

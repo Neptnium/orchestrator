@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync } from 'node:fs';
 import { mkdir, opendir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { assertBlobKey } from './blob-store.js';
 import { LocalDiskBlobStore } from './local-disk-blob-store.js';
@@ -38,6 +39,60 @@ describe('blob store', () => {
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
     expect(values).toContain((await store.get('sessions/s/out.txt'))?.toString());
     expect(readdirSync(join(root, 'sessions', 's'))).toEqual(['out.txt']);
+  });
+
+  it('does not hold the mutation queue while the stream waits for bytes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orch-blob-paused-'));
+    const store = new LocalDiskBlobStore(root, {
+      maxObjectBytes: 8,
+      maxSessionBytes: 8,
+      maxStoreBytes: 12,
+    });
+    let start: () => void = () => undefined;
+    let resume: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    async function* bytes(): AsyncGenerator<Buffer> {
+      yield Buffer.from('a');
+      start();
+      await paused;
+      yield Buffer.from('b');
+    }
+    await store.put('sessions/s2/old', Buffer.from('old'));
+    const uploading = store.putStream('sessions/s1/slow', 2, bytes());
+    await started;
+    const unrelated = Promise.all([
+      store.put('sessions/s2/new', Buffer.from('new')),
+      store.deletePrefix('sessions/s2/old'),
+    ]);
+    try {
+      expect(
+        await Promise.race([
+          unrelated.then(() => 'completed'),
+          sleep(1_000, 'blocked', { ref: false }),
+        ]),
+      ).toBe('completed');
+      expect(await store.get('sessions/s1/slow')).toBeNull();
+      expect(await store.get('sessions/s2/old')).toBeNull();
+      await expect(store.put('sessions/s1/overflow', Buffer.alloc(7))).rejects.toThrow(
+        /Session blob byte limit/,
+      );
+      await expect(store.put('sessions/s3/overflow', Buffer.alloc(8))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      await store.put('sessions/s3/remaining', Buffer.alloc(7));
+      resume();
+      await uploading;
+      expect((await store.get('sessions/s1/slow'))?.toString()).toBe('ab');
+    } finally {
+      resume();
+      await Promise.allSettled([uploading, unrelated]);
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it('F21: counts legacy and pending files without rescanning the store for each write', async () => {

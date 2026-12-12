@@ -6,6 +6,10 @@ import type {
   ApprovalMode,
   CueKind,
   GitCredentialOperation,
+  AutomationRunReason,
+  AutomationRunStatus,
+  AutomationRunTrigger,
+  SessionAgentChoice,
   ProjectSettingsInput,
   SandboxStatus,
   SessionActivity,
@@ -325,8 +329,66 @@ export interface CuesTable {
   updated_at: GeneratedTimestamp;
 }
 
+/** Table of scheduled prompts owned through their project. */
+export interface AutomationsTable {
+  id: string;
+  project_id: string;
+  name: string;
+  cron: string;
+  time_zone: string;
+  prompt: string;
+  agent: ColumnType<SessionAgentChoice, string, string>;
+  enabled: boolean;
+  /** Latest admitted start, kept independently of skips and history pruning. */
+  last_admitted_start_at: ColumnType<Date | null, undefined, Date | string>;
+  /** Trigger of the latest admitted start, kept with its timestamp. */
+  last_admitted_trigger: ColumnType<AutomationRunTrigger | null, undefined, AutomationRunTrigger>;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+}
+
+/** Durable reservation and result of an automation firing. */
+export interface AutomationRunsTable {
+  id: string;
+  automation_id: string;
+  position: Generated<string>;
+  trigger: AutomationRunTrigger;
+  scheduled_for: Timestamp;
+  started_at: Timestamp;
+  session_id: string | null;
+  prompt_command_id: string | null;
+  status: AutomationRunStatus;
+  reason: AutomationRunReason | null;
+  message: string | null;
+  finished_at: NullableTimestamp;
+}
+
+/** Firing receipts retained independently of the visible run history. */
+export interface AutomationFiringsTable {
+  automation_id: string;
+  scheduled_for: Timestamp;
+}
+
+/** Metadata of a runner upload, owned through its session. */
+export interface ArtifactsTable {
+  id: string;
+  session_id: string;
+  request_id: string;
+  name: string;
+  media_type: string;
+  size: number;
+  sha256: string;
+  created_at: GeneratedTimestamp;
+  /** Retains upload evidence for delayed events and retries after user deletion. */
+  deleted_at: ColumnType<Date | null, undefined, Date | string>;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
+  automations: AutomationsTable;
+  automation_runs: AutomationRunsTable;
+  automation_firings: AutomationFiringsTable;
+  artifacts: ArtifactsTable;
   users: UsersTable;
   projects: ProjectsTable;
   auth_sessions: AuthSessionsTable;

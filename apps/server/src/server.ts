@@ -4,10 +4,16 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { ARTIFACT_UPLOAD_TIMEOUT_MS } from '@app/protocol';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'node:http';
 import { AppModule } from './app.module.js';
+import { AutomationRunsService } from './automations/automation-runs.service.js';
+import {
+  AutomationSchedules,
+  type AutomationClock,
+} from './automations/automation-schedules.service.js';
 import { AuthService } from './auth/auth.service.js';
 import { SetupService } from './auth/setup.service.js';
 import { jsonBodyParser } from './common/json-body.js';
@@ -61,6 +67,7 @@ export interface RunningServer {
  * @param sandboxProvider - Implementation selected for `config.sandbox.provider`.
  * @param logger - Root logger.
  * @param reviewInputs - Optional pull request and notification adapters.
+ * @param automationClock - Optional clock for automation runs and previews.
  * @returns The running server.
  * @throws Error when the database is unreachable or a migration fails.
  */
@@ -69,6 +76,7 @@ export async function startServer(
   sandboxProvider: SandboxProvider,
   logger = new JsonLogger(config.logLevel),
   reviewInputs?: ReviewInputs,
+  automationClock?: AutomationClock,
 ): Promise<RunningServer> {
   registerConfigSecrets(config);
   const app = await NestFactory.create(
@@ -77,6 +85,7 @@ export async function startServer(
       logger,
       sandboxProvider,
       ...(reviewInputs === undefined ? {} : { reviewInputs }),
+      ...(automationClock === undefined ? {} : { automationClock }),
     }),
     {
       logger,
@@ -95,9 +104,13 @@ export async function startServer(
   serveWebApp(app, config.webDist, logger);
   const parseJson = jsonBodyParser();
   app.use((req: Request, res: Response, next: NextFunction) => {
-    // The authenticated upload handler reads file bytes, including JSON files;
-    // the webhook route checks a signature of the bytes exactly as received.
-    if (req.method === 'POST' && /^\/api\/(?:attachments|webhooks\/github)\/?$/i.test(req.path))
+    // File uploads and the signed GitHub webhook both need the original bytes.
+    if (
+      req.method === 'POST' &&
+      /^\/api\/(?:attachments|webhooks\/github|runner\/sessions\/[^/]+\/artifacts)\/?$/i.test(
+        req.path,
+      )
+    )
       next();
     else parseJson(req, res, next);
   });
@@ -111,6 +124,9 @@ export async function startServer(
   await app.get(NotificationsService).start();
   await app.get(PushService).start();
   await app.get(AttachmentRetentionService).start();
+  await app.get(AutomationSchedules).reconcile();
+  const automationRuns = app.get(AutomationRunsService);
+  await automationRuns.start();
   const sandboxes = app.get(SandboxesService);
   await sandboxes.start();
   const reviews = app.get(ReviewReconciler);
@@ -119,8 +135,9 @@ export async function startServer(
   const pullRequests = app.get(PullRequestSyncService);
   await pullRequests.start();
 
-  await app.listen(config.listenPort, config.listenHost);
   const server = app.getHttpServer() as Server;
+  server.requestTimeout = ARTIFACT_UPLOAD_TIMEOUT_MS;
+  await app.listen(config.listenPort, config.listenHost);
   const gateway = app.get(RunnerGateway);
   gateway.attach(server);
   const blobCleanup = app.get(BlobCleanupService);
@@ -141,6 +158,7 @@ export async function startServer(
         await blobCleanup.stop();
         await reviews.stop();
         pullRequests.stop();
+        await automationRuns.stop();
         await jobs.stop();
         // SSE responses never end on their own.
         server.closeAllConnections();
