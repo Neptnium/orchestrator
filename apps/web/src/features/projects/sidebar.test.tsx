@@ -22,6 +22,28 @@ import {
   workerBySlug,
   type MockResponse,
 } from '../../../test/fixtures/v2';
+import { shellRoutes } from '../../app/registry';
+import { shellRoute } from '../../app/shell-route';
+import { PROJECT_BOARD_PATH } from './paths';
+
+/**
+ * Tells whether a route is the board's (the board feature registers it; this
+ * holds whether it is registered yet or not).
+ *
+ * @param route - A registered route.
+ * @returns True for the route at {@link PROJECT_BOARD_PATH}.
+ */
+function isBoardRoute(route: { options: object }): boolean {
+  return 'path' in route.options && route.options.path === PROJECT_BOARD_PATH;
+}
+
+/*
+ * These tests cover the projects feature's own pages: without the board's
+ * route, `/projects/:id` shows the project's sessions instead of redirecting
+ * (the board feature registers it at PROJECT_BOARD_PATH; see
+ * project-routes.test.tsx for the redirect).
+ */
+shellRoute.addChildren(shellRoutes.filter((route) => !isBoardRoute(route)));
 
 afterEach(() => {
   cleanup();
