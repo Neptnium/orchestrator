@@ -210,18 +210,25 @@ the two tables below.
   beyond) and answers with `orchestrator.response`. A request whose body does
   not parse is answered `invalid_request` and does not close the connection.
 - **Authorization** (`OrchestratorToolsService`), from the server's rows on
-  every request, in this order: the asking session is attached to the
-  sandbox of the runner's token (`forbidden`); it is an orchestrator session
-  of a project (`forbidden`) that has not ended and is not stopping
-  (`session_closed`); a request already served gets its stored answer; the
-  session named is a worker of the same project and owner (`not_found`, one
-  answer whatever the reason); the limits hold (`decideOrchestratorTool`).
+  every request, in the protocol's order: the asking session is attached to
+  the sandbox of the runner's token (`forbidden`); a request already served
+  gets its stored answer, as it is; then `decideOrchestratorTool`: the asking
+  session is an orchestrator session of a project (`forbidden`) that has not
+  ended, and is not stopping when the request would change something
+  (`session_closed`); the session named is a worker of the same project and
+  owner (`not_found`, one answer whatever the reason); the limits hold. A
+  request that changes something share-locks the asking session's row in its
+  transaction, so a stop request either came first or waits for it.
 - **Effects.** `create_worker` goes through `SessionsService.create` like
   "+ Task", with the orchestrator session as parent, an approval mode capped
   to the orchestrator's own, and the first prompt stored in the same
   transaction. `message_worker` stores a `session.prompt` whose source is the
   orchestrator. `stop_worker` is `SessionsService.stop`. `read_worker_output`
-  folds the worker's last 2,000 events (`recentWorkerOutput`).
+  gives `recentWorkerOutput` the worker's last 2,000 events, every one and in
+  order, with the server's secret registry: the fold redacts each text after
+  joining its chunks, and tells by itself when older events are missing.
+  Tool inputs, tool outputs and reasoning, which the output never holds, are
+  not read from the database.
 - **Idempotency.** The answer of a request that changed something is a row
   of `orchestrator_requests`, written in the transaction of the effect and
   kept a day. The same request id from the same session gets that answer

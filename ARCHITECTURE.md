@@ -282,14 +282,18 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   sandbox, and only ask git credentials for them.
 - **Orchestrator tools**: the runner only carries the calls. The server
   believes a request only for a session attached to the sandbox of the
-  runner's token, serves it only when that session is a live orchestrator
-  session of a project, and lets it reach only workers of the same project
-  and owner (anything else answers `not_found`, with no detail). At most 16
+  runner's token, serves it only when that session is an orchestrator
+  session of a project that has not ended (one that is stopping can only
+  read), and lets it reach only workers of the same project and owner
+  (anything else answers `not_found`, with no detail). At most 16
   workers alive per orchestrator session and 8 requests at once per runner
   connection. A worker never gets a more permissive approval mode than its
-  orchestrator session has. Known limit: what a worker wrote reaches the
-  orchestrator's agent through `read_worker_output` and can try to steer it;
-  these rules bound what that can do.
+  orchestrator session has. A worker's output is redacted again with the
+  server's registry before it leaves for the orchestrator's sandbox, after
+  its chunks are joined. Known limits: what a worker wrote reaches the
+  orchestrator's agent through `read_worker_output` and can try to steer it
+  (these rules bound what that can do), and that redaction only catches the
+  values the server holds.
 - **Docker**: the server never mounts the Docker socket. It talks to a
   `wollomatic/socket-proxy:1.14.0` container that allows only the calls the
   provider makes (ping/version, list containers, create/start/stop/inspect/

@@ -18,6 +18,7 @@ import {
   MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT,
   MAX_ORCHESTRATOR_WORKERS_LISTED,
   MAX_SESSION_NAME_LENGTH,
+  type ORCHESTRATOR_MUTATING_TOOL_OPS,
   ORCHESTRATOR_REQUEST_REPLAY_MS,
   type OrchestratorErrorCode,
   type OrchestratorRequestMessage,
@@ -48,7 +49,7 @@ import { ORCHESTRATOR_PROMPTS_CAPABILITY } from './orchestrator-prompts.js';
 /** A tool request that changes something: idempotent by request id. */
 type MutatingRequest = Extract<
   OrchestratorToolRequest,
-  { op: 'create_worker' | 'message_worker' | 'stop_worker' }
+  { op: (typeof ORCHESTRATOR_MUTATING_TOOL_OPS)[number] }
 >;
 
 /** An orchestrator session allowed to ask: it has a project. */
@@ -61,7 +62,7 @@ export type ServerErrorCode = Exclude<OrchestratorErrorCode, 'server_unavailable
 const ERROR_MESSAGES: Readonly<Record<ServerErrorCode, string>> = {
   forbidden: 'Only the orchestrator session of a project may use these tools.',
   not_found: 'No such worker in this project.',
-  session_closed: 'This orchestrator session has ended.',
+  session_closed: 'This orchestrator session has ended or is stopping.',
   worker_closed: 'This worker is stopping or has ended; it takes no message.',
   limit_reached: `This orchestrator already has ${MAX_ORCHESTRATOR_LIVE_WORKERS.toString()} workers alive.`,
   driver_unavailable: 'The server cannot start a session with this driver.',
@@ -80,23 +81,6 @@ export const ORCHESTRATOR_REQUEST_RETENTION_MS = Math.max(
   ORCHESTRATOR_REQUEST_REPLAY_MS,
   24 * 60 * 60_000,
 );
-
-/** Event types `recentWorkerOutput` reads; the others are not fetched. */
-const OUTPUT_EVENT_TYPES = [
-  'user.message',
-  'assistant.delta',
-  'tool.call',
-  'tool.updated',
-  'tool.result',
-  'permission.requested',
-  'permission.resolved',
-  'agent.error',
-  'turn.completed',
-  'session.detached',
-  'session.stopped',
-  'session.crashed',
-  'session.failed',
-] as const satisfies readonly SessionEvent['type'][];
 
 /** A refusal: the error a request is answered with. Rolls back a transaction it is thrown in. */
 class ToolRefusal extends Error {
@@ -156,19 +140,24 @@ export function workerNameFromTitle(title: string): string {
  *
  * @remarks
  * The runner only carries the calls. For every request the server decides
- * from its own rows, in this order:
+ * from its own rows, in the order the protocol gives:
  * 1. the asking session is attached to the sandbox of the runner connection
  *    the request arrived on (`forbidden` otherwise, whatever the reason);
- * 2. it is an orchestrator session of a project that has not ended and is
- *    not stopping (`session_closed`, `forbidden`);
- * 3. a request that changes something and was already served gets its
- *    stored answer again, and acts once;
- * 4. the session named is a worker of the same project and owner
- *    (`not_found`), and the limits hold (`decideOrchestratorTool`).
+ * 2. a request that changes something and was already served gets its
+ *    stored answer again, as it is: replaying an answer changes nothing;
+ * 3. `decideOrchestratorTool`, applied to the rows: the asking session is an
+ *    orchestrator session of a project (`forbidden`) that has not ended, and
+ *    is not stopping when the request would change something
+ *    (`session_closed`); the session named is a worker of the same project
+ *    and owner (`not_found`, one answer whatever the reason); the limits
+ *    hold.
  *
  * Nothing is kept in memory: the stored answers are rows, written in the
  * transaction of the effect (creation, prompt command), so a request acts
- * once across retries, reconnections and server restarts.
+ * once across retries, reconnections and server restarts. A request that
+ * changes something share-locks the asking session's row in that
+ * transaction: a stop request, which locks it for update, either committed
+ * before (the request is refused) or waits for it.
  */
 @Injectable()
 export class OrchestratorToolsService implements OnModuleDestroy {
@@ -230,84 +219,97 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     if (session?.sandbox_id !== sandboxId) {
       throw new ToolRefusal('forbidden', 'This runner may not ask for that session.');
     }
-    const caller = this.requireCaller(session);
     switch (request.op) {
       case 'list_workers':
-        return ok(await this.listWorkers(caller, request.includeArchived));
+        return ok(await this.listWorkers(session, request.includeArchived));
       case 'read_worker_output':
-        return ok(await this.readWorkerOutput(caller, request.workerSessionId, request.maxChars));
+        return ok(await this.readWorkerOutput(session, request.workerSessionId, request.maxChars));
+      // A stored outcome is answered first, before any rule.
       case 'create_worker':
         return (
-          (await this.replay(this.db, caller, requestId, request)) ??
-          (await this.createWorker(caller, requestId, request))
+          (await this.replay(this.db, session.id, requestId, request)) ??
+          (await this.createWorker(session, requestId, request))
         );
       case 'message_worker':
         return (
-          (await this.replay(this.db, caller, requestId, request)) ??
-          (await this.messageWorker(caller, requestId, request))
+          (await this.replay(this.db, session.id, requestId, request)) ??
+          (await this.messageWorker(session, requestId, request))
         );
       case 'stop_worker':
         return (
-          (await this.replay(this.db, caller, requestId, request)) ??
-          (await this.stopWorker(caller, requestId, request))
+          (await this.replay(this.db, session.id, requestId, request)) ??
+          (await this.stopWorker(session, requestId, request))
         );
     }
   }
 
   /**
-   * Applies the rules about the asking session alone.
-   *
-   * @remarks
-   * `decideOrchestratorTool` for `list_workers`, the tool that needs nothing
-   * but a caller allowed to ask. One rule is stricter than the protocol's
-   * function: a session whose stop was requested (`stopping`) is refused like
-   * one that ended, so a stop is never followed by a new worker or message.
+   * Applies `decideOrchestratorTool` to the rows of a new request.
    *
    * @param session - The asking session's row.
-   * @returns The row, known to have a project.
-   * @throws ToolRefusal `session_closed` or `forbidden`.
+   * @param op - The tool.
+   * @param target - The row of the session the request names; null or
+   *   undefined when it names none or when no such session exists.
+   * @param liveWorkers - How many workers the asking session created that
+   *   have not ended (only `create_worker` reads it).
+   * @returns The asking session's row, known to have a project.
+   * @throws ToolRefusal with the code the protocol decides.
    */
-  private requireCaller(session: SessionSummaryRow): Caller {
-    if (session.status === 'stopping') throw new ToolRefusal('session_closed');
-    const decision = decideOrchestratorTool(callerInput(session, 0), 'list_workers', null);
+  private authorize(
+    session: SessionSummaryRow,
+    op: OrchestratorToolOp,
+    target: SessionSummaryRow | null | undefined,
+    liveWorkers = 0,
+  ): Caller {
+    const decision = decideOrchestratorTool(
+      {
+        status: session.status,
+        role: session.role,
+        projectId: session.project_id,
+        ownerId: session.owner_id,
+        liveWorkers,
+      },
+      op,
+      target === null || target === undefined ? null : targetInput(target),
+    );
     if (!decision.allowed) throw new ToolRefusal(decision.code as ServerErrorCode);
+    // Decided above; said again for the type.
     if (session.project_id === null) throw new ToolRefusal('forbidden');
     return session as Caller;
   }
 
   /**
-   * Reads the session a request names and applies the rules about it.
+   * Reads the session a request names and decides whether the request may
+   * reach it.
    *
    * @param db - Connection or transaction.
-   * @param caller - The asking session.
+   * @param session - The asking session's row.
    * @param op - The tool.
    * @param workerSessionId - The session the request names.
-   * @param lock - Whether to share-lock the row until the transaction ends.
-   * @returns The worker's row.
-   * @throws ToolRefusal `not_found` (one answer whatever the reason) or `worker_closed`.
+   * @param lock - Whether to share-lock the worker's row until the transaction ends.
+   * @returns The asking session and the worker.
+   * @throws ToolRefusal `session_closed`, `forbidden`, `not_found` (one answer
+   *   whatever the reason) or `worker_closed`.
    */
-  private async requireWorker(
+  private async reach(
     db: DbOrTx,
-    caller: Caller,
+    session: SessionSummaryRow,
     op: OrchestratorToolOp,
     workerSessionId: string,
     lock = false,
-  ): Promise<SessionSummaryRow> {
-    const target = await this.findSession(db, workerSessionId, lock);
-    const decision = decideOrchestratorTool(
-      callerInput(caller, 0),
-      op,
-      target === undefined ? null : targetInput(target),
-    );
-    if (!decision.allowed) throw new ToolRefusal(decision.code as ServerErrorCode);
-    if (target === undefined) throw new ToolRefusal('not_found');
-    return target;
+  ): Promise<{ caller: Caller; worker: SessionSummaryRow }> {
+    const worker = await this.findSession(db, workerSessionId, lock);
+    const caller = this.authorize(session, op, worker);
+    // Allowed means the worker exists; said again for the type.
+    if (worker === undefined) throw new ToolRefusal('not_found');
+    return { caller, worker };
   }
 
   private async listWorkers(
-    caller: Caller,
+    session: SessionSummaryRow,
     includeArchived: boolean,
   ): Promise<OrchestratorToolResponse> {
+    const caller = this.authorize(session, 'list_workers', null);
     let select = selectSessions(this.db)
       .where('sessions.project_id', '=', caller.project_id)
       .where('sessions.owner_id', '=', caller.owner_id)
@@ -327,47 +329,65 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     };
   }
 
+  /**
+   * Folds the end of a worker's log into its recent output.
+   *
+   * @remarks
+   * The fold is given the worker's last 2,000 events, every one of them and
+   * in order: it tells by itself, from their `seq`, that older events are
+   * missing, and it redacts each text after joining its chunks, with the
+   * server's secret registry. What the protocol leaves out of the output
+   * whatever it holds (tool inputs, tool outputs, reasoning) is not read
+   * from the database: those are the long fields, and a log of tool results
+   * would otherwise cost tens of megabytes per request.
+   *
+   * @param session - The asking session's row.
+   * @param workerSessionId - The worker to read.
+   * @param maxChars - Most characters to return.
+   * @returns The worker and its output.
+   */
   private async readWorkerOutput(
-    caller: Caller,
+    session: SessionSummaryRow,
     workerSessionId: string,
     maxChars: number,
   ): Promise<OrchestratorToolResponse> {
-    const worker = await this.requireWorker(this.db, caller, 'read_worker_output', workerSessionId);
-    // The worker's last events only: the answer is about what it did last.
-    const after = Math.max(0, worker.last_seq - MAX_ORCHESTRATOR_OUTPUT_EVENTS);
+    const { caller, worker } = await this.reach(
+      this.db,
+      session,
+      'read_worker_output',
+      workerSessionId,
+    );
     const rows = await this.db
       .selectFrom('session_events')
       .select([
         'seq',
         'type',
         'created_at',
-        // Tool inputs and outputs are long and never part of the output.
-        sql`case when type in ('tool.call', 'tool.updated', 'tool.result')
-          then payload - '{input,output,command,description,paths,files}'::text[]
+        sql`case
+          when type in ('tool.call', 'tool.updated') then payload - 'input'
+          when type = 'tool.result' then payload - 'output'
+          when type = 'reasoning.delta' then payload - 'text'
           else payload end`.as('payload'),
       ])
       .where('session_id', '=', worker.id)
-      .where('seq', '>', after)
-      .where('type', 'in', OUTPUT_EVENT_TYPES)
-      .orderBy('seq')
+      .orderBy('seq', 'desc')
+      .limit(MAX_ORCHESTRATOR_OUTPUT_EVENTS)
       .execute();
-    const view = recentWorkerOutput(
-      rows.map(
-        (row) =>
-          ({
-            seq: row.seq,
-            type: row.type,
-            payload: row.payload,
-            ts: row.created_at.toISOString(),
-          }) as SessionEvent,
-      ),
-      maxChars,
+    const events = rows.reverse().map(
+      (row) =>
+        ({
+          seq: row.seq,
+          type: row.type,
+          payload: row.payload,
+          ts: row.created_at.toISOString(),
+        }) as SessionEvent,
     );
+    const view = recentWorkerOutput(events, secrets, maxChars);
     return {
       op: 'read_worker_output',
       worker: toWorker(toSessionSummary(worker), caller),
       entries: view.entries,
-      truncated: view.truncated || after > 0,
+      truncated: view.truncated,
     };
   }
 
@@ -379,19 +399,22 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    * @remarks
    * Under the creation lock, which serialises every creation: the request is
    * looked up again (a repeated request waits here for the first one), the
-   * caller is read again and its live workers are counted, so two requests
-   * at once cannot both take the last place.
+   * asking session is read again and share-locked, and its live workers are
+   * counted, so two requests at once cannot both take the last place and a
+   * stop request cannot slip in between the decision and the worker.
    *
-   * @param caller - The asking session.
+   * @param session - The asking session's row.
    * @param requestId - The request id.
    * @param request - The request.
    * @returns The answer, stored with the worker.
    */
   private async createWorker(
-    caller: Caller,
+    session: SessionSummaryRow,
     requestId: string,
     request: Extract<OrchestratorToolRequest, { op: 'create_worker' }>,
   ): Promise<OrchestratorToolResult> {
+    // Decided once before any work, and again under the lock with the count.
+    const caller = this.authorize(session, 'create_worker', null);
     // Null: the project's worker agent once project settings define one;
     // until then the orchestrator session's own driver.
     const driver = request.driver ?? (caller.driver as AgentDriverId);
@@ -418,17 +441,16 @@ export class OrchestratorToolsService implements OnModuleDestroy {
       await this.sessions.create({ id: caller.owner_id }, body.data, true, {
         before: async (tx) => {
           await this.lockRequest(tx, caller.id, requestId);
-          const stored = await this.replay(tx, caller, requestId, request);
+          const stored = await this.replay(tx, caller.id, requestId, request);
           if (stored !== null) throw new Replayed(stored);
-          const session = await this.findSession(tx, caller.id);
-          if (session === undefined) throw new ToolRefusal('session_closed');
-          const current = this.requireCaller(session);
-          const decision = decideOrchestratorTool(
-            callerInput(current, await this.countLiveWorkers(tx, current.id)),
+          const current = await this.findSession(tx, caller.id, true);
+          if (current === undefined) throw new ToolRefusal('session_closed');
+          this.authorize(
+            current,
             'create_worker',
             null,
+            await this.countLiveWorkers(tx, current.id),
           );
-          if (!decision.allowed) throw new ToolRefusal(decision.code as ServerErrorCode);
         },
         after: async (tx, created) => {
           await this.commands.enqueue(tx, created.sandboxId, {
@@ -454,7 +476,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
         const stored =
           answer.result === null
             ? null
-            : await this.replay(this.db, caller, requestId, request).catch(() => null);
+            : await this.replay(this.db, caller.id, requestId, request).catch(() => null);
         if (stored !== null) return stored;
         throw error;
       }
@@ -476,27 +498,30 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    * in the same transaction.
    *
    * @remarks
-   * The worker's row is share-locked: a stop request, which locks it for
-   * update, either came first (the worker then takes no message) or waits
-   * and detaches after this prompt.
+   * The rows of the asking session and of the worker are share-locked: a
+   * stop request for either, which locks its row for update, either came
+   * first (the request is refused) or waits, and then detaches after this
+   * prompt.
    *
-   * @param caller - The asking session.
+   * @param session - The asking session's row.
    * @param requestId - The request id.
    * @param request - The request.
    * @returns The answer: the worker and the id of the prompt command.
    */
   private async messageWorker(
-    caller: Caller,
+    session: SessionSummaryRow,
     requestId: string,
     request: Extract<OrchestratorToolRequest, { op: 'message_worker' }>,
   ): Promise<OrchestratorToolResult> {
     const outcome = await this.db.transaction().execute(async (tx) => {
-      await this.lockRequest(tx, caller.id, requestId);
-      const stored = await this.replay(tx, caller, requestId, request);
+      await this.lockRequest(tx, session.id, requestId);
+      const stored = await this.replay(tx, session.id, requestId, request);
       if (stored !== null) return { result: stored, sandboxId: null };
-      const worker = await this.requireWorker(
+      const current = await this.findSession(tx, session.id, true);
+      if (current === undefined) throw new ToolRefusal('session_closed');
+      const { caller, worker } = await this.reach(
         tx,
-        caller,
+        current,
         'message_worker',
         request.workerSessionId,
         true,
@@ -545,17 +570,17 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    * effect and not with it: a request repeated before the answer was stored
    * stops nothing more and reports the worker as it is then.
    *
-   * @param caller - The asking session.
+   * @param session - The asking session's row.
    * @param requestId - The request id.
    * @param request - The request.
    * @returns The answer: the worker, `stopping` or already ended.
    */
   private async stopWorker(
-    caller: Caller,
+    session: SessionSummaryRow,
     requestId: string,
     request: Extract<OrchestratorToolRequest, { op: 'stop_worker' }>,
   ): Promise<OrchestratorToolResult> {
-    await this.requireWorker(this.db, caller, 'stop_worker', request.workerSessionId);
+    const { caller } = await this.reach(this.db, session, 'stop_worker', request.workerSessionId);
     const stopped = await this.sessions
       .stop({ id: caller.owner_id }, request.workerSessionId)
       .catch((error: unknown) => {
@@ -566,7 +591,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     const result = ok({ op: 'stop_worker', worker: toWorker(stopped, caller) });
     return this.db.transaction().execute(async (tx) => {
       await this.lockRequest(tx, caller.id, requestId);
-      const stored = await this.replay(tx, caller, requestId, request);
+      const stored = await this.replay(tx, caller.id, requestId, request);
       if (stored !== null) return stored;
       await this.remember(tx, caller.id, requestId, request, result);
       return result;
@@ -577,7 +602,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    * Reads the stored answer of a request that changes something.
    *
    * @param db - Connection or transaction.
-   * @param caller - The asking session.
+   * @param sessionId - The asking session.
    * @param requestId - The request id.
    * @param request - The request as asked now.
    * @returns The answer the same request got before, or null when it is new.
@@ -585,14 +610,14 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    */
   private async replay(
     db: DbOrTx,
-    caller: Caller,
+    sessionId: string,
     requestId: string,
     request: MutatingRequest,
   ): Promise<OrchestratorToolResult | null> {
     const row = await db
       .selectFrom('orchestrator_requests')
       .select(['op', 'request_digest', 'result'])
-      .where('session_id', '=', caller.id)
+      .where('session_id', '=', sessionId)
       .where('request_id', '=', requestId)
       .executeTakeFirst();
     if (row === undefined) return null;
@@ -693,26 +718,6 @@ function ok(response: OrchestratorToolResponse): OrchestratorToolResult {
  */
 function toWorker(session: SessionSummary, caller: Caller): OrchestratorWorker {
   return toOrchestratorWorker(session, caller.id);
-}
-
-/**
- * What `decideOrchestratorTool` needs to know of the asking session.
- *
- * @param session - Its row.
- * @param liveWorkers - How many workers it created that have not ended.
- * @returns The decision input.
- */
-function callerInput(
-  session: SessionSummaryRow,
-  liveWorkers: number,
-): Parameters<typeof decideOrchestratorTool>[0] {
-  return {
-    status: session.status,
-    role: session.role,
-    projectId: session.project_id,
-    ownerId: session.owner_id,
-    liveWorkers,
-  };
 }
 
 /**

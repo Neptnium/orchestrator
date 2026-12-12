@@ -29,6 +29,7 @@ import {
   type ProjectSnapshot,
   type PromptSource,
   promptSourceLabel,
+  recentWorkerOutput,
   type RunnerCommand,
   type SessionDetail,
   type SessionEvent,
@@ -40,6 +41,7 @@ import {
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
+import { secrets } from '../src/common/secrets.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service.js';
@@ -854,13 +856,25 @@ describe('orchestrator tools', () => {
         await lead.ask({ op: 'read_worker_output', workerSessionId: worker.sessionId, maxChars }),
         'read_worker_output',
       );
+    /** The protocol's fold over the worker's whole log, as the API stores it. */
+    const folded = async (maxChars = 12_000) => {
+      const page = await api.json<EventsPage>(
+        'GET',
+        `/api/sessions/${worker.sessionId}/events?limit=1000`,
+      );
+      return recentWorkerOutput(page.events, secrets, maxChars);
+    };
     expect(await read()).toMatchObject({ entries: [], truncated: false });
 
-    const secretInput = `input-${'i'.repeat(3000)}`;
+    const longInput = `input-${'i'.repeat(3000)}`;
     const longOutput = `output-${'o'.repeat(3000)}`;
     await attached.emit(
       userMessage(first),
       turnStarted('t1', first.commandId),
+      {
+        type: 'reasoning.delta',
+        payload: { turnId: 't1', messageId: 'r1', text: `thinking-${'r'.repeat(3000)}` },
+      },
       assistant('t1', 'm1', 'I will list '),
       assistant('t1', 'm1', 'the files.'),
       {
@@ -871,7 +885,7 @@ describe('orchestrator tools', () => {
           name: 'Bash',
           title: 'Run a command',
           kind: 'execute',
-          input: { command: secretInput },
+          input: { command: longInput },
         },
       },
       { type: 'tool.updated', payload: { turnId: 't1', toolCallId: 'c1', title: 'ls -la' } },
@@ -890,6 +904,7 @@ describe('orchestrator tools', () => {
     );
     const waiting = await read();
     expect(waiting.worker).toMatchObject({ sessionId: worker.sessionId, activity: 'needs_input' });
+    // Every event of the log was given to the fold: nothing is missing.
     expect(waiting.truncated).toBe(false);
     expect(waiting.entries.map((entry) => [entry.kind, entry.text])).toEqual([
       ['orchestrator_prompt', 'List the files.'],
@@ -897,13 +912,20 @@ describe('orchestrator tools', () => {
       ['tool', 'ls -la (failed)'],
       ['permission', 'Run rm -rf build'],
     ]);
-    expect(waiting.entries.map((entry) => entry.seq)).toEqual([4, 6, 8, 11]);
-    // Tool inputs and outputs are left out.
-    expect(JSON.stringify(waiting)).not.toContain('iii');
-    expect(JSON.stringify(waiting)).not.toContain('ooo');
+    expect(waiting.entries.map((entry) => entry.seq)).toEqual([4, 7, 9, 12]);
+    // Reasoning, tool inputs and tool outputs are left out, and not reading
+    // them from the database changes nothing to what the fold returns.
+    for (const left of ['rrr', 'iii', 'ooo']) expect(JSON.stringify(waiting)).not.toContain(left);
+    expect({ entries: waiting.entries, truncated: waiting.truncated }).toEqual(await folded());
 
+    // A secret the server knows, written by the agent in two chunks: each
+    // stored event holds half of it, and the output must not rebuild it.
+    const secret = 'split-secret-fixture-value';
+    secrets.add(secret);
     await attached.emit(
       permissionResolved('t1', 'r1'),
+      assistant('t1', 'm2', 'The token is split-secret-'),
+      assistant('t1', 'm2', 'fixture-value, keep it safe.'),
       {
         type: 'agent.error',
         payload: { turnId: 't1', message: 'Network glitch', code: null, fatal: false },
@@ -912,13 +934,16 @@ describe('orchestrator tools', () => {
       { type: 'user.message', payload: { commandId: randomUUID(), text: 'thanks' } },
     );
     const done = await read();
-    expect(done.entries.map((entry) => entry.kind)).toEqual([
-      'orchestrator_prompt',
-      'assistant',
-      'tool',
-      'error',
-      'user_prompt',
+    expect(done.entries.map((entry) => [entry.kind, entry.text])).toEqual([
+      ['orchestrator_prompt', 'List the files.'],
+      ['assistant', 'I will list the files.'],
+      ['tool', 'ls -la (failed)'],
+      ['assistant', 'The token is [redacted], keep it safe.'],
+      ['error', 'Network glitch'],
+      ['user_prompt', 'thanks'],
     ]);
+    expect(JSON.stringify(done)).not.toContain('fixture-value');
+    expect({ entries: done.entries, truncated: done.truncated }).toEqual(await folded());
 
     // The newest entries are kept within the size asked; a longer text keeps its end.
     const short = await read(10);
@@ -929,7 +954,7 @@ describe('orchestrator tools', () => {
     ]);
   });
 
-  it('reads the last 2,000 events of a worker only', async () => {
+  it('reads the last 2,000 events of a worker only, and says the output is partial', async () => {
     const { lead } = await startOrchestrator();
     const worker = await spawn(lead);
     const attached = await startWorker(worker);
@@ -937,11 +962,18 @@ describe('orchestrator tools', () => {
       { type: 'user.message', payload: { commandId: randomUUID(), text: 'An old prompt' } },
       turnStarted('t1'),
     );
+    // One long answer, whose first chunks leave the window.
     const chunks = MAX_ORCHESTRATOR_OUTPUT_EVENTS + 20;
     for (let sent = 0; sent < chunks; sent += 500) {
       const count = Math.min(500, chunks - sent);
       await attached.emit(...Array.from({ length: count }, () => assistant('t1', 'm1', 'x')));
     }
+    await attached.emit(
+      turnCompleted('t1'),
+      turnStarted('t2'),
+      assistant('t2', 'm2', 'A recent answer.'),
+      turnCompleted('t2'),
+    );
     const output = okOf(
       await lead.ask({
         op: 'read_worker_output',
@@ -950,11 +982,15 @@ describe('orchestrator tools', () => {
       }),
       'read_worker_output',
     );
-    // The prompt is older than the window: only the end of the answer is left.
+    // Events are missing before the ones read: the fold says so by itself.
     expect(output.truncated).toBe(true);
-    expect(output.entries.map((entry) => entry.kind)).toEqual(['assistant']);
-    expect(output.entries[0]?.text).toBe('x'.repeat(MAX_ORCHESTRATOR_OUTPUT_EVENTS));
-    expect(output.entries[0]?.seq).toBe(attached.lastSeq - MAX_ORCHESTRATOR_OUTPUT_EVENTS + 1);
+    // The old prompt is out of the window, and so is the start of the long
+    // answer: a text whose first chunks are missing is left out whole, since
+    // they could hold the start of a secret. What lies inside comes back.
+    expect(output.entries.map((entry) => [entry.kind, entry.text])).toEqual([
+      ['assistant', 'A recent answer.'],
+    ]);
+    expect(output.entries[0]?.seq).toBe(attached.lastSeq - 1);
   });
 });
 
@@ -1056,25 +1092,48 @@ describe('what an orchestrator may not do', () => {
     for (const request of targeted(mine.id)) expect(codeOf(await lead.ask(request))).toBe('ok');
   });
 
-  it('gives nothing to an orchestrator session that is stopping or ended', async () => {
+  it('lets a stopping orchestrator read only, and gives an ended one nothing', async () => {
     const { project, lead } = await startOrchestrator();
     const worker = await spawn(lead);
-    // A stop was requested: the runner is still connected, and gets nothing.
+    const servedId = randomUUID();
+    const served = creation({ title: 'Served before the stop' });
+    const answer = await lead.ask(served, servedId);
+    expect(codeOf(answer)).toBe('ok');
+    const reads: OrchestratorToolRequest[] = [
+      { op: 'list_workers', includeArchived: false },
+      { op: 'read_worker_output', workerSessionId: worker.sessionId, maxChars: 1000 },
+    ];
+    const changes = (): OrchestratorToolRequest[] => [
+      creation(),
+      { op: 'message_worker', workerSessionId: worker.sessionId, text: 'Hello' },
+      { op: 'stop_worker', workerSessionId: worker.sessionId },
+    ];
+    const closed = {
+      status: 'error',
+      error: {
+        code: 'session_closed',
+        message: 'This orchestrator session has ended or is stopping.',
+      },
+    };
+
+    // The user asks to stop it: its runner stays attached until it detaches,
+    // and its agent creates, messages and stops no worker any more.
     await api.json('POST', `/api/sessions/${lead.sessionId}/stop`);
-    for (const request of everyRequest(worker.sessionId)) {
-      expect(codeOf(await lead.ask(request)), request.op).toBe('session_closed');
-    }
-    // Detached, then ended.
+    for (const request of changes()) expect(await lead.ask(request), request.op).toEqual(closed);
+    for (const request of reads) expect(codeOf(await lead.ask(request)), request.op).toBe('ok');
+    // A request it served before is answered again as it was: that changes nothing.
+    expect(await lead.ask(served, servedId)).toEqual(answer);
+
+    // Detached, then ended: nothing, but the stored answer.
     await lead.runner.nextCommand('session.detach');
     await lead.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
     await waitForStatus(lead.sessionId, 'stopped');
-    for (const request of everyRequest(worker.sessionId)) {
-      expect(await lead.ask(request), request.op).toEqual({
-        status: 'error',
-        error: { code: 'session_closed', message: 'This orchestrator session has ended.' },
-      });
+    for (const request of [...reads, ...changes()]) {
+      expect(await lead.ask(request), request.op).toEqual(closed);
     }
-    expect(await sessionIds(project.id, 'worker')).toEqual([worker.sessionId]);
+    expect(await lead.ask(served, servedId)).toEqual(answer);
+
+    expect(await sessionIds(project.id, 'worker')).toHaveLength(2);
     expect((await detailOf(worker.sessionId)).status).toBe('provisioning');
     expect(await promptCommands(worker.sessionId)).toHaveLength(1);
   });
