@@ -41,6 +41,8 @@ export interface RaiseNotification {
   /** Stable identifier of the occurrence, scoped to the recipient and type. */
   dedupeKey: string;
   subject: Exclude<NotificationSubject, { type: 'needs_input' }> | { type: 'needs_input' };
+  /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
+  requestSeq?: number;
   pullRequest?: NonNullable<Notification['pullRequest']>;
 }
 
@@ -118,6 +120,8 @@ export class NotificationsService {
    * @param session - Session the event belongs to.
    * @param event - Newly appended event.
    * @param projection - Status and activity after the change.
+   * @param openRequests - For a resolution: the requests still open after it
+   *   (identity → seq that opened it), as ingest folded them.
    * @returns Whether visible notifications changed.
    */
   async projectSessionEvent(
@@ -125,6 +129,7 @@ export class NotificationsService {
     session: SessionRow,
     event: SessionEvent,
     projection: { status: SessionStatus; activity: SessionActivity },
+    openRequests?: ReadonlyMap<string, number>,
   ): Promise<boolean> {
     if (event.type === 'permission.requested' && projection.activity === 'needs_input') {
       if (await this.commands.findDetach(tx, session.id)) return false;
@@ -134,6 +139,7 @@ export class NotificationsService {
           sessionId: session.id,
           dedupeKey: permissionKey(session.id, event.payload.turnId, event.payload.requestId),
           subject: { type: 'needs_input' },
+          requestSeq: event.seq,
         },
         tx,
       );
@@ -144,7 +150,7 @@ export class NotificationsService {
       // it stands for still waits.
       if (
         projection.activity === 'needs_input' &&
-        (await this.alertCoversOpenRequest(tx, session.id, event.seq))
+        (await this.alertCoversOpenRequest(tx, session.id, openRequests))
       ) {
         return false;
       }
@@ -368,47 +374,36 @@ export class NotificationsService {
 
   /**
    * Tells whether the session's unread `needs_input` notification still
-   * stands for an open request: one made at or after the request that raised
-   * it and not resolved through `through`.
+   * stands for an open request: one opened at or after the request that
+   * raised it (its `request_seq`).
+   *
+   * @remarks
+   * One indexed read of the alert; the open requests come from ingest, so
+   * no history is read under the session lock.
    *
    * @param tx - Transaction holding the session row.
    * @param sessionId - Session.
-   * @param through - Seq of the event being projected (inclusive).
+   * @param openRequests - Requests still open (identity → seq that opened
+   *   it); absent, the alert is kept while any request waits.
    * @returns False when there is no unread alert, or only older requests wait.
    */
   private async alertCoversOpenRequest(
     tx: Tx,
     sessionId: string,
-    through: number,
+    openRequests: ReadonlyMap<string, number> | undefined,
   ): Promise<boolean> {
-    // Permission keys are JSON.stringify([sessionId, turnId, requestId]).
-    const { rows } = await sql<{ covers: boolean }>`
-      with alert as (
-        select dedupe_key::jsonb ->> 1 as turn_id, dedupe_key::jsonb ->> 2 as request_id
-        from notifications
-        where session_id = ${sessionId} and type = 'needs_input' and read_at is null
-        limit 1
-      ), raised as (
-        select min(event.seq) as seq from session_events event join alert
-          on event.payload->>'turnId' = alert.turn_id
-         and event.payload->>'requestId' = alert.request_id
-        where event.session_id = ${sessionId} and event.type = 'permission.requested'
-          and event.seq <= ${through}
-      )
-      select exists (
-        select 1 from session_events requested join raised on requested.seq >= raised.seq
-        where requested.session_id = ${sessionId} and requested.type = 'permission.requested'
-          and requested.seq <= ${through}
-          and not exists (
-            select 1 from session_events answer
-            where answer.session_id = ${sessionId} and answer.type = 'permission.resolved'
-              and answer.seq > requested.seq and answer.seq <= ${through}
-              and answer.payload->>'turnId' = requested.payload->>'turnId'
-              and answer.payload->>'requestId' = requested.payload->>'requestId'
-          )
-      ) as covers
-    `.execute(tx);
-    return rows[0]?.covers === true;
+    if (openRequests === undefined) return true;
+    const alert = await tx
+      .selectFrom('notifications')
+      .select('request_seq')
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'needs_input')
+      .where('read_at', 'is', null)
+      .executeTakeFirst();
+    if (alert === undefined) return false;
+    // An alert from before its anchor was recorded stands for every open request.
+    const anchor = alert.request_seq ?? 0;
+    return [...openRequests.values()].some((seq) => seq >= anchor);
   }
 
   private async isAutomaticallyAllowed(
@@ -512,6 +507,7 @@ export class NotificationsService {
         pull_request_url: input.pullRequest?.url ?? null,
         read_at: null,
         dedupe_key: input.dedupeKey,
+        request_seq: input.requestSeq ?? null,
       })
       .returningAll()
       .executeTakeFirstOrThrow();

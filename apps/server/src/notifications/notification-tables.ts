@@ -1,5 +1,5 @@
 import type { NotificationType } from '@app/protocol';
-import type { Generated } from 'kysely';
+import type { ColumnType, Generated } from 'kysely';
 import type { GeneratedTimestamp, NullableTimestamp } from '../db/schema.js';
 
 /** Database tables owned by the notifications feature. */
@@ -29,6 +29,12 @@ export interface NotificationTables {
     read_at: NullableTimestamp;
     created_at: GeneratedTimestamp;
     dedupe_key: string;
+    /**
+     * For `needs_input`: seq of the request that raised it. The unread alert
+     * stands for the requests opened from there on (SEC-09). Null for other
+     * types and older alerts.
+     */
+    request_seq: ColumnType<number | null, number | null | undefined, number | null>;
   };
   push_subscriptions: {
     id: string;

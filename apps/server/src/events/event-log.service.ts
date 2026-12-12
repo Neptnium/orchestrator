@@ -29,7 +29,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
-import { pendingSessionPermissions } from './pending-permissions.js';
+import { openSessionPermissions } from './pending-permissions.js';
 
 const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
 
@@ -278,11 +278,13 @@ export class EventLogService {
         let stopRequested = false;
         // Only a batch with a permission resolution needs the prefix's open requests.
         // Requests alone move the status to waiting regardless of the previous set.
-        const pending = clean.some(
+        // With the seq that opened each request, for the notification projection.
+        const open = clean.some(
           (event) => event.seq > lastSeq && event.type === 'permission.resolved',
         )
-          ? await pendingSessionPermissions(tx, sessionId, lastSeq)
-          : new Set<string>();
+          ? await openSessionPermissions(tx, sessionId, lastSeq)
+          : new Map<string, number>();
+        const pending = new Set(open.keys());
         let stopReason: 'history_budget' | 'clock_skew' = 'history_budget';
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
@@ -380,13 +382,17 @@ export class EventLogService {
             lastActivityAt: event.ts,
           };
           trackSessionPermissions(pending, event);
+          if (event.type === 'permission.requested') {
+            open.set(JSON.stringify([event.payload.turnId, event.payload.requestId]), event.seq);
+          }
+          for (const key of open.keys()) if (!pending.has(key)) open.delete(key);
           const status = nextSessionStatus(previous.status, event.type, pending.size > 0);
           projection = {
             status,
             activity: nextSessionActivity(previous.activity, status, event),
             lastActivityAt: event.ts,
           };
-          if (await this.notifications.projectSessionEvent(tx, session, event, projection)) {
+          if (await this.notifications.projectSessionEvent(tx, session, event, projection, open)) {
             notificationOwner = session.owner_id;
           }
         }
