@@ -167,7 +167,9 @@ async function desktop() {
   await prompt(main, 'Cancel this turn');
   await expect(button(permission(main), 'Allow')).toBeVisible();
   await button(main, 'Stop').click();
-  await expect(main.getByText(/^Worked for .* · cancelled$/)).toBeVisible();
+  await expect(
+    main.getByRole('button', { name: /^Worked for .+ · cancelled\b/, expanded: false }),
+  ).toBeVisible();
   await expect(permission(main)).toHaveCount(0);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
 
