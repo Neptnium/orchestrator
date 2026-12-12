@@ -16,6 +16,7 @@ import type { TopBarPage } from '../../shell/extensions';
 import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
 import { Spinner } from '../../ui/Spinner';
+import { ArchivedBanner } from '../projects/ArchivedBanner';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
 import { projectQuery, scopeSessionsQuery } from '../projects/queries';
 import { useProjectBoard } from '../projects/use-project-stream';
@@ -25,7 +26,6 @@ import { boardMoves, describeBoardMoves } from './board-moves';
 import { sessionCount } from './board-state';
 import { BoardColumn } from './BoardColumn';
 import { BoardSearch } from './BoardSearch';
-import { ArchivedProjectNotice } from './ArchivedProjectNotice';
 import { MobileBoard } from './MobileBoard';
 
 /**
@@ -274,7 +274,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {archivedProject !== null && (
               <div className="flex-none p-3 pb-0">
-                <ArchivedProjectNotice project={archivedProject} />
+                <ArchivedBanner project={archivedProject} />
               </div>
             )}
             {content}
