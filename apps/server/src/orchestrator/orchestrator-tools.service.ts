@@ -721,7 +721,8 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     lock = false,
   ): Promise<SessionSummaryRow | undefined> {
     const select = selectSessions(db).where('sessions.id', '=', sessionId);
-    return (lock ? select.forShare() : select).executeTakeFirst();
+    // The pull request is optional. Only the session row can be locked.
+    return (lock ? select.forShare('sessions') : select).executeTakeFirst();
   }
 }
 
