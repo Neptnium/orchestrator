@@ -1679,6 +1679,16 @@ replaced by `application/octet-stream`, and a redacted name is cut back to
 255 characters (see "Payload examples", `agent.error`), so the event stays
 valid. Event redaction keeps `sha256` as it is.
 
+Each user holds at most `ORCH_ATTACHMENT_MAX_USER_COUNT` attachments and
+`ORCH_ATTACHMENT_MAX_USER_BYTES` bytes of them (200 and 1 GiB by default),
+whether a prompt used them or not. An upload above either answers 409 with the
+body of an artifact upload error, code `limit_reached` (final), and stores
+nothing. The server deletes an attachment no prompt named
+`ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` after its upload (6 by default), and
+one a prompt named `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` after the last
+prompt that named it (7 days by default). A prompt that names a deleted
+attachment answers 404, and a runner that fetches one gets `not_found`.
+
 #### Downloading the bytes (runner)
 
 A runner fetches the bytes of an attachment over HTTP, authenticated with

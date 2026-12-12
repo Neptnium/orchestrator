@@ -332,20 +332,22 @@ once. Existing history is included in the budget on upgrade and remains readable
 If the sandbox has no live sessions left, the server reclaims its container and
 keeps its workspace volume.
 
-| Variable                                |               Default | Scope                                                             |
-| --------------------------------------- | --------------------: | ----------------------------------------------------------------- |
-| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`       | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
-| `ORCH_RUNNER_CHUNK_MAX_BYTES`           |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
-| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`        |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
-| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`  |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled   |
-| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES` |                `1024` | Frames one runner connection has waiting to be handled            |
-| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`       | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server          |
-| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`      |               `16384` | Waiting frames across connections on one server                   |
-| `ORCH_BLOB_MAX_OBJECT_BYTES`            |   `33554432` (32 MiB) | One stored blob                                                   |
-| `ORCH_BLOB_MAX_SESSION_BYTES`           | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
-| `ORCH_BLOB_MAX_STORE_BYTES`             |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
-| `ORCH_ATTACHMENT_MAX_USER_COUNT`        |                 `200` | Composer attachments one user holds at once                       |
-| `ORCH_ATTACHMENT_MAX_USER_BYTES`        |  `1073741824` (1 GiB) | Bytes of the composer attachments one user holds at once          |
+| Variable                                 |               Default | Scope                                                             |
+| ---------------------------------------- | --------------------: | ----------------------------------------------------------------- |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`        | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`            |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`         |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`   |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled   |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`  |                `1024` | Frames one runner connection has waiting to be handled            |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`        | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server          |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`       |               `16384` | Waiting frames across connections on one server                   |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`             |   `33554432` (32 MiB) | One stored blob                                                   |
+| `ORCH_BLOB_MAX_SESSION_BYTES`            | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
+| `ORCH_BLOB_MAX_STORE_BYTES`              |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments one user holds at once                       |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments one user holds at once          |
+| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` |                   `6` | Hours an attachment no prompt used is kept after its upload       |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |        `168` (7 days) | Hours an attachment a prompt used is kept after its last use      |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -362,6 +364,17 @@ The attachment quotas (SEC-08) count every attachment row of the user. The
 server checks them before it reads the body (from `Content-Length`) and again,
 under a lock on the user's row, before it stores the bytes. An upload above
 either answers 409 with the code `limit_reached`, and nothing is stored.
+
+An upload records its row as `pending` before it writes the bytes and marks it
+`ready` after. A prompt can name only ready attachments, and naming one records
+its use (`referenced_at`). The `attachments.retain` job runs every 5 minutes
+(`AttachmentRetentionService`). It deletes rows left pending for more than 10
+minutes (a crash between the row and the bytes), ready rows no prompt used
+within `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`, and rows whose last use is
+older than `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`. Deleting a user deletes
+their rows (`on delete cascade`). A trigger queues the blob of every deleted
+row in `blob_deletions` in the same transaction, and `BlobCleanupService`
+removes the bytes.
 
 The inbound limits close nothing (SEC-02). The server handles a runner's
 messages one at a time. While the frames waiting for their turn reach a

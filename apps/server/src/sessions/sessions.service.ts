@@ -596,6 +596,17 @@ export class SessionsService {
       return ref;
     });
     await this.requireCapability(session, 'prompt.attachments');
+    // Marked used before the command is queued: the retention job either
+    // deleted one first (the prompt then fails) or now keeps them.
+    const used = await this.db
+      .updateTable('attachments')
+      .set({ referenced_at: sql<Date>`now()` })
+      .where('owner_id', '=', actor.id)
+      .where('id', 'in', attachmentIds)
+      .where('state', '=', 'ready')
+      .executeTakeFirstOrThrow();
+    if (used.numUpdatedRows !== BigInt(attachmentIds.length))
+      throw new NotFoundException('Attachment not found');
     return this.send(session, { kind: 'session.prompt', sessionId, text, attachments });
   }
 

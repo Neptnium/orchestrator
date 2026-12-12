@@ -147,6 +147,12 @@ const ConfigSchema = z.object({
     .int()
     .positive()
     .default(1024 ** 3),
+  ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS: z.coerce.number().int().min(1).default(6),
+  ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(24 * 7),
   ORCH_RUNNER_CHUNK_MAX_BYTES: z.coerce
     .number()
     .int()
@@ -303,8 +309,17 @@ export interface AppConfig {
     maxSessionBytes: number;
     maxStoreBytes: number;
   };
-  /** Composer attachments each user may hold at once, pending, unused or used (SEC-08). */
-  attachments: { maxUserCount: number; maxUserBytes: number };
+  /**
+   * Composer attachments each user may hold at once, pending, unused or used,
+   * and how long the retention job keeps an upload no prompt used (from its
+   * upload) and one a prompt used (from its last use) (SEC-08).
+   */
+  attachments: {
+    maxUserCount: number;
+    maxUserBytes: number;
+    unreferencedTtlHours: number;
+    referencedTtlHours: number;
+  };
   /** UTF-8 byte budgets for chunk reassembly per event and across all connections. */
   runnerChunks: { maxEventBytes: number; maxTotalBytes: number };
   /** Runner frames received and not handled yet, per connection and across connections (SEC-02). */
@@ -428,6 +443,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     attachments: {
       maxUserCount: c.ORCH_ATTACHMENT_MAX_USER_COUNT,
       maxUserBytes: c.ORCH_ATTACHMENT_MAX_USER_BYTES,
+      unreferencedTtlHours: c.ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS,
+      referencedTtlHours: c.ORCH_ATTACHMENT_REFERENCED_TTL_HOURS,
     },
     runnerChunks: {
       maxEventBytes: c.ORCH_RUNNER_CHUNK_MAX_BYTES,
