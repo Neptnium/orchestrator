@@ -73,6 +73,22 @@ describe('config', () => {
     expect(detachBudgetMs).toBeLessThan(loadConfig(base).sandbox.stopTimeoutSeconds * 1000);
   });
 
+  it('SEC-02: bounds inbound runner frames by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).runnerInbound).toEqual({
+      connectionBytes: Number(example.ORCH_RUNNER_INBOUND_CONNECTION_BYTES),
+      connectionFrames: Number(example.ORCH_RUNNER_INBOUND_CONNECTION_FRAMES),
+      totalBytes: Number(example.ORCH_RUNNER_INBOUND_TOTAL_BYTES),
+      totalFrames: Number(example.ORCH_RUNNER_INBOUND_TOTAL_FRAMES),
+    });
+    expect(loadConfig(base).runnerInbound.connectionBytes).toBe(16 * 1024 ** 2);
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '0' })).toThrow(
+      /ORCH_RUNNER_INBOUND_TOTAL_FRAMES/,
+    );
+  });
+
   it('lists every invalid variable', () => {
     expect(() =>
       loadConfig({ ORCH_ADMIN_EMAIL: 'not-an-email', ORCH_ADMIN_PASSWORD: 'short' }),

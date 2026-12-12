@@ -259,18 +259,23 @@ the request and cursor tables, and per-session worker start and redaction state.
 
 ## Runner and blob budgets
 
-The server accepts these limits in bytes. Compose exposes the same settings in
-its `.env`. The event log and per-event chunk settings are passed to new runner
-containers. The runner's chunk budget is capped at the server-wide budget.
+The server accepts these limits in bytes, or in frames where the name says so.
+Compose exposes the same settings in its `.env`. The event log and per-event
+chunk settings are passed to new runner containers. The runner's chunk budget
+is capped at the server-wide budget.
 
-| Variable                          |               Default | Scope                                                             |
-| --------------------------------- | --------------------: | ----------------------------------------------------------------- |
-| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
-| `ORCH_RUNNER_CHUNK_MAX_BYTES`     |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
-| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`  |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
-| `ORCH_BLOB_MAX_OBJECT_BYTES`      |   `33554432` (32 MiB) | One stored blob                                                   |
-| `ORCH_BLOB_MAX_SESSION_BYTES`     | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
-| `ORCH_BLOB_MAX_STORE_BYTES`       |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
+| Variable                                |               Default | Scope                                                             |
+| --------------------------------------- | --------------------: | ----------------------------------------------------------------- |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`       | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`           |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`        |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`  |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled   |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES` |                `1024` | Frames one runner connection has waiting to be handled            |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`       | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server          |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`      |               `16384` | Waiting frames across connections on one server                   |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`            |   `33554432` (32 MiB) | One stored blob                                                   |
+| `ORCH_BLOB_MAX_SESSION_BYTES`           | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
+| `ORCH_BLOB_MAX_STORE_BYTES`             |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -282,6 +287,16 @@ Cleanup of a nested prefix measures only that subtree. After a failed disk
 mutation, the next quota check rebuilds the totals from disk. One server owns
 the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
+
+The inbound limits close nothing (SEC-02). The server handles a runner's
+messages one at a time. While the frames waiting for their turn reach a
+connection's limit, it stops reading that runner's socket (every runner's at a
+server-wide limit) until they are handled. The runner's sends then wait in its
+own socket, which it already watches, and a stalled runner is not counted as
+dead meanwhile. A limit is a threshold: the frame that reaches it is kept, so a
+connection can hold its limit plus one frame (8 MiB). Keep the server-wide
+budgets above `ORCH_MAX_SANDBOXES` times the per-connection ones, so that one
+runner cannot pause the others.
 
 Migration `0006-blob-deletions` adds a durable queue and the preview digest column. Ingest records a cleanup
 intent for its unique blob prefix before creating files and cancels it in the

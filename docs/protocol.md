@@ -1003,6 +1003,10 @@ As for every event type, the server is deployed before any runner writes
    can carry it over by up to one frame. The sender resumes as the socket
    drains, independently of event acks. An event interrupted mid-chunk is
    resent starting at chunk index 0 if it is above the welcome watermark.
+   The server handles a connection's messages one at a time and stops
+   reading its socket while the frames waiting for their turn reach its
+   inbound budget (`ORCH_RUNNER_INBOUND_*`, see the server README), so a slow
+   ingest backs up into the runner's socket instead of the server's memory.
 4. Only the current connection of a sandbox may write events or ack commands:
    when a new connection replaces an older one, messages still queued from
    the older one are dropped (one server instance).
