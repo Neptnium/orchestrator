@@ -219,8 +219,8 @@ export interface AgentModelCatalog {
  * agent or `codex app-server`) and one agent-side session.
  */
 export interface AgentSession {
-  /** Latest model catalog, including the active model when known. */
-  modelCatalog?(): AgentModelCatalog;
+  /** Latest model catalog, or null until the driver knows its options. */
+  modelCatalog?(): AgentModelCatalog | null;
   /**
    * Applies settings while no turn is running. Throws if the driver cannot
    * apply them. The driver keeps its previous selection on failure.

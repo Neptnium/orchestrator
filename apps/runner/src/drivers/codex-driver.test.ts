@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,6 +6,8 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readBufferedEvents, waitFor } from '../../test/helpers.js';
+import { runtimeHarness } from '../../test/runtime-harness.js';
 import { createLogger } from '../log.js';
 import type {
   DriverEvent,
@@ -39,6 +42,7 @@ class FakeAppServer {
   readonly fromClient = new PassThrough();
   readonly received: Message[] = [];
   loggedIn = true;
+  beforeLoginModels?: 'error' | 'empty';
   approvalDecision: unknown = null;
   accountResponse: unknown;
   loginScript?: (reply: (result: unknown) => void) => void;
@@ -115,6 +119,14 @@ class FakeAppServer {
         reply({ thread: { id: 'thr-1' }, model: 'test-default', reasoningEffort: 'medium' });
         return;
       case 'model/list': {
+        if (!this.loggedIn && this.beforeLoginModels !== undefined) {
+          if (this.beforeLoginModels === 'empty') {
+            reply({ data: [], nextCursor: null });
+          } else {
+            this.send({ id: message.id, error: { code: -32001, message: 'login required' } });
+          }
+          return;
+        }
         const secondPage = (message.params as { cursor?: string }).cursor === 'next';
         reply({
           data: [
@@ -282,6 +294,55 @@ describe('CodexDriver (app-server, scripted)', () => {
     await run.session.close();
   });
 
+  it.each(['error', 'empty'] as const)(
+    'reports models only after login when the startup lookup returns %s',
+    async (beforeLoginModels) => {
+      const server = new FakeAppServer();
+      server.loggedIn = false;
+      server.beforeLoginModels = beforeLoginModels;
+      const driver = new CodexDriver(dataDir, {
+        connect: () => ({ input: server.toClient, output: server.fromClient, process: null }),
+      });
+      const harness = await runtimeHarness(
+        () => Promise.reject(new Error('Expected scripted Codex')),
+        {
+          startSession: (ctx) => driver.startSession(ctx),
+        },
+      );
+      try {
+        expect(
+          (await readBufferedEvents(harness.store)).filter(({ type }) => type === 'agent.models'),
+        ).toEqual([]);
+
+        await harness.command({
+          kind: 'session.configure',
+          commandId: randomUUID(),
+          sessionId: harness.store.sessionId,
+          approvalMode: 'auto_approve',
+        });
+        await harness.prompt();
+        await waitFor(
+          async () =>
+            (await readBufferedEvents(harness.store)).some(({ type }) => type === 'turn.completed'),
+          'turn after login',
+        );
+        const models = (await readBufferedEvents(harness.store)).filter(
+          ({ type }) => type === 'agent.models',
+        );
+        expect(models).toMatchObject([
+          {
+            payload: {
+              currentModelId: 'test-default',
+              models: [{ id: 'test-default' }, { id: 'test-reasoning' }],
+            },
+          },
+        ]);
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
+
   it('reads all model pages and applies real model IDs and efforts to successive turns', async () => {
     const server = new FakeAppServer();
     const driver = new CodexDriver(dataDir, {
@@ -317,10 +378,10 @@ describe('CodexDriver (app-server, scripted)', () => {
       );
       await session.configure?.({ model: 'test-reasoning', effort: 'xhigh' });
       await session.runTurn(turn);
-      expect(session.modelCatalog?.().currentModelId).toBe('test-reasoning');
+      expect(session.modelCatalog?.()?.currentModelId).toBe('test-reasoning');
       await session.configure?.({ model: null, effort: null });
       await session.runTurn(turn);
-      expect(session.modelCatalog?.().currentModelId).toBe('test-default');
+      expect(session.modelCatalog?.()?.currentModelId).toBe('test-default');
       expect(
         server.received.filter(({ method }) => method === 'turn/start').map(({ params }) => params),
       ).toMatchObject([
