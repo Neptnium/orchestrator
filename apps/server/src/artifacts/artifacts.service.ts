@@ -1,0 +1,292 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
+import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ARTIFACT_UPLOAD_HTTP_STATUS,
+  artifactBlobKey,
+  isTerminalSessionStatus,
+  MAX_ARTIFACT_BYTES,
+  MAX_ARTIFACTS_PER_SESSION,
+  type Artifact,
+  type ArtifactListQuerySchema,
+  type ArtifactPage,
+  type ArtifactUploadError,
+  type ArtifactUploadErrorCode,
+  type ArtifactUploadQuery,
+} from '@app/protocol';
+import type { Request } from 'express';
+import { sql, type Selectable } from 'kysely';
+import type { z } from 'zod';
+import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
+import { DATABASE, type Db } from '../db/database.js';
+import type { ArtifactsTable } from '../db/schema.js';
+import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
+import { redactArtifact } from './artifact-metadata.js';
+
+type ArtifactRow = Selectable<ArtifactsTable> & { project_id: string | null };
+
+const uploadMessages: Record<ArtifactUploadErrorCode, string> = {
+  unauthorized: 'A valid runner token is required',
+  not_found: 'Session not found',
+  session_closed: 'Session has ended',
+  too_large: 'Artifact exceeds 100 MiB',
+  size_mismatch: 'The body must match its Content-Length',
+  digest_mismatch: 'The body does not match its SHA-256 digest',
+  limit_reached: 'Session artifact limit reached',
+  internal: 'Could not store the artifact',
+};
+
+function uploadError(code: ArtifactUploadErrorCode): HttpException {
+  const statusCode = ARTIFACT_UPLOAD_HTTP_STATUS[code];
+  const body: ArtifactUploadError = {
+    code,
+    statusCode,
+    error: STATUS_CODES[statusCode] ?? code,
+    message: uploadMessages[code],
+  };
+  return new HttpException(body, statusCode);
+}
+
+function toArtifact(row: ArtifactRow): Artifact {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    projectId: row.project_id,
+    name: row.name,
+    mediaType: row.media_type,
+    size: row.size,
+    sha256: row.sha256,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+async function* verifiedBytes(
+  request: Request,
+  size: number,
+  sha256: string,
+): AsyncGenerator<Buffer> {
+  const hash = createHash('sha256');
+  let read = 0;
+  try {
+    for await (const chunk of request.iterator({
+      destroyOnReturn: false,
+    }) as AsyncIterable<Buffer>) {
+      read += chunk.length;
+      if (read > MAX_ARTIFACT_BYTES) throw uploadError('too_large');
+      if (read > size) throw uploadError('size_mismatch');
+      hash.update(chunk);
+      yield chunk;
+    }
+  } catch (error) {
+    if (error instanceof HttpException) throw error;
+    throw uploadError('size_mismatch');
+  }
+  if (read !== size) throw uploadError('size_mismatch');
+  if (hash.digest('hex') !== sha256) throw uploadError('digest_mismatch');
+}
+
+/** Stores uploaded artifacts and reads them within their session owner's scope. */
+@Injectable()
+export class ArtifactsService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(BLOB_STORE) private readonly blobs: BlobStore,
+    @Inject(BlobCleanupService) private readonly cleanup: BlobCleanupService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
+  ) {}
+
+  /**
+   * Authenticates a runner and streams its artifact into the blob store.
+   * @param sessionId - Session named by the runner.
+   * @param query - Parsed upload metadata.
+   * @param request - HTTP request carrying the token and bytes.
+   * @returns The stored artifact and whether it already existed.
+   */
+  async upload(sessionId: string, query: ArtifactUploadQuery, request: Request) {
+    const header = request.get('Authorization') ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+    try {
+      const sandbox =
+        token === ''
+          ? undefined
+          : await this.sandboxes.authenticateRunner(token, request.socket.remoteAddress);
+      if (sandbox === undefined) throw uploadError('unauthorized');
+      const id = randomUUID();
+      const key = artifactBlobKey(sessionId, id);
+      return await this.cleanup.stagePrefix(key, () =>
+        this.db.transaction().execute(async (tx) => {
+          // Serialize uploads for this session without holding its event-ingest lock
+          // while waiting for the runner to send the bytes.
+          await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.artifact.upload:${sessionId}`}, 0))`.execute(
+            tx,
+          );
+          const attached = tx
+            .selectFrom('sessions')
+            .select(['project_id', 'status'])
+            .where('id', '=', sessionId)
+            .where('sandbox_id', '=', sandbox.id);
+          const session = await attached.executeTakeFirst();
+          if (session === undefined) throw uploadError('not_found');
+          const existing = await tx
+            .selectFrom('artifacts')
+            .selectAll()
+            .where('session_id', '=', sessionId)
+            .where('request_id', '=', query.requestId)
+            .executeTakeFirst();
+          if (existing !== undefined) {
+            return {
+              artifact: toArtifact({ ...existing, project_id: session.project_id }),
+              retry: true,
+            };
+          }
+          if (isTerminalSessionStatus(session.status)) throw uploadError('session_closed');
+          const length = request.get('Content-Length') ?? '';
+          if (!/^\d+$/.test(length)) throw uploadError('size_mismatch');
+          const size = Number(length);
+          if (size > MAX_ARTIFACT_BYTES) throw uploadError('too_large');
+          const { count } = await tx
+            .selectFrom('artifacts')
+            .select((eb) => eb.fn.countAll<number>().as('count'))
+            .where('session_id', '=', sessionId)
+            .executeTakeFirstOrThrow();
+          if (count >= MAX_ARTIFACTS_PER_SESSION) throw uploadError('limit_reached');
+          const ref = redactArtifact({ ...query, id, size });
+          await this.cleanup.keepOnCommit(tx, key);
+          await this.blobs.putStream(key, size, verifiedBytes(request, size, ref.sha256));
+          // The session could have ended during the upload. The cleanup
+          // intent survives any rollback, including a concurrent deletion.
+          const current = await attached.forUpdate().executeTakeFirst();
+          if (current === undefined) throw uploadError('not_found');
+          if (isTerminalSessionStatus(current.status)) throw uploadError('session_closed');
+          const row = await tx
+            .insertInto('artifacts')
+            .values({
+              id,
+              name: ref.name,
+              media_type: ref.mediaType,
+              sha256: ref.sha256,
+              size,
+              request_id: query.requestId,
+              session_id: sessionId,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow();
+          return { artifact: toArtifact({ ...row, project_id: current.project_id }), retry: false };
+        }),
+      );
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw uploadError('internal');
+    }
+  }
+
+  /**
+   * Reads a page of artifacts belonging to a user.
+   * @param ownerId - Authenticated user.
+   * @param query - Scope and pagination.
+   * @returns Artifacts and whether another page exists.
+   */
+  async list(
+    ownerId: string,
+    query: z.output<typeof ArtifactListQuerySchema>,
+  ): Promise<ArtifactPage> {
+    let owned = this.owned(ownerId);
+    if (query.projectId === 'none') owned = owned.where('sessions.project_id', 'is', null);
+    else if (query.projectId !== undefined) {
+      const project = await this.db
+        .selectFrom('projects')
+        .select('id')
+        .where('id', '=', query.projectId)
+        .where('owner_id', '=', ownerId)
+        .executeTakeFirst();
+      if (project === undefined) throw new NotFoundException('Project not found');
+      owned = owned.where('sessions.project_id', '=', query.projectId);
+    }
+    if (query.sessionId !== undefined) {
+      const session = await this.db
+        .selectFrom('sessions')
+        .select('id')
+        .where('id', '=', query.sessionId)
+        .where('owner_id', '=', ownerId)
+        .executeTakeFirst();
+      if (session === undefined) throw new NotFoundException('Session not found');
+      owned = owned.where('artifacts.session_id', '=', query.sessionId);
+    }
+    if (query.before !== undefined) {
+      const cursor = owned
+        .select(['artifacts.created_at', 'artifacts.id'])
+        .where('artifacts.id', '=', query.before);
+      owned = owned.where(sql<boolean>`(artifacts.created_at, artifacts.id) < (${cursor})`);
+    }
+    const rows = await owned
+      .selectAll('artifacts')
+      .select('sessions.project_id')
+      .orderBy('artifacts.created_at', 'desc')
+      .orderBy('artifacts.id', 'desc')
+      .limit(query.limit + 1)
+      .execute();
+    return {
+      artifacts: rows.slice(0, query.limit).map(toArtifact),
+      hasMore: rows.length > query.limit,
+    };
+  }
+
+  /**
+   * Reads one owned artifact.
+   * @param ownerId - Authenticated user.
+   * @param id - Artifact id.
+   * @returns Metadata or 404.
+   */
+  async get(ownerId: string, id: string): Promise<Artifact> {
+    const row = await this.owned(ownerId)
+      .where('artifacts.id', '=', id)
+      .selectAll('artifacts')
+      .select('sessions.project_id')
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Artifact not found');
+    return toArtifact(row);
+  }
+
+  /**
+   * Opens the download of one owned artifact.
+   * @param ownerId - Authenticated user.
+   * @param id - Artifact id.
+   * @returns Metadata and its open stream or 404.
+   */
+  async content(ownerId: string, id: string) {
+    const artifact = await this.get(ownerId, id);
+    const stream = await this.blobs.open(artifactBlobKey(artifact.sessionId, id));
+    if (stream === null) throw new NotFoundException('Artifact content not found');
+    return { artifact, stream };
+  }
+
+  /**
+   * Removes one artifact and durably queues blob removal.
+   * @param ownerId - Authenticated user.
+   * @param id - Artifact id.
+   */
+  async delete(ownerId: string, id: string): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .deleteFrom('artifacts')
+        .where('id', '=', id)
+        .where(
+          'session_id',
+          'in',
+          tx.selectFrom('sessions').select('id').where('owner_id', '=', ownerId),
+        )
+        .returning('session_id')
+        .executeTakeFirst();
+      if (row === undefined) throw new NotFoundException('Artifact not found');
+      await this.cleanup.enqueue(tx, artifactBlobKey(row.session_id, id));
+    });
+  }
+
+  private owned(ownerId: string) {
+    return this.db
+      .selectFrom('artifacts')
+      .innerJoin('sessions', 'sessions.id', 'artifacts.session_id')
+      .where('sessions.owner_id', '=', ownerId);
+  }
+}

@@ -18,6 +18,9 @@ export interface BlobStore {
   /** Writes (or overwrites) a blob. */
   put(key: string, data: Buffer): Promise<void>;
 
+  /** Writes a verified stream atomically, reserving its declared size against quotas. */
+  putStream(key: string, size: number, data: AsyncIterable<Buffer>): Promise<void>;
+
   /** Reads a blob, or returns null when it does not exist. */
   get(key: string): Promise<Buffer | null>;
 

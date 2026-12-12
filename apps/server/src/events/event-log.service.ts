@@ -12,8 +12,10 @@ import {
   type SessionEvent,
   type SessionStatus,
   trackSessionPermissions,
+  artifactBlobKey,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import { redactArtifact } from '../artifacts/artifact-metadata.js';
 import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -158,23 +160,20 @@ export class EventLogService {
     events: SessionEvent[],
     isCurrentWriter: () => boolean = () => true,
   ): Promise<IngestResult> {
-    // The server alone sets blob keys. Artifact events require the upload
-    // ownership check, which will land with the upload endpoint.
-    const unverifiedReference = events.find(
-      (event) =>
-        event.type === 'artifact.created' ||
-        ((event.type === 'tool.result' || event.type === 'script.finished') &&
-          event.payload.blobKey !== null),
-    );
-    if (unverifiedReference !== undefined) {
+    // The server alone sets output blob keys. Artifact references are verified
+    // against their upload under the session lock below.
+    if (
+      events.some(
+        (event) =>
+          (event.type === 'tool.result' || event.type === 'script.finished') &&
+          event.payload.blobKey !== null,
+      )
+    ) {
       return {
         upToSeq: 0,
         closedReason: null,
         gap: false,
-        rejected:
-          unverifiedReference.type === 'artifact.created'
-            ? 'Artifact uploads are not supported yet'
-            : 'Runners may not supply blob references',
+        rejected: 'Runners may not supply blob references',
         conflictSeq: null,
         superseded: false,
       };
@@ -183,6 +182,7 @@ export class EventLogService {
       gap: false,
       changed: false,
       reviewWorkerId: null as string | null,
+      rejected: null as string | null,
       conflictSeq: null,
       superseded: false,
       notificationOwner: null as string | null,
@@ -221,6 +221,33 @@ export class EventLogService {
             upToSeq: session.last_seq,
             closedReason: `session is ${session.status}`,
           };
+        }
+        for (const event of clean) {
+          if (event.type !== 'artifact.created' || event.seq <= session.last_seq) continue;
+          const ref = redactArtifact(event.payload.artifact);
+          const artifact = await tx
+            .selectFrom('artifacts')
+            .select(['id', 'name', 'size', 'sha256', 'media_type as mediaType'])
+            .where('id', '=', ref.id)
+            .where('session_id', '=', sessionId)
+            .forKeyShare()
+            .executeTakeFirst();
+          const expected = artifact === undefined ? undefined : redactArtifact(artifact);
+          if (
+            expected === undefined ||
+            ref.size !== expected.size ||
+            ref.sha256 !== expected.sha256 ||
+            ref.name !== expected.name ||
+            ref.mediaType !== expected.mediaType ||
+            !(await this.hasArtifactBlob(sessionId, ref.id))
+          ) {
+            return {
+              ...nothing,
+              upToSeq: session.last_seq,
+              closedReason: null,
+              rejected: 'Invalid artifact reference',
+            };
+          }
         }
         const conflictSeq = await this.findConflict(tx, sessionId, session.last_seq, clean);
         if (conflictSeq !== null) {
@@ -402,6 +429,13 @@ export class EventLogService {
       conflictSeq: result.conflictSeq,
       superseded: result.superseded,
     };
+  }
+
+  private async hasArtifactBlob(sessionId: string, artifactId: string): Promise<boolean> {
+    const blob = await this.blobs.open(artifactBlobKey(sessionId, artifactId));
+    if (blob === null) return false;
+    blob.destroy();
+    return true;
   }
 
   /**

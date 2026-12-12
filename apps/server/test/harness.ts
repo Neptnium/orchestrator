@@ -21,6 +21,7 @@ import {
 import pg from 'pg';
 import { inject } from 'vitest';
 import WebSocket from 'ws';
+import type { AutomationClock } from '../src/automations/automation-schedules.service.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { type AppConfig, loadConfig } from '../src/config/config.js';
 import type {
@@ -81,8 +82,9 @@ export function testConfig(databaseUrl: string, overrides: Record<string, string
 export function startTestServer(
   config: AppConfig,
   provider: SandboxProvider,
+  automationClock?: AutomationClock,
 ): Promise<RunningServer> {
-  return startServer(config, provider, new JsonLogger(config.logLevel));
+  return startServer(config, provider, new JsonLogger(config.logLevel), undefined, automationClock);
 }
 
 /**

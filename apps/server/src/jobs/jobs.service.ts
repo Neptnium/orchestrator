@@ -1,6 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
-import { PgBoss, type Job, type JobWithMetadata, type SendOptions } from 'pg-boss';
+import {
+  PgBoss,
+  type Job,
+  type JobWithMetadata,
+  type SendOptions,
+  type Schedule,
+  type PreviewScheduleOptions,
+} from 'pg-boss';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { type DbOrTx, type Tx, pgBossAdapter } from '../db/database.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -13,6 +20,10 @@ export interface JobPayloads {
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
   'sandbox.provision': { sandboxId: string };
+  /** Record a scheduled firing. */
+  'automation.run': { automationId: string };
+  /** Launch a recorded run and queue its prompt. */
+  'automation.launch': { runId: string };
   /** Drain a stopping session or clean up after history budget exhaustion. */
   'sandbox.stop': {
     sandboxId: string;
@@ -42,6 +53,8 @@ export const SANDBOX_STOP_EXPIRE_IN_SECONDS = 300;
 const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> = {
   'notifications.push': { retryLimit: 4, expireInSeconds: 30 },
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
+  'automation.run': { retryLimit: 5, expireInSeconds: 30 },
+  'automation.launch': { retryLimit: 5, expireInSeconds: 30 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
@@ -205,6 +218,57 @@ export class JobsService {
       ...rest,
       ...(db === undefined ? {} : { db: pgBossAdapter(db) }),
     });
+  }
+
+  /**
+   * Upserts a schedule inside the transaction that defines the automation.
+   * @param db - Connection or transaction.
+   * @param id - Automation id and schedule key.
+   * @param cron - Cron expression.
+   * @param tz - IANA time zone.
+   */
+  async scheduleAutomation(db: DbOrTx, id: string, cron: string, tz: string): Promise<void> {
+    await this.requireBoss().schedule(
+      'automation.run',
+      cron,
+      { automationId: id },
+      {
+        tz,
+        key: id,
+        db: pgBossAdapter(db),
+      },
+    );
+  }
+
+  /**
+   * Removes an automation schedule transactionally.
+   * @param db - Connection or transaction.
+   * @param id - Schedule key.
+   */
+  async unscheduleAutomation(db: DbOrTx, id: string): Promise<void> {
+    await this.requireBoss().unschedule('automation.run', id, { db: pgBossAdapter(db) });
+  }
+
+  /**
+   * Lists the scheduler's automation schedules after a cursor.
+   * @param after - Last schedule of the previous page.
+   * @returns A page from pg-boss.
+   */
+  async automationSchedules(after?: Schedule): Promise<Schedule[]> {
+    return this.requireBoss().getSchedules('automation.run', undefined, {
+      limit: 500,
+      ...(after === undefined ? {} : { after }),
+    });
+  }
+
+  /**
+   * Computes future occurrences with the scheduler's parser.
+   * @param cron - Cron expression.
+   * @param options - Time zone, reference time and count.
+   * @returns Upcoming firing times.
+   */
+  previewSchedule(cron: string, options: PreviewScheduleOptions): Date[] {
+    return this.requireBoss().previewSchedule(cron, options);
   }
 
   /** Stops workers gracefully (waits for running jobs, bounded) and closes the pool. */

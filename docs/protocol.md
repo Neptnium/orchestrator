@@ -590,7 +590,8 @@ pairs the two. `title` is 1 to 200 characters, `command` 1 to 4,000,
 when it could not start), `timed_out`, `stopped` or `interrupted`.
 `output` is standard output and error interleaved; as for `tool.result`, a
 long one is cut by the server, which keeps the whole text in the blob store
-(`truncated: true`, `blobKey`); a runner always sends `blobKey: null`.
+(`truncated: true`, `blobKey`); the server rejects an event from a runner
+whose `blobKey` is non-null.
 Every field is required.
 
 ```json
@@ -605,7 +606,8 @@ Every field is required.
 `artifact.created` (runner): the agent saved a file as an artifact and its
 upload succeeded (see "Artifacts"). `artifact` is the reference the upload
 answered; `turnId` and `toolCallId` are `null` when the runner cannot tell.
-The live server rejects this event until artifact upload verification lands (O1).
+The server verifies the reference against the session’s stored upload before
+appending this event.
 
 ```json
 {

@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, opendir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, opendir, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Readable } from 'node:stream';
+import { MAX_ARTIFACT_BYTES } from '@app/protocol';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { assertBlobKey, BlobLimitError, type BlobStore } from './blob-store.js';
 
 /** Maximum logical bytes for objects, session namespaces and the local store. */
@@ -10,6 +11,8 @@ export interface BlobLimits {
   maxSessionBytes: number;
   maxStoreBytes: number;
 }
+
+const STAGING = '.staging';
 
 interface BlobUsage {
   storeBytes: number;
@@ -37,7 +40,7 @@ export class LocalDiskBlobStore implements BlobStore {
   constructor(
     private readonly root: string,
     private readonly limits: BlobLimits = {
-      maxObjectBytes: 32 * 1024 ** 2,
+      maxObjectBytes: MAX_ARTIFACT_BYTES,
       maxSessionBytes: 512 * 1024 ** 2,
       maxStoreBytes: 8 * 1024 ** 3,
     },
@@ -52,9 +55,19 @@ export class LocalDiskBlobStore implements BlobStore {
    * @throws Error for an invalid key or a filesystem error, or {@link BlobLimitError} for a quota.
    */
   put(key: string, data: Buffer): Promise<void> {
+    return this.putStream(key, data.length, Readable.from([data]));
+  }
+
+  /**
+   * Writes a bounded stream, publishing it only after the iterator verifies the content.
+   * @param key - Blob key.
+   * @param bytes - Expected byte count.
+   * @param data - Validated byte stream.
+   * @returns Resolves after the blob is published.
+   */
+  putStream(key: string, bytes: number, data: AsyncIterable<Buffer>): Promise<void> {
     return this.mutate(async () => {
       const path = this.pathOf(key);
-      const bytes = data.length;
       if (bytes > this.limits.maxObjectBytes)
         throw new BlobLimitError('Blob object byte limit exceeded');
       const usage = (this.usage ??= await diskUsage(this.root));
@@ -69,11 +82,16 @@ export class LocalDiskBlobStore implements BlobStore {
       if (usage.storeBytes + bytes > this.limits.maxStoreBytes) {
         throw new BlobLimitError('Blob store byte limit exceeded');
       }
-      const previous = await lstatIfPresent(path);
+      const tmp = join(this.root, STAGING, key);
+      const [previous, interrupted] = await Promise.all([
+        lstatIfPresent(path),
+        lstatIfPresent(tmp),
+      ]);
       await mkdir(dirname(path), { recursive: true });
-      const tmp = `${path}.${randomUUID()}.tmp`;
+      await mkdir(dirname(tmp), { recursive: true });
       try {
-        await writeFile(tmp, data);
+        const file = await open(tmp, 'w');
+        await pipeline(Readable.from(exactSize(data, bytes)), file.createWriteStream());
         await rename(tmp, path);
       } catch (error) {
         // A failed write or failed temporary-file cleanup can leave bytes on disk.
@@ -81,7 +99,10 @@ export class LocalDiskBlobStore implements BlobStore {
         await rm(tmp, { force: true }).catch(() => undefined);
         throw error;
       }
-      const change = bytes - (previous?.isFile() ? previous.size : 0);
+      const change =
+        bytes -
+        (previous?.isFile() ? previous.size : 0) -
+        (interrupted?.isFile() ? interrupted.size : 0);
       usage.storeBytes += change;
       adjustSession(usage, sessionId, change);
     });
@@ -130,9 +151,14 @@ export class LocalDiskBlobStore implements BlobStore {
       const usage = this.usage;
       const sessionId = sessionOf(prefix);
       const wholeSession = sessionId !== undefined && prefix === `sessions/${sessionId}`;
-      const removed = usage === null || wholeSession ? null : await diskUsage(this.root, prefix);
+      const staged = `${STAGING}/${prefix}`;
+      const removed =
+        usage === null || wholeSession
+          ? []
+          : await Promise.all([diskUsage(this.root, prefix), diskUsage(this.root, staged)]);
       try {
         await rm(path, { recursive: true, force: true });
+        await rm(join(this.root, staged), { recursive: true, force: true });
       } catch (error) {
         // Recursive deletion can succeed for some paths before it fails.
         this.usage = null;
@@ -142,9 +168,11 @@ export class LocalDiskBlobStore implements BlobStore {
       if (wholeSession) {
         usage.storeBytes -= usage.sessions.get(sessionId) ?? 0;
         usage.sessions.delete(sessionId);
-      } else if (removed !== null) {
-        usage.storeBytes -= removed.storeBytes;
-        for (const [id, bytes] of removed.sessions) adjustSession(usage, id, -bytes);
+      } else {
+        for (const subtree of removed) {
+          usage.storeBytes -= subtree.storeBytes;
+          for (const [id, bytes] of subtree.sessions) adjustSession(usage, id, -bytes);
+        }
       }
     });
   }
@@ -156,6 +184,9 @@ export class LocalDiskBlobStore implements BlobStore {
   }
 
   private pathOf(key: string): string {
+    if (key === STAGING || key.startsWith(`${STAGING}/`)) {
+      throw new Error('Blob key points into the staging directory');
+    }
     return join(this.root, assertBlobKey(key));
   }
 }
@@ -166,7 +197,8 @@ export class LocalDiskBlobStore implements BlobStore {
  * @returns The owning session id, if the path is in a session namespace.
  */
 function sessionOf(key: string): string | undefined {
-  const [namespace, sessionId] = key.split('/', 2);
+  const logical = key.startsWith(`${STAGING}/`) ? key.slice(STAGING.length + 1) : key;
+  const [namespace, sessionId] = logical.split('/', 2);
   return namespace === 'sessions' ? sessionId : undefined;
 }
 
@@ -222,4 +254,20 @@ async function lstatIfPresent(path: string) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return undefined;
   }
+}
+
+/**
+ * Checks the actual stream size before publishing it.
+ * @param data - Chunks from the writer.
+ * @param bytes - Exact expected size.
+ * @returns The stream of verified chunks.
+ */
+async function* exactSize(data: AsyncIterable<Buffer>, bytes: number): AsyncGenerator<Buffer> {
+  let remaining = bytes;
+  for await (const chunk of data) {
+    remaining -= chunk.length;
+    if (remaining < 0) throw new Error('Blob exceeds its expected size');
+    yield chunk;
+  }
+  if (remaining !== 0) throw new Error('Blob is shorter than its expected size');
 }

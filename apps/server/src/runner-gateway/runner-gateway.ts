@@ -781,6 +781,9 @@ export class RunnerGateway {
           }
           break;
         case 'session.prompt':
+          if (command.source?.kind === 'automation' && !supports('automation.prompts')) {
+            delete command.source;
+          }
           if (command.attachments !== undefined && !supports('prompt.attachments')) {
             await this.commands.settle(
               connection.sandboxId,
@@ -799,7 +802,7 @@ export class RunnerGateway {
               if (ended || !this.isCurrent(connection)) return;
               continue;
             }
-          } else if (command.source !== undefined) {
+          } else if (command.source !== undefined && command.source.kind !== 'automation') {
             // An older runner would drop the source and record the prompt as
             // the user's. `reviews` implies `prompt.source`.
             const review = command.source.kind === 'review_request';

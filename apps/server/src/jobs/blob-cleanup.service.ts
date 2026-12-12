@@ -31,6 +31,16 @@ export class BlobCleanupService {
    */
   async stage<T>(sessionId: string, write: (prefix: string) => Promise<T>): Promise<T> {
     const prefix = `sessions/${sessionId}/events/${randomUUID()}`;
+    return this.stagePrefix(prefix, write);
+  }
+
+  /**
+   * Reserves an unused blob prefix with a deletion intent before writing.
+   * @param prefix - Fresh server-assigned key or prefix.
+   * @param write - Writer, which cancels the intent in the committing transaction.
+   * @returns The write result.
+   */
+  async stagePrefix<T>(prefix: string, write: (prefix: string) => Promise<T>): Promise<T> {
     this.writing.add(prefix);
     try {
       await this.enqueue(this.db, prefix);

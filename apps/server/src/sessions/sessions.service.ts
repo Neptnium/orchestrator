@@ -40,6 +40,11 @@ import {
 } from '@app/protocol';
 import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
+import { followAutomationRun } from '../automations/automation-outcome.js';
+import {
+  AUTOMATION_CLOCK,
+  type AutomationClock,
+} from '../automations/automation-schedules.service.js';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -151,6 +156,7 @@ function attachBranches(
 @Injectable()
 export class SessionsService {
   constructor(
+    @Inject(AUTOMATION_CLOCK) private readonly automationClock: AutomationClock,
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
@@ -938,6 +944,15 @@ export class SessionsService {
             stopping.push({ reviewerId, sandboxId: reviewerSandboxId });
         }
       }
+      const activeRun = await tx
+        .selectFrom('automation_runs')
+        .selectAll()
+        .where('session_id', '=', sessionId)
+        .where('status', '=', 'running')
+        .forUpdate()
+        .executeTakeFirst();
+      // Preserve the prompt outcome before session deletion cascades to its events.
+      if (activeRun !== undefined) await followAutomationRun(tx, activeRun, this.automationClock);
       await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
       await this.blobCleanup.enqueue(tx, `sessions/${sessionId}`);
       if (sandboxId !== null && lastUser) {
