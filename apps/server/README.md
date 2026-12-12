@@ -425,7 +425,7 @@ error that closes the connection: the event time, `last_activity_at` and the
 order of usage readings all come from `ts`, and a stored event keeps the `ts`
 it was sent with (a resend must match it), so the server does not clamp it.
 The runner resends the batch after reconnecting, and it gets through once its
-clock is within the allowance. Migration `0090-sandbox-volume-caps` deletes
+clock is within the allowance. Migration `0020-sandbox-volume-caps` deletes
 usage readings stamped more than 5 minutes in the future and brings such a
 `last_activity_at` back to the migration time; the stored events keep their
 `ts`.
