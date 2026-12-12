@@ -32,11 +32,20 @@ const GIT_RELEASE_GRACE_MS = 2000;
  * file system monitor, and accept a workspace another uid owns
  * (`safe.directory`): a volume created by another user must not stop branch
  * creation or push detection.
+ *
+ * Nor do they start automatic maintenance (`maintenance.auto`). After a
+ * fetch, git runs `git maintenance run --auto`, which detaches by default
+ * (`maintenance.autoDetach`, `gc.autoDetach`) into a session of its own,
+ * out of reach of the process group kill of `runGit`. It then repacks and
+ * rewrites `.git/shallow` while the runner's next git command runs: a
+ * review checkout's next `git fetch --deepen` failed with "shallow file
+ * has changed since we read it".
  */
 const RUNNER_GIT_CONFIG: readonly (readonly [string, string])[] = [
   ['safe.directory', '*'],
   ['core.hooksPath', '/dev/null'],
   ['core.fsmonitor', 'false'],
+  ['maintenance.auto', 'false'],
 ];
 
 /**

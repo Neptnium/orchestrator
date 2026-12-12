@@ -211,7 +211,10 @@ describe('a review turn', () => {
     await host.commitOn(repo, 'main', 3);
     const { sessionId, workdir } = await attach(repo);
     h.server.sendCommand(reviewPrompt(sessionId, head, `Diff ${FAKE_REVIEW_SKIP_MARKER}`));
-    await h.nth(sessionId, 'turn.completed');
+    const completed = await h.nth(sessionId, 'turn.completed');
+    // A checkout that failed ends the turn with an error, HEAD left as cloned.
+    expect(h.storage.ofType(sessionId, 'agent.error').map((event) => event.payload)).toEqual([]);
+    expect(completed.payload.stopReason).toBe('end_turn');
     expect((await agentGit(workdir, 'rev-parse', 'HEAD')).stdout.trim()).toBe(head);
     // The change of the pull request: its 61 files, none of main's later ones.
     const diff = await agentGit(workdir, 'diff', '--name-only', 'origin/main...HEAD');
