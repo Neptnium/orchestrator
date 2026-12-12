@@ -467,6 +467,20 @@ from a permission receipt's key, or from its notification while it is shown.
 Permission receipts of deleted sessions are deleted; other receipts whose
 notification is gone keep no session and stay.
 
+## Automation firing receipts
+
+A scheduled `automation.run` delivery first records a receipt
+(`automation_firings`: the automation and the UTC minute its job was created).
+A second delivery of the same minute finds the receipt and records nothing.
+Admission (overlap, minimum interval) reads the automation row and the run
+history, not the receipts. A receipt therefore matters only while a delivery of
+its minute can still arrive. pg-boss keeps a queued job deliverable for its
+queue's retention (14 days by default, not overridden for `automation.run`),
+and a retry postpones that by a few minutes. The hourly `automations.retain`
+job (`AutomationRunsService.pruneFirings`) deletes receipts older than 30 days
+(`AUTOMATION_FIRING_RETENTION_DAYS`), at most 10,000 per run in batches of
+1,000. The next run continues where it stopped.
+
 ## Pull requests
 
 `src/pull-requests/` follows the pull request of each worker session and

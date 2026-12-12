@@ -18,6 +18,11 @@ import {
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
+import {
+  AUTOMATION_FIRING_PRUNE_LIMIT,
+  AUTOMATION_FIRING_RETENTION_DAYS,
+  AutomationRunsService,
+} from '../src/automations/automation-runs.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -804,3 +809,75 @@ it.each(['manual', 'schedule'] as const)(
     expect((await runState(automation.id, next.id, 'running')).sessionId).not.toBeNull();
   },
 );
+
+it('prunes firing receipts no delivery can need, a bounded number per run', async () => {
+  // A queued `automation.run` job stays deliverable for its queue's retention.
+  const { rows: queues } = await sql<{ retention: number }>`
+    select retention_seconds as retention from pgboss.queue where name = 'automation.run'
+  `.execute(db);
+  const retentionMs = (queues[0]?.retention ?? Infinity) * 1000;
+  expect(2 * retentionMs).toBeLessThanOrEqual(AUTOMATION_FIRING_RETENTION_DAYS * 86_400_000);
+
+  const { id } = await project();
+  const automation = await create(id, { enabled: false });
+  // Enabled without a live cron schedule: the test delivers the firing itself.
+  await db
+    .updateTable('automations')
+    .set({ enabled: true })
+    .where('id', '=', automation.id)
+    .execute();
+  const runs = server.app.get(AutomationRunsService);
+  // Earlier tests stored firings at the test clock's dates, long past.
+  while ((await runs.pruneFirings()) > 0);
+
+  const { rows: clock } = await sql<{ now: Date }>`select now() as now`.execute(db);
+  const dbNow = clock[0]?.now.getTime() ?? 0;
+  const minute = (ms: number) => new Date(Math.floor(ms / 60_000) * 60_000);
+  const horizon = dbNow - AUTOMATION_FIRING_RETENTION_DAYS * 86_400_000;
+  // The latest a delivery can arrive: the end of its job's retention, after its retries.
+  const late = minute(dbNow - retentionMs - 5 * 60_000);
+  const old = AUTOMATION_FIRING_PRUNE_LIMIT + 5;
+  await sql`
+    insert into automation_firings (automation_id, scheduled_for)
+    select ${automation.id}::uuid, ${minute(horizon - 60_000)}::timestamptz - n * interval '1 minute'
+    from generate_series(0, ${old - 1}) as n
+  `.execute(db);
+  await db
+    .insertInto('automation_firings')
+    .values({ automation_id: automation.id, scheduled_for: late })
+    .execute();
+  const remaining = async () =>
+    (
+      await db
+        .selectFrom('automation_firings')
+        .select('scheduled_for')
+        .where('automation_id', '=', automation.id)
+        .orderBy('scheduled_for')
+        .execute()
+    ).map((row) => row.scheduled_for.toISOString());
+
+  expect(await runs.pruneFirings()).toBe(AUTOMATION_FIRING_PRUNE_LIMIT);
+  expect(await remaining()).toHaveLength(5 + 1);
+
+  // The scheduled job deletes the rest and keeps what a delivery may still need.
+  await jobs().send('automations.retain', {});
+  await waitFor(
+    async () => ((await remaining()).length === 1 ? true : undefined),
+    'the retention job',
+  );
+  expect(await remaining()).toEqual([late.toISOString()]);
+
+  // The latest delivery of that firing still finds its receipt.
+  const job = await db.transaction().execute(async (tx) => {
+    const sent = await jobs().send('automation.run', { automationId: automation.id }, { db: tx });
+    await sql`update pgboss.job set created_on = ${late} where id = ${sent}`.execute(tx);
+    return sent;
+  });
+  await waitFor(async () => {
+    const { rows } = await sql<{ state: string }>`
+      select state from pgboss.job where id = ${job}
+    `.execute(db);
+    return rows[0]?.state === 'completed' ? true : undefined;
+  }, 'the late delivery');
+  expect((await history(automation.id)).runs).toEqual([]);
+});
