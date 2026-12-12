@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   environmentLength,
   MAX_ENV_TOTAL_LENGTH,
@@ -18,6 +19,9 @@ export interface EnvironmentEndpoint {
 /** Largest JSON response, allowing six escaped bytes per character and space for the envelope. */
 const MAX_RESPONSE_BYTES = MAX_ENV_TOTAL_LENGTH * 6 + 16 * 1024;
 
+/** Delay before the first retry, doubled for subsequent retries. */
+const INITIAL_RETRY_DELAY_MS = 1_000;
+
 /**
  * Fetches one in-memory snapshot for scripts and the agent. Only the routing
  * response of a server predating the endpoint implies an empty environment.
@@ -36,8 +40,12 @@ export async function fetchProjectEnvironment(
 ): Promise<Record<string, string> | null> {
   const path = runnerEnvironmentPath(sessionId);
   for (let attempt = 0; attempt < MAX_RUNNER_ENVIRONMENT_ATTEMPTS && !signal.aborted; attempt++) {
-    const requestId = randomUUID();
     try {
+      if (attempt > 0) {
+        await delay(INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1), undefined, { signal });
+        signal.throwIfAborted();
+      }
+      const requestId = randomUUID();
       const response = await fetch(`${endpoint.serverUrl}${path}`, {
         method: 'POST',
         headers: {

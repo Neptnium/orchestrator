@@ -72,10 +72,11 @@ for the wire format.
 
 The runner announces `environment` and `scripts`. On startup it fetches the
 session's project variables over runner-authenticated HTTP with a 30-second
-deadline per attempt and up to three attempts. It fetches again after a
-runner restart. The runner registers values for redaction before passing
-them to the agent process or scripts and holds them in memory. An
-unavailable environment ends startup with `environment_unavailable`.
+deadline per attempt and up to three attempts. Retries wait one and two
+seconds, respectively. The runner fetches again after a restart. It registers
+values for redaction before passing them to the agent process or scripts and
+holds them in memory. An unavailable environment ends startup with
+`environment_unavailable`.
 Values shorter than the protocol's redaction minimum cannot be masked.
 
 Setup runs in the prepared checkout before the agent starts. Each step

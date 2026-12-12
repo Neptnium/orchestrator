@@ -3587,7 +3587,8 @@ Authorization: Bearer <runner token>
   `session_closed` 410, `internal` 500).
 - The runner asks once per session start, before the setup and the agent
   start (and again after a runner restart), waits 30 s per try, and tries 3
-  times. Without an answer it writes a fatal `agent.error`
+  times. It waits 1 s before the first retry and 2 s before the second.
+  Without an answer it writes a fatal `agent.error`
   (`environment_unavailable`) and starts neither. So a running session
   keeps the values it started with; restarting the session picks up a
   change.

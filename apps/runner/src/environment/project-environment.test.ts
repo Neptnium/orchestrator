@@ -55,6 +55,46 @@ it('refuses redirects and invalid responses, including an unrelated request id o
   expect(get.mock.calls.every(([, options]) => options?.redirect === 'error')).toBe(true);
 });
 
+it('recovers from a short transport outage without exhausting all attempts', async () => {
+  let available = false;
+  const recovery = setTimeout(() => {
+    available = true;
+  }, 50);
+  const get = vi.fn<typeof fetch>((_url, init) => {
+    if (!available) return Promise.reject(new TypeError('Connection refused'));
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
+    const { requestId } = JSON.parse(init.body) as { requestId: string };
+    return Promise.resolve(
+      Response.json({ requestId, variables: [{ name: 'PROJECT_MODE', value: 'ready' }] }),
+    );
+  });
+  vi.stubGlobal('fetch', get);
+  try {
+    expect(
+      await fetchProjectEnvironment(endpoint, randomUUID(), new AbortController().signal, true),
+    ).toEqual({ PROJECT_MODE: 'ready' });
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    clearTimeout(recovery);
+  }
+});
+
+it('aborts a pending retry without another request', async () => {
+  const abort = new AbortController();
+  const get = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Connection refused'));
+  vi.stubGlobal('fetch', get);
+  const shutdown = setTimeout(() => {
+    abort.abort();
+  }, 50);
+  try {
+    expect(await fetchProjectEnvironment(endpoint, randomUUID(), abort.signal, true)).toBeNull();
+    expect(abort.signal.aborted).toBe(true);
+    expect(get).toHaveBeenCalledOnce();
+  } finally {
+    clearTimeout(shutdown);
+  }
+});
+
 it('aborts an in-flight request without another try', async () => {
   const abort = new AbortController();
   const get = vi.fn<typeof fetch>((_url, init) => {
