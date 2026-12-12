@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
+import { loadPushConfig, type PushConfig } from '../notifications/push-config.js';
 
 /** Injection token of the validated {@link AppConfig}. */
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -228,6 +229,8 @@ export interface AppConfig {
   webDist: string;
   /** Git host integration. */
   gitHost: GitHostConfig;
+  /** Optional Web Push encryption settings. */
+  push: PushConfig;
   /** Project settings. */
   projects: {
     /**
@@ -322,6 +325,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     webDist: c.ORCH_WEB_DIST,
     gitHost,
+    push: loadPushConfig(env.ORCH_PUSH_ENCRYPTION_KEY),
     projects: { repoHeadLookup: c.ORCH_REPO_HEAD_LOOKUP },
   };
 }

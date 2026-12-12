@@ -1,3 +1,4 @@
+import type { NotificationTables } from '../notifications/notification-tables.js';
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
   AgentEffort,
@@ -182,7 +183,7 @@ export interface BlobDeletionsTable {
 }
 
 /** Kysely database type: every table of the schema. */
-export interface Database {
+export interface Database extends NotificationTables {
   users: UsersTable;
   projects: ProjectsTable;
   auth_sessions: AuthSessionsTable;

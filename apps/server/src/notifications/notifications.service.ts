@@ -1,0 +1,396 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  isTerminalSessionStatus,
+  MAX_STORED_NOTIFICATIONS,
+  type MarkNotificationsReadRequest,
+  type Notification,
+  type NotificationCounts,
+  type NotificationList,
+  type NotificationSubject,
+  notificationContext,
+  notificationText,
+  type SessionActivity,
+  type SessionEvent,
+  type SessionStatus,
+} from '@app/protocol';
+import { type Selectable, sql } from 'kysely';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import type { SessionRow } from '../db/schema.js';
+import { JobsService } from '../jobs/jobs.service.js';
+import type { NotificationTables } from './notification-tables.js';
+
+type NotificationRow = Selectable<NotificationTables['notifications']>;
+type NotificationSession = Pick<SessionRow, 'id' | 'owner_id' | 'name' | 'title' | 'project_id'> & {
+  project_name: string | null;
+};
+
+/** A trigger from an owning session. The recipient is looked up in Postgres. */
+export interface RaiseNotification {
+  sessionId: string;
+  /** Stable identifier of the occurrence, scoped to the recipient and type. */
+  dedupeKey: string;
+  subject: Exclude<NotificationSubject, { type: 'needs_input' }> | { type: 'needs_input' };
+  pullRequest?: NonNullable<Notification['pullRequest']>;
+}
+
+/** Owns the notification centre and enqueues push delivery with the notification write. */
+@Injectable()
+export class NotificationsService {
+  private readonly logger: JsonLogger;
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('notifications');
+  }
+
+  /**
+   * Raises a notification once, even if its visible row has been cleared or pruned.
+   *
+   * @remarks
+   * GitHub sync calls this when opening a PR (key by repository and PR) or
+   * recording failed checks (key by PR and head). Review completion calls this
+   * from the run's completion transaction (key by run ID). Pass the owning
+   * worker session for all three and signal its owner only after committing.
+   *
+   * @param input - Trigger and safe metadata used by the protocol text helpers.
+   * @param tx - Optional caller transaction. Its caller owns post-commit signaling.
+   * @returns The new notification, or null for a duplicate or missing session.
+   */
+  async raise(input: RaiseNotification, tx?: Tx): Promise<Notification | null> {
+    const insert = async (writing: Tx) => {
+      const session = await writing
+        .selectFrom('sessions as session')
+        .leftJoin('projects as project', (join) =>
+          join
+            .onRef('project.id', '=', 'session.project_id')
+            .onRef('project.owner_id', '=', 'session.owner_id'),
+        )
+        .select([
+          'session.id',
+          'session.owner_id',
+          'session.name',
+          'session.title',
+          'project.id as project_id',
+          'project.name as project_name',
+        ])
+        .where('session.id', '=', input.sessionId)
+        .forKeyShare('session')
+        .executeTakeFirst();
+      if (session === undefined) return null;
+      const row = await this.insert(writing, session, input);
+      return row === null ? null : { row, userId: session.owner_id };
+    };
+    const result = await (tx === undefined ? this.db.transaction().execute(insert) : insert(tx));
+    if (result === null) return null;
+    if (tx === undefined) this.signal(result.userId);
+    return toNotification(result.row);
+  }
+
+  /**
+   * Projects permission requests and their resolution in the event log transaction.
+   * @param tx - Transaction holding the owning session row.
+   * @param session - Session the event belongs to.
+   * @param event - Newly appended event, or null for a server status change.
+   * @param projection - Status and activity after the change.
+   * @returns Whether visible notifications changed.
+   */
+  async projectSessionEvent(
+    tx: Tx,
+    session: SessionRow,
+    event: SessionEvent | null,
+    projection: { status: SessionStatus; activity: SessionActivity },
+  ): Promise<boolean> {
+    if (event?.type === 'permission.requested' && projection.activity === 'needs_input') {
+      const row = await this.raise(
+        {
+          sessionId: session.id,
+          dedupeKey: permissionKey(session.id, event.payload.turnId, event.payload.requestId),
+          subject: { type: 'needs_input' },
+        },
+        tx,
+      );
+      return row !== null;
+    }
+    const pending = tx
+      .updateTable('notifications')
+      .set('read_at', sql`clock_timestamp()`)
+      .where('session_id', '=', session.id)
+      .where('type', '=', 'needs_input')
+      .where('read_at', 'is', null);
+    if (event?.type === 'permission.resolved') {
+      const result = await pending
+        .where(
+          'dedupe_key',
+          '=',
+          permissionKey(session.id, event.payload.turnId, event.payload.requestId),
+        )
+        .executeTakeFirst();
+      return result.numUpdatedRows > 0n;
+    }
+    if (
+      event?.type === 'turn.completed' ||
+      event?.type === 'session.detached' ||
+      (event === null && projection.activity === 'stopping') ||
+      isTerminalSessionStatus(projection.status)
+    ) {
+      return (await pending.executeTakeFirst()).numUpdatedRows > 0n;
+    }
+    return false;
+  }
+
+  /**
+   * Publishes the user's invalidation after commit.
+   * @param userId - Recipient whose notification centre may have changed.
+   */
+  signal(userId: string): void {
+    this.bus.publish('notifications.changed', { userId });
+  }
+
+  /**
+   * Signals the session owner after a server-written session event commits.
+   * @param sessionId - Session that changed.
+   */
+  async signalSession(sessionId: string): Promise<void> {
+    try {
+      const session = await this.db
+        .selectFrom('sessions')
+        .select('owner_id')
+        .where('id', '=', sessionId)
+        .executeTakeFirst();
+      if (session !== undefined) this.signal(session.owner_id);
+    } catch {
+      this.logger.warn('could not signal the notification stream');
+    }
+  }
+
+  /**
+   * Reads a newest-first page and its counts in one Postgres snapshot.
+   * @param userId - Owner.
+   * @param limit - Number of rows to return.
+   * @param before - ID of the last row from the preceding page, if any.
+   * @returns The page and counts. A missing cursor returns an empty page.
+   */
+  async list(userId: string, limit: number, before?: string): Promise<NotificationList> {
+    return this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (tx) => {
+        let page = tx.selectFrom('notifications').selectAll().where('user_id', '=', userId);
+        if (before !== undefined) {
+          page = page.where(
+            'position',
+            '<',
+            tx
+              .selectFrom('notifications')
+              .select('position')
+              .where('user_id', '=', userId)
+              .where('id', '=', before),
+          );
+        }
+        const rows = await page
+          .orderBy('position', 'desc')
+          .limit(limit + 1)
+          .execute();
+        return {
+          ...(await this.counts(userId, tx)),
+          notifications: rows.slice(0, limit).map(toNotification),
+          hasMore: rows.length > limit,
+        };
+      });
+  }
+
+  /**
+   * Reads the whole bounded centre consistently for live diffing, including reads on older pages.
+   * @param userId - Owner.
+   * @returns The notifications in newest-first order.
+   */
+  async streamRows(userId: string): Promise<Notification[]> {
+    const rows = await this.db
+      .selectFrom('notifications')
+      .selectAll()
+      .where('user_id', '=', userId)
+      .orderBy('position', 'desc')
+      .limit(MAX_STORED_NOTIFICATIONS)
+      .execute();
+    return rows.map(toNotification);
+  }
+
+  /**
+   * Reads the user's counts.
+   * @param userId - Owner.
+   * @param db - Connection or transaction to read with.
+   * @returns Unread and total counts.
+   */
+  async counts(userId: string, db: DbOrTx = this.db): Promise<NotificationCounts> {
+    const counts = await db
+      .selectFrom('notifications')
+      .where('user_id', '=', userId)
+      .select(({ fn }) => [
+        fn.countAll<string>().as('total'),
+        fn.countAll<string>().filterWhere('read_at', 'is', null).as('unreadCount'),
+      ])
+      .executeTakeFirstOrThrow();
+    return { total: Number(counts.total), unreadCount: Number(counts.unreadCount) };
+  }
+
+  /**
+   * Marks the selected notifications read, ignoring IDs the caller does not own.
+   * @param userId - Owner.
+   * @param selection - IDs or every unread row.
+   * @returns Counts after marking the rows.
+   */
+  async markRead(
+    userId: string,
+    selection: MarkNotificationsReadRequest,
+  ): Promise<NotificationCounts> {
+    const counts = await this.db.transaction().execute(async (tx) => {
+      const update = tx
+        .updateTable('notifications')
+        .set('read_at', sql`clock_timestamp()`)
+        .where('user_id', '=', userId)
+        .where('read_at', 'is', null);
+      await (
+        selection.ids === undefined ? update : update.where('id', 'in', selection.ids)
+      ).execute();
+      return this.counts(userId, tx);
+    });
+    this.signal(userId);
+    return counts;
+  }
+
+  /**
+   * Deletes every notification visible to the user.
+   * @param userId - Owner.
+   */
+  async clear(userId: string): Promise<void> {
+    await this.db.deleteFrom('notifications').where('user_id', '=', userId).execute();
+    this.signal(userId);
+  }
+
+  /** Starts the worker that repairs retention for all users. */
+  async start(): Promise<void> {
+    await this.jobs.work('notifications.retain', async () => {
+      const result = await sql<{ user_id: string }>`
+        delete from notifications
+        where id in (
+          select id from (
+            select id, row_number() over (partition by user_id order by position desc) as rank
+            from notifications
+          ) ranked where rank > ${MAX_STORED_NOTIFICATIONS}
+        )
+        returning user_id
+      `.execute(this.db);
+      for (const userId of new Set(result.rows.map((row) => row.user_id))) this.signal(userId);
+    });
+  }
+
+  private async insert(
+    tx: Tx,
+    session: NotificationSession,
+    input: RaiseNotification,
+  ): Promise<NotificationRow | null> {
+    const userId = session.owner_id;
+    // Serialize inserts for one user so simultaneous sources cannot exceed the cap.
+    await tx.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().execute();
+    const receipt = await tx
+      .insertInto('notification_receipts')
+      .values({ user_id: userId, type: input.subject.type, dedupe_key: input.dedupeKey })
+      .onConflict((conflict) => conflict.doNothing())
+      .returning('user_id')
+      .executeTakeFirst();
+    if (receipt === undefined) return null;
+    const subject = input.subject;
+    const text = notificationText(
+      subject.type === 'needs_input'
+        ? { ...subject, sessionName: secrets.redact(session.name) }
+        : subject.type === 'pr_opened'
+          ? { ...subject, baseRef: secrets.redact(subject.baseRef) }
+          : subject,
+    );
+    const row = await tx
+      .insertInto('notifications')
+      .values({
+        id: randomUUID(),
+        user_id: userId,
+        type: input.subject.type,
+        session_id: session.id,
+        project_id: session.project_id,
+        ...text,
+        context: notificationContext(
+          session.project_name === null ? null : secrets.redact(session.project_name),
+          secrets.redact(session.title ?? session.name),
+        ),
+        pull_request_number: input.pullRequest?.number ?? null,
+        pull_request_url: input.pullRequest?.url ?? null,
+        read_at: null,
+        dedupe_key: input.dedupeKey,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await tx
+      .deleteFrom('notifications')
+      .where(
+        'id',
+        'in',
+        tx
+          .selectFrom('notifications')
+          .select('id')
+          .where('user_id', '=', userId)
+          .orderBy('position', 'desc')
+          .offset(MAX_STORED_NOTIFICATIONS),
+      )
+      .execute();
+    if (this.config.push.encryptionKey !== null) {
+      const subscriptions = await tx
+        .selectFrom('push_subscriptions')
+        .select(['id', 'revision'])
+        .where('user_id', '=', userId)
+        .execute();
+      for (const { id, revision } of subscriptions) {
+        await this.jobs.send(
+          'notifications.push',
+          { notificationId: row.id, subscriptionId: id, revision },
+          { db: tx },
+        );
+      }
+    }
+    return row;
+  }
+}
+
+/**
+ * Maps a stored notification to its public DTO.
+ * @param row - Stored notification.
+ * @returns Wire representation without internal fields.
+ */
+export function toNotification(row: NotificationRow): Notification {
+  return {
+    id: row.id,
+    type: row.type,
+    sessionId: row.session_id,
+    projectId: row.project_id,
+    title: row.title,
+    description: row.description,
+    context: row.context,
+    pullRequest:
+      row.pull_request_number === null || row.pull_request_url === null
+        ? null
+        : { number: row.pull_request_number, url: row.pull_request_url },
+    readAt: row.read_at?.toISOString() ?? null,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+function permissionKey(sessionId: string, turnId: string, requestId: string): string {
+  return JSON.stringify([sessionId, turnId, requestId]);
+}

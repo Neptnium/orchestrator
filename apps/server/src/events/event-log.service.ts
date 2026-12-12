@@ -21,6 +21,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 /** Result of ingesting a batch of runner events. */
 export interface IngestResult {
@@ -69,6 +70,7 @@ export class EventLogService {
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('event-log');
@@ -107,11 +109,13 @@ export class EventLogService {
     });
     await this.insert(tx, sessionId, event);
     const status = nextSessionStatus(session.status, event.type);
-    await this.advance(tx, session, event.seq, {
+    const projection = {
       status,
       activity: nextSessionActivity(session.activity, status, event),
       lastActivityAt: event.ts,
-    });
+    };
+    await this.advance(tx, session, event.seq, projection);
+    await this.notifications.projectSessionEvent(tx, session, event, projection);
     return event;
   }
 
@@ -128,17 +132,19 @@ export class EventLogService {
    * @param status - New status.
    */
   async setStatusWithoutEvent(tx: Tx, session: SessionRow, status: SessionStatus): Promise<void> {
+    const activity = nextSessionActivity(session.activity, status, null);
     await tx
       .updateTable('sessions')
       .set({
         status,
-        activity: nextSessionActivity(session.activity, status, null),
+        activity,
         last_activity_at: sql<Date>`now()`,
         updated_at: sql<Date>`now()`,
         ended_at: isTerminalSessionStatus(status) ? sql<Date>`now()` : session.ended_at,
       })
       .where('id', '=', session.id)
       .execute();
+    await this.notifications.projectSessionEvent(tx, session, null, { status, activity });
   }
 
   /**
@@ -174,6 +180,7 @@ export class EventLogService {
       changed: false,
       conflictSeq: null,
       superseded: false,
+      notificationOwner: null as string | null,
     };
     const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
     const clean = events.map(
@@ -213,6 +220,7 @@ export class EventLogService {
         let projection: SessionProjection | null = null;
         const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];
         let gap = false;
+        let notificationOwner: string | null = null;
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
           if (event.seq !== lastSeq + 1) {
@@ -270,6 +278,9 @@ export class EventLogService {
             activity: nextSessionActivity(previous.activity, status, event),
             lastActivityAt: event.ts,
           };
+          if (await this.notifications.projectSessionEvent(tx, session, event, projection)) {
+            notificationOwner = session.owner_id;
+          }
         }
         const changed = projection !== null;
         if (projection !== null) {
@@ -281,14 +292,21 @@ export class EventLogService {
           // before reading its watermarks (`RunnerGateway`, hello).
           if (!isCurrentWriter()) throw new SupersededWrite();
         }
-        return { ...nothing, upToSeq: lastSeq, closedReason: null, gap, changed };
+        return {
+          ...nothing,
+          upToSeq: lastSeq,
+          closedReason: null,
+          gap,
+          changed,
+          notificationOwner,
+        };
       });
     const writing = needsBlobs ? this.blobCleanup.stage(sessionId, write) : write(null);
     const result = await writing.catch((error: unknown) => {
       if (error instanceof SupersededWrite) return superseded;
       throw error;
     });
-    if (result.changed) this.notifyAppended(sessionId);
+    if (result.changed) this.notifyAppended(sessionId, result.notificationOwner);
     return {
       upToSeq: result.upToSeq,
       closedReason: result.closedReason,
@@ -303,10 +321,13 @@ export class EventLogService {
    * Publishes the signals that tell readers (SSE streams) to re-read the session.
    *
    * @param sessionId - Session whose log or row changed.
+   * @param notificationOwner - Known affected owner, null for no change, or absent to look up the owner.
    */
-  notifyAppended(sessionId: string): void {
+  notifyAppended(sessionId: string, notificationOwner?: string | null): void {
     this.bus.publish('session.events', { sessionId });
     this.bus.publish('session.changed', { sessionId });
+    if (notificationOwner === undefined) void this.notifications.signalSession(sessionId);
+    else if (notificationOwner !== null) this.notifications.signal(notificationOwner);
   }
 
   /**

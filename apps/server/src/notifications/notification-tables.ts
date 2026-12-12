@@ -1,0 +1,44 @@
+import type { NotificationType } from '@app/protocol';
+import type { Generated } from 'kysely';
+import type { GeneratedTimestamp, NullableTimestamp } from '../db/schema.js';
+
+/** Database tables owned by the notifications feature. */
+export interface NotificationTables {
+  notification_receipts: {
+    user_id: string;
+    type: NotificationType;
+    dedupe_key: string;
+  };
+  notifications: {
+    id: string;
+    position: Generated<string>;
+    user_id: string;
+    type: NotificationType;
+    session_id: string | null;
+    project_id: string | null;
+    title: string;
+    description: string;
+    context: string | null;
+    pull_request_number: number | null;
+    pull_request_url: string | null;
+    read_at: NullableTimestamp;
+    created_at: GeneratedTimestamp;
+    dedupe_key: string;
+  };
+  push_subscriptions: {
+    id: string;
+    user_id: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    revision: string;
+    created_at: GeneratedTimestamp;
+    last_success_at: NullableTimestamp;
+    failure_count: Generated<number>;
+  };
+  push_vapid_keys: {
+    id: number;
+    public_key: string;
+    private_key_ciphertext: Buffer;
+  };
+}
