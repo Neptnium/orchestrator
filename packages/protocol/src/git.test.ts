@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import {
   canReuseGitCredential,
@@ -27,6 +28,7 @@ import {
   mustEvictGitCredential,
   parseRunnerMessage,
   parseServerMessage,
+  PUSHED_COMMIT_PATCH_ID_ARGS,
   PushedCommitSchema,
   repositoryKey,
   runnerGitCredentialPath,
@@ -628,5 +630,49 @@ describe('mustEvictGitCredential: git rejected the credential (review of PR 27)'
     expect(
       mustEvictGitCredential({ ...stillValid, token: TOKEN }, { repoUrl: REPO, token: TOKEN }),
     ).toBe(true);
+  });
+});
+
+describe('the evidence behind replaces keeps whitespace (review of PR 27)', () => {
+  /** A diff that adds one line to app.py after `prepare()`. */
+  const diff = (added: string, hunk = '@@ -1,2 +1,3 @@', index = ''): string =>
+    [
+      'diff --git a/app.py b/app.py',
+      ...(index === '' ? [] : [index]),
+      '--- a/app.py',
+      '+++ b/app.py',
+      hunk,
+      ' if ready:',
+      '     prepare()',
+      `+${added}`,
+      '',
+    ].join('\n');
+  /** Runs git on a diff and returns the id it prints first. */
+  const patchId = (text: string, args: readonly string[] = PUSHED_COMMIT_PATCH_ID_ARGS): string =>
+    execFileSync('git', [...args], { input: text, encoding: 'utf8' }).split(' ')[0] ?? '';
+  const afterIf = diff('write()');
+  const insideIf = diff('    write()');
+
+  it('tells a commit from one that only differs by indentation', () => {
+    // In Python the first runs write() always, the second only when ready.
+    expect(patchId(afterIf)).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(patchId(insideIf)).not.toBe(patchId(afterIf));
+  });
+
+  it('pairs the same change under other line numbers, another message and another blob', () => {
+    const rebased = [
+      'From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001',
+      'Subject: another message',
+      '',
+      diff('write()', '@@ -41,2 +57,3 @@ def run():', 'index 1234567..89abcde 100644'),
+    ].join('\n');
+    expect(patchId(rebased)).toBe(patchId(afterIf));
+  });
+
+  it('is not a comparison that strips whitespace, which would pair the two', () => {
+    for (const stripping of [['patch-id'], ['patch-id', '--stable']]) {
+      expect(patchId(insideIf, stripping)).toBe(patchId(afterIf, stripping));
+    }
+    expect(PUSHED_COMMIT_PATCH_ID_ARGS).toEqual(['patch-id', '--verbatim']);
   });
 });

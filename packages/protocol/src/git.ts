@@ -123,13 +123,13 @@ export const MAX_PUSHED_COMMITS = 50;
  * @remarks
  * `replaces` is the evidence that a forced push rewrote a commit: the id of
  * a commit the push removed from the branch (reachable from the previous
- * head, not from the new one) that carried the same change as this one. The
- * runner tells by their patch ids (`git patch-id --stable`: the diff,
- * whatever the message, the parent or the dates), so a rebase names one for
- * each commit it moved, and an amend that changes the content names none.
- * Null for a new commit, when the runner cannot tell, and always in a push
- * that is not forced. Nothing else says that two commits are the same
- * change: not their subject, not their author date.
+ * head, not from the new one) that carried the same change as this one: the
+ * same diff, line for line, whitespace included. The runner tells with
+ * {@link PUSHED_COMMIT_PATCH_ID_ARGS}, so a rebase names one for each commit
+ * it moved, and an amend that changes the content names none. Null for a
+ * new commit, when the runner cannot tell, and always in a push that is not
+ * forced. Nothing else says that two commits are the same change: not their
+ * subject, not their author date.
  */
 export const PushedCommitSchema = GitCommitSummarySchema.extend({
   /** The removed commit this one rewrites, or null. */
@@ -138,6 +138,25 @@ export const PushedCommitSchema = GitCommitSummarySchema.extend({
 
 /** One commit listed by a `branch.pushed` event. */
 export type PushedCommit = z.infer<typeof PushedCommitSchema>;
+
+/**
+ * Arguments of the git command that identifies the change of a commit, for
+ * `replaces`: `git patch-id --verbatim`. The commit's diff goes to its
+ * standard input, and the first word of its output is the id.
+ *
+ * @remarks
+ * Two commits carry the same change exactly when these ids are equal. The
+ * id covers the diff whatever the message, the parent, the dates, the blob
+ * ids and the line numbers, so it survives a rebase, and it keeps every
+ * character of the changed and context lines. `--verbatim` matters: without
+ * it (`git patch-id`, also with `--stable`) git strips whitespace, and a
+ * commit would be paired with one that only differs by indentation, which
+ * changes what a Python or YAML file does; the activity would then hide
+ * that commit. Needs git 2.39 or later; a runner whose git has no
+ * `--verbatim` sets no `replaces` at all (commits may then be listed twice
+ * after a rebase, never hidden).
+ */
+export const PUSHED_COMMIT_PATCH_ID_ARGS = ['patch-id', '--verbatim'] as const;
 
 /**
  * Checks the `replaces` of the commits a push lists.

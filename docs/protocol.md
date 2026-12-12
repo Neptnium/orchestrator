@@ -398,14 +398,22 @@ author date (`null` when unknown) and `replaces`.
 
 `replaces` is the evidence that a forced push rewrote a commit: the id of a
 commit the push removed from the branch (reachable from `previousCommit`,
-not from `headCommit`) that carried the same change as this one. The runner
-tells by their patch ids (`git patch-id --stable`: the diff, whatever the
-message, the parent or the dates), so a rebase names one for each commit it
-moved and an amend that changes the content names none. It is `null` for a
-new commit, when the runner cannot tell, and always in a push that is not
-forced; no two commits replace the same one, and none replaces a commit the
-push lists. Nothing else says that two commits are the same change: not
-their subject, not their author date.
+not from `headCommit`) that carried the same change as this one: the same
+diff, line for line, whitespace included. The runner tells with
+`git patch-id --verbatim` (`PUSHED_COMMIT_PATCH_ID_ARGS`): equal ids for the
+two diffs, whatever the message, the parent, the dates, the blob ids and the
+line numbers. So a rebase names one for each commit it moved and an amend
+that changes the content names none. `--verbatim` is required: without it
+(the default, also with `--stable`) git strips whitespace, and a commit
+would be paired with one that only differs by indentation, which changes
+what a Python or YAML file does; the Activity section would then hide that
+commit. It needs git 2.39 or later (the sandbox image has it); a runner
+whose git lacks it sets no `replaces`, so commits may be listed twice after
+a rebase but never hidden. `replaces` is `null` for a new commit, when the
+runner cannot tell, and always in a push that is not forced; no two commits
+replace the same one, and none replaces a commit the push lists. Nothing
+else says that two commits are the same change: not their subject, not
+their author date.
 
 ```json
 {
@@ -1712,8 +1720,9 @@ gets one pull request, which the server opens.
    detection: after each `execute` tool result and at the end of each turn,
    compare `refs/remotes/origin/<branch>` with the commit it last reported
    (kept in `state.json`), and list the commits in between. For a forced
-   push, pair the commits it removed with the ones it added by patch id, and
-   name each pair in `replaces`.
+   push, pair the commits it removed with the ones it added by the id of
+   their diff (`git patch-id --verbatim`, never a whitespace-stripping
+   comparison), and name each pair in `replaces`.
 3. **Pull request, asked by the agent.** The agent uses a tool of the
    runner; the runner writes `pull_request.requested`. The server handles
    each request once (by session and `requestId`): it opens a pull request
