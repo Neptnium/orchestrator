@@ -144,7 +144,8 @@ export class AttachmentDownloads {
           signal: AbortSignal.any([signal, AbortSignal.timeout(ATTACHMENT_DOWNLOAD_TIMEOUT_MS)]),
         });
         if (response.status !== 200) {
-          await response.body?.cancel();
+          // A truncated error body does not change the HTTP retry policy.
+          await response.body?.cancel().catch(() => undefined);
           if (response.status !== ATTACHMENT_DOWNLOAD_HTTP_STATUS.internal) return null;
           continue;
         }

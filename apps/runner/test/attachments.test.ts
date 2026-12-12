@@ -7,7 +7,7 @@ import {
   runnerAttachmentPath,
   type AttachmentRef,
 } from '@app/protocol';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDriver } from '../src/drivers/registry.js';
 import { sessionsRoot } from '../src/store/session-store.js';
 import { Harness, permissionCommand, promptCommand, TOKEN, waitFor } from './helpers.js';
@@ -110,6 +110,27 @@ it.each([
   expect(harness.storage.ofType(sessionId, 'assistant.delta')).toEqual([]);
   expect(await attachmentDirs()).toEqual([]);
   expect(requests).toBe(attempts);
+});
+
+it.each([401, 404, 410])('treats %i as final when the error body is broken', async (status) => {
+  await harness.startRunner();
+  await harness.attach(sessionId);
+  const body = new ReadableStream({
+    start(controller) {
+      controller.error(new Error('Truncated error response'));
+    },
+  });
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status }));
+  try {
+    sendPrompt();
+    expect((await harness.nth(sessionId, 'agent.error')).payload.code).toBe(
+      'attachment_unavailable',
+    );
+    expect((await harness.nth(sessionId, 'turn.completed')).payload.stopReason).toBe('error');
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    request.mockRestore();
+  }
 });
 
 it('cancels downloads and queued files without blocking the next turn', async () => {
