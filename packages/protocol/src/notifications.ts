@@ -1,0 +1,477 @@
+import { z } from 'zod';
+import { type BoardTone, PullRequestUrlSchema } from './board.js';
+import { cutToLength, IdSchema, TimestampSchema } from './common.js';
+import type { ReviewVerdict } from './reviews.js';
+
+/*
+ * Notifications: the bell's popover, its live stream, and Web Push. A
+ * notification belongs to one user and is a row the server owns; the stream
+ * and the push message only carry copies of it. See docs/protocol.md,
+ * "Notifications".
+ */
+
+/**
+ * Types of notification.
+ *
+ * @remarks
+ * - `needs_input`: a session waits for the user (its activity became
+ *   `needs_input`).
+ * - `review_completed`: a built-in review run completed.
+ * - `ci_failed`: the checks of a session's pull request failed on a head
+ *   commit.
+ * - `pr_opened`: a pull request was opened for a session through the
+ *   product.
+ */
+export const NOTIFICATION_TYPES = [
+  'needs_input',
+  'review_completed',
+  'ci_failed',
+  'pr_opened',
+] as const;
+
+/** Schema of a notification type. */
+export const NotificationTypeSchema = z.enum(NOTIFICATION_TYPES);
+
+/** Type of a notification, see {@link NOTIFICATION_TYPES}. */
+export type NotificationType = z.infer<typeof NotificationTypeSchema>;
+
+/**
+ * Colour family of each type's icon: orange for needs input, green for
+ * review complete, pink for CI failed, blue for PR opened.
+ */
+export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTone>> = {
+  needs_input: 'attention',
+  review_completed: 'success',
+  ci_failed: 'fixing',
+  pr_opened: 'progress',
+};
+
+/** Longest notification title, in characters. */
+export const MAX_NOTIFICATION_TITLE_LENGTH = 200;
+
+/** Longest notification description, in characters. */
+export const MAX_NOTIFICATION_DESCRIPTION_LENGTH = 500;
+
+/** Longest notification context line, in characters. */
+export const MAX_NOTIFICATION_CONTEXT_LENGTH = 300;
+
+/**
+ * Schema of a notification.
+ *
+ * @remarks
+ * The texts are written by the server when the notification is created
+ * ({@link notificationText}, {@link notificationContext}) and never change.
+ * `sessionId` and `pullRequest` say where it leads
+ * ({@link notificationTarget}). `readAt` is the read state. Nothing here is
+ * a secret, and a text never quotes a tool output or a prompt.
+ */
+export const NotificationSchema = z.object({
+  id: IdSchema,
+  type: NotificationTypeSchema,
+  /** First line ("Review complete for PR #94"). */
+  title: z.string().min(1).max(MAX_NOTIFICATION_TITLE_LENGTH),
+  /** Second line ("The reviewer approved this pull request."). */
+  description: z.string().max(MAX_NOTIFICATION_DESCRIPTION_LENGTH),
+  /** Third line: the project and the session ("cctf-2 · Forensics medium…"); null when none. */
+  context: z.string().max(MAX_NOTIFICATION_CONTEXT_LENGTH).nullable(),
+  /** Project of the session, or null. */
+  projectId: IdSchema.nullable(),
+  /** Session it is about; null once that session was deleted. */
+  sessionId: IdSchema.nullable(),
+  /** Pull request it is about, or null. */
+  pullRequest: z.object({ number: z.int().min(1), url: PullRequestUrlSchema }).nullable(),
+  /** When the user read it, or null while unread. */
+  readAt: TimestampSchema.nullable(),
+  createdAt: TimestampSchema,
+});
+
+/** A notification. */
+export type Notification = z.infer<typeof NotificationSchema>;
+
+/**
+ * Where a notification leads when clicked.
+ *
+ * @remarks
+ * `pull_request`: the pull request's page on the git host, in a new tab
+ * (the title shows the "external" icon). `session`: the session, in the
+ * app. `none`: nowhere (its session was deleted).
+ */
+export type NotificationTarget =
+  | {
+      /** Opens the pull request's page. */
+      kind: 'pull_request';
+      /** Page of the pull request. */
+      url: string;
+    }
+  | {
+      /** Opens the session. */
+      kind: 'session';
+      /** The session. */
+      sessionId: string;
+    }
+  | {
+      /** Leads nowhere. */
+      kind: 'none';
+    };
+
+/**
+ * Returns where a notification leads.
+ *
+ * @param notification - Its pull request and session.
+ * @returns The pull request's page when it has one, else its session, else nothing.
+ */
+export function notificationTarget(
+  notification: Pick<Notification, 'pullRequest' | 'sessionId'>,
+): NotificationTarget {
+  if (notification.pullRequest !== null) {
+    return { kind: 'pull_request', url: notification.pullRequest.url };
+  }
+  if (notification.sessionId !== null)
+    return { kind: 'session', sessionId: notification.sessionId };
+  return { kind: 'none' };
+}
+
+/** What a notification is about, for {@link notificationText}. */
+export type NotificationSubject =
+  | {
+      /** A session waits for the user. */
+      type: 'needs_input';
+      /** The session's name. */
+      sessionName: string;
+    }
+  | {
+      /** A built-in review run completed. */
+      type: 'review_completed';
+      /** Number of the pull request. */
+      pullRequestNumber: number;
+      /** The review's verdict. */
+      verdict: ReviewVerdict;
+      /** How many comments it carries. */
+      commentCount: number;
+    }
+  | {
+      /** Checks failed. */
+      type: 'ci_failed';
+      /** Number of the pull request. */
+      pullRequestNumber: number;
+      /** True when the server sent the worker a prompt to fix them. */
+      fixing: boolean;
+    }
+  | {
+      /** A pull request was opened. */
+      type: 'pr_opened';
+      /** Number of the pull request. */
+      pullRequestNumber: number;
+      /** Its base branch. */
+      baseRef: string;
+    };
+
+/**
+ * Writes the title and description of a notification.
+ *
+ * @param subject - What the notification is about.
+ * @returns The two lines, each within its maximum length.
+ */
+export function notificationText(subject: NotificationSubject): {
+  title: string;
+  description: string;
+} {
+  const text = (title: string, description: string): { title: string; description: string } => ({
+    title: cutToLength(title, MAX_NOTIFICATION_TITLE_LENGTH),
+    description: cutToLength(description, MAX_NOTIFICATION_DESCRIPTION_LENGTH),
+  });
+  switch (subject.type) {
+    case 'needs_input':
+      return text(
+        `${subject.sessionName} needs your input`,
+        'Your agent is waiting on you to continue.',
+      );
+    case 'review_completed': {
+      const title = `Review complete for PR #${String(subject.pullRequestNumber)}`;
+      if (subject.verdict === 'approved') {
+        return text(title, 'The reviewer approved this pull request.');
+      }
+      const count = subject.commentCount;
+      return text(
+        title,
+        count === 0
+          ? 'The reviewer requested changes.'
+          : `The reviewer requested ${String(count)} change${count === 1 ? '' : 's'}.`,
+      );
+    }
+    case 'ci_failed':
+      return text(
+        `CI failed on PR #${String(subject.pullRequestNumber)}`,
+        subject.fixing ? 'A check failed. The agent is fixing it.' : 'A check failed.',
+      );
+    case 'pr_opened':
+      return text(
+        `PR #${String(subject.pullRequestNumber)} opened`,
+        `A worker opened a pull request against ${subject.baseRef}.`,
+      );
+  }
+}
+
+/**
+ * Writes the context line of a notification: the project and the session.
+ *
+ * @param projectName - Name of the session's project, or null for a project-less session.
+ * @param sessionTitle - The session's display title.
+ * @returns For example `cctf-2 · Forensics medium : reflet…`, within its maximum length.
+ */
+export function notificationContext(projectName: string | null, sessionTitle: string): string {
+  return cutToLength(
+    projectName === null ? sessionTitle : `${projectName} · ${sessionTitle}`,
+    MAX_NOTIFICATION_CONTEXT_LENGTH,
+  );
+}
+
+/** Notifications one list request returns by default. */
+export const NOTIFICATION_PAGE_SIZE = 50;
+
+/** Most notifications one list request returns. */
+export const MAX_NOTIFICATION_PAGE_SIZE = 100;
+
+/** Most notifications the server keeps per user; it drops the oldest beyond. */
+export const MAX_STORED_NOTIFICATIONS = 500;
+
+/**
+ * Schema of the query of `GET /api/notifications`.
+ *
+ * @remarks
+ * Newest first. `before` is the id of the last notification of the previous
+ * page; absent: from the newest.
+ */
+export const NotificationListQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_NOTIFICATION_PAGE_SIZE)
+    .default(NOTIFICATION_PAGE_SIZE),
+  before: IdSchema.optional(),
+});
+
+/** Query of `GET /api/notifications`. */
+export type NotificationListQuery = z.input<typeof NotificationListQuerySchema>;
+
+/** Fields that count a user's notifications. */
+const countsShape = {
+  /** Notifications the user has not read: the bell's badge. */
+  unreadCount: z.int().min(0),
+  /** Every notification of the user: the count next to the popover's title. */
+  total: z.int().min(0),
+};
+
+/**
+ * Schema of `GET /api/notifications` and of the `snapshot` frame of the
+ * notification stream: one page of the user's notifications, newest first,
+ * with the counts.
+ */
+export const NotificationListSchema = z.object({
+  notifications: z.array(NotificationSchema).max(MAX_NOTIFICATION_PAGE_SIZE),
+  ...countsShape,
+  /** True when older notifications exist after this page. */
+  hasMore: z.boolean(),
+});
+
+/** A page of notifications with the counts. */
+export type NotificationList = z.infer<typeof NotificationListSchema>;
+
+/** Schema of the counts of a user's notifications, the answer of `POST /api/notifications/read`. */
+export const NotificationCountsSchema = z.object(countsShape);
+
+/** The counts of a user's notifications. */
+export type NotificationCounts = z.infer<typeof NotificationCountsSchema>;
+
+/**
+ * Schema of `POST /api/notifications/read`: marks notifications as read,
+ * either the ones named by `ids` or `all` of them. Exactly one of the two.
+ *
+ * @remarks
+ * Ids of other users, unknown ids and notifications already read are
+ * ignored. Answered with the {@link NotificationCountsSchema} afterwards.
+ */
+export const MarkNotificationsReadRequestSchema = z
+  .object({
+    ids: z.array(IdSchema).min(1).max(MAX_NOTIFICATION_PAGE_SIZE).optional(),
+    all: z.literal(true).optional(),
+  })
+  .refine((body) => (body.ids === undefined) !== (body.all === undefined), 'Give ids or all');
+
+/** Body of `POST /api/notifications/read`. */
+export type MarkNotificationsReadRequest = z.infer<typeof MarkNotificationsReadRequestSchema>;
+
+/**
+ * SSE event names of the notification stream, `GET /api/notifications/stream`.
+ *
+ * @remarks
+ * One stream per signed-in user keeps the bell live:
+ * - `snapshot` ({@link NotificationList}): first frame on every connection,
+ *   and again after a change to many notifications at once (mark all read,
+ *   clear all, old ones dropped);
+ * - `notification` ({@link NotificationFrame}): one notification was
+ *   created or changed (read). Upsert by id.
+ *
+ * As on the project stream, frames carry data the server read from Postgres
+ * after a bus signal, have no id and are never replayed: a client that
+ * reconnects gets a new `snapshot`. A comment line every 15 s keeps proxies
+ * from closing the stream.
+ */
+export const NOTIFICATION_SSE_EVENT_NAMES = {
+  snapshot: 'snapshot',
+  notification: 'notification',
+} as const;
+
+/** Schema of the `notification` frame: one notification, and the counts after the change. */
+export const NotificationFrameSchema = z.object({
+  notification: NotificationSchema,
+  ...countsShape,
+});
+
+/** Data of the `notification` frame. */
+export type NotificationFrame = z.infer<typeof NotificationFrameSchema>;
+
+/**
+ * Schema of a P-256 public key as Web Push writes it: the 65 bytes of the
+ * uncompressed point in base64url (87 characters starting with `B`, padding
+ * optional).
+ */
+export const WebPushKeySchema = z.string().regex(/^B[A-Za-z0-9_-]{86}=?$/, 'Invalid P-256 key');
+
+/**
+ * Schema of `GET /api/push/public-key`: the server's VAPID public key, which
+ * the browser passes as `applicationServerKey` when it subscribes.
+ *
+ * @remarks
+ * A public key: the private one never leaves the server. Null when Web Push
+ * is not configured on this server; the app then offers no push.
+ */
+export const WebPushPublicKeySchema = z.object({ publicKey: WebPushKeySchema.nullable() });
+
+/** The server's Web Push public key. */
+export type WebPushPublicKey = z.infer<typeof WebPushPublicKeySchema>;
+
+/**
+ * Schema of the endpoint of a push subscription: the push service's URL for
+ * one browser.
+ *
+ * @remarks
+ * `https` with a domain name and no credentials. The server posts to it, so
+ * it must also refuse an endpoint that resolves to a private address.
+ */
+export const PushEndpointSchema = z
+  .url({ protocol: /^https$/, hostname: z.regexes.domain })
+  .max(2000)
+  .refine((value) => {
+    // Checks run even after a failed format check, so parse defensively.
+    const url = URL.parse(value);
+    return url !== null && url.username === '' && url.password === '';
+  }, 'Push endpoint must not contain credentials');
+
+/**
+ * Schema of `POST /api/push/subscriptions`: registers the browser's push
+ * subscription for the signed-in user. The body is what
+ * `PushSubscription.toJSON()` returns.
+ *
+ * @remarks
+ * `keys.p256dh` is the browser's public key and `keys.auth` its
+ * authentication secret (16 bytes in base64url), which only the server
+ * needs to encrypt messages: no response ever returns them. Subscribing the
+ * same endpoint again replaces its keys. Answered with a
+ * {@link PushSubscriptionInfoSchema} (201).
+ */
+export const PushSubscriptionRequestSchema = z.object({
+  endpoint: PushEndpointSchema,
+  /** When the subscription expires, in milliseconds since the epoch; null or absent: never. */
+  expirationTime: z
+    .number()
+    .min(0)
+    .nullish()
+    .transform((value) => value ?? null),
+  keys: z.object({
+    p256dh: WebPushKeySchema,
+    auth: z.string().regex(/^[A-Za-z0-9_-]{22}(?:==)?$/, 'Invalid authentication secret'),
+  }),
+});
+
+/** Body of `POST /api/push/subscriptions`. */
+export type PushSubscriptionRequest = z.input<typeof PushSubscriptionRequestSchema>;
+
+/** Schema of a registered push subscription, as the API returns it: no endpoint, no key. */
+export const PushSubscriptionInfoSchema = z.object({
+  id: IdSchema,
+  createdAt: TimestampSchema,
+});
+
+/** A registered push subscription. */
+export type PushSubscriptionInfo = z.infer<typeof PushSubscriptionInfoSchema>;
+
+/**
+ * Schema of `POST /api/push/unsubscribe`: removes the subscription of an
+ * endpoint (the browser knows its endpoint, not the server's id). 204, also
+ * when the endpoint was not registered.
+ */
+export const PushUnsubscribeRequestSchema = z.object({ endpoint: PushEndpointSchema });
+
+/** Body of `POST /api/push/unsubscribe`. */
+export type PushUnsubscribeRequest = z.infer<typeof PushUnsubscribeRequestSchema>;
+
+/** Longest title of a push message, in characters. */
+export const MAX_PUSH_TITLE_LENGTH = 120;
+
+/** Longest body of a push message, in characters. */
+export const MAX_PUSH_BODY_LENGTH = 240;
+
+/** Longest context line of a push message, in characters. */
+export const MAX_PUSH_CONTEXT_LENGTH = 160;
+
+/**
+ * Schema of the message the server pushes, encrypted, to a browser's
+ * service worker for one notification.
+ *
+ * @remarks
+ * The texts are shorter than the notification's and the message carries no
+ * URL, so its JSON stays under the 4 KiB a push service accepts whatever
+ * the characters (at most about 3.3 KiB, when every one needs a six-byte
+ * escape). The service worker shows `title`, `body` and `context`, sets the
+ * app badge to `unreadCount`, and on click opens the app on the session
+ * (on its notifications when `sessionId` is null); the pull request's link
+ * is in the notification itself. Nothing here is a secret.
+ */
+export const PushMessageSchema = z.object({
+  notificationId: IdSchema,
+  type: NotificationTypeSchema,
+  title: z.string().min(1).max(MAX_PUSH_TITLE_LENGTH),
+  body: z.string().max(MAX_PUSH_BODY_LENGTH),
+  context: z.string().max(MAX_PUSH_CONTEXT_LENGTH).nullable(),
+  /** Session to open, or null. */
+  sessionId: IdSchema.nullable(),
+  /** The user's unread notifications after this one. */
+  unreadCount: z.int().min(0),
+});
+
+/** The message pushed for one notification. */
+export type PushMessage = z.infer<typeof PushMessageSchema>;
+
+/**
+ * Builds the push message of a notification.
+ *
+ * @param notification - The notification.
+ * @param unreadCount - The user's unread notifications, this one included.
+ * @returns The message, with its texts cut to the push maxima.
+ */
+export function toPushMessage(notification: Notification, unreadCount: number): PushMessage {
+  return {
+    notificationId: notification.id,
+    type: notification.type,
+    title: cutToLength(notification.title, MAX_PUSH_TITLE_LENGTH),
+    body: cutToLength(notification.description, MAX_PUSH_BODY_LENGTH),
+    context:
+      notification.context === null
+        ? null
+        : cutToLength(notification.context, MAX_PUSH_CONTEXT_LENGTH),
+    sessionId: notification.sessionId,
+    unreadCount,
+  };
+}

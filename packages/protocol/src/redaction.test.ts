@@ -91,6 +91,10 @@ function enumValues(): string[] {
       for (const field of Object.values(schema.shape)) visit(field as z.ZodType);
     } else if (schema instanceof z.ZodArray) {
       visit(schema.element as z.ZodType);
+    } else if (schema instanceof z.ZodLiteral) {
+      for (const value of schema.values) values.add(String(value));
+    } else if (schema instanceof z.ZodDiscriminatedUnion) {
+      for (const option of schema.options) visit(option as z.ZodType);
     }
   };
   for (const schema of Object.values(EventPayloadSchemas)) visit(schema);
@@ -100,6 +104,8 @@ function enumValues(): string[] {
 describe('F07: redactEventPayload keeps protocol values (review round 1)', () => {
   const UUID = '0b7c5f0e-6f6e-4b8f-9f5e-2f7f8e1c3a10';
   const ID = 'identifier-equal-to-a-secret';
+  const SHA = '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+  const REPLACED = `0a1b2c3${'0'.repeat(33)}`;
   // One valid payload per event type, using the longest enum values.
   const samples: Record<SessionEventType, unknown> = {
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
@@ -121,6 +127,13 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
       commandId: UUID,
       text: 't',
       attachments: [{ id: UUID, name: 'n', mediaType: 'text/csv', size: 1 }],
+      source: {
+        kind: 'review_comments',
+        pullRequestNumber: 1,
+        origin: 'built_in',
+        reviewId: UUID,
+        commentCount: 1,
+      },
     },
     'prompt.cancelled': { commandId: UUID, reason: 'detached' },
     'turn.started': { turnId: ID, commandId: UUID },
@@ -184,6 +197,48 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
         },
       ],
     },
+    'branch.created': { branch: 'b', baseBranch: 'm', baseCommit: SHA },
+    'branch.pushed': {
+      branch: 'b',
+      headCommit: SHA,
+      previousCommit: null,
+      forced: true,
+      commitCount: 1,
+      commits: [
+        { sha: SHA, subject: 's', authoredAt: '2026-12-10T22:00:00.000Z', replaces: REPLACED },
+      ],
+    },
+    'pull_request.requested': {
+      requestId: ID,
+      turnId: ID,
+      toolCallId: ID,
+      title: 't',
+      body: 'b',
+      draft: true,
+    },
+    'pull_request.linked': {
+      commandId: UUID,
+      requestId: ID,
+      origin: 'detected',
+      number: 1,
+      title: 't',
+      draft: false,
+      headRef: 'h',
+      baseRef: 'b',
+    },
+    'pull_request.failed': {
+      commandId: UUID,
+      requestId: ID,
+      code: 'repository_unavailable',
+      message: 'm',
+    },
+    'review.submitted': {
+      reviewId: UUID,
+      turnId: ID,
+      verdict: 'changes_requested',
+      summary: 's',
+      comments: [{ path: 'd/f', line: 1, body: 'b', severity: 'suggestion' }],
+    },
     'permission.requested': {
       turnId: ID,
       requestId: ID,
@@ -221,6 +276,8 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     for (const value of enumValues()) redactor.add(value);
     redactor.add(UUID);
     redactor.add(ID);
+    redactor.add(SHA);
+    redactor.add(REPLACED);
     for (const type of SESSION_EVENT_TYPES) {
       const payload = parseEventPayload(type, samples[type]);
       const redacted = redactor.redactEventPayload(type, payload);

@@ -9,6 +9,11 @@ import {
   ModelListSourceSchema,
 } from './agent.js';
 import { AttachmentDownloadErrorCodeSchema, MAX_ATTACHMENTS_PER_PROMPT } from './attachments.js';
+import {
+  SESSION_AUTOMATION_OFF,
+  SessionAutomationPatchSchema,
+  SessionAutomationSchema,
+} from './automation.js';
 import { SessionPullRequestSchema } from './board.js';
 import {
   AgentDriverIdSchema,
@@ -20,7 +25,10 @@ import {
   TimestampSchema,
 } from './common.js';
 import { SessionEventSchema } from './events.js';
+import { GitCredentialErrorCodeSchema } from './git.js';
 import { ProjectScopeSchema } from './projects.js';
+import { PullRequestErrorCodeSchema } from './pull-requests.js';
+import { ReviewErrorCodeSchema } from './reviews.js';
 import { SessionActivitySchema, SessionRoleSchema } from './session-meta.js';
 import { SandboxStatusSchema, SessionStatusSchema } from './status.js';
 import { WorkspaceErrorCodeSchema } from './workspace.js';
@@ -97,13 +105,16 @@ export type CreateSessionRequest = z.input<typeof CreateSessionRequestSchema>;
  * @remarks
  * Server-side metadata only, answered with the updated `SessionDetail`:
  * `title` (null: show the name again), `pinned` and `archived` (set or
- * clear `pinnedAt` and `archivedAt`). Archiving does not stop the session.
+ * clear `pinnedAt` and `archivedAt`), and `automation` (the toggles to
+ * change, see `SessionAutomationSchema`). Archiving does not stop the
+ * session.
  */
 export const UpdateSessionRequestSchema = z
   .object({
     title: SessionTitleSchema.nullable().optional(),
     pinned: z.boolean().optional(),
     archived: z.boolean().optional(),
+    automation: SessionAutomationPatchSchema.optional(),
   })
   .refine(hasDefinedField, 'Nothing to update');
 
@@ -233,6 +244,8 @@ export const SessionSummarySchema = z.object({
   lastActivityAt: TimestampSchema.nullable().default(null),
   /** The session's pull request, or null. */
   pullRequest: SessionPullRequestSchema.nullable().default(null),
+  /** What the server does by itself around the pull request; all off from older servers. */
+  automation: SessionAutomationSchema.default(SESSION_AUTOMATION_OFF),
 });
 
 /** A session as returned by the API. */
@@ -297,15 +310,63 @@ export const AttachmentDownloadErrorSchema = ApiErrorSchema.extend({
 export type AttachmentDownloadError = z.infer<typeof AttachmentDownloadErrorSchema>;
 
 /**
+ * Schema of the error body of the runner's git credential route
+ * (`runnerGitCredentialPath`): the usual API error, plus the error code (its
+ * HTTP status is `GIT_CREDENTIAL_ERROR_HTTP_STATUS`).
+ *
+ * @remarks
+ * `requestId` echoes the request's correlation id when the server could
+ * read it. `retryAt` is set for `rate_limited`: the earliest time asking
+ * again can succeed. The message never contains a credential.
+ */
+export const GitCredentialErrorSchema = ApiErrorSchema.extend({
+  code: GitCredentialErrorCodeSchema,
+  requestId: IdSchema.nullable().default(null),
+  retryAt: TimestampSchema.nullable().default(null),
+});
+
+/** Error body of the git credential route. */
+export type GitCredentialError = z.infer<typeof GitCredentialErrorSchema>;
+
+/**
+ * Schema of the error body of `POST /api/sessions/:id/pull-request`: the
+ * usual API error, plus the error code (its HTTP status is
+ * `PULL_REQUEST_ERROR_HTTP_STATUS`).
+ */
+export const PullRequestApiErrorSchema = ApiErrorSchema.extend({
+  code: PullRequestErrorCodeSchema,
+});
+
+/** Error body of the route that opens a pull request. */
+export type PullRequestApiError = z.infer<typeof PullRequestApiErrorSchema>;
+
+/**
+ * Schema of the error body of the review routes when a request is refused
+ * for the state of the review: the usual API error, plus the error code
+ * (HTTP status `REVIEW_ERROR_HTTP_STATUS`).
+ */
+export const ReviewApiErrorSchema = ApiErrorSchema.extend({ code: ReviewErrorCodeSchema });
+
+/** Error body of a refused review request. */
+export type ReviewApiError = z.infer<typeof ReviewApiErrorSchema>;
+
+/**
  * SSE event names used by `GET /api/sessions/:id/stream`.
  *
  * @remarks
  * `session-event` frames carry `id: <seq>` and a {@link SessionEvent} JSON
- * body; they are replayed after `Last-Event-ID`. `status` frames carry a
- * {@link SessionDetail} snapshot and have no id: they are sent on connect and
- * whenever the session or its sandbox changes, and are never replayed.
+ * body; they are replayed after `Last-Event-ID`. The other frames are
+ * snapshots without id, sent on connect and whenever what they show
+ * changes, and never replayed: `status` carries a {@link SessionDetail},
+ * `pull-request` the session's `PullRequestDetail` or `null` when it has
+ * none, and `reviews` its `SessionReviews`.
  */
-export const SSE_EVENT_NAMES = { sessionEvent: 'session-event', status: 'status' } as const;
+export const SSE_EVENT_NAMES = {
+  sessionEvent: 'session-event',
+  status: 'status',
+  pullRequest: 'pull-request',
+  reviews: 'reviews',
+} as const;
 
 /**
  * Schema of an entry of `GET /api/drivers`.

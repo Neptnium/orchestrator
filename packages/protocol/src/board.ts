@@ -66,12 +66,23 @@ export const MergeabilitySchema = z.enum(MERGEABILITIES);
 /** Mergeability, see {@link MERGEABILITIES}. */
 export type Mergeability = z.infer<typeof MergeabilitySchema>;
 
+/**
+ * Schema of the web page of a pull request: an `https` URL of at most 500
+ * characters.
+ *
+ * @remarks
+ * The one schema for that page wherever a DTO carries it (the session's
+ * summary, the full pull request, a notification), so a value copied from
+ * one to another is always valid there.
+ */
+export const PullRequestUrlSchema = z.url({ protocol: /^https$/ }).max(500);
+
 /** Schema of the pull request of a session, as the sidebar and the board need it. */
 export const SessionPullRequestSchema = z.object({
   /** Pull request number in its repository. */
   number: z.int().min(1),
   /** Web page of the pull request. */
-  url: z.url({ protocol: /^https$/ }).max(500),
+  url: PullRequestUrlSchema,
   state: PullRequestStateSchema,
   checks: ChecksStateSchema,
   review: ReviewStateSchema,

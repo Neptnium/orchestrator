@@ -1,0 +1,569 @@
+{
+  "description": "Events, commands and bodies in the shape the git credential, pull request, review and notification additions defined them (protocol version 1, December 2026). Payloads are as the server stores them: parsed, defaults included. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
+  "logs": {
+    "worker-branch-push-pull-request-and-fixes": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "speed-trap",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001",
+          "model": "opus",
+          "effort": "xhigh",
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-10T19:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "workspace.ready",
+        "payload": {
+          "path": "/data/workspace/cctf-2",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-10T19:00:20.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "branch.created",
+        "payload": {
+          "branch": "orch/speed-trap/root",
+          "baseBranch": "main",
+          "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-10T19:00:21.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/cctf-2",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-10T19:00:25.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e01",
+          "text": "Add the Speed Trap challenge and open a pull request."
+        },
+        "ts": "2026-12-10T19:01:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e01"
+        },
+        "ts": "2026-12-10T19:01:01.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "branch.pushed",
+        "payload": {
+          "branch": "orch/speed-trap/root",
+          "headCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+          "previousCommit": null,
+          "forced": false,
+          "commitCount": 1,
+          "commits": [
+            {
+              "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+              "subject": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+              "authoredAt": "2026-12-10T19:55:00.000Z",
+              "replaces": null
+            }
+          ]
+        },
+        "ts": "2026-12-10T20:00:00.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "pull_request.requested",
+        "payload": {
+          "requestId": "pr-1",
+          "turnId": "t-1",
+          "toolCallId": "c-9",
+          "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+          "body": "Adds the challenge, its solver and the write-up.",
+          "draft": false
+        },
+        "ts": "2026-12-10T20:00:30.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "pull_request.linked",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e02",
+          "requestId": "pr-1",
+          "origin": "agent",
+          "number": 95,
+          "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+          "draft": false,
+          "headRef": "orch/speed-trap/root",
+          "baseRef": "main"
+        },
+        "ts": "2026-12-10T20:00:33.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-10T20:01:00.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e03",
+          "text": "The checks of pull request #95 failed on 0a1b2c3: build. Fix them and push.",
+          "source": {
+            "kind": "ci_failure",
+            "pullRequestNumber": 95,
+            "headCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+            "attempt": 1,
+            "checks": ["build"]
+          }
+        },
+        "ts": "2026-12-10T20:10:00.000Z"
+      },
+      {
+        "seq": 12,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-2",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e03"
+        },
+        "ts": "2026-12-10T20:10:01.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "branch.pushed",
+        "payload": {
+          "branch": "orch/speed-trap/root",
+          "headCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+          "previousCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+          "forced": false,
+          "commitCount": 1,
+          "commits": [
+            {
+              "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+              "subject": "fix(osint_multi_speed-trap_qr): build the image with the pinned base",
+              "authoredAt": null,
+              "replaces": null
+            }
+          ]
+        },
+        "ts": "2026-12-10T20:14:00.000Z"
+      },
+      {
+        "seq": 14,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-2",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-10T20:15:00.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e04",
+          "text": "A review of pull request #95 requested changes. Address its 2 comments and push.",
+          "source": {
+            "kind": "review_comments",
+            "pullRequestNumber": 95,
+            "origin": "built_in",
+            "reviewId": "5d1e6a1d-0000-4000-8000-000000000009",
+            "commentCount": 2
+          }
+        },
+        "ts": "2026-12-10T21:00:00.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e05",
+          "text": "Pull request #95 conflicts with main. Merge main and resolve the conflicts.",
+          "source": {
+            "kind": "merge_conflict",
+            "pullRequestNumber": 95,
+            "baseRef": "main",
+            "attempt": 1
+          }
+        },
+        "ts": "2026-12-10T21:00:05.000Z"
+      },
+      {
+        "seq": 17,
+        "type": "pull_request.requested",
+        "payload": {
+          "requestId": "pr-2",
+          "turnId": null,
+          "toolCallId": null,
+          "title": "Another pull request",
+          "body": "",
+          "draft": true
+        },
+        "ts": "2026-12-10T21:00:10.000Z"
+      },
+      {
+        "seq": 18,
+        "type": "pull_request.failed",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e06",
+          "requestId": "pr-2",
+          "code": "rate_limited",
+          "message": "The git host limits requests; try again later."
+        },
+        "ts": "2026-12-10T21:00:12.000Z"
+      },
+      {
+        "seq": 19,
+        "type": "branch.pushed",
+        "payload": {
+          "branch": "orch/speed-trap/root",
+          "headCommit": "1f2e3d4c5b6a79880716253443526170fedcba98",
+          "previousCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+          "forced": true,
+          "commitCount": 2,
+          "commits": [
+            {
+              "sha": "1f2e3d4c5b6a79880716253443526170fedcba98",
+              "subject": "fix(osint_multi_speed-trap_qr): build the image with the pinned base",
+              "authoredAt": null,
+              "replaces": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22"
+            },
+            {
+              "sha": "9a8b7c6d5e4f30211203f4e5d6c7b8a990817263",
+              "subject": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+              "authoredAt": "2026-12-10T19:55:00.000Z",
+              "replaces": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+            }
+          ]
+        },
+        "ts": "2026-12-10T21:05:00.000Z"
+      }
+    ],
+    "reviewer-reviews-a-pull-request": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "review-speed-trap",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "codex",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000002",
+          "model": null,
+          "effort": null,
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-10T20:30:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/cctf-2",
+          "driver": "codex",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-10T20:30:30.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e11",
+          "text": "Review pull request #95 at 065ae1e against main and submit your result.",
+          "source": {
+            "kind": "review_request",
+            "reviewId": "5d1e6a1d-0000-4000-8000-000000000009",
+            "pullRequestNumber": 95,
+            "headCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22"
+          }
+        },
+        "ts": "2026-12-10T20:30:31.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e11"
+        },
+        "ts": "2026-12-10T20:30:32.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "review.submitted",
+        "payload": {
+          "reviewId": "5d1e6a1d-0000-4000-8000-000000000009",
+          "turnId": "t-1",
+          "verdict": "changes_requested",
+          "summary": "The challenge works; two things to fix before merging.",
+          "comments": [
+            {
+              "path": "osint_multi_speed-trap_qr/README.2.md",
+              "line": 14,
+              "body": "The flag format line still says 5 attempts; the challenge allows 3.",
+              "severity": "blocking"
+            },
+            {
+              "path": "osint_multi_speed-trap_qr/challenge.toml",
+              "line": null,
+              "body": "Say in the comment why only block 2 gets a limit.",
+              "severity": "suggestion"
+            }
+          ]
+        },
+        "ts": "2026-12-10T20:58:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-10T20:58:05.000Z"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "kind": "session.attach",
+      "commandId": "6f1c6a1d-0000-4000-8000-000000000001",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "name": "speed-trap",
+      "driver": "claude-code",
+      "repoUrl": "https://github.com/example/cctf-2.git",
+      "nextSeq": 2,
+      "model": "opus",
+      "effort": "xhigh",
+      "approvalMode": "auto",
+      "branch": "orch/speed-trap/root",
+      "baseBranch": "main"
+    },
+    {
+      "kind": "session.prompt",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e03",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "text": "The checks of pull request #95 failed on 0a1b2c3: build. Fix them and push.",
+      "source": {
+        "kind": "ci_failure",
+        "pullRequestNumber": 95,
+        "headCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        "attempt": 1,
+        "checks": ["build"]
+      }
+    },
+    {
+      "kind": "session.link_pull_request",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e02",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "requestId": "pr-1",
+      "origin": "agent",
+      "number": 95,
+      "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+      "draft": false,
+      "headRef": "orch/speed-trap/root",
+      "baseRef": "main"
+    },
+    {
+      "kind": "session.fail_pull_request",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e06",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "requestId": "pr-2",
+      "code": "rate_limited",
+      "message": "The git host limits requests; try again later."
+    }
+  ],
+  "bodies": {
+    "gitCredentialRequest": {
+      "requestId": "5d1e6a1d-0000-4000-8000-000000000001",
+      "operation": "push",
+      "repoUrl": "https://github.com/example/cctf-2.git",
+      "fresh": false
+    },
+    "gitCredentialError": {
+      "statusCode": 403,
+      "error": "Forbidden",
+      "message": "The request is about another repository than the session's.",
+      "code": "repository_mismatch",
+      "requestId": "5d1e6a1d-0000-4000-8000-000000000001",
+      "retryAt": null
+    },
+    "updateSessionRequest": {
+      "automation": {
+        "archiveOnMerge": true
+      }
+    },
+    "sessionAutomation": {
+      "fixCiFailures": true,
+      "fixReviewComments": true,
+      "archiveOnMerge": false,
+      "autoReview": false
+    },
+    "pullRequestDetail": {
+      "host": "github",
+      "repository": {
+        "owner": "example",
+        "name": "cctf-2"
+      },
+      "number": 95,
+      "url": "https://github.com/example/cctf-2/pull/95",
+      "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+      "state": "open",
+      "draft": false,
+      "author": "cctf-maintainer",
+      "head": {
+        "ref": "orch/speed-trap/root",
+        "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22"
+      },
+      "base": {
+        "ref": "main",
+        "sha": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+      },
+      "changedFiles": 50,
+      "additions": 862,
+      "deletions": 0,
+      "commitCount": 2,
+      "commits": [
+        {
+          "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+          "subject": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+          "authoredAt": "2026-12-10T19:55:00.000Z",
+          "authorName": "cctf-maintainer",
+          "url": "https://github.com/example/cctf-2/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+        },
+        {
+          "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+          "subject": "fix(osint_multi_speed-trap_qr): build the image with the pinned base",
+          "authoredAt": null,
+          "authorName": null,
+          "url": null
+        }
+      ],
+      "checks": {
+        "state": "pending",
+        "items": [
+          {
+            "name": "build",
+            "state": "passing",
+            "url": "https://github.com/example/cctf-2/actions/runs/1/job/2"
+          },
+          {
+            "name": "ci/legacy",
+            "state": "pending",
+            "url": null
+          }
+        ]
+      },
+      "reviews": {
+        "state": "changes_requested",
+        "items": [
+          {
+            "id": "5d1e6a1d-0000-4000-8000-000000000009",
+            "source": "built_in",
+            "author": "GPT-6.2-Sol",
+            "state": "changes_requested",
+            "summary": "The challenge works; two things to fix before merging.",
+            "commitSha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+            "submittedAt": "2026-12-10T20:58:00.000Z",
+            "url": null
+          }
+        ]
+      },
+      "mergeability": {
+        "state": "unknown",
+        "hostState": "unknown"
+      },
+      "autoFixInProgress": true,
+      "createdAt": "2026-12-10T20:00:33.000Z",
+      "updatedAt": "2026-12-10T21:00:00.000Z",
+      "closedAt": null,
+      "mergedAt": null,
+      "syncedAt": "2026-12-10T21:00:02.000Z"
+    },
+    "reviewRun": {
+      "id": "5d1e6a1d-0000-4000-8000-000000000009",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "reviewerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60",
+      "pullRequestNumber": 95,
+      "pullRequestTitle": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+      "headCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+      "agent": {
+        "driver": "codex",
+        "model": null,
+        "effort": null
+      },
+      "trigger": "auto",
+      "status": "completed",
+      "verdict": "changes_requested",
+      "summary": "The challenge works; two things to fix before merging.",
+      "comments": [
+        {
+          "path": "osint_multi_speed-trap_qr/README.2.md",
+          "line": 14,
+          "body": "The flag format line still says 5 attempts; the challenge allows 3.",
+          "severity": "blocking"
+        },
+        {
+          "path": "osint_multi_speed-trap_qr/challenge.toml",
+          "line": null,
+          "body": "Say in the comment why only block 2 gets a limit.",
+          "severity": "suggestion"
+        }
+      ],
+      "delivery": {
+        "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e04",
+        "deliveredAt": "2026-12-10T21:00:00.000Z"
+      },
+      "reason": null,
+      "requestedAt": "2026-12-10T20:30:00.000Z",
+      "startedAt": "2026-12-10T20:30:32.000Z",
+      "endedAt": "2026-12-10T20:58:00.000Z",
+      "archivedAt": null
+    },
+    "notification": {
+      "id": "9e6b6a1d-0000-4000-8000-000000000001",
+      "type": "review_completed",
+      "title": "Review complete for PR #95",
+      "description": "The reviewer requested 2 changes.",
+      "context": "cctf-2 · OSINT multi : radar et plaque floutée (speed-trap)",
+      "projectId": "7c1d6a1d-0000-4000-8000-000000000001",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "pullRequest": {
+        "number": 95,
+        "url": "https://github.com/example/cctf-2/pull/95"
+      },
+      "readAt": null,
+      "createdAt": "2026-12-10T20:58:01.000Z"
+    },
+    "pushMessage": {
+      "notificationId": "9e6b6a1d-0000-4000-8000-000000000001",
+      "type": "review_completed",
+      "title": "Review complete for PR #95",
+      "body": "The reviewer requested 2 changes.",
+      "context": "cctf-2 · OSINT multi : radar et plaque floutée (speed-trap)",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f",
+      "unreadCount": 1
+    }
+  }
+}

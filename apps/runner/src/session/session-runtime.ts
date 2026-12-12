@@ -305,6 +305,8 @@ export class SessionRuntime {
         this.cancelTurn();
         return;
       case 'session.stop_task':
+      case 'session.link_pull_request':
+      case 'session.fail_pull_request':
         reply.reject(`${command.kind} is not supported by this runner`);
         return;
       case 'session.configure': {

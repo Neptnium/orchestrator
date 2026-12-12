@@ -26,6 +26,17 @@ export const MAX_PROMPT_LENGTH = 20_000;
 export const MAX_SESSION_NAME_LENGTH = 100;
 
 /**
+ * Shortest value the redactor treats as a secret, in characters: a shorter
+ * one is too likely to match ordinary text (see `SecretRedactor.add`).
+ *
+ * @remarks
+ * A credential the protocol carries is never shorter (see
+ * `GitCredentialResponseSchema`), so one that could not be redacted cannot
+ * be expressed.
+ */
+export const MIN_SECRET_LENGTH = 8;
+
+/**
  * Identifiers of the agent drivers a session can use.
  *
  * @remarks
@@ -54,6 +65,20 @@ export function hasDefinedField(value: object): boolean {
   return Object.values(value as Record<string, unknown>).some((field) => field !== undefined);
 }
 
+/**
+ * Cuts a string to at most `max` UTF-16 code units without leaving half of a
+ * surrogate pair at the end.
+ *
+ * @param text - The string.
+ * @param max - Largest length allowed.
+ * @returns The string, cut if longer than `max`.
+ */
+export function cutToLength(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
 /** Schema of an entity identifier (UUID, any version). */
 export const IdSchema = z.uuid();
 
@@ -68,6 +93,17 @@ export const TimestampSchema = z.iso.datetime({ offset: true });
 
 /** Schema of a per-session event sequence number (starts at 1). */
 export const SeqSchema = z.int().min(1);
+
+/**
+ * Schema of a link a DTO carries to a page outside the product (a pull
+ * request, a check run, a review).
+ *
+ * @remarks
+ * `https` only: the web app puts these in `href` attributes, and a
+ * `javascript:` or plain `http` URL from a git host must not get there. A
+ * server that holds another kind of URL sends null instead.
+ */
+export const HttpsUrlSchema = z.url({ protocol: /^https$/ }).max(2000);
 
 /**
  * Schema of a git repository URL a session may clone.

@@ -44,15 +44,38 @@ describe('queuedPrompts', () => {
       },
     });
     expect(queuedPrompts(events)).toEqual([
-      { commandId: A, text: 'a', attachments: [], seq: 1, ts: '2026-12-10T22:00:00.000Z' },
+      {
+        commandId: A,
+        text: 'a',
+        attachments: [],
+        source: null,
+        seq: 1,
+        ts: '2026-12-10T22:00:00.000Z',
+      },
       {
         commandId: B,
         text: 'b',
         attachments: [{ id: C, name: 'x.png', mediaType: 'image/png', size: 3 }],
+        source: null,
         seq: 2,
         ts: '2026-12-10T22:00:01.000Z',
       },
     ]);
+  });
+
+  it('keeps the source of a prompt the user did not type', () => {
+    const source = {
+      kind: 'ci_failure' as const,
+      pullRequestNumber: 95,
+      headCommit: '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d',
+      attempt: 1,
+      checks: ['build'],
+    };
+    const events = log(message(A), {
+      type: 'user.message',
+      payload: { commandId: B, text: 'Fix the build', source },
+    });
+    expect(queuedPrompts(events).map((prompt) => prompt.source)).toEqual([null, source]);
   });
 
   it('removes the prompt a turn names', () => {

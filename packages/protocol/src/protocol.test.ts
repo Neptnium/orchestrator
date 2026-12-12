@@ -19,6 +19,8 @@ import {
 const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
 const ID2 = '3b4f6a1d-0000-4000-8000-000000000001';
 const TS = '2026-12-10T22:00:00.000Z';
+const SHA = '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+const SHA2 = `065ae1e${'0'.repeat(33)}`;
 
 /** One valid example payload per event type; also used by docs/protocol.md review. */
 const EXAMPLES: Record<SessionEventType, unknown> = {
@@ -87,6 +89,48 @@ const EXAMPLES: Record<SessionEventType, unknown> = {
         resetsAt: TS,
         status: 'ok',
       },
+    ],
+  },
+  'branch.created': { branch: 'orch/elf-run/root', baseBranch: 'main', baseCommit: SHA },
+  'branch.pushed': {
+    branch: 'orch/elf-run/root',
+    headCommit: SHA2,
+    previousCommit: SHA,
+    forced: false,
+    commitCount: 1,
+    commits: [{ sha: SHA2, subject: 'feat: add the health check', authoredAt: TS, replaces: null }],
+  },
+  'pull_request.requested': {
+    requestId: 'pr-1',
+    turnId: 't1',
+    toolCallId: 'c4',
+    title: 'Add a health check',
+    body: 'Adds `GET /health`.',
+    draft: false,
+  },
+  'pull_request.linked': {
+    commandId: ID,
+    requestId: 'pr-1',
+    origin: 'agent',
+    number: 95,
+    title: 'Add a health check',
+    draft: false,
+    headRef: 'orch/elf-run/root',
+    baseRef: 'main',
+  },
+  'pull_request.failed': {
+    commandId: ID,
+    requestId: 'pr-1',
+    code: 'no_branch',
+    message: 'The branch is not on the git host yet.',
+  },
+  'review.submitted': {
+    reviewId: ID,
+    turnId: 't1',
+    verdict: 'changes_requested',
+    summary: 'One thing to fix.',
+    comments: [
+      { path: 'src/health.ts', line: 14, body: 'Handle the timeout.', severity: 'blocking' },
     ],
   },
   'permission.requested': {

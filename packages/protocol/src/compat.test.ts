@@ -1,21 +1,36 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  activeAutoFix,
   CreateSessionRequestSchema,
   DEFAULT_APPROVAL_MODE,
+  deriveBoardPlacement,
   DriverInfoSchema,
   foldSessionActivity,
+  GitCredentialErrorSchema,
+  GitCredentialRequestSchema,
+  NotificationSchema,
   parseRunnerMessage,
   parseServerMessage,
   parseSessionEvent,
   planProgress,
+  PROMPT_SOURCE_KINDS,
   PromptRequestSchema,
+  PullRequestDetailSchema,
+  PushMessageSchema,
   queuedPrompts,
+  ReviewRunSchema,
   runningTasks,
   SecretRedactor,
+  SESSION_AUTOMATION_OFF,
   SESSION_EVENT_TYPES,
+  SessionAutomationSchema,
+  sessionActivityEntries,
   SessionDetailSchema,
   type SessionEvent,
+  toPushMessage,
+  toSessionPullRequest,
+  UpdateSessionRequestSchema,
 } from './index.js';
 
 /**
@@ -34,6 +49,12 @@ const timeline = fixture('timeline-v1.json') as {
   commands: unknown[];
   serverMessages: unknown[];
   runnerMessages: unknown[];
+};
+const composer = fixture('composer-events-v1.json') as { logs: Record<string, unknown[]> };
+const gitReviews = fixture('git-reviews-v1.json') as {
+  logs: Record<string, unknown[]>;
+  commands: unknown[];
+  bodies: Record<string, unknown>;
 };
 const legacy = fixture('legacy-wire-v1.json') as {
   runnerCommands: unknown[];
@@ -227,5 +248,243 @@ describe('events and messages of the rich timeline, workspace and usage addition
     for (const message of timeline.runnerMessages) {
       expect(parseRunnerMessage(JSON.stringify(message))).toEqual(message);
     }
+  });
+});
+
+describe("today's events, commands and bodies, before the git, pull request, review and notification additions", () => {
+  const logs = [
+    ...Object.values(stored.logs),
+    ...Object.values(timeline.logs),
+    ...Object.values(composer.logs),
+  ];
+  const parsed = logs.map((events) => events.map((e) => parseSessionEvent(e)));
+
+  it('still parse, and parsing adds no field (resends of them stay identical)', () => {
+    expect(logs.flat().length).toBeGreaterThan(40);
+    for (const event of logs.flat()) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('cover every event type that existed, and none of the new ones', () => {
+    const types = new Set(parsed.flat().map((event) => event.type));
+    const added = [
+      'branch.created',
+      'branch.pushed',
+      'pull_request.requested',
+      'pull_request.linked',
+      'pull_request.failed',
+      'review.submitted',
+    ];
+    for (const type of added) expect(types).not.toContain(type);
+    expect([...types].sort()).toEqual(
+      SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),
+    );
+  });
+
+  it("have prompts without source: every one is the user's, and no automatic fix runs", () => {
+    const prompts = parsed.flat().filter((event) => event.type === 'user.message');
+    expect(prompts.length).toBeGreaterThan(0);
+    for (const prompt of prompts) expect(prompt.payload).not.toHaveProperty('source');
+    for (const events of parsed) {
+      expect(activeAutoFix(events)).toBeNull();
+      for (let end = 0; end <= events.length; end++) {
+        expect(queuedPrompts(events.slice(0, end)).every((prompt) => prompt.source === null)).toBe(
+          true,
+        );
+      }
+    }
+  });
+
+  it('show no activity but the workspace', () => {
+    const kinds = new Set(
+      parsed.flatMap((events) => sessionActivityEntries(events).map((entry) => entry.kind)),
+    );
+    expect([...kinds]).toEqual(['workspace_created']);
+  });
+
+  it('parse stored commands unchanged: an attach without branch, a prompt without source', () => {
+    const commands = [...legacy.runnerCommands, ...timeline.commands];
+    for (const command of commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+      expect(command).not.toHaveProperty('branch');
+      expect(command).not.toHaveProperty('source');
+    }
+  });
+
+  it('give the session of an older server every automation off', () => {
+    expect(SessionDetailSchema.parse(legacy.sessionDetail).automation).toEqual(
+      SESSION_AUTOMATION_OFF,
+    );
+  });
+
+  it('keep accepting the bodies of older clients', () => {
+    expect(UpdateSessionRequestSchema.parse({ pinned: true })).toEqual({ pinned: true });
+    expect(UpdateSessionRequestSchema.parse({ title: null, archived: false })).toEqual({
+      title: null,
+      archived: false,
+    });
+    expect(PromptRequestSchema.parse(legacy.promptRequest)).toEqual({
+      text: 'Add a health check',
+      attachmentIds: [],
+    });
+  });
+});
+
+describe('events, commands and bodies of the git, pull request, review and notification additions', () => {
+  const events = Object.values(gitReviews.logs).flat();
+  const worker = (gitReviews.logs['worker-branch-push-pull-request-and-fixes'] ?? []).map((e) =>
+    parseSessionEvent(e),
+  );
+  const reviewer = (gitReviews.logs['reviewer-reviews-a-pull-request'] ?? []).map((e) =>
+    parseSessionEvent(e),
+  );
+
+  it('cover every event type they added, and every prompt source', () => {
+    const types = new Set(events.map((e) => (e as SessionEvent).type));
+    for (const type of [
+      'branch.created',
+      'branch.pushed',
+      'pull_request.requested',
+      'pull_request.linked',
+      'pull_request.failed',
+      'review.submitted',
+    ]) {
+      expect(types).toContain(type);
+    }
+    const sources = [...worker, ...reviewer].flatMap((event) =>
+      event.type === 'user.message' && event.payload.source !== undefined
+        ? [event.payload.source.kind]
+        : [],
+    );
+    expect([...new Set(sources)].sort()).toEqual([...PROMPT_SOURCE_KINDS].sort());
+  });
+
+  it('still parse, and parsing adds no field', () => {
+    for (const event of events) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('survive redaction of values they hold as known secrets, still valid', () => {
+    const redactor = new SecretRedactor();
+    for (const value of [
+      'osint_multi_speed-trap_qr',
+      'orch/speed-trap/root',
+      'review_comments',
+      '065ae1e0b01f91b314f59955a4e4d4e80d8edf22',
+      '5d1e6a1d-0000-4000-8000-000000000009',
+      '2026-12-10T19:55:00.000Z',
+      'changes_requested',
+    ]) {
+      redactor.add(value);
+    }
+    for (const event of [...worker, ...reviewer]) {
+      const payload = redactor.redactEventPayload(event.type, event.payload);
+      expect(parseSessionEvent({ ...event, payload })).toBeTruthy();
+    }
+    const submitted = reviewer.find((event) => event.type === 'review.submitted');
+    const redacted =
+      submitted?.type === 'review.submitted'
+        ? redactor.redactEventPayload('review.submitted', submitted.payload)
+        : null;
+    // Both comments are on paths that hold a registered value: they are left out.
+    expect(redacted).toMatchObject({ verdict: 'changes_requested', comments: [] });
+  });
+
+  it('keep the session status and activity projections as before', () => {
+    expect(foldSessionActivity(worker)).toEqual({ status: 'ready', activity: 'idle' });
+    expect(foldSessionActivity(reviewer)).toEqual({ status: 'ready', activity: 'idle' });
+  });
+
+  it('fold to the expected automatic fix and prompt queue', () => {
+    expect(activeAutoFix(worker.slice(0, 10))).toBeNull();
+    expect(activeAutoFix(worker.slice(0, 11))).toMatchObject({
+      source: { kind: 'ci_failure', attempt: 1 },
+      turnId: null,
+    });
+    expect(activeAutoFix(worker.slice(0, 13))).toMatchObject({
+      source: { kind: 'ci_failure' },
+      turnId: 't-2',
+    });
+    expect(activeAutoFix(worker.slice(0, 14))).toBeNull();
+    expect(activeAutoFix(worker)).toMatchObject({
+      source: { kind: 'review_comments', commentCount: 2 },
+      turnId: null,
+    });
+    expect(queuedPrompts(worker).map((prompt) => prompt.source?.kind)).toEqual([
+      'review_comments',
+      'merge_conflict',
+    ]);
+    expect(activeAutoFix(reviewer)).toBeNull();
+  });
+
+  it('fold to the expected activity', () => {
+    expect(sessionActivityEntries(worker).map((entry) => [entry.verb, entry.detail])).toEqual([
+      ['Resolving conflicts', 'main'],
+      ['Addressing review', '2 comments'],
+      ['Committed', 'fix(osint_multi_speed-trap_qr): build the image with the pinned base'],
+      ['Fixing CI failures', 'build'],
+      ['Opened PR #95', null],
+      ['Committed', 'feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge'],
+      ['Created branch', 'orch/speed-trap/root'],
+      ['Created workspace', null],
+    ]);
+    expect(sessionActivityEntries(reviewer).map((entry) => [entry.verb, entry.detail])).toEqual([
+      ['Requested changes', '2 comments'],
+      ['Reviewing PR #95', null],
+    ]);
+  });
+
+  it('parse the commands unchanged', () => {
+    expect(gitReviews.commands).toHaveLength(4);
+    for (const command of gitReviews.commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+    }
+  });
+
+  it('parse the bodies unchanged', () => {
+    const { bodies } = gitReviews;
+    expect(GitCredentialRequestSchema.parse(bodies.gitCredentialRequest)).toEqual(
+      bodies.gitCredentialRequest,
+    );
+    expect(GitCredentialErrorSchema.parse(bodies.gitCredentialError)).toEqual(
+      bodies.gitCredentialError,
+    );
+    expect(UpdateSessionRequestSchema.parse(bodies.updateSessionRequest)).toEqual(
+      bodies.updateSessionRequest,
+    );
+    expect(SessionAutomationSchema.parse(bodies.sessionAutomation)).toEqual(
+      bodies.sessionAutomation,
+    );
+    expect(PullRequestDetailSchema.parse(bodies.pullRequestDetail)).toEqual(
+      bodies.pullRequestDetail,
+    );
+    expect(ReviewRunSchema.parse(bodies.reviewRun)).toEqual(bodies.reviewRun);
+    expect(NotificationSchema.parse(bodies.notification)).toEqual(bodies.notification);
+    expect(PushMessageSchema.parse(bodies.pushMessage)).toEqual(bodies.pushMessage);
+    expect(toPushMessage(NotificationSchema.parse(bodies.notification), 1)).toEqual(
+      bodies.pushMessage,
+    );
+  });
+
+  it('place the pull request on the board of the first protocol change', () => {
+    const pullRequest = toSessionPullRequest(
+      PullRequestDetailSchema.parse(gitReviews.bodies.pullRequestDetail),
+    );
+    expect(pullRequest).toEqual({
+      number: 95,
+      url: 'https://github.com/example/cctf-2/pull/95',
+      state: 'open',
+      checks: 'pending',
+      review: 'changes_requested',
+      mergeable: 'unknown',
+      autoFixInProgress: true,
+    });
+    expect(
+      deriveBoardPlacement({ role: 'worker', archived: false, activity: 'idle', pullRequest }),
+    ).toEqual({ stage: 'in_review', state: 'fixing_review' });
   });
 });

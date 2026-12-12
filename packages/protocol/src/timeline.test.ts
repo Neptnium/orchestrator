@@ -392,6 +392,11 @@ describe('capabilities', () => {
       'files.changed',
       'usage.updated',
       'workspace.rpc',
+      'git.credentials',
+      'git.branches',
+      'pull_requests',
+      'prompt.source',
+      'reviews',
     ]);
   });
 
