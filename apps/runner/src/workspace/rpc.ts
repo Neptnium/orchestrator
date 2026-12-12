@@ -212,6 +212,7 @@ async function read(
   cwd: string,
   file: FileHandle,
   request: Extract<WorkspaceRequest, { op: 'read' }>,
+  canonicalPath: string,
   signal: AbortSignal,
 ): Promise<WorkspaceRpcResult> {
   const { path, maxBytes } = request;
@@ -227,7 +228,7 @@ async function read(
 
   const prefix = bytes.subarray(0, length);
   const git = await optionalGitMarks(cwd, signal);
-  const gitState = git?.state(path, false) ?? null;
+  const gitState = git?.state(canonicalPath, false) ?? null;
   let text: string;
   try {
     if (prefix.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) throw new Error('NUL byte');
@@ -341,7 +342,7 @@ export async function workspaceRpc(
         if (!(await entry.stat()).isFile()) {
           throw new WorkspaceError('not_a_file', 'Workspace entry is not a regular file');
         }
-        return await read(cwd, entry, request, signal);
+        return await read(cwd, entry, request, path, signal);
       } finally {
         await entry.close();
       }

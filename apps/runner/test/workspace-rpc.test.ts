@@ -233,6 +233,38 @@ describe('workspace RPC', () => {
     });
   });
 
+  it('uses the target Git mark when previewing files through symbolic links', async () => {
+    initRepo();
+    await mkdir(join(root, 'real'));
+    await writeFile(join(root, '.gitignore'), '*.tmp\n');
+    await writeFile(join(root, 'real', 'tracked.txt'), 'original');
+    git('add', '.');
+    git('commit', '-m', 'track a file');
+    await writeFile(join(root, 'real', 'tracked.txt'), 'modified');
+    await writeFile(join(root, 'real', 'new.txt'), 'untracked');
+    await writeFile(join(root, 'real', 'ignored.tmp'), 'ignored');
+    await symlink('real', join(root, 'alias'));
+    await symlink('real/tracked.txt', join(root, 'file-link'));
+
+    const entries = (await listing('alias')).entries;
+    expect(entries.map(({ name, git }) => [name, git])).toEqual([
+      ['ignored.tmp', 'ignored'],
+      ['new.txt', 'new'],
+      ['tracked.txt', 'modified'],
+    ]);
+    for (const entry of entries) {
+      const path = `alias/${entry.name}`;
+      expect(await file(path)).toMatchObject({
+        status: 'ok',
+        response: { path, git: entry.git },
+      });
+    }
+    expect(await file('file-link')).toMatchObject({
+      status: 'ok',
+      response: { path: 'file-link', content: 'modified', git: 'modified' },
+    });
+  });
+
   it('caps reads and classifies bytes without splitting UTF-8 characters', async () => {
     await writeFile(join(root, 'binary'), Buffer.from([0x61, 0x00, 0x62]));
     await writeFile(join(root, 'invalid'), Buffer.from([0x61, 0xff]));
