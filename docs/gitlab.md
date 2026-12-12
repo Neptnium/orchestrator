@@ -142,7 +142,8 @@ session's project, for reads too.
   its instance, so without a confinement the token would reach beyond the
   session's project. The two confinements:
   - **On gitlab.com,** which has no Internal visibility. Project access
-    tokens there need Premium or Ultimate.
+    tokens there need Premium or Ultimate. In a Free namespace, GitLab's
+    refusal makes the server fall back to read for that project (below).
   - **On any other GitLab, with "Allow workers to push (External bots)",**
     and a connection authorized by an administrator with the `admin_mode`
     scope. For each new token, the server marks its bot user External and
@@ -152,6 +153,13 @@ session's project, for reads too.
 - **Without a confinement,** workers fetch only. Their push request is
   answered with read access, GitLab refuses the push, and the settings page
   says "Workers cannot push to this GitLab".
+- **A refused push token:** GitLab refusing a project access token for a
+  project (a Free namespace, a user who is not a Maintainer, an External flag
+  that does not stick) is answered with a deploy token for that same request,
+  so a worker, which asks `push` even to clone, keeps reading the project.
+  The refusal is recorded for the project. For an hour its push requests get
+  read access without asking GitLab, and the project shows "Workers cannot
+  push to this project". An outage is not a refusal.
 - **Revocation:** each answer says `expiresAt` one hour ahead, and the
   server revokes every token at that time (a job scheduled when it is
   issued), and every token of a session when the session ends. GitLab's own
@@ -167,7 +175,10 @@ session's project, for reads too.
   A read-write deploy key per session (confined to its project, every tier)
   would close this without an admin token; it needs SSH in the runner. See
   [protocol.md](protocol.md), "Repository credentials on GitLab".
-- **No push in gitlab.com Free namespaces:** no project access tokens there.
+- **No push in gitlab.com Free namespaces:** there are no project access
+  tokens there. The worker still clones and fetches: GitLab's refusal of the
+  push token is answered with a deploy token. The refusal is remembered for
+  that project for an hour and shown on it ("push_refused").
 - **Expiry is a day, not an hour.** If every revocation attempt fails, a
   token lives until its date: at most about 26 hours.
 - **A Maintainer must connect:** both token kinds need the Maintainer or
@@ -226,8 +237,9 @@ with scripted faults and rate limits.
   - that GitLab accepts an OAuth token with `api` to create and delete
     deploy tokens, and to create, rotate and delete project access tokens.
     Its docs say the project access token endpoint wants a personal access
-    token; if it refuses an OAuth token, push has no path through this
-    connection, and it answers `forbidden`;
+    token. If it refuses an OAuth token, push has no path through this
+    connection: each push request is answered with a deploy token, and the
+    refusal is recorded;
   - that a project deploy token cannot clone another project, an Internal
     one included (the docs say its "permissions apply only to the project",
     and a deploy token is not a user);

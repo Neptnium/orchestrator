@@ -162,26 +162,82 @@ export function hasSourceControlCapability(
 }
 
 /**
+ * How long a provider's refusal of a push credential for one repository
+ * holds, in milliseconds: until then, push requests for that repository get
+ * read access without asking the provider again ({@link isPushRefusalActive}).
+ */
+export const REPOSITORY_PUSH_REFUSAL_RETRY_MS = 60 * 60 * 1000;
+
+/**
+ * Failures of a push credential's issuance that mean the provider refuses
+ * write access to this repository (`GitHostError.kind`), as opposed to an
+ * outage: `forbidden` (no role, no permission, a tier without project
+ * access tokens), `not_found` (a feature the provider hides with a 404),
+ * `validation` (a request the provider declines). `unauthorized`,
+ * `rate_limited`, `server`, `transport` and `timeout` are not refusals.
+ */
+export const PUSH_REFUSAL_ERROR_KINDS = ['forbidden', 'not_found', 'validation'] as const;
+
+/**
+ * Tells whether a failure to issue a push credential is the provider
+ * refusing write access to the repository.
+ *
+ * @param kind - The failure's kind (`GitHostError.kind`).
+ * @returns True for {@link PUSH_REFUSAL_ERROR_KINDS}.
+ */
+export function isPushRefusal(kind: string): boolean {
+  return (PUSH_REFUSAL_ERROR_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * Tells whether a recorded refusal of push credentials for a repository
+ * still holds.
+ *
+ * @param refusedAt - When the provider last refused (ISO 8601), or null.
+ * @param now - Current time, in milliseconds since the epoch.
+ * @returns True within {@link REPOSITORY_PUSH_REFUSAL_RETRY_MS} of the refusal.
+ */
+export function isPushRefusalActive(refusedAt: string | null, now: number): boolean {
+  if (refusedAt === null) return false;
+  const at = Date.parse(refusedAt);
+  return !Number.isNaN(at) && now - at < REPOSITORY_PUSH_REFUSAL_RETRY_MS;
+}
+
+/**
  * Caps the repository access a git credential may carry by what the
- * connection that serves the repository declares.
+ * connection that serves the repository declares, and by what the provider
+ * refused for that repository.
  *
  * @remarks
- * The server applies it after `decideGitCredential`: `write` needs
- * `repository_push`, and falls back to `read` without it, so a worker on a
- * connection that cannot push still clones and fetches (its runner asks
- * `push` for every git operation); its push is then refused by the
- * provider. `read` needs `repository_fetch`. Null: no credential
- * (`not_configured`; git goes on without one).
+ * The server applies it after `decideGitCredential`. `write` needs
+ * `repository_push` and no active refusal for the repository
+ * ({@link isPushRefusalActive}); otherwise it falls back to `read`, so a
+ * worker that cannot push still clones and fetches (its runner asks `push`
+ * for every git operation), and its push is then refused by the provider.
+ * `read` needs `repository_fetch`. Null: no credential (`not_configured`;
+ * git goes on without one).
+ *
+ * The same fallback applies within one request: when the provider refuses
+ * the push credential ({@link isPushRefusal}), the server records the
+ * refusal for the repository and answers that request with a read
+ * credential instead of an error.
  *
  * @param access - The access `decideGitCredential` allowed.
  * @param connection - The declared capabilities of the connection.
+ * @param repository - `pushRefused`: an active refusal of push
+ *   credentials for this repository; default false.
  * @returns The access to issue, or null.
  */
 export function grantableRepositoryAccess(
   access: 'read' | 'write',
   connection: { capabilities: readonly string[] },
+  repository: { pushRefused: boolean } = { pushRefused: false },
 ): 'read' | 'write' | null {
-  if (access === 'write' && hasSourceControlCapability(connection, 'repository_push')) {
+  if (
+    access === 'write' &&
+    !repository.pushRefused &&
+    hasSourceControlCapability(connection, 'repository_push')
+  ) {
     return 'write';
   }
   return hasSourceControlCapability(connection, 'repository_fetch') ? 'read' : null;
@@ -485,11 +541,17 @@ export type SourceControlStatusReason = (typeof SOURCE_CONTROL_STATUS_REASONS)[n
  * - `webhook_secret_missing`: the server holds no webhook secret for the
  *   App (an App of the environment without `ORCH_GITHUB_WEBHOOK_SECRET`, an
  *   App created on a plain `http` origin); the server polls.
+ * - `push_refused`: for one repository (`Project.sourceControl`), the
+ *   provider refused a push credential within
+ *   {@link REPOSITORY_PUSH_REFUSAL_RETRY_MS} (a gitlab.com Free namespace,
+ *   which has no project access tokens; a user who is not a Maintainer; an
+ *   App without write access to contents). Its workers fetch only.
  */
 export const SOURCE_CONTROL_LIMITATION_REASONS = [
   'push_not_confined',
   'admin_required',
   'webhook_secret_missing',
+  'push_refused',
 ] as const;
 
 /** A limitation reason this protocol version knows, see {@link SOURCE_CONTROL_LIMITATION_REASONS}. */
@@ -1753,9 +1815,17 @@ export const ProjectSourceControlSchema = z.object({
   vcs: SourceControlNameSchema,
   displayName: z.string(),
   status: SourceControlConnectionStatusSchema,
-  /** The connection's capabilities ({@link SOURCE_CONTROL_CAPABILITIES}). */
+  /**
+   * The connection's capabilities for this repository
+   * ({@link SOURCE_CONTROL_CAPABILITIES}): without `repository_push` while
+   * the provider's refusal of push credentials for it is active
+   * ({@link isPushRefusalActive}).
+   */
   capabilities: z.array(SourceControlNameSchema).max(50),
-  /** The connection's limitations ("Workers cannot push to this GitLab"). */
+  /**
+   * The connection's limitations, plus `push_refused` for this repository
+   * ("Workers cannot push to this project").
+   */
   limitations: z.array(SourceControlLimitationSchema).max(50),
 });
 

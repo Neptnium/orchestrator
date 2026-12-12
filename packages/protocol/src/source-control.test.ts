@@ -9,6 +9,10 @@ import {
   GITLAB_PUSH_CONFINEMENTS,
   gitLabPushConfinement,
   grantableRepositoryAccess,
+  isPushRefusal,
+  isPushRefusalActive,
+  PUSH_REFUSAL_ERROR_KINDS,
+  REPOSITORY_PUSH_REFUSAL_RETRY_MS,
   GIT_HOST_LABELS,
   GIT_HOSTS,
   GITHUB_APP_CALLBACK_PATH,
@@ -194,6 +198,7 @@ describe('source control providers', () => {
       'push_not_confined',
       'admin_required',
       'webhook_secret_missing',
+      'push_refused',
     ]);
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.github.connectMethod).toBe('app_manifest');
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.connectMethod).toBe('oauth_application');
@@ -253,6 +258,31 @@ describe('source control providers', () => {
     expect(grantableRepositoryAccess('write', { capabilities: ['repository_push'] })).toBe('write');
     expect(grantableRepositoryAccess('read', { capabilities: ['repository_push'] })).toBeNull();
     expect(grantableRepositoryAccess('write', { capabilities: ['change_requests'] })).toBeNull();
+  });
+
+  it('keep read access for a repository whose push credentials the provider refused', () => {
+    // gitlab.com declares push, but a Free namespace has no project access tokens.
+    const gitlabCom = { capabilities: [...SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities] };
+    expect(grantableRepositoryAccess('write', gitlabCom)).toBe('write');
+    expect(grantableRepositoryAccess('write', gitlabCom, { pushRefused: true })).toBe('read');
+    expect(grantableRepositoryAccess('read', gitlabCom, { pushRefused: true })).toBe('read');
+    expect(grantableRepositoryAccess('write', github, { pushRefused: false })).toBe('write');
+    // Only a refusal falls back to read; an outage is answered as it is.
+    for (const kind of ['forbidden', 'not_found', 'validation'])
+      expect(isPushRefusal(kind)).toBe(true);
+    for (const kind of ['unauthorized', 'rate_limited', 'server', 'transport', 'timeout']) {
+      expect(isPushRefusal(kind)).toBe(false);
+    }
+    expect(PUSH_REFUSAL_ERROR_KINDS).toEqual(['forbidden', 'not_found', 'validation']);
+  });
+
+  it('retry push for a repository an hour after the provider refused it', () => {
+    const at = Date.parse(TS);
+    expect(isPushRefusalActive(null, at)).toBe(false);
+    expect(isPushRefusalActive(TS, at)).toBe(true);
+    expect(isPushRefusalActive(TS, at + REPOSITORY_PUSH_REFUSAL_RETRY_MS - 1)).toBe(true);
+    expect(isPushRefusalActive(TS, at + REPOSITORY_PUSH_REFUSAL_RETRY_MS)).toBe(false);
+    expect(isPushRefusalActive('not a date', at)).toBe(false);
   });
 });
 

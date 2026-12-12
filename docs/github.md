@@ -265,7 +265,12 @@ enforced by the server; a runner is not trusted to apply any of them.
    fetch; write to push, for a worker session that has a branch. Never a
    permission on pull requests, workflows or settings. The answer of the git
    host client is checked once more before it leaves: anything but that one
-   permission is not handed out.
+   permission is not handed out. When GitHub refuses the write token (an
+   installation without write access to contents), the same request is
+   answered with a read token, and the refusal is remembered for the
+   repository for an hour (`isPushRefusalActive`). A worker, which asks for
+   write access even to clone, keeps reading the repository
+   ([protocol.md](protocol.md), "Git credentials", "Errors").
 4. **One token per request.** Each answer is a new token, asked `exclusive`.
    Two sandboxes of the same repository never hold the same one, and the
    server never answers a request with a token it issued before. A token

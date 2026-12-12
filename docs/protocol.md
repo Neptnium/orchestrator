@@ -2110,7 +2110,11 @@ reason (`SOURCE_CONTROL_LIMITATION_REASONS`):
 - `push_not_confined`: a GitLab connection whose push credentials GitLab
   cannot be shown to confine has no `repository_push`;
 - `admin_required`: push through External bots was asked without an
-  administrator's authorization.
+  administrator's authorization;
+- `push_refused`, for one repository only (on `Project.sourceControl`): the
+  provider refused a push credential for it within the last hour
+  (`REPOSITORY_PUSH_REFUSAL_RETRY_MS`). For example, a gitlab.com Free
+  namespace has no project access tokens. Its workers fetch only.
 
 A client offers a feature only when the connection that serves the project
 declares it (`hasSourceControlCapability`,
@@ -2793,8 +2797,9 @@ connection's check (`gitLabPushConfinement`) and recorded in
    Dedicated feature (user/public_access). A project access token then
    reads its own project, and public projects that anyone can read. This is
    verified by the base URL. Project access tokens there need Premium or
-   Ultimate; in a Free namespace GitLab refuses to create one, and the
-   request answers `forbidden`.
+   Ultimate. In a Free namespace GitLab refuses to create one; that is a
+   refusal for the repository, so the request is answered with a deploy
+   token instead (below).
 2. **`external_bot`: any other GitLab, with the admin's opt-in**
    (`pushThroughExternalBots` at registration). GitLab confines an External
    user: it "can access internal or private groups and projects where they
@@ -2810,8 +2815,9 @@ connection's check (`gitLabPushConfinement`) and recorded in
      (`PUT /users/:user_id` with `external=true`; `user_id` is in the token's
      create answer), then reads it back (`GET /users/:user_id`, where an
      administrator sees `external`). If either step fails, the server
-     revokes the token and answers `forbidden`. A bot never holds a token
-     the sandbox has while the bot is still internal.
+     revokes the token, and the request is answered with a deploy token
+     (below). A bot never holds a token the sandbox has while the bot is
+     still internal.
    - **The cost:** the server holds an administrator's token for that
      GitLab, sealed like every secret. That is why it is opt-in.
 
@@ -2857,9 +2863,28 @@ limitation `push_not_confined`. **What the product does then:**
 - **Session end:** every token of the session is revoked at once.
 - **If revocation keeps failing,** the date still ends the token: at most
   about 26 hours.
-- **Errors.** GitLab refusing (not a Maintainer, a Free namespace on
-  gitlab.com, an External flag that does not stick) answers `forbidden`,
-  with the reason in the server's log.
+- **A push credential refused: read access for that repository.** A worker
+  asks `push` for every git operation, clones included. So a refusal of the
+  push credential must not leave it without any credential.
+  - **Which failures count as a refusal:** GitLab refusing the project
+    access token (`forbidden`, `not_found` or `validation`:
+    `PUSH_REFUSAL_ERROR_KINDS`, `isPushRefusal`). Examples: a Free namespace
+    on gitlab.com, a user who is not a Maintainer, an External flag that
+    does not stick.
+  - **The same request** is answered with a deploy token (read).
+  - **The refusal is recorded** in Postgres, for the connection and the
+    repository, with its time and reason. While it is active
+    (`isPushRefusalActive`, one hour, `REPOSITORY_PUSH_REFUSAL_RETRY_MS`),
+    push requests for that repository get read access without asking GitLab
+    (`grantableRepositoryAccess` with `pushRefused`).
+  - **The project shows it:** `Project.sourceControl` drops `repository_push`
+    and lists `push_refused`, with the reason in its message. After the hour
+    the server tries again, so an upgrade or a new role is picked up.
+  - **What does not count:** an outage (`rate_limited`, `server`,
+    `transport`, `timeout`) and a rejected connection token (`unauthorized`).
+    These are answered as they are, with no fallback and nothing recorded.
+  - **If the deploy token is refused too** (the user is not a Maintainer),
+    the answer is `forbidden`.
 
 **Not used:** fine-grained personal tokens (no API to issue them) and deploy
 keys (SSH only). A read-write deploy key per session is the way to push on
@@ -3109,11 +3134,22 @@ The message never contains a credential.
 credential from the git host client of the connection that serves the
 session's repository ("Source control", "Which connection serves a
 repository"). First it caps the access `decideGitCredential` allowed by what
-that connection declares (`grantableRepositoryAccess`): `write` needs
-`repository_push` and becomes `read` without it, `read` needs
-`repository_fetch`, and nothing left is `not_configured`. A provider
-declares a capability only for credentials it confines to the one
-repository itself, reads included. Then it calls `issueRepositoryCredential`
+that connection declares, and by what the provider refused for that
+repository (`grantableRepositoryAccess`):
+
+- `write` needs `repository_push` and no active refusal of push credentials
+  for the repository (`isPushRefusalActive`), and becomes `read` otherwise;
+- `read` needs `repository_fetch`;
+- with nothing left, the answer is `not_configured`.
+
+A provider declares a capability only for credentials it confines to the one
+repository itself, reads included. When the provider refuses the push
+credential itself (`isPushRefusal`: `forbidden`, `not_found` or
+`validation`, not an outage), the server records the refusal for the
+repository and answers that same request with a read credential. A worker,
+whose runner asks `push` even to clone, thus keeps reading a repository it
+cannot write. This holds on GitHub too, for an App without write access to
+contents ("Repository credentials on GitLab"). Then it calls `issueRepositoryCredential`
 with `contents: read` or `contents: write`: an installation token on GitHub
 ([github.md](github.md)); a deploy token to read, or a project access token
 to push under a verified confinement, on GitLab ("Repository credentials on
