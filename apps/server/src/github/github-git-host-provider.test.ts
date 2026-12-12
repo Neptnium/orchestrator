@@ -1010,6 +1010,63 @@ describe('GitHubGitHostProvider: least privilege and renewal', () => {
     expect(fake.rateLimit.remaining).toBe(quota - 1);
   });
 
+  it('reports the validator of each answer: the same until the answer changes', async () => {
+    const provider = github();
+    const pull = widgets.pulls[0]!;
+    const sha = pull.head.sha;
+    for (let index = 0; index < 120; index += 1) fake.addCommit(pull, { message: `c${index}` });
+    const poll = async (): Promise<Record<string, string | null | undefined>> => {
+      const seen: Record<string, string | null | undefined> = {};
+      const report = (part: string) => ({
+        onValidator: (validator: string | null) => {
+          expect(part in seen, `${part} reported once`).toBe(false);
+          seen[part] = validator;
+        },
+      });
+      await provider.getRepository(WIDGETS, report('repository'));
+      await provider.getPullRequest(WIDGETS, 1, report('pull'));
+      await provider.listPullRequestCommits(WIDGETS, 1, report('commits'));
+      await provider.listCheckRuns(WIDGETS, sha, report('checkRuns'));
+      await provider.getCombinedStatus(WIDGETS, sha, report('status'));
+      await provider.listReviews(WIDGETS, 1, report('reviews'));
+      await provider.listReviewComments(WIDGETS, 1, report('comments'));
+      await provider.findPullRequestsByHead(WIDGETS, { branch: pull.head.ref }, report('byHead'));
+      return seen;
+    };
+    const first = await poll();
+    expect(Object.keys(first)).toHaveLength(8);
+    for (const validator of Object.values(first)) expect(validator).toMatch(/^W\/"/);
+    // Two pages of commits: one ETag per page.
+    expect(first.commits?.split(' ')).toHaveLength(2);
+
+    // Revalidated answers (304) report the validator of the copy they confirm.
+    expect(await poll()).toEqual(first);
+
+    fake.addReview(pull, { user: 'reviewer', state: 'APPROVED' });
+    fake.addCommit(pull, { message: 'one more' });
+    const third = await poll();
+    expect(third.reviews).not.toBe(first.reviews);
+    expect(third.commits).not.toBe(first.commits);
+    // The pull request counts its commits; the other answers did not change.
+    expect(third.pull).not.toBe(first.pull);
+    expect({ ...third, reviews: '', commits: '', pull: '' }).toEqual({
+      ...first,
+      reviews: '',
+      commits: '',
+      pull: '',
+    });
+  });
+
+  it('reports no validator for an operation that fails', async () => {
+    const provider = github();
+    const seen: (string | null)[] = [];
+    const options = { onValidator: (validator: string | null) => seen.push(validator) };
+    await failure(provider.getPullRequest(WIDGETS, 404, options), 'not_found');
+    fake.failNext({ path: /\/reviews$/, status: 500, times: 4 });
+    await failure(provider.listReviews(WIDGETS, 1, options), 'server');
+    expect(seen).toEqual([]);
+  });
+
   it('replaces a token the host rejects, once', async () => {
     const provider = github();
     await provider.getPullRequest(WIDGETS, 1);
