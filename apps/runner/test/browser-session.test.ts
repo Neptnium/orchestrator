@@ -31,6 +31,7 @@ const TIMINGS: BrowserTimings = {
   navigatedSettleMs: 20,
   agentIdleMs: 800,
   navigationTimeoutMs: 400,
+  coldNavigationTimeoutMs: 850,
   loadTimeoutMs: 300,
 };
 
@@ -145,6 +146,17 @@ it('closes the recorded browser after its runner restarts', async () => {
 });
 
 describe('user commands', () => {
+  it('lets a cold browser start after the warm navigation budget', async () => {
+    await manager.close();
+    await start({
+      launcher: async (options) => {
+        await delay(TIMINGS.navigationTimeoutMs + 120);
+        return fake.launcher(options);
+      },
+    });
+    expect(await ask({ op: 'navigate', url: 'http://localhost/cold' })).toEqual({ status: 'ok' });
+  });
+
   it('expires a cold navigation without applying it after the browser starts', async () => {
     await manager.close();
     let releaseStartup!: () => void;
@@ -159,7 +171,10 @@ describe('user commands', () => {
     });
     const navigation = ask({ op: 'navigate', url: 'http://localhost/late' });
     try {
-      const bounded = await Promise.race([navigation, delay(TIMINGS.navigationTimeoutMs + 200)]);
+      const bounded = await Promise.race([
+        navigation,
+        delay(TIMINGS.coldNavigationTimeoutMs + 200),
+      ]);
       expect(bounded).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
     } finally {
       releaseStartup();
@@ -240,6 +255,33 @@ describe('user commands', () => {
       await waitFor(() => fake.sent('Page.navigateToHistoryEntry').length === 1, 'Back requested');
       fake.pageNavigates(`http://localhost/${page}`);
       expect(await back).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
+      expect(fake.sent('Page.stopLoading')).toEqual([]);
+    },
+  );
+
+  it('shares the Back deadline with its history read and answers without waiting for cleanup', async () => {
+    await ask({ op: 'navigate', url: 'http://localhost/one' });
+    await ask({ op: 'navigate', url: 'http://localhost/two' });
+    fake.historyReadDelayMs = 300;
+    fake.holdHistoryCommit = true;
+    fake.holdStopLoading = true;
+    const back = ask({ op: 'back' });
+    const bounded = await Promise.race([back, delay(TIMINGS.navigationTimeoutMs + 250)]);
+    expect(bounded).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
+    await waitFor(() => fake.sent('Page.stopLoading').length === 1, 'stop loading');
+  });
+
+  it.each(['fragment', 'document'])(
+    'fails Reload when another %s navigation commits',
+    async (kind) => {
+      const url = 'http://localhost/one';
+      await ask({ op: 'navigate', url });
+      fake.holdReloadCommit = true;
+      const reload = ask({ op: 'reload' });
+      await waitFor(() => fake.sent('Page.reload').length === 1, 'Reload requested');
+      if (kind === 'fragment') fake.pageFragment(`${url}#changed`);
+      else fake.pageNavigates(url);
+      expect(await reload).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
       expect(fake.sent('Page.stopLoading')).toEqual([]);
     },
   );

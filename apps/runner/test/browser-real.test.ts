@@ -134,7 +134,7 @@ describe.skipIf(executable === null)(
       // The indicator's delay is long: on a busy machine two tool calls of one
       // turn must not look like two browsing periods.
       // Allow cold Chromium startup on CI. The fake CDP suite tests the deadline.
-      timings: { navigationTimeoutMs: 30_000, agentIdleMs: 20_000 },
+      timings: { coldNavigationTimeoutMs: 30_000, navigationTimeoutMs: 2500, agentIdleMs: 20_000 },
     };
     const config = { browser: { executable, noSandbox, idleCloseMs: 600_000 }, fakeSpeed: 0.05 };
 

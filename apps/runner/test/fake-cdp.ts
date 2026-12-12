@@ -11,6 +11,7 @@
  */
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as schedule } from 'node:timers';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { BrowserLauncher } from '../src/browser/launcher.js';
 
@@ -56,6 +57,12 @@ export class FakeCdpBrowser {
   failLaunch = false;
   /** A history command answers but its navigation has yet to commit. */
   holdHistoryCommit = false;
+  /** A reload begins but has yet to commit. */
+  holdReloadCommit = false;
+  /** The browser does not acknowledge the stop command. */
+  holdStopLoading = false;
+  /** Delay before answering a history query. */
+  historyReadDelayMs = 0;
   /** Commands the browser refuses a number of times, as a real one does during a navigation. */
   readonly refuse = new Map<string, number>();
 
@@ -152,6 +159,12 @@ export class FakeCdpBrowser {
     this.commit(this.current, url, title, true);
   }
 
+  /** The displayed document moves to another fragment. */
+  pageFragment(url: string): void {
+    const page = this.current;
+    this.event('Page.navigatedWithinDocument', { frameId: page.targetId, url }, page.session);
+  }
+
   /** The page changes its title without navigating. */
   pageRetitles(title: string): void {
     const page = this.current;
@@ -206,9 +219,13 @@ export class FakeCdpBrowser {
   }
 
   /** Records a committed navigation and announces it like a browser does. */
-  private commit(page: FakePage, url: string, title: string, push: boolean): string {
-    this.nextId += 1;
-    const loaderId = `loader-${this.nextId}`;
+  private commit(
+    page: FakePage,
+    url: string,
+    title: string,
+    push: boolean,
+    loaderId = `loader-${++this.nextId}`,
+  ): string {
     if (push) {
       page.history = page.history.slice(0, page.index + 1);
       page.history.push({ id: page.history.length + 1, url, title });
@@ -286,7 +303,12 @@ export class FakeCdpBrowser {
       }
       case 'Page.getNavigationHistory':
         if (page === undefined) return;
-        reply({ currentIndex: page.index, entries: page.history });
+        if (this.historyReadDelayMs === 0)
+          reply({ currentIndex: page.index, entries: page.history });
+        else
+          schedule(() => {
+            reply({ currentIndex: page.index, entries: page.history });
+          }, this.historyReadDelayMs).unref();
         return;
       case 'Page.navigateToHistoryEntry': {
         if (page === undefined) return;
@@ -300,11 +322,21 @@ export class FakeCdpBrowser {
       }
       case 'Page.reload': {
         if (page === undefined) return;
-        reply();
         const entry = page.history[page.index];
-        this.commit(page, entry?.url ?? '', entry?.title ?? '', false);
+        const loaderId = `loader-${++this.nextId}`;
+        this.event(
+          'Page.frameStartedNavigating',
+          { frameId: page.targetId, navigationType: 'reload', loaderId },
+          page.session,
+        );
+        reply();
+        if (!this.holdReloadCommit)
+          this.commit(page, entry?.url ?? '', entry?.title ?? '', false, loaderId);
         return;
       }
+      case 'Page.stopLoading':
+        if (!this.holdStopLoading) reply();
+        return;
       case 'Page.startScreencast':
         if (page === undefined) return;
         this.casting = page.session;

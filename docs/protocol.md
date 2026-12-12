@@ -3221,10 +3221,13 @@ The server forwards a command as one `browser.request`, which the runner
 answers with one `browser.response`, as for the workspace RPC: not stored,
 not resent, lost with its connection. So a "Back" is never applied minutes
 later. The server waits 15 s (`BROWSER_RPC_TIMEOUT_MS`). A user's `navigate`
-has 10 s for browser startup and navigation together
-(`BROWSER_NAVIGATION_TIMEOUT_MS`). The runner answers `navigation_failed`
-if that budget expires. Back and forward check that the requested history
-entry became current. At most 8 requests wait per runner connection.
+that starts Chromium has 14 s for both startup and navigation. Once the
+browser is ready, a page gets at most 10 s (`BROWSER_NAVIGATION_TIMEOUT_MS`)
+within the remaining budget. Back and forward have one 10 s budget for
+reading, going to, and confirming the requested history entry. Reload must
+commit the document it started within 10 s. The runner answers
+`navigation_failed` if the deadline expires or another navigation
+supersedes the command. At most 8 requests wait per runner connection.
 
 **Errors.** `{ status: "error", error: { code, message } }`. The REST route
 answers the usual error body plus `code` (`BrowserApiError`) with the status

@@ -2,6 +2,7 @@ import {
   BROWSER_AGENT_IDLE_MS,
   BROWSER_NAVIGATED_MIN_INTERVAL_MS,
   BROWSER_NAVIGATION_TIMEOUT_MS,
+  BROWSER_RPC_TIMEOUT_MS,
   isBrowserNavigateUrl,
   MAX_BROWSER_TITLE_LENGTH,
   MAX_BROWSER_URL_LENGTH,
@@ -68,8 +69,10 @@ export interface BrowserTimings {
   navigatedSettleMs: number;
   /** How long after the agent's last tool call the indicator turns off. */
   agentIdleMs: number;
-  /** How long a navigation may take to commit. */
+  /** How long a navigation may take to commit once the browser is open. */
   navigationTimeoutMs: number;
+  /** Total budget for a user navigation that also starts Chromium. */
+  coldNavigationTimeoutMs: number;
   /** How long the agent's tool waits for a page to finish loading. */
   loadTimeoutMs: number;
 }
@@ -80,6 +83,8 @@ export const DEFAULT_BROWSER_TIMINGS: Readonly<BrowserTimings> = {
   navigatedSettleMs: 150,
   agentIdleMs: BROWSER_AGENT_IDLE_MS,
   navigationTimeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
+  // Leave time for the response to reach the server before its RPC expires.
+  coldNavigationTimeoutMs: BROWSER_RPC_TIMEOUT_MS - 1000,
   loadTimeoutMs: 10_000,
 };
 
@@ -175,6 +180,8 @@ interface PageState {
   session: string;
   /** Address the browser last announced for it. */
   url: string;
+  /** Loader announced by the first reload start after the current command. */
+  reloadLoaderId: string | null;
 }
 
 /** A running browser and what the runner knows about it. */
@@ -217,7 +224,7 @@ interface LiveBrowser {
   /** Reads of the page's state that failed in a row. */
   reportRetries: number;
   /** Called at every committed navigation of a page's main frame. */
-  commitWaiters: Set<(page: PageState) => void>;
+  commitWaiters: Set<(page: PageState, loaderId: string | null) => void>;
   /** Removes the DevTools listener. */
   off: () => void;
 }
@@ -532,21 +539,24 @@ export class SessionBrowser {
   async history(delta: -1 | 1, by: BrowserNavigationSource): Promise<NavigationOutcome> {
     const live = this.requireLive();
     const page = live.current;
-    const history = await live.cdp.send<NavigationHistory>(
-      'Page.getNavigationHistory',
-      {},
-      page.session,
-    );
+    const timeoutMs = this.deps.timings.navigationTimeoutMs;
+    const deadline = performance.now() + timeoutMs;
+    let history: NavigationHistory;
+    try {
+      history = await live.cdp.send<NavigationHistory>(
+        'Page.getNavigationHistory',
+        {},
+        page.session,
+        timeoutMs,
+      );
+    } catch (error) {
+      if (!(error instanceof CdpError) || error.reason !== 'timeout') throw error;
+      return { status: 'failed', message: 'The browser did not provide its history in time' };
+    }
     const index = history.currentIndex + delta;
     const entry = index < firstEntry(history) ? undefined : history.entries[index];
     if (entry === undefined) return { status: 'none' };
-    return this.commit(
-      live,
-      page,
-      by,
-      () => live.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id }, page.session),
-      entry.id,
-    );
+    return this.commit(live, page, by, deadline, entry.id);
   }
 
   /**
@@ -559,7 +569,7 @@ export class SessionBrowser {
   async reload(by: BrowserNavigationSource): Promise<NavigationOutcome> {
     const live = this.requireLive();
     const page = live.current;
-    return this.commit(live, page, by, () => live.cdp.send('Page.reload', {}, page.session));
+    return this.commit(live, page, by, performance.now() + this.deps.timings.navigationTimeoutMs);
   }
 
   /**
@@ -757,7 +767,8 @@ export class SessionBrowser {
    * @returns What happened.
    */
   private async navigateFromUser(url: string): Promise<NavigationOutcome> {
-    const timeoutMs = this.deps.timings.navigationTimeoutMs;
+    if (this.live !== null) return this.navigate(url, 'user');
+    const timeoutMs = this.deps.timings.coldNavigationTimeoutMs;
     const deadline = performance.now() + timeoutMs;
     let timer: NodeJS.Timeout | undefined;
     const expiry = new Promise<null>((resolve) => {
@@ -772,7 +783,7 @@ export class SessionBrowser {
     if (live === null || remaining <= 0) {
       return { status: 'failed', message: 'The browser did not open in time' };
     }
-    return this.navigate(url, 'user', remaining);
+    return this.navigate(url, 'user', Math.min(remaining, this.deps.timings.navigationTimeoutMs));
   }
 
   /**
@@ -908,7 +919,7 @@ export class SessionBrowser {
       { width, height, deviceScaleFactor: 1, mobile: false },
       sessionId,
     );
-    return { targetId, session: sessionId, url: '' };
+    return { targetId, session: sessionId, url: '', reloadLoaderId: null };
   }
 
   /**
@@ -954,6 +965,17 @@ export class SessionBrowser {
         );
         return;
       }
+      case 'Page.frameStartedNavigating':
+        if (
+          page !== undefined &&
+          params.frameId === page.targetId &&
+          (params.navigationType === 'reload' ||
+            params.navigationType === 'reloadBypassingCache') &&
+          typeof params.loaderId === 'string'
+        ) {
+          page.reloadLoaderId ??= params.loaderId;
+        }
+        return;
       case 'Page.frameNavigated': {
         const frame = params.frame as {
           parentId?: string;
@@ -1103,7 +1125,7 @@ export class SessionBrowser {
    * @param loaderId - Loader of the new document; null for a same-document navigation.
    */
   private committed(live: LiveBrowser, page: PageState, loaderId: string | null): void {
-    for (const waiter of [...live.commitWaiters]) waiter(page);
+    for (const waiter of [...live.commitWaiters]) waiter(page, loaderId);
     if (page !== live.current) return;
     live.lastCommitLoaderId = loaderId;
     const byUser = live.expectUser || (loaderId !== null && loaderId === live.userLoaderId);
@@ -1137,14 +1159,13 @@ export class SessionBrowser {
   }
 
   /**
-   * Runs a command that makes the page shown navigate, and waits for the
-   * navigation to commit.
+   * Waits for the page to commit the requested history entry or reload loader.
    *
    * @param live - The browser.
    * @param page - The page shown when the command arrived.
    * @param by - Who asks.
-   * @param start - Sends the command.
-   * @param expectedEntryId - History entry the commit must select, if any.
+   * @param deadline - The command's absolute deadline, from the monotonic clock.
+   * @param expectedEntryId - History entry the commit must select. Absent for reload.
    * @returns What happened.
    * @throws CdpError when the browser is gone or refuses the command.
    */
@@ -1152,23 +1173,25 @@ export class SessionBrowser {
     live: LiveBrowser,
     page: PageState,
     by: BrowserNavigationSource,
-    start: () => Promise<unknown>,
+    deadline: number,
     expectedEntryId?: number,
   ): Promise<NavigationOutcome> {
-    const timeoutMs = this.deps.timings.navigationTimeoutMs;
-    const deadline = performance.now() + timeoutMs;
-    let confirming = false;
-    let waiter!: (committed: PageState) => void;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return { status: 'failed', message: 'The navigation ran out of time' };
+    let sawCommit = false;
+    let waiter!: (committed: PageState, loaderId: string | null) => void;
     let timer!: NodeJS.Timeout;
     const done = new Promise<'committed' | 'superseded' | 'unconfirmed' | 'timeout'>((resolve) => {
-      waiter = (committed) => {
+      waiter = (committed, loaderId) => {
         if (committed !== page) return;
+        sawCommit = true;
         live.commitWaiters.delete(waiter);
         if (expectedEntryId === undefined) {
-          resolve('committed');
+          const reloaded = loaderId !== null && loaderId === page.reloadLoaderId;
+          if (reloaded && by === 'user') live.userLoaderId = loaderId;
+          resolve(reloaded ? 'committed' : 'superseded');
           return;
         }
-        confirming = true;
         // Addresses can repeat in history. Read the selected entry as soon
         // as the tab commits, rather than counting any commit as success.
         void live.cdp
@@ -1188,30 +1211,47 @@ export class SessionBrowser {
           );
       };
       timer = setTimeout(() => {
-        resolve(confirming ? 'unconfirmed' : 'timeout');
-      }, timeoutMs);
+        if (sawCommit) {
+          resolve('unconfirmed');
+          return;
+        }
+        void live.cdp.send('Page.stopLoading', {}, page.session).catch(() => undefined);
+        resolve('timeout');
+      }, remaining);
     });
     live.commitWaiters.add(waiter);
-    if (by === 'user') live.expectUser = true;
+    if (expectedEntryId === undefined) page.reloadLoaderId = null;
+    else if (by === 'user') live.expectUser = true;
     try {
-      await start();
-      const result = await done;
-      if (result === 'committed') return { status: 'ok' };
+      const start =
+        expectedEntryId === undefined
+          ? live.cdp.send('Page.reload', {}, page.session, remaining)
+          : live.cdp.send(
+              'Page.navigateToHistoryEntry',
+              { entryId: expectedEntryId },
+              page.session,
+              remaining,
+            );
+      const accepted = start.then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof CdpError && error.reason === 'timeout') return false;
+          throw error;
+        },
+      );
+      const [started, result] = await Promise.all([accepted, done]);
+      if (started && result === 'committed') return { status: 'ok' };
       if (result === 'superseded') {
-        return { status: 'failed', message: 'Another navigation superseded the history command' };
+        return { status: 'failed', message: 'Another navigation superseded the command' };
       }
       if (result === 'unconfirmed') {
         return { status: 'failed', message: 'Could not confirm the requested history entry' };
       }
-      await live.cdp.send('Page.stopLoading', {}, page.session).catch(() => undefined);
-      return {
-        status: 'failed',
-        message: `The page did not answer within ${Math.round(timeoutMs / 1000)} s`,
-      };
+      return { status: 'failed', message: 'The navigation ran out of time' };
     } finally {
       clearTimeout(timer);
       live.commitWaiters.delete(waiter);
-      if (by === 'user') live.expectUser = false;
+      if (by === 'user' && expectedEntryId !== undefined) live.expectUser = false;
     }
   }
 
