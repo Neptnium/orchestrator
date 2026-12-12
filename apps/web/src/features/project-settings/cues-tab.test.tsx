@@ -9,7 +9,7 @@ import {
   waitFor,
   type RenderAppOptions,
 } from '../../../test/app';
-import { cleanup, click } from '../../../test/dom';
+import { cleanup, click, press } from '../../../test/dom';
 import {
   cueLimit,
   cueScriptRunning,
@@ -142,6 +142,33 @@ describe('Cues tab', () => {
     expect(otherEdit.disabled).toBe(false);
   });
 
+  it('keeps a cue form open and locks its fields while saving', async () => {
+    let release = (): void => undefined;
+    const requests = await openCues({
+      respond: async ({ method }) => {
+        if (method !== 'PATCH') return undefined;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return json(200, { ...runChecks, body: 'pnpm lint' });
+      },
+    });
+    click(buttonNamed('Edit the Run checks cue'));
+    const command = formField<HTMLTextAreaElement>('Command');
+    typeInto(command, 'pnpm lint');
+    click(buttonNamed('Save cue'));
+    await waitFor(() => requests.some(({ method }) => method === 'PATCH'));
+    press(command, 'Escape');
+    const keptOpen = Boolean(settingsDialog()?.querySelector('form[aria-label="Edit Run checks"]'));
+    const lockedBody = command.matches(':disabled');
+    release();
+    await settle();
+
+    expect(keptOpen).toBe(true);
+    expect(lockedBody).toBe(true);
+    await waitFor(() => settingsDialog()?.querySelector('form') === null);
+  });
+
   it('deletes a cue after asking', async () => {
     const requests = await openCues();
     click(buttonNamed('Delete the Run checks cue'));
@@ -210,6 +237,39 @@ describe('Cues tab', () => {
       (item) => item.querySelector('.text-ui')?.textContent === title,
     );
     expect(newSession).toBeDefined();
+  });
+
+  it('uses the session query for cues in a project other than the board project', async () => {
+    const otherProject = { ...project, id: fixtureId(5, 650), name: 'Another project' };
+    const target = {
+      ...workerBySlug('elf-run').summary,
+      projectId: otherProject.id,
+      title: 'Other worker',
+    };
+    let queried = false;
+    const app = await renderApp({
+      route: `/projects/${project.id}/board?settings=${otherProject.id}&settingsTab=cues`,
+      respond: ({ pathname, searchParams }) => {
+        if (pathname === `/api/projects/${otherProject.id}`) return json(200, otherProject);
+        if (pathname === `/api/projects/${otherProject.id}/cues`) {
+          return json(200, [{ ...runChecks, projectId: otherProject.id }]);
+        }
+        if (pathname === '/api/sessions' && searchParams.get('projectId') === otherProject.id) {
+          queried = true;
+          return json(200, [target]);
+        }
+        return undefined;
+      },
+    });
+    click(await waitFor(() => buttonNamed('Run the Run checks cue')));
+    await waitFor(() => hasText('Other worker'));
+    expect(queried).toBe(true);
+    expect(app.projectStreams.some(({ url }) => url === `/api/projects/${project.id}/stream`)).toBe(
+      true,
+    );
+    expect(
+      app.projectStreams.some(({ url }) => url === `/api/projects/${otherProject.id}/stream`),
+    ).toBe(false);
   });
 
   it('stops at the limit, and degrades on a server without the routes', async () => {

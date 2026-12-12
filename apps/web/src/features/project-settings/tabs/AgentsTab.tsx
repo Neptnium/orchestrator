@@ -37,7 +37,7 @@ import {
 } from '../agent-choices';
 import { SettingRow } from '../controls';
 import { FieldMessage, SectionTitle, TabScroll } from '../layout';
-import { useProjectPatch } from '../project-patch';
+import { useProjectAgentPatch } from '../project-patch';
 import { agentProblems } from '../api';
 
 /*
@@ -137,7 +137,7 @@ interface RoleSectionProps {
  * @returns The section.
  */
 function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
-  const patch = useProjectPatch(project.id);
+  const { patch, pending } = useProjectAgentPatch(project.id, role);
   const [refused, setRefused] = useState<{
     agent: RoleAgent;
     problems: AgentSettingProblem[];
@@ -189,7 +189,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
       <SectionTitle
         id={headingId}
         first={first}
-        end={patch.isPending ? <Spinner size={12} tone="idle" label="Saving" /> : undefined}
+        end={pending ? <Spinner size={12} tone="idle" label="Saving" /> : undefined}
       >
         {roleLabel}
       </SectionTitle>
@@ -219,7 +219,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             leading={<AgentBadge agent={agent.driver} decorative />}
             choices={driverChoices(drivers, agent.driver)}
             value={agent.driver}
-            disabled={patch.isPending}
+            disabled={pending}
             problemId={problemOn('driver') === undefined ? undefined : problemIds.driver}
             onChoose={(value) => {
               save(chooseDriver(agent, value as RoleAgent['driver']));
@@ -230,7 +230,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             text={modelText}
             choices={modelChoices(driver, agent.model)}
             value={agent.model ?? DEFAULT_CHOICE}
-            disabled={patch.isPending}
+            disabled={pending}
             problemId={problemOn('model') === undefined ? undefined : problemIds.model}
             onChoose={(value) => {
               save(chooseModel(agent, value === DEFAULT_CHOICE ? null : value));
@@ -241,7 +241,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             text={effortText}
             choices={effortChoices(driver, agent.model, agent.effort)}
             value={agent.effort ?? DEFAULT_CHOICE}
-            disabled={patch.isPending}
+            disabled={pending}
             problemId={problemOn('effort') === undefined ? undefined : problemIds.effort}
             onChoose={(value) => {
               save(chooseEffort(agent, value === DEFAULT_CHOICE ? null : (value as AgentEffort)));
@@ -255,7 +255,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
           text={APPROVAL_MODE_INFO[agent.approvalMode].label}
           choices={APPROVAL_CHOICES}
           value={agent.approvalMode}
-          disabled={patch.isPending}
+          disabled={pending}
           onChoose={(value) => {
             save(chooseApproval(agent, value as ApprovalMode));
           }}

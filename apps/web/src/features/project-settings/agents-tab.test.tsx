@@ -5,6 +5,7 @@ import {
   hasText,
   renderApp,
   settle,
+  typeInto,
   waitFor,
   type RecordedRequest,
   type RenderAppOptions,
@@ -17,8 +18,10 @@ import {
 } from '../../../test/fixtures/v2/project-settings/data.ts';
 import {
   buttonStarting,
+  buttonNamed,
   choose,
   menuEntries,
+  settingsDialog,
   settingsTitle,
 } from '../../../test/fixtures/v2/project-settings/dom.ts';
 import {
@@ -112,6 +115,49 @@ describe('Agents tab', () => {
     expect(sentWhileHeld).toBe(1);
     await waitFor(() => !buttonStarting('Worker approval:').disabled);
     expect(server.project().settings.agents.worker.model).toBe('sonnet-5.5');
+  });
+
+  it('keeps a queued role guarded after switching away and back', async () => {
+    const server = settingsServer();
+    const app = await renderApp({ route: settingsUrl('general', '/'), respond: server.respond });
+    await waitFor(() => settingsTitle() === 'General');
+    const held = server.hold();
+    click(buttonNamed('Rename project'));
+    typeInto(settingsDialog()!.querySelector<HTMLInputElement>('form input')!, 'cctf-3');
+    click(buttonNamed('Save'));
+    await waitFor(() => app.requests.some(({ method }) => method === 'PATCH'));
+
+    click(
+      await waitFor(() =>
+        settingsDialog()?.querySelector<HTMLElement>('a[href$="settingsTab=agents"]'),
+      ),
+    );
+    await waitFor(() => settingsTitle() === 'Agents');
+    choose('Worker agent', 'Codex');
+    await waitFor(() => buttonStarting('Worker approval:').disabled);
+    click(
+      await waitFor(() =>
+        settingsDialog()?.querySelector<HTMLElement>('a[href$="settingsTab=general"]'),
+      ),
+    );
+    await waitFor(() => settingsTitle() === 'General');
+    click(
+      await waitFor(() =>
+        settingsDialog()?.querySelector<HTMLElement>('a[href$="settingsTab=agents"]'),
+      ),
+    );
+    await waitFor(() => settingsTitle() === 'Agents');
+    const workerWaiting = buttonStarting('Worker approval:').disabled;
+    const reviewerAvailable = !buttonStarting('Reviewer approval:').disabled;
+    held.release();
+
+    expect(workerWaiting).toBe(true);
+    expect(reviewerAvailable).toBe(true);
+    await waitFor(
+      () =>
+        !buttonStarting('Worker approval:').disabled &&
+        server.project().settings.agents.worker.driver === 'codex',
+    );
   });
 
   it('resets the effort when the model changes, and keeps it otherwise', async () => {

@@ -4,6 +4,7 @@ import {
   hasText,
   named,
   renderApp,
+  settle,
   typeInto,
   waitFor,
   type RenderAppOptions,
@@ -181,6 +182,27 @@ describe('project settings modal', () => {
     await waitFor(() => title() === 'Project settings');
     expect(focused()).toBe(navLink('Agents'));
   });
+
+  it.each(['gear', 'link'])(
+    'keeps a General draft on resize after opening from the %s',
+    async (entry) => {
+      const page = `/projects/${project.id}/board`;
+      const app = await open({ route: entry === 'link' ? settingsUrl(undefined, page) : page });
+      if (entry === 'gear') {
+        click(await waitFor(() => named<HTMLButtonElement>('button', 'Project settings')));
+      }
+      await waitFor(() => title() === 'General');
+      click(named<HTMLButtonElement>('button', 'Rename project')!);
+      const input = await waitFor(() => dialog()?.querySelector<HTMLInputElement>('form input'));
+      typeInto(input, 'cctf-3');
+      app.resize(390);
+      await settle();
+      expect(title()).toBe('General');
+      expect(dialog()?.querySelector<HTMLInputElement>('form input')?.value).toBe('cctf-3');
+      click(named<HTMLButtonElement>('button', 'All settings')!);
+      await waitFor(() => hasText('Discard unsaved changes?'));
+    },
+  );
 
   it('says when the project does not exist', async () => {
     await renderApp({

@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
   renderApp,
+  settle,
   typeInto,
   waitFor,
   type RenderAppOptions,
   type RenderedApp,
 } from '../../../test/app';
-import { cleanup, click } from '../../../test/dom';
+import { cleanup, click, press } from '../../../test/dom';
 import {
   environmentLimit,
   PASTED_ENV,
@@ -264,6 +265,35 @@ describe('Environment tab', () => {
     typeInto(formField<HTMLTextAreaElement>('Contents of a .env file'), PASTED_ENV);
     click(buttonNamed('Replace GZCTF_URL'));
     expect(formField<HTMLTextAreaElement>('Contents of a .env file').value).toBe(PASTED_ENV);
+  });
+
+  it('keeps a replacement form open and locks its input while the save is pending', async () => {
+    let release = (): void => undefined;
+    const app = await openEnvironment({
+      respond: async ({ method }) => {
+        if (method !== 'PUT') return undefined;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return json(200, { name: 'GZCTF_TOKEN', set: true, updatedAt: FIXTURE_NOW });
+      },
+    });
+    click(buttonNamed('Replace GZCTF_TOKEN'));
+    const value = formField<HTMLTextAreaElement>('Value');
+    typeInto(value, SECRET);
+    click(buttonNamed('Save value'));
+    await waitFor(() => app.requests.some(({ method }) => method === 'PUT'));
+    press(value, 'Escape');
+    const keptOpen = Boolean(
+      settingsDialog()?.querySelector('form[aria-label="Replace GZCTF_TOKEN"]'),
+    );
+    const lockedValue = value.matches(':disabled');
+    release();
+    await settle();
+
+    expect(keptOpen).toBe(true);
+    expect(lockedValue).toBe(true);
+    await waitFor(() => settingsDialog()?.querySelector('form') === null);
   });
 
   it('stops adding at the limit, and degrades on a server without the routes', async () => {

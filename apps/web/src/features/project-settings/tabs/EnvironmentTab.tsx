@@ -64,17 +64,18 @@ function upsert(list: readonly EnvironmentVariable[], variable: EnvironmentVaria
 }
 
 /**
- * Cancels a form on Escape without closing the modal.
+ * Handles Escape inside a form, cancelling it when a save is idle.
  *
  * @param onCancel - Closes the form.
+ * @param pending - Whether a request is being submitted.
  * @returns The keydown handler.
  */
-function escapeCancels(onCancel: () => void) {
+function escapeCancels(onCancel: () => void, pending: boolean) {
   return (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    onCancel();
+    if (!pending) onCancel();
   };
 }
 
@@ -116,6 +117,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
   );
 
   const submit = async (): Promise<void> => {
+    if (pending) return;
     const problem = replacing === null ? newNameProblem(name, existing) : null;
     setNameError(problem);
     const invalid = valueProblem(value);
@@ -138,7 +140,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
     <form
       noValidate
       aria-label={replacing === null ? 'Add variable' : `Replace ${replacing}`}
-      onKeyDown={escapeCancels(onCancel)}
+      onKeyDown={escapeCancels(onCancel, pending)}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -148,6 +150,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
       {replacing === null ? (
         <TextField
           label="Name"
+          disabled={pending}
           value={name}
           error={nameError}
           autoFocus
@@ -173,6 +176,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
         <textarea
           id={valueId}
           rows={2}
+          disabled={pending}
           value={value}
           autoFocus={replacing !== null}
           autoComplete="off"
@@ -236,7 +240,7 @@ function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelPro
   useUnsavedChanges('environment.paste', 'the pasted variables', text !== '');
 
   const submit = async (): Promise<void> => {
-    if (variables.length === 0 || summary.overLimit) return;
+    if (pending || variables.length === 0 || summary.overLimit) return;
     const sent = variables;
     // The pasted text leaves the panel's state now, whatever the answer.
     setText('');
@@ -292,7 +296,7 @@ function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelPro
     <form
       noValidate
       aria-label="Paste .env"
-      onKeyDown={escapeCancels(onCancel)}
+      onKeyDown={escapeCancels(onCancel, pending)}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -306,6 +310,7 @@ function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelPro
         <textarea
           id={fieldId}
           rows={6}
+          disabled={pending}
           value={text}
           autoFocus
           autoComplete="off"

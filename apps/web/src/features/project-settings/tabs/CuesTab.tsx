@@ -21,7 +21,7 @@ import { Menu, type MenuItem } from '../../../ui/Menu';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
 import { Spinner } from '../../../ui/Spinner';
 import { TextField } from '../../../ui/TextField';
-import { useScopeSessions } from '../../projects/use-sidebar';
+import { useScopeSessions, useSidebarSelection } from '../../projects/use-sidebar';
 import { createCue, cueErrorCode, deleteCue, isMissingRoute, runCue, updateCue } from '../api';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { PencilButton } from '../controls';
@@ -127,7 +127,7 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    onCancel();
+    if (!save.isPending) onCancel();
   };
 
   return (
@@ -137,6 +137,7 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
       onKeyDown={onKeyDown}
       onSubmit={(event) => {
         event.preventDefault();
+        if (save.isPending) return;
         if (cue !== null && !changed) {
           onCancel();
           return;
@@ -150,6 +151,7 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
       <div className="flex flex-wrap items-start gap-3">
         <TextField
           label="Name"
+          disabled={save.isPending}
           value={draft.name}
           error={errors.name ?? null}
           autoFocus
@@ -160,7 +162,10 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
           }}
           className="min-w-[200px] flex-1 mobile:[&_input]:h-10"
         />
-        <div className="flex flex-col gap-1.5">
+        <fieldset
+          disabled={save.isPending}
+          className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0"
+        >
           <span className="text-secondary font-medium text-ink-2">Kind</span>
           <SegmentedControl
             label="Kind"
@@ -171,7 +176,7 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
             }}
             className="mobile:[&_button]:h-10"
           />
-        </div>
+        </fieldset>
       </div>
       <div className="flex flex-col gap-1.5">
         <label htmlFor={bodyId} className="text-secondary font-medium text-ink-2">
@@ -180,6 +185,7 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
         <textarea
           id={bodyId}
           rows={draft.kind === 'command' ? 2 : 4}
+          disabled={save.isPending}
           value={draft.body}
           spellCheck={draft.kind === 'prompt'}
           aria-invalid={errors.body === undefined ? undefined : true}
@@ -214,6 +220,7 @@ function CueForm({ projectId, cue, onSaved, onCancel }: CueFormProps) {
       </div>
       <TextField
         label="Description (optional)"
+        disabled={save.isPending}
         value={draft.description}
         error={errors.description ?? null}
         autoComplete="off"
@@ -366,7 +373,12 @@ function CueRow({ cue, sessions, canEdit, onEdit, onDelete, editRef }: CueRowPro
 export function CuesTab({ project }: { project: Project }) {
   const queryClient = useQueryClient();
   const list = useQuery(cuesQuery(project.id));
-  const { sessions: scopeSessions } = useScopeSessions(project.id, true);
+  const { routeProjectId } = useSidebarSelection();
+  const { sessions: scopeSessions } = useScopeSessions(
+    project.id,
+    routeProjectId === project.id,
+    list.isSuccess && list.data.length > 0,
+  );
   const [form, setForm] = useState<{ cue: Cue | null } | null>(null);
   const [deleting, setDeleting] = useState<Cue | null>(null);
   const [announcement, setAnnouncement] = useState('');

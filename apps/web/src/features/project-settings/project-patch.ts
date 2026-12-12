@@ -2,9 +2,16 @@ import {
   applyProjectSettingsPatch,
   ProjectSettingsPatchSchema,
   type Project,
+  type SessionRole,
   type UpdateProjectRequest,
 } from '@app/protocol';
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+  type MutationKey,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { projectKeys } from '../projects/queries';
 import { patchProject } from './api';
 
@@ -132,12 +139,14 @@ export function storeProject(queryClient: QueryClient, project: Project): void {
  * Optimistic mutation that saves a change in the project's shared queue.
  *
  * @param projectId - The project.
+ * @param mutationKey - Identifies saves of a particular agent role, when applicable.
  * @returns The mutation; its error is an `ApiRequestError` or a
  *   {@link SettingNotSavedError}.
  */
-export function useProjectPatch(projectId: string) {
+export function useProjectPatch(projectId: string, mutationKey?: MutationKey) {
   const queryClient = useQueryClient();
   return useMutation<Project, Error, UpdateProjectRequest>({
+    mutationKey,
     scope: { id: `project-settings:${projectId}` },
     mutationFn: async (request) => {
       // TanStack serializes mutationFn within a scope. onMutate can run while another save is active.
@@ -162,4 +171,18 @@ export function useProjectPatch(projectId: string) {
       return answer;
     },
   });
+}
+
+/**
+ * Saves one agent role and tracks queued or running saves across tab mounts.
+ *
+ * @param projectId - The project.
+ * @param role - The role whose settings are edited.
+ * @returns The project mutation and whether a save for this role is pending.
+ */
+export function useProjectAgentPatch(projectId: string, role: SessionRole) {
+  const key = ['project-settings', projectId, 'agent', role];
+  const patch = useProjectPatch(projectId, key);
+  const pending = useIsMutating({ mutationKey: key, exact: true }) > 0;
+  return { patch, pending };
 }

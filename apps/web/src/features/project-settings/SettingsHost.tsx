@@ -71,11 +71,19 @@ export function SettingsHost() {
   useEffect(() => {
     if (request === null) return;
     clearSettingsRequest();
-    const href = settingsHref(router.state.location, request);
+    const tab = request.tab ?? (mobile ? null : 'general');
+    const href = settingsHref(router.state.location, { ...request, tab });
     void router.navigate({ href }).then(() => {
       pushedIndex = router.history.location.state.__TSR_index;
     });
-  }, [request, router]);
+  }, [mobile, request, router]);
+
+  useEffect(() => {
+    const current = readSettingsSearch(location.search);
+    if (mobile || current === null || current.tab !== null) return;
+    const href = settingsHref(location, { ...current, tab: 'general' });
+    void router.navigate({ href, replace: true });
+  }, [location, mobile, router]);
 
   if (open === null) return null;
 
