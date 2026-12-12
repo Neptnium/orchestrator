@@ -74,14 +74,24 @@ export function refreshWorkspace(queryClient: QueryClient, sessionId: string): v
     }
     void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
     if (state.readAgain.size === 0 || state.stopWatching !== null) return;
-    state.stopWatching = cache.subscribe(() => {
+    const stopWhenDone = (): void => {
+      if (state.readAgain.size > 0) return;
+      state.stopWatching?.();
+      state.stopWatching = null;
+    };
+    state.stopWatching = cache.subscribe((event) => {
+      // A removed query (the cache cleared at logout) is cancelled without
+      // settling: let it go rather than keep it, and its data, alive.
+      if (event.type === 'removed') {
+        // The event types its query with `any` parameters.
+        state.readAgain.delete(event.query as Query);
+        stopWhenDone();
+        return;
+      }
       const settled = [...state.readAgain].filter((q) => q.state.fetchStatus !== 'fetching');
       if (settled.length === 0) return;
       for (const query of settled) state.readAgain.delete(query);
-      if (state.readAgain.size === 0) {
-        state.stopWatching?.();
-        state.stopWatching = null;
-      }
+      stopWhenDone();
       // Outside the cache's notification.
       queueMicrotask(() => {
         void queryClient.invalidateQueries(
