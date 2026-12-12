@@ -883,10 +883,13 @@ except login and health require the session cookie.
 | `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                  |
 | `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                           |
 | `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                                           |
+| `DELETE /api/sessions/:id/prompts/:commandId`    |                                     | 202 `{ commandId }`; 409 when the prompt is not queued                        |
+| `POST /api/sessions/:id/config`                  | `SessionConfigRequest`              | 202 `{ commandId }` (`session.configure`)                                     |
 | `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`; 409 when `optionId` is unknown or contradicts `decision` |
 | `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                                                           |
 | `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                           |
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
+| `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                           |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
 
 Login returns `429 Too Many Requests` with `Retry-After: 60` after five
@@ -909,7 +912,8 @@ Bodies extended with the projects, board and composer contracts:
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
   `attachmentIds` (default `[]`, at most 10, no duplicates).
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
-  `modelsSource` (see "Driver catalog"); today `[]` and `static`.
+  `modelsSource` (see "Driver catalog"): the last list a runner reported
+  for the driver (`reported`), else the static list (`static`).
 - `SessionSummary` and `SessionDetail` also return the session metadata
   (see "Session metadata"); `pullRequest` is null until pull requests are
   synchronised.
@@ -925,9 +929,6 @@ pull request.
 
 | Method and path                                          | Body                                 | Response                                                                    |
 | -------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
-| `POST /api/sessions/:id/config`                          | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                                   |
-| `DELETE /api/sessions/:id/prompts/:commandId`            |                                      | 202 `{ commandId }`; 409 when the prompt is not queued                      |
-| `POST /api/attachments`                                  | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                                         |
 | `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                                     |
 | `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                                             |
 | `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                                       |
