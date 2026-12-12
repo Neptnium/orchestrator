@@ -42,11 +42,12 @@ const runners: FakeRunner[] = [];
 beforeAll(async () => {
   database = await createTestDatabase();
   // Scaled down: a 2 MiB store; per user, 512 KiB and 3 files not used yet,
-  // and 640 KiB in all.
+  // and 640 KiB and 5 files in all.
   config = testConfig(database.url, {
     ORCH_BLOB_MAX_STORE_BYTES: String(2048 * KiB),
     ORCH_ATTACHMENT_MAX_USER_BYTES: String(512 * KiB),
     ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES: String(640 * KiB),
+    ORCH_ATTACHMENT_MAX_USER_TOTAL_COUNT: '5',
     ORCH_ATTACHMENT_MAX_USER_COUNT: '3',
   });
   server = await startTestServer(config, provider);
@@ -573,4 +574,40 @@ it('marks attachments used only with the prompt command that names them', async 
     commandId: accepted.commandId,
   });
   expect(await usedAt(kept)).toBeInstanceOf(Date);
+});
+
+it('bounds the number of attachments each user keeps, so empty used files cannot pile up', async () => {
+  const owner = await newUser();
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const response = await upload(owner.client, 0);
+    expect(response.status).toBe(201);
+    ids.push(((await response.json()) as AttachmentRef).id);
+  }
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'empty files',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+  await owner.client.json<CommandAccepted>('POST', `/api/sessions/${session.id}/prompts`, {
+    text: 'three empty files',
+    attachmentIds: ids,
+  });
+  await runner.nextCommand('session.prompt');
+
+  // The 3 used empty files left the draft quota (3 files) and weigh 0 bytes,
+  // but still count in the 5 files a user keeps.
+  for (let i = 0; i < 2; i++) expect((await upload(owner.client, 0)).status).toBe(201);
+  const full = await upload(owner.client, 0);
+  expect(full.status).toBe(409);
+  const body = (await full.json()) as { code: string; message: string };
+  expect(body.code).toBe('limit_reached');
+  expect(body.message).toMatch(/5 files .*already sent/);
+  expect(
+    await db.selectFrom('attachments').select('id').where('owner_id', '=', owner.id).execute(),
+  ).toHaveLength(5);
 });
