@@ -400,6 +400,15 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     const [unread, ...more] = await needsInput(session.id);
     expect(more).toEqual([]);
     expect(unread?.read_at).toBeNull();
+    // The alert records the request that raised it (p-0, seq 4): resolutions
+    // compare open requests with it instead of reading the history.
+    expect(
+      await db
+        .selectFrom('notifications')
+        .select('request_seq')
+        .where('id', '=', unread?.id ?? '')
+        .executeTakeFirst(),
+    ).toEqual({ request_seq: 4 });
     expect(await needsInput(other.session.id)).toHaveLength(1);
     // Only the request that raised the notification leaves a receipt.
     expect(await receiptKeys(session.id)).toEqual([JSON.stringify([session.id, 't-1', 'p-0'])]);
@@ -656,6 +665,25 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
       )
       .execute();
     await db
+      .insertInto('session_events')
+      .values(
+        ['k1', 'k2', 'k3'].map((request, index) => ({
+          session_id: planted,
+          seq: index + 1,
+          type: 'permission.requested',
+          payload: JSON.stringify({
+            turnId: 't',
+            requestId: request,
+            toolCallId: null,
+            title: 'Run a command',
+            description: null,
+            options: [],
+          }),
+          created_at: recent.toISOString(),
+        })),
+      )
+      .execute();
+    await db
       .insertInto('notification_receipts')
       .values(
         (
@@ -706,6 +734,19 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
       ]),
     );
     expect(unread).toHaveLength(2);
+    // The kept alerts record the request that raised them, when the log has it.
+    const anchors = await db
+      .selectFrom('notifications')
+      .select(['session_id', 'request_seq'])
+      .where('type', '=', 'needs_input')
+      .where('read_at', 'is', null)
+      .execute();
+    expect(new Map(anchors.map((row) => [row.session_id, row.request_seq]))).toEqual(
+      new Map([
+        [planted, 1],
+        [honest, null],
+      ]),
+    );
     // Receipts name their session where it can be known; the deleted session's go.
     const receipts = await db
       .selectFrom('notification_receipts')
