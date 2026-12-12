@@ -76,6 +76,14 @@ export function PushSettings() {
       ? 'Checking push availability…'
       : explanations[status];
 
+  if (!canToggle && !settings.isError) {
+    return (
+      <p className="m-0 shrink-0 border-t border-line px-[18px] py-2 text-secondary text-ink-3">
+        <span className="font-medium text-ink-2">Web Push</span> · <span>{description}</span>
+      </p>
+    );
+  }
+
   return (
     <div className="shrink-0 border-t border-line">
       <SettingsRow
@@ -95,7 +103,6 @@ export function PushSettings() {
               </Button>
             );
           }
-          if (!canToggle) return null;
           return (
             <Button
               className="mobile:min-h-10"

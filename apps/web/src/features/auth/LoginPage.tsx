@@ -85,10 +85,11 @@ export function LoginPage({ redirect }: LoginPageProps) {
             {mutation.isError ? errorMessage(mutation.error) : ''}
           </p>
           <Button
+            touchTarget
             type="submit"
             variant="primary"
             disabled={mutation.isPending}
-            className="h-10 w-full justify-center"
+            className="w-full justify-center"
           >
             {mutation.isPending ? 'Logging in…' : 'Log in'}
           </Button>

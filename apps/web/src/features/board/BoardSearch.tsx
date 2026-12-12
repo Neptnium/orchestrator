@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { cx } from '../../ui/cx';
 import { IconButton } from '../../ui/IconButton';
 import { SearchField } from '../../ui/SearchField';
 
@@ -53,7 +54,7 @@ export function BoardSearch({ value, onChange, summary }: BoardSearchProps) {
   }, []);
 
   return (
-    <div className="relative ml-auto flex-none">
+    <div className="relative ml-auto min-w-0 max-w-[280px] flex-1">
       <SearchField
         ref={input}
         label={BOARD_SEARCH_LABEL}
@@ -71,7 +72,10 @@ export function BoardSearch({ value, onChange, summary }: BoardSearchProps) {
             onChange('');
           }
         }}
-        className="pr-8! [&_input::-webkit-search-cancel-button]:appearance-none"
+        className={cx(
+          'w-full! [&_input::-webkit-search-cancel-button]:appearance-none',
+          value !== '' && 'pr-8!',
+        )}
       />
       {value !== '' && (
         // IconButton is `relative` itself: a wrapper places it over the field's right end.

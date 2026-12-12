@@ -1,6 +1,13 @@
 import { NOTIFICATION_TYPE_TONES, notificationTarget, type Notification } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
-import type { KeyboardEvent, RefObject } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { formatAge } from '../../lib/format';
 import { useNow } from '../../lib/use-now';
 import { Button } from '../../ui/Button';
@@ -65,7 +72,8 @@ function focusRow(event: KeyboardEvent<HTMLElement>): void {
 }
 
 /**
- * Draw one notification using the protocol's link target.
+ * Draw one notification using the protocol's link target. A separate
+ * disclosure expands any clipped text without selecting the notification.
  *
  * @param props - Notification, relative clock and selection action.
  * @returns A session link, provider link or read action.
@@ -82,11 +90,36 @@ function NotificationRow({
   const target = notificationTarget(notification);
   const unread = notification.readAt === null;
   const age = formatAge(notification.createdAt, now);
+  const rowId = useId();
+  const row = useRef<HTMLAnchorElement | HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+
+  useLayoutEffect(() => {
+    const element = row.current;
+    if (expanded || element === null) return;
+    const text = [...element.querySelectorAll<HTMLElement>('[data-notification-text]')];
+    const measure = (): void => {
+      setClipped(
+        text.some(
+          (part) => part.scrollHeight > part.clientHeight || part.scrollWidth > part.clientWidth,
+        ),
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    for (const part of text) observer.observe(part);
+    return () => {
+      observer.disconnect();
+    };
+  }, [expanded, notification.title, notification.description, notification.context]);
+
   const attributes = {
+    id: rowId,
     'data-notification-row': notification.id,
     className: cx(
-      'hov grid w-full grid-cols-[22px_minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-0 border-b border-line px-[18px] py-3.5 text-left text-ink! no-underline! focus-visible:outline-offset-[-2px]',
-      unread ? 'bg-badge/50' : 'bg-transparent',
+      'hov grid w-full grid-cols-[22px_minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-0 bg-transparent px-[18px] py-3.5 text-left text-ink! no-underline! focus-visible:outline-offset-[-2px]',
     ),
     onClick: onSelect,
   };
@@ -100,8 +133,12 @@ function NotificationRow({
       >
         <Icon name={icons[notification.type]} size={18} />
       </span>
-      <span className="flex min-w-0 items-center gap-1.5 text-[15px]/[22px] font-medium">
-        <span className="clip" title={notification.title}>
+      <span className="flex min-w-0 items-start gap-1.5 text-[15px]/[22px] font-medium">
+        <span
+          data-notification-text
+          className={cx('min-w-0 [overflow-wrap:anywhere]', !expanded && 'line-clamp-2')}
+          title={notification.title}
+        >
           {notification.title}
         </span>
         {unread && <span className="v2-sr-only">Unread.</span>}
@@ -118,34 +155,67 @@ function NotificationRow({
       >
         {age === 'now' ? 'now' : `${age} ago`}
       </time>
-      <span className="clip col-span-2 text-ui text-ink-3" title={notification.description}>
+      <span
+        data-notification-text
+        className={cx(
+          'col-span-2 text-ui text-ink-3 [overflow-wrap:anywhere]',
+          !expanded && 'line-clamp-3',
+        )}
+        title={notification.description}
+      >
         {notification.description}
       </span>
       {notification.context !== null && (
-        <span className="clip col-span-2 text-secondary text-ink-3" title={notification.context}>
+        <span
+          data-notification-text
+          className={cx(
+            'col-span-2 text-secondary text-ink-3 [overflow-wrap:anywhere]',
+            !expanded && 'clip',
+          )}
+          title={notification.context}
+        >
           {notification.context}
         </span>
       )}
     </>
   );
-  if (target.kind === 'session') {
-    return (
-      <Link {...attributes} to="/sessions/$sessionId" params={{ sessionId: target.sessionId }}>
-        {content}
-      </Link>
-    );
-  }
-  if (target.kind === 'pull_request') {
-    return (
-      <a {...attributes} href={target.url} target="_blank" rel="noopener noreferrer">
-        {content}
-      </a>
-    );
-  }
+  const setRow = (element: HTMLAnchorElement | HTMLButtonElement | null): void => {
+    row.current = element;
+  };
   return (
-    <button type="button" {...attributes}>
-      {content}
-    </button>
+    <li className={cx('border-b border-line', unread && 'bg-badge/50')}>
+      {target.kind === 'session' ? (
+        <Link
+          ref={setRow}
+          {...attributes}
+          to="/sessions/$sessionId"
+          params={{ sessionId: target.sessionId }}
+        >
+          {content}
+        </Link>
+      ) : target.kind === 'pull_request' ? (
+        <a ref={setRow} {...attributes} href={target.url} target="_blank" rel="noopener noreferrer">
+          {content}
+        </a>
+      ) : (
+        <button ref={setRow} type="button" {...attributes}>
+          {content}
+        </button>
+      )}
+      {(clipped || expanded) && (
+        <Button
+          touchTarget
+          className="ml-[44px] mb-1"
+          aria-expanded={expanded}
+          aria-controls={rowId}
+          onClick={() => {
+            setExpanded(!expanded);
+          }}
+        >
+          {expanded ? 'Show less' : 'Show full text'}
+        </Button>
+      )}
+    </li>
   );
 }
 
@@ -173,7 +243,7 @@ export function NotificationListView({
         <h2 className="m-0 text-[15px]/[22px] font-semibold">Notifications</h2>
         {list !== null && <CountBadge count={list.total} variant="mono" />}
         <Button
-          className="ml-auto h-7! rounded-chip px-2 mobile:h-10!"
+          className="ml-auto h-7! rounded-chip! px-2! mobile:h-10!"
           disabled={list === null || list.total === 0 || clearing}
           onClick={() => {
             listRef.current?.focus();
@@ -231,16 +301,15 @@ export function NotificationListView({
         {list !== null && list.notifications.length > 0 && (
           <ul className="m-0 list-none p-0">
             {list.notifications.map((notification) => (
-              <li key={notification.id}>
-                <NotificationRow
-                  notification={notification}
-                  now={now}
-                  onSelect={() => {
-                    void centre.read(notification);
-                    close();
-                  }}
-                />
-              </li>
+              <NotificationRow
+                key={notification.id}
+                notification={notification}
+                now={now}
+                onSelect={() => {
+                  void centre.read(notification);
+                  close();
+                }}
+              />
             ))}
           </ul>
         )}

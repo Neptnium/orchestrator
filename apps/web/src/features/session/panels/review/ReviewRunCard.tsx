@@ -3,7 +3,6 @@ import { useId, useState, type ReactNode } from 'react';
 import { useNow } from '../../../../lib/use-now';
 import { IconButton } from '../../../../ui/IconButton';
 import { RunStatus } from './ReviewParts';
-import { PHONE_HIT_AREA } from './ReviewComments';
 import { runAgeLabel } from './review-state';
 
 /** Props of {@link ReviewRunCard}. */
@@ -38,7 +37,7 @@ export function ReviewRunCard({ run, defaultExpanded = false, children }: Review
       aria-label={`Review of ${title}`}
       className="overflow-hidden rounded-card border border-line bg-surface mobile:bg-surface-2"
     >
-      <div className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-2 gap-y-1.5 py-3 pr-3.5 pl-2">
+      <div className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-2 gap-y-1.5 py-3 pr-3.5 pl-2 mobile:grid-cols-[40px_minmax(0,1fr)]">
         <IconButton
           icon={open ? 'chevron-down' : 'chevron-right'}
           label="Show review details"
@@ -50,7 +49,7 @@ export function ReviewRunCard({ run, defaultExpanded = false, children }: Review
           onClick={() => {
             setOpen(!open);
           }}
-          className={PHONE_HIT_AREA}
+          className="mobile:min-h-10 mobile:min-w-10"
         />
         <span className="pt-0.5 text-ui font-semibold text-ink [overflow-wrap:anywhere]">
           {title}

@@ -10,6 +10,7 @@ import {
 } from '@app/protocol';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
+import { flushSync } from 'react-dom';
 import { useRef, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
@@ -101,7 +102,11 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
           next[field as Field] = FIELD_ERRORS[field as Field];
         }
       }
-      setErrors(next);
+      const form = event.currentTarget;
+      flushSync(() => {
+        setErrors(next);
+      });
+      form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
       return;
     }
     setErrors({});
@@ -222,10 +227,10 @@ function CreateProjectForm({ nameRef, mutation, onCancel }: CreateProjectFormPro
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
-        <Button onClick={onCancel} disabled={mutation.isPending} className="h-10 px-3.5">
+        <Button touchTarget onClick={onCancel} disabled={mutation.isPending} className="px-3.5">
           Cancel
         </Button>
-        <Button type="submit" variant="primary" disabled={mutation.isPending} className="h-10">
+        <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
           {mutation.isPending ? 'Creating…' : 'Create project'}
         </Button>
       </div>

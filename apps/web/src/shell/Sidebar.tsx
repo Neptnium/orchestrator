@@ -58,7 +58,13 @@ export function Sidebar({ variant, onToggle }: SidebarProps) {
             className="size-11! rounded-[10px]"
           />
         )}
-        <Link to="/" className="rounded-control text-ink">
+        <Link
+          to="/"
+          className={cx(
+            'rounded-control text-ink',
+            variant === 'drawer' && 'inline-flex h-full items-center',
+          )}
+        >
           <Wordmark />
         </Link>
       </div>

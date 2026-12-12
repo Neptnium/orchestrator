@@ -74,6 +74,25 @@ describe('Popover', () => {
     expect(focused()).toBe(button('Notifications'));
   });
 
+  it('closes when focus moves outside and leaves focus there', () => {
+    render(<Notifications />);
+    click(button('Notifications'));
+    act(() => {
+      button('Elsewhere').focus();
+    });
+    expect(queryByRole('dialog')).toBeNull();
+    expect(focused()).toBe(button('Elsewhere'));
+  });
+
+  it('closes at the last Tab stop and resumes sequential focus from the anchor', () => {
+    render(<Notifications />);
+    click(button('Notifications'));
+    const event = press(button('Clear all'), 'Tab');
+    expect(event.defaultPrevented).toBe(false);
+    expect(queryByRole('dialog')).toBeNull();
+    expect(focused()).toBe(button('Notifications'));
+  });
+
   it('closes on a press outside', () => {
     render(<Notifications />);
     click(button('Notifications'));
