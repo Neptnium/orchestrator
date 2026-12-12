@@ -61,6 +61,17 @@ export interface ProjectsTable {
   archived_at: NullableTimestamp;
 }
 
+/**
+ * Table `setup_tokens`: the first-run setup token, at most one row (`id` is
+ * always 1) and only while no account exists. Only the SHA-256 is stored.
+ */
+export interface SetupTokensTable {
+  id: Generated<number>;
+  token_hash: string;
+  created_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+}
+
 /** Table `sandboxes`. */
 export interface SandboxesTable {
   id: string;
@@ -175,6 +186,7 @@ export interface Database {
   projects: ProjectsTable;
   auth_sessions: AuthSessionsTable;
   login_attempts: LoginAttemptsTable;
+  setup_tokens: SetupTokensTable;
   sandboxes: SandboxesTable;
   sessions: SessionsTable;
   session_events: SessionEventsTable;

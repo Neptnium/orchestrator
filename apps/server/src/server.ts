@@ -9,6 +9,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { Server } from 'node:http';
 import { AppModule } from './app.module.js';
 import { AuthService } from './auth/auth.service.js';
+import { SetupService } from './auth/setup.service.js';
 import { JsonLogger } from './common/logger.js';
 import { registerConfigSecrets } from './common/secrets.js';
 import type { AppConfig } from './config/config.js';
@@ -33,8 +34,8 @@ export interface RunningServer {
  * Creates, migrates and starts the server.
  *
  * @remarks
- * Start order: database migrations, admin seed, background jobs, sandbox
- * monitor, HTTP listener, runner WebSocket. Shared by `main.ts` and the
+ * Start order: database migrations, admin seed (or first-run setup token),
+ * background jobs, sandbox monitor, HTTP listener, runner WebSocket. Shared by `main.ts` and the
  * integration tests (which pass a test sandbox provider).
  *
  * @param config - Validated configuration.
@@ -65,6 +66,7 @@ export async function startServer(
 
   await migrateToLatest(app.get<Db>(DATABASE));
   await app.get(AuthService).seedAdmin();
+  await app.get(SetupService).prepare();
   const jobs = app.get(JobsService);
   await jobs.start();
   const sandboxes = app.get(SandboxesService);

@@ -1,6 +1,7 @@
 import { createRoute } from '@tanstack/react-router';
 import { rootRoute } from '../../routes/root';
 import { LoginPage } from './LoginPage';
+import { redirectToSetupWhenNeeded } from './setup-route';
 
 /** Search params of the login page. */
 interface LoginSearch {
@@ -31,10 +32,14 @@ function LoginRoutePage() {
   return <LoginPage redirect={redirect} />;
 }
 
-/** `/login`: the login page, outside the shell. `?redirect=` is where to go after login. */
+/**
+ * `/login`: the login page, outside the shell. `?redirect=` is where to go
+ * after login. While the server has no account, it opens the setup page.
+ */
 export const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
   validateSearch: validateLoginSearch,
+  beforeLoad: redirectToSetupWhenNeeded,
   component: LoginRoutePage,
 });

@@ -39,11 +39,13 @@ afterEach(async () => {
 describe('F11: the bootstrap password', () => {
   it('keeps warning while the stored password is the placeholder, whatever the configuration says', async () => {
     const warn = vi.spyOn(JsonLogger.prototype, 'warn');
-    config.admin.password = 'a-new-configured-password';
+    const admin = config.admin;
+    if (admin === null) throw new Error('The admin is seeded from the environment here');
+    admin.password = 'a-new-configured-password';
     try {
       await server.app.get(AuthService).seedAdmin();
     } finally {
-      config.admin.password = PLACEHOLDER_ADMIN_PASSWORD;
+      admin.password = PLACEHOLDER_ADMIN_PASSWORD;
     }
     expect(warn.mock.calls.some(([message]) => String(message).includes('placeholder'))).toBe(true);
     // Not silently overwritten: the configured value changed, the stored one did not.

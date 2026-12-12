@@ -41,8 +41,8 @@ const ConfigSchema = z.object({
   ORCH_LISTEN_HOST: z.string().default('0.0.0.0'),
   ORCH_LISTEN_PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   ORCH_LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
-  ORCH_ADMIN_EMAIL: z.email(),
-  ORCH_ADMIN_PASSWORD: z.string().min(8),
+  ORCH_ADMIN_EMAIL: optional(z.email()),
+  ORCH_ADMIN_PASSWORD: optional(z.string().min(8)),
   ORCH_COOKIE_SECURE: bool.default(false),
   ORCH_PUBLIC_ORIGIN: z
     .string()
@@ -170,8 +170,12 @@ export interface AppConfig {
   listenPort: number;
   /** Minimum log level. */
   logLevel: 'debug' | 'info' | 'warn' | 'error';
-  /** Seeded admin account. */
-  admin: { email: string; password: string };
+  /**
+   * Admin account seeded from `ORCH_ADMIN_EMAIL` / `ORCH_ADMIN_PASSWORD`, or
+   * null when both are unset: the first admin is then created on the
+   * first-run setup page with a one-time token printed in the logs.
+   */
+  admin: { email: string; password: string } | null;
   /** Whether the session cookie gets the `Secure` attribute (enable behind HTTPS). */
   cookieSecure: boolean;
   /** Browser-facing origin for proxied requests, or null to use the direct request origin. */
@@ -250,6 +254,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
+  if ((c.ORCH_ADMIN_EMAIL === undefined) !== (c.ORCH_ADMIN_PASSWORD === undefined)) {
+    const missing = c.ORCH_ADMIN_EMAIL === undefined ? 'ORCH_ADMIN_EMAIL' : 'ORCH_ADMIN_PASSWORD';
+    throw new Error(
+      `Invalid configuration: ${missing}: set ORCH_ADMIN_EMAIL and ORCH_ADMIN_PASSWORD together ` +
+        'to seed the admin, or leave both empty to create it on the first-run setup page',
+    );
+  }
   const gitHost = resolveGitHost(c);
   const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
   for (const key of [
@@ -271,7 +282,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     listenHost: c.ORCH_LISTEN_HOST,
     listenPort: c.ORCH_LISTEN_PORT,
     logLevel: c.ORCH_LOG_LEVEL,
-    admin: { email: c.ORCH_ADMIN_EMAIL.toLowerCase(), password: c.ORCH_ADMIN_PASSWORD },
+    admin:
+      c.ORCH_ADMIN_EMAIL === undefined || c.ORCH_ADMIN_PASSWORD === undefined
+        ? null
+        : { email: c.ORCH_ADMIN_EMAIL.toLowerCase(), password: c.ORCH_ADMIN_PASSWORD },
     cookieSecure: c.ORCH_COOKIE_SECURE,
     publicOrigin: c.ORCH_PUBLIC_ORIGIN,
     sessionTtlHours: c.ORCH_SESSION_TTL_HOURS,

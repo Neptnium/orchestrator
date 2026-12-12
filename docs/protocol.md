@@ -866,7 +866,7 @@ or to a lost or corrupt runner volume.
 
 All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
-except login and health require the session cookie.
+except login, first-run setup and health require the session cookie.
 
 | Method and path                                  | Body                                | Response                                                                      |
 | ------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------------------- |
@@ -874,6 +874,8 @@ except login and health require the session cookie.
 | `POST /api/auth/login`                           | `{ email, password }`               | `Me`, sets the cookie                                                         |
 | `POST /api/auth/logout`                          |                                     | 204                                                                           |
 | `GET /api/auth/me`                               |                                     | `Me`                                                                          |
+| `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                    |
+| `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists |
 | `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                        |
 | `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included            |
 | `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                 |
@@ -902,6 +904,13 @@ admitted attempts per case-insensitive email in a fixed 60-second window.
 The quota applies before password verification, including for unknown emails.
 A server with four password checks in flight returns `429` with
 `Retry-After: 1` and leaves the email quota available for a retry.
+
+First-run setup (see ARCHITECTURE.md, "First admin") takes the one-time
+token printed in the server logs. Its body is checked on the server
+(`SetupRequestSchema` in `apps/server/src/auth/setup.controller.ts`; the
+setup DTOs are not in `packages/protocol`). The password follows the reset
+rules (400). Attempts share one global quota, five per 60 seconds
+(`429`, `Retry-After: 60`), and four checks in flight (`Retry-After: 1`).
 
 Bodies extended with the projects, board and composer contracts:
 

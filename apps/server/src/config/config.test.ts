@@ -16,7 +16,7 @@ describe('config', () => {
   it('applies defaults and normalises the admin email', () => {
     const config = loadConfig(base);
     expect(config.listenPort).toBe(3000);
-    expect(config.admin.email).toBe('admin@example.com');
+    expect(config.admin?.email).toBe('admin@example.com');
     expect(config.sandbox.memoryBytes).toBe(2048 * 1024 * 1024);
     expect(config.sandbox.runnerEnv).toEqual({
       ORCH_LOG_LEVEL: 'info',
@@ -74,8 +74,25 @@ describe('config', () => {
   });
 
   it('lists every invalid variable', () => {
-    expect(() => loadConfig({ ORCH_ADMIN_PASSWORD: 'short' })).toThrow(
-      /ORCH_DATABASE_URL.*ORCH_ADMIN_EMAIL.*ORCH_ADMIN_PASSWORD/,
+    expect(() =>
+      loadConfig({ ORCH_ADMIN_EMAIL: 'not-an-email', ORCH_ADMIN_PASSWORD: 'short' }),
+    ).toThrow(/ORCH_DATABASE_URL.*ORCH_ADMIN_EMAIL.*ORCH_ADMIN_PASSWORD/);
+  });
+
+  it('leaves the admin to the first-run setup page when both admin variables are unset or empty', () => {
+    const { ORCH_DATABASE_URL } = base;
+    expect(loadConfig({ ORCH_DATABASE_URL }).admin).toBeNull();
+    expect(
+      loadConfig({ ORCH_DATABASE_URL, ORCH_ADMIN_EMAIL: '', ORCH_ADMIN_PASSWORD: '' }).admin,
+    ).toBeNull();
+  });
+
+  it.each([
+    ['ORCH_ADMIN_EMAIL', { ORCH_ADMIN_PASSWORD: 'long-enough' }],
+    ['ORCH_ADMIN_PASSWORD', { ORCH_ADMIN_EMAIL: 'admin@example.com', ORCH_ADMIN_PASSWORD: '' }],
+  ])('refuses one admin variable without the other (%s missing)', (missing, admin) => {
+    expect(() => loadConfig({ ORCH_DATABASE_URL: base.ORCH_DATABASE_URL, ...admin })).toThrow(
+      new RegExp(`${missing}: set ORCH_ADMIN_EMAIL and ORCH_ADMIN_PASSWORD together`),
     );
   });
 });

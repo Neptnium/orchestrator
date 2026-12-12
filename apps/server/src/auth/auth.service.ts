@@ -14,16 +14,26 @@ export const SESSION_COOKIE = 'orch_sid';
 
 const LOGIN_WINDOW_SECONDS = 60;
 const EMAIL_ATTEMPT_LIMIT = 5;
-const MAX_ACTIVE_LOGIN_CHECKS = 4;
+/** Password checks (login) or setup checks one server runs at once, each. */
+export const MAX_ACTIVE_LOGIN_CHECKS = 4;
+/** Accounts checked for the placeholder password at start when no admin is configured. */
+const PLACEHOLDER_CHECK_LIMIT = 10;
 
-/** A login request exceeded its email quota or the server has no verification slot. */
+/**
+ * A login (or first-run setup) request exceeded its quota or the server has
+ * no verification slot.
+ */
 export class LoginThrottledException extends HttpException {
   /**
    * Builds a throttle error with a retry delay for the HTTP response.
    * @param retryAfterSeconds - Seconds to wait before retrying.
+   * @param message - Response message.
    */
-  constructor(readonly retryAfterSeconds: number) {
-    super('Too many login attempts', HttpStatus.TOO_MANY_REQUESTS);
+  constructor(
+    readonly retryAfterSeconds: number,
+    message = 'Too many login attempts',
+  ) {
+    super(message, HttpStatus.TOO_MANY_REQUESTS);
   }
 }
 
@@ -72,8 +82,30 @@ export class AuthService {
    * repeats on every boot and every placeholder login until the password is
    * changed with {@link AuthService.resetPassword} (the
    * `reset-admin-password` command).
+   *
+   * Without `ORCH_ADMIN_EMAIL` / `ORCH_ADMIN_PASSWORD` nothing is seeded (the
+   * first admin comes from the setup page, `SetupService`), but existing
+   * accounts are still checked: an installation that relied on the former
+   * compose defaults (`admin@example.com` and the placeholder) keeps its
+   * account and its warning after upgrading. Only the environment seed can
+   * store the placeholder (reset and setup refuse it), so the oldest
+   * accounts are the ones to check; the limit keeps the start fast.
    */
   async seedAdmin(): Promise<void> {
+    if (this.config.admin === null) {
+      const accounts = await this.db
+        .selectFrom('users')
+        .select(['email', 'password_hash'])
+        .orderBy('created_at')
+        .limit(PLACEHOLDER_CHECK_LIMIT)
+        .execute();
+      for (const account of accounts) {
+        if (await verifyPassword(PLACEHOLDER_ADMIN_PASSWORD, account.password_hash)) {
+          this.warnPlaceholder(account.email);
+        }
+      }
+      return;
+    }
     const { email, password } = this.config.admin;
     const existing = await this.db
       .selectFrom('users')
@@ -200,7 +232,7 @@ export class AuthService {
     if (this.activeLoginChecks >= MAX_ACTIVE_LOGIN_CHECKS) throw new LoginThrottledException(1);
     this.activeLoginChecks++;
     try {
-      await consumeAttempt(this.db, email);
+      await consumeAuthAttempt(this.db, hashToken(email));
       const user = await this.db
         .selectFrom('users')
         .select(['id', 'email', 'password_hash'])
@@ -226,18 +258,31 @@ export class AuthService {
   }
 }
 
-async function consumeAttempt(db: Db, email: string): Promise<void> {
+/**
+ * Charges one attempt to a shared fixed-window quota: five per 60 seconds,
+ * kept in Postgres so it holds across server instances and restarts.
+ *
+ * @remarks
+ * Login keys its quota on the SHA-256 of the email; first-run setup uses
+ * one global key (`SetupService`).
+ *
+ * @param db - Database.
+ * @param bucket - Quota key.
+ * @param message - Message of the 429 when the quota is exhausted.
+ * @throws LoginThrottledException (retry after 60 s) when the quota is exhausted.
+ */
+export async function consumeAuthAttempt(db: Db, bucket: string, message?: string): Promise<void> {
   const expired = sql<boolean>`login_attempts.expires_at <= statement_timestamp()`;
   const result = await sql<{ bucket: string }>`
     insert into login_attempts (bucket, attempts, expires_at)
-    values (${hashToken(email)}, 1, statement_timestamp() + ${LOGIN_WINDOW_SECONDS} * interval '1 second')
+    values (${bucket}, 1, statement_timestamp() + ${LOGIN_WINDOW_SECONDS} * interval '1 second')
     on conflict (bucket) do update set
       attempts = case when ${expired} then 1 else login_attempts.attempts + 1 end,
       expires_at = case when ${expired} then excluded.expires_at else login_attempts.expires_at end
     where ${expired} or login_attempts.attempts < ${EMAIL_ATTEMPT_LIMIT}
     returning bucket
   `.execute(db);
-  if (result.rows.length === 0) throw new LoginThrottledException(LOGIN_WINDOW_SECONDS);
+  if (result.rows.length === 0) throw new LoginThrottledException(LOGIN_WINDOW_SECONDS, message);
   await db
     .deleteFrom('login_attempts')
     .where('expires_at', '<=', sql<Date>`statement_timestamp()`)

@@ -14,7 +14,29 @@ import type { Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
-import { AuthService, LoginThrottledException, SESSION_COOKIE } from './auth.service.js';
+import {
+  AuthService,
+  type LoginResult,
+  LoginThrottledException,
+  SESSION_COOKIE,
+} from './auth.service.js';
+
+/**
+ * Sets the HTTP-only session cookie of a new login session.
+ *
+ * @param response - Express response.
+ * @param result - The login session.
+ * @param secure - Whether to add the `Secure` attribute (`ORCH_COOKIE_SECURE`).
+ */
+export function setSessionCookie(response: Response, result: LoginResult, secure: boolean): void {
+  response.cookie(SESSION_COOKIE, result.token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    path: '/',
+    expires: result.expiresAt,
+  });
+}
 
 /** Login, logout and current user. */
 @Controller('api/auth')
@@ -48,13 +70,7 @@ export class AuthController {
       throw error;
     }
     if (result === null) throw new UnauthorizedException('Invalid email or password');
-    response.cookie(SESSION_COOKIE, result.token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: this.config.cookieSecure,
-      path: '/',
-      expires: result.expiresAt,
-    });
+    setSessionCookie(response, result, this.config.cookieSecure);
     return result.user;
   }
 
