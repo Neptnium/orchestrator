@@ -15,7 +15,7 @@ export type ScriptResult = Omit<EventPayload<'script.finished'>, 'runId'>;
  *
  * @param command - The unmodified command received from the server.
  * @param cwd - The session's workspace.
- * @param env - Project variables and script path variables.
+ * @param env - Filtered sandbox environment, project variables and script path variables.
  * @param timeLimitMs - Time before sending SIGTERM to the group.
  * @param signal - Stop requested by the user or the session lifecycle.
  * @returns The result, including the redacted output tail.

@@ -3480,8 +3480,9 @@ non-whitespace text. It keeps its original whitespace from the settings
 request through `session.attach`.
 
 **How a run works.** The runner runs `/bin/sh -c <command>` as the agent's
-user, in the workspace, with standard input empty. Its environment is the
-project's variables (see "Environment") plus `ORCH_WORKTREE` (the
+user, in the workspace, with standard input empty. It starts with the
+sandbox environment with credentials and runner internals removed. It
+adds the project's variables (see "Environment") and `ORCH_WORKTREE` (the
 workspace), `ORCH_PROJECT_ROOT` (the same path: a sandbox has one checkout)
 and `ORCH_BRANCH` (the session's branch, empty when none)
 (`SCRIPT_PATH_VARIABLES`). Standard output and error are kept together, the

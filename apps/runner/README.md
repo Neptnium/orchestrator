@@ -87,8 +87,9 @@ when the runner stops.
 
 A command cue uses the same shell executor. One cue can run at a time per
 session and can be stopped by the user. Commands run in `/bin/sh` with
-empty stdin, the project environment and `ORCH_WORKTREE`,
-`ORCH_PROJECT_ROOT` and `ORCH_BRANCH`. At the deadline the runner signals
+empty stdin. They inherit the sandbox environment with credentials and
+runner internals removed, then get the project variables and
+`ORCH_WORKTREE`, `ORCH_PROJECT_ROOT` and `ORCH_BRANCH`. At the deadline the runner signals
 the process group with SIGTERM and gives it ten seconds before SIGKILL.
 The runner captures a redacted tail of up to 1 Mi characters and sends it
 in `script.finished`, where the server can offload a long result as it

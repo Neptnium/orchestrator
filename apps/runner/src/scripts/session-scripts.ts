@@ -10,7 +10,7 @@ import {
   type ScriptOutcome,
   setupProgress,
 } from '@app/protocol';
-import { secrets } from '../secrets.js';
+import { sandboxEnvironment, secrets } from '../secrets.js';
 import { runScriptProcess, scriptOutputTail } from './script-process.js';
 import type { ScriptRecovery } from './script-recovery.js';
 
@@ -176,6 +176,7 @@ export class SessionScripts {
       command,
       workdir,
       {
+        ...sandboxEnvironment(process.env),
         ...environment,
         ORCH_WORKTREE: workdir,
         ORCH_PROJECT_ROOT: workdir,

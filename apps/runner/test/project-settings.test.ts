@@ -70,6 +70,38 @@ function environment(variables: Array<{ name: string; value: string }> = []): vo
   });
 }
 
+it('inherits the sandbox environment for Setup, Cleanup and command cues without runner internals', async () => {
+  vi.stubEnv('HOME', h.dataDir);
+  vi.stubEnv('PATH', `${join(h.dataDir, 'bin')}:${process.env.PATH ?? ''}`);
+  vi.stubEnv('USER', 'sandbox-agent');
+  vi.stubEnv('LC_ALL', 'C');
+  vi.stubEnv('PROJECT_MODE', 'base');
+  vi.stubEnv('ORCH_RUNNER_TOKEN', randomUUID());
+  vi.stubEnv('OPENAI_API_KEY', randomUUID());
+  vi.stubEnv('ORCH_DATA_DIR', h.dataDir);
+  try {
+    environment([{ name: 'PROJECT_MODE', value: 'local' }]);
+    const inspect = [
+      'test -n "$HOME" && test "${PATH%%:*}" = "$HOME/bin"',
+      'test "$USER" = sandbox-agent && test "$LC_ALL" = C && test "$PROJECT_MODE" = local',
+      'test -z "${ORCH_RUNNER_TOKEN+x}${OPENAI_API_KEY+x}${ORCH_DATA_DIR+x}"',
+    ].join(' && ');
+    await h.startRunner();
+    h.server.sendCommand(settings([step('Setup', inspect)], [step('Cleanup', inspect)]));
+    expect((await h.nth(sessionId, 'script.finished')).payload.outcome).toBe('succeeded');
+    await h.nth(sessionId, 'session.ready');
+
+    h.server.sendCommand(cue(inspect));
+    expect((await h.nth(sessionId, 'script.finished', 2)).payload.outcome).toBe('succeeded');
+
+    detach();
+    expect((await h.nth(sessionId, 'script.finished', 3)).payload.outcome).toBe('succeeded');
+    await h.nth(sessionId, 'session.detached');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it('runs Setup before the fake agent, passes the environment without persisting it and runs Cleanup after close', async () => {
   const multiline = `${randomUUID()}\n${randomUUID()}`;
   environment([

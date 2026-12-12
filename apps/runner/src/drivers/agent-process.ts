@@ -3,7 +3,7 @@ import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { REDACTED, type AgentDriverId } from '@app/protocol';
 import { DEFAULT_AGENT_DEADLINES } from '../config.js';
-import { secrets, withoutSecrets } from '../secrets.js';
+import { sandboxEnvironment, secrets } from '../secrets.js';
 import { sliceText } from '../session/event-bounds.js';
 
 /** Lines of the agent's stderr kept to explain a crash. */
@@ -238,13 +238,7 @@ export function agentEnvironment(
   extra: Record<string, string> = {},
   keep: readonly string[] = [],
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(withoutSecrets(base, keep))) {
-    // Runner configuration is not the agent's business.
-    if (key.startsWith('ORCH_')) continue;
-    env[key] = value;
-  }
-  return { ...env, NO_BROWSER: '1', ...extra };
+  return { ...sandboxEnvironment(base, keep), NO_BROWSER: '1', ...extra };
 }
 
 /**
