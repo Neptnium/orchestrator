@@ -903,12 +903,11 @@ Bodies extended with the projects, board and composer contracts:
   `projectId` the session clones the project's repository (`repoUrl` absent
   or equal, else 400) and a worker gets its branch; an unknown or foreign
   project or parent is 404, an archived project 409, a parent in another
-  project 400. `model`, `effort` and `approvalMode` are stored, returned and
-  written in `session.created`; runners apply them once the composer
-  backend lands (see "Planned routes").
+  project 400. `model`, `effort` and `approvalMode` are stored and
+  returned; those the request chose are also written in `session.created`
+  and sent in `session.attach`.
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
-  `attachmentIds` (default `[]`, at most 10, no duplicates), ignored until
-  attachments land.
+  `attachmentIds` (default `[]`, at most 10, no duplicates).
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
   `modelsSource` (see "Driver catalog"); today `[]` and `static`.
 - `SessionSummary` and `SessionDetail` also return the session metadata
