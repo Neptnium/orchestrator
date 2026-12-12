@@ -1,7 +1,8 @@
 import type { ProjectScope, SessionSummary } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import { useParams, useRouter } from '@tanstack/react-router';
+import { useMatchRoute, useParams, useRouter } from '@tanstack/react-router';
 import { ApiRequestError } from '../../lib/http';
+import { PROJECT_ORCHESTRATOR_PATH } from './paths';
 import { projectsQuery, scopeSessionsQuery } from './queries';
 import { useProjectStream } from './use-project-stream';
 
@@ -42,8 +43,10 @@ interface SidebarParams {
 
 /** What {@link useSidebarSelection} returns. */
 export interface SidebarSelection {
-  /** Project of the current route (`/projects/:projectId...`), drawn selected and followed live. */
+  /** Project of the current route (`/projects/:projectId...`), drawn selected. */
   routeProjectId: string | null;
+  /** Project scope allowed to use the current route's project stream. */
+  liveProjectId: string | null;
   /** Session of the current route, drawn selected. */
   sessionId: string | null;
 }
@@ -61,7 +64,15 @@ export interface SidebarSelection {
  */
 export function useSidebarSelection(): SidebarSelection {
   const params: SidebarParams = useParams({ strict: false });
-  return { routeProjectId: params.projectId ?? null, sessionId: params.sessionId ?? null };
+  const matchRoute = useMatchRoute();
+  const routeProjectId = params.projectId ?? null;
+  // The orchestrator chat already holds a session stream.
+  const onOrchestrator = matchRoute({ to: PROJECT_ORCHESTRATOR_PATH }) !== false;
+  return {
+    routeProjectId,
+    liveProjectId: onOrchestrator ? null : routeProjectId,
+    sessionId: params.sessionId ?? null,
+  };
 }
 
 /**

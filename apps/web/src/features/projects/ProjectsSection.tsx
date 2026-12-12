@@ -1,11 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { useMatchRoute } from '@tanstack/react-router';
 import { ApiRequestError, errorMessage } from '../../lib/http';
 import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
 import { Tooltip } from '../../ui/Tooltip';
-import { PROJECT_ORCHESTRATOR_PATH } from './paths';
 import { openCreateProject } from './project-dialogs';
 import { ADD_PROJECT_BUTTON_ID, ProjectItem } from './ProjectItem';
 import { projectsQuery } from './queries';
@@ -25,10 +23,7 @@ const ADD_PROJECT_LABEL = 'Add project';
  */
 export function ProjectsSection() {
   const { data, error, isPending } = useQuery(projectsQuery());
-  const { routeProjectId, sessionId } = useSidebarSelection();
-  const matchRoute = useMatchRoute();
-  // The orchestrator chat holds a session stream, so its sidebar polls.
-  const onOrchestrator = matchRoute({ to: PROJECT_ORCHESTRATOR_PATH }) !== false;
+  const { routeProjectId, liveProjectId, sessionId } = useSidebarSelection();
   const show = openCreateProject;
   const projects = data?.filter((project) => project.archivedAt === null) ?? [];
   // A server without the projects API (404): no group at all, as before projects.
@@ -60,7 +55,7 @@ export function ProjectsSection() {
         key={project.id}
         project={project}
         selected={routeProjectId === project.id}
-        live={routeProjectId === project.id && !onOrchestrator}
+        live={liveProjectId === project.id}
         selectedSessionId={sessionId}
       />
     ));

@@ -450,7 +450,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
   const variables = list.data ?? [];
   const existing = new Set(variables.map((variable) => variable.name));
   const full = variables.length >= MAX_ENV_VARIABLES;
-  const missing = list.isError && isMissingRoute(list.error);
+  const missing = list.isLoadingError && isMissingRoute(list.error);
 
   useEffect(() => {
     const target = focusAfter.current;
@@ -488,35 +488,14 @@ export function EnvironmentTab({ project }: { project: Project }) {
     closeForm(form?.kind === 'replace' ? { to: 'row', name: variable.name } : { to: 'add' });
   };
 
-  let body: ReactNode;
+  let body: ReactNode = null;
   if (list.isPending) {
     body = (
       <div className="flex justify-center py-8">
         <Spinner size={18} tone="idle" label="Loading variables" />
       </div>
     );
-  } else if (list.isError) {
-    body = (
-      <div className="flex flex-col items-start gap-2 rounded-card border border-line px-4 py-4">
-        <p role="alert" className="m-0 text-ink-2">
-          {missing
-            ? 'This server does not store environment variables yet.'
-            : `Could not load the variables: ${errorMessage(list.error)}`}
-        </p>
-        {!missing && (
-          <Button
-            icon="refresh"
-            disabled={list.isFetching}
-            onClick={() => {
-              void list.refetch();
-            }}
-          >
-            Retry
-          </Button>
-        )}
-      </div>
-    );
-  } else {
+  } else if (list.data !== undefined) {
     const formCard =
       form?.kind === 'add' ? (
         <ValueForm
@@ -606,11 +585,11 @@ export function EnvironmentTab({ project }: { project: Project }) {
         encrypted at rest and never shown after saving.
       </p>
       <div className="flex flex-wrap items-center gap-1">
-        <span className="text-secondary text-ink-3">{list.isSuccess ? count : ''}</span>
+        <span className="text-secondary text-ink-3">{list.data !== undefined ? count : ''}</span>
         <Button
           ref={pasteRef}
           icon="file"
-          disabled={!list.isSuccess || form !== null}
+          disabled={list.data === undefined || form !== null}
           onClick={() => {
             setForm({ kind: 'paste' });
           }}
@@ -621,7 +600,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
         <Button
           ref={addRef}
           icon="plus"
-          disabled={!list.isSuccess || form !== null || full}
+          disabled={list.data === undefined || form !== null || full}
           onClick={() => {
             setForm({ kind: 'add' });
           }}
@@ -634,6 +613,26 @@ export function EnvironmentTab({ project }: { project: Project }) {
         <FieldMessage tone="note">
           {MAX_ENV_VARIABLES} of {MAX_ENV_VARIABLES} variables: delete one to add another.
         </FieldMessage>
+      )}
+      {list.isError && (
+        <div className="flex flex-col items-start gap-2 rounded-card border border-line px-4 py-4">
+          <p role="alert" className="m-0 text-ink-2">
+            {missing
+              ? 'This server does not store environment variables yet.'
+              : `Could not ${list.isRefetchError ? 'refresh' : 'load'} the variables: ${errorMessage(list.error)}`}
+          </p>
+          {!missing && (
+            <Button
+              icon="refresh"
+              disabled={list.isFetching}
+              onClick={() => {
+                void list.refetch();
+              }}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
       )}
       {body}
       <p className="m-0 text-secondary text-ink-3">

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { focusManager } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,7 +22,7 @@ import {
   settingsDialog,
   settingsTitle,
 } from '../../../test/fixtures/v2/project-settings/dom.ts';
-import { json } from '../../../test/fixtures/v2/responses.ts';
+import { error, json } from '../../../test/fixtures/v2/responses.ts';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
 import { workerBySlug } from '../../../test/fixtures/v2/shared/sessions.ts';
@@ -30,6 +31,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
 });
 
 /**
@@ -140,6 +142,30 @@ describe('Cues tab', () => {
     expect(otherEdit.disabled).toBe(true);
     click(buttonNamed('Cancel'));
     expect(otherEdit.disabled).toBe(false);
+  });
+
+  it('keeps an edited cue while a focus refresh fails and is retried', async () => {
+    let failing = false;
+    await openCues({
+      respond: ({ method, pathname }) =>
+        failing && method === 'GET' && pathname === `/api/projects/${project.id}/cues`
+          ? error(503, 'Unavailable', 'Temporary cue outage')
+          : undefined,
+    });
+    click(buttonNamed('Edit the Run checks cue'));
+    typeInto(formField<HTMLTextAreaElement>('Command'), 'pnpm lint');
+    failing = true;
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => hasText('Could not refresh the cues: Temporary cue outage'));
+    expect(formField<HTMLTextAreaElement>('Command').value).toBe('pnpm lint');
+
+    failing = false;
+    click(buttonNamed('Retry'));
+    await waitFor(() => !hasText('Could not refresh the cues: Temporary cue outage'));
+    expect(formField<HTMLTextAreaElement>('Command').value).toBe('pnpm lint');
   });
 
   it('keeps a cue form open and locks its fields while saving', async () => {
@@ -270,6 +296,20 @@ describe('Cues tab', () => {
     expect(
       app.projectStreams.some(({ url }) => url === `/api/projects/${otherProject.id}/stream`),
     ).toBe(false);
+  });
+
+  it('polls cue targets over an active orchestrator chat without opening a project stream', async () => {
+    const app = await renderApp({
+      route: settingsUrl('cues', `/projects/${project.id}/orchestrator`),
+      mock: { orchestrator: 'active' },
+    });
+    await waitFor(() => app.streams.some(({ url }) => url.startsWith('/api/sessions/')));
+    click(await waitFor(() => buttonNamed('Run the Run checks cue')));
+    await waitFor(() => document.querySelector('[role="menuitem"]:not([aria-disabled])'));
+    expect(app.requests.some(({ path }) => path === '/api/sessions')).toBe(true);
+    expect(app.projectStreams.some(({ url }) => url === `/api/projects/${project.id}/stream`)).toBe(
+      false,
+    );
   });
 
   it('stops at the limit, and degrades on a server without the routes', async () => {

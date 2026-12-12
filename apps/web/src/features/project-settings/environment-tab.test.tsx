@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { focusManager } from '@tanstack/react-query';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
@@ -20,7 +22,7 @@ import {
   settingsDialog,
   settingsTitle,
 } from '../../../test/fixtures/v2/project-settings/dom.ts';
-import { json } from '../../../test/fixtures/v2/responses.ts';
+import { error, json } from '../../../test/fixtures/v2/responses.ts';
 import { FIXTURE_NOW } from '../../../test/fixtures/v2/shared/ids.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
 
@@ -29,6 +31,7 @@ afterEach(() => {
   localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
 });
 
 /** Path of cctf-2's environment routes. */
@@ -266,6 +269,38 @@ describe('Environment tab', () => {
     click(buttonNamed('Replace GZCTF_URL'));
     expect(formField<HTMLTextAreaElement>('Contents of a .env file').value).toBe(PASTED_ENV);
   });
+
+  it.each([
+    ['Replace GZCTF_TOKEN', 'Value', SECRET],
+    ['Paste .env', 'Contents of a .env file', PASTED_ENV],
+  ])(
+    'keeps the %s draft while a focus refresh fails and is retried',
+    async (opener, label, draft) => {
+      let failing = false;
+      await openEnvironment({
+        respond: ({ method, pathname }) =>
+          failing && method === 'GET' && pathname === ENV_PATH
+            ? error(503, 'Unavailable', 'Temporary environment outage')
+            : undefined,
+      });
+      click(buttonNamed(opener));
+      typeInto(formField<HTMLTextAreaElement>(label), draft);
+      failing = true;
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await waitFor(() => hasText('Could not refresh the variables: Temporary environment outage'));
+      expect(formField<HTMLTextAreaElement>(label).value).toBe(draft);
+
+      failing = false;
+      click(buttonNamed('Retry'));
+      await waitFor(
+        () => !hasText('Could not refresh the variables: Temporary environment outage'),
+      );
+      expect(formField<HTMLTextAreaElement>(label).value).toBe(draft);
+    },
+  );
 
   it('keeps a replacement form open and locks its input while the save is pending', async () => {
     let release = (): void => undefined;

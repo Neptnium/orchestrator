@@ -373,11 +373,12 @@ function CueRow({ cue, sessions, canEdit, onEdit, onDelete, editRef }: CueRowPro
 export function CuesTab({ project }: { project: Project }) {
   const queryClient = useQueryClient();
   const list = useQuery(cuesQuery(project.id));
-  const { routeProjectId } = useSidebarSelection();
+  const cues = list.data ?? [];
+  const { liveProjectId } = useSidebarSelection();
   const { sessions: scopeSessions } = useScopeSessions(
     project.id,
-    routeProjectId === project.id,
-    list.isSuccess && list.data.length > 0,
+    liveProjectId === project.id,
+    cues.length > 0,
   );
   const [form, setForm] = useState<{ cue: Cue | null } | null>(null);
   const [deleting, setDeleting] = useState<Cue | null>(null);
@@ -385,9 +386,8 @@ export function CuesTab({ project }: { project: Project }) {
   const newRef = useRef<HTMLButtonElement>(null);
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
   const focusAfter = useRef<string | null>(null);
-  const cues = list.data ?? [];
   const full = cues.length >= MAX_CUES_PER_PROJECT;
-  const missing = list.isError && isMissingRoute(list.error);
+  const missing = list.isLoadingError && isMissingRoute(list.error);
   const sessions = scopeSessions?.filter(
     (session) => session.archivedAt === null && RUNNABLE.includes(session.status),
   );
@@ -425,35 +425,14 @@ export function CuesTab({ project }: { project: Project }) {
     closeForm(cue.id);
   };
 
-  let body: ReactNode;
+  let body: ReactNode = null;
   if (list.isPending) {
     body = (
       <div className="flex justify-center py-8">
         <Spinner size={18} tone="idle" label="Loading cues" />
       </div>
     );
-  } else if (list.isError) {
-    body = (
-      <div className="flex flex-col items-start gap-2 rounded-card border border-line px-4 py-4">
-        <p role="alert" className="m-0 text-ink-2">
-          {missing
-            ? 'This server does not support cues yet.'
-            : `Could not load the cues: ${errorMessage(list.error)}`}
-        </p>
-        {!missing && (
-          <Button
-            icon="refresh"
-            disabled={list.isFetching}
-            onClick={() => {
-              void list.refetch();
-            }}
-          >
-            Retry
-          </Button>
-        )}
-      </div>
-    );
-  } else {
+  } else if (list.data !== undefined) {
     body = (
       <>
         {form !== null && form.cue === null && (
@@ -523,12 +502,16 @@ export function CuesTab({ project }: { project: Project }) {
       </p>
       <div className="flex flex-wrap items-center gap-1">
         <span className="text-secondary text-ink-3">
-          {list.isSuccess ? (cues.length === 1 ? '1 cue' : `${String(cues.length)} cues`) : ''}
+          {list.data !== undefined
+            ? cues.length === 1
+              ? '1 cue'
+              : `${String(cues.length)} cues`
+            : ''}
         </span>
         <Button
           ref={newRef}
           icon="plus"
-          disabled={!list.isSuccess || form !== null || full}
+          disabled={list.data === undefined || form !== null || full}
           onClick={() => {
             setForm({ cue: null });
           }}
@@ -541,6 +524,26 @@ export function CuesTab({ project }: { project: Project }) {
         <FieldMessage tone="note">
           {MAX_CUES_PER_PROJECT} of {MAX_CUES_PER_PROJECT} cues: delete one to add another.
         </FieldMessage>
+      )}
+      {list.isError && (
+        <div className="flex flex-col items-start gap-2 rounded-card border border-line px-4 py-4">
+          <p role="alert" className="m-0 text-ink-2">
+            {missing
+              ? 'This server does not support cues yet.'
+              : `Could not ${list.isRefetchError ? 'refresh' : 'load'} the cues: ${errorMessage(list.error)}`}
+          </p>
+          {!missing && (
+            <Button
+              icon="refresh"
+              disabled={list.isFetching}
+              onClick={() => {
+                void list.refetch();
+              }}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
       )}
       {body}
       <p className="m-0 text-secondary text-ink-3">
