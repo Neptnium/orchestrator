@@ -178,7 +178,7 @@ Without `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` (both unset or empty;
 setting only one is a configuration error, but compose fills in the other
 with its pre-setup default, see `deploy/compose/docker-compose.yml`), `SetupService.prepare` runs at
 start: while the `users` table is empty it stores the SHA-256 of a new
-random token in `setup_tokens` (migration `0090-setup`, one row, one-hour
+random token in `setup_tokens` (migration `0007-setup`, one row, one-hour
 expiry) and prints the token once, in a warning line containing
 `FIRST-RUN SETUP`. That line bypasses the redactor and the log level
 (`JsonLogger.unredactedSetupNotice`); the token is registered with the
