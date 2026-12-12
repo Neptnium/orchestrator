@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  type EventBody,
   EventsPageSchema,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GitCredentialErrorSchema,
@@ -13,6 +14,7 @@ import {
   type Project,
   runnerGitCredentialPath,
   type SessionDetail,
+  WorkspaceFileSchema,
 } from '@app/protocol';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -20,6 +22,7 @@ import {
   GIT_CREDENTIAL_RATE_LIMIT,
   GIT_CREDENTIAL_RATE_WINDOW_MS,
 } from '../src/git-credentials/git-credentials.service.js';
+import { secrets } from '../src/common/secrets.js';
 import type { RunningServer } from '../src/server.js';
 import { FakeGitHub, type FakeRepository } from './fake-github.js';
 import {
@@ -812,7 +815,7 @@ describe('git credentials on a server with a GitHub App', () => {
     // Its sandbox reconnects and delivers the output its runner had buffered.
     const from = await worker('reconnects after a restart');
     const runner = new FakeRunner(server.url, from.sandboxId, from.runnerToken);
-    await runner.connect();
+    await runner.connect([], ['workspace.rpc']);
     await runner.nextCommand('session.attach');
     const remote = `https://x-access-token:${stateless}@github.example/acme/widgets.git`;
     const sent = await runner.emit(from.session.id, 2, [
@@ -863,6 +866,85 @@ describe('git credentials on a server with a GitHub App', () => {
     runner.send({ type: 'events', sessionId: from.session.id, events: sent });
     await runner.emit(from.session.id, 5, [{ type: 'turn.started', payload: { turnId: 't2' } }]);
     expect(runner.received.filter((message) => message.type === 'error')).toEqual([]);
+
+    // An output too large to stay in the event: what goes to the blob store is redacted too.
+    const large = `${'log line\n'.repeat(400)}password=${stateless}\n${'more\n'.repeat(100)}`;
+    const [, outputSeq] = await runner.emit(from.session.id, 6, [
+      {
+        type: 'tool.call',
+        payload: {
+          turnId: 't2',
+          toolCallId: 'call-2',
+          name: 'Bash',
+          title: 'cat build.log',
+          kind: 'execute',
+          input: { command: 'cat build.log' },
+        },
+      },
+      {
+        type: 'tool.result',
+        payload: {
+          turnId: 't2',
+          toolCallId: 'call-2',
+          status: 'completed',
+          output: large,
+          truncated: false,
+          blobKey: null,
+        },
+      },
+    ]);
+    const inline = EventsPageSchema.parse(
+      await api.json('GET', `/api/sessions/${from.session.id}/events?after=6`),
+    ).events.find((event) => event.type === 'tool.result');
+    expect(inline?.payload).toMatchObject({ truncated: true });
+    const full = await api.request(
+      'GET',
+      `/api/sessions/${from.session.id}/events/${String(outputSeq?.seq)}/output`,
+    );
+    expect(full.status).toBe(200);
+    const blob = await full.text();
+    expect(blob).toContain('password=[redacted]\n');
+    expect(blob.length).toBeGreaterThan(4000);
+    expect(blob).not.toContain(stateless);
+
+    // A file preview, which is not stored but reaches the browser: a whole
+    // token, and one the preview cut in the middle.
+    const preview = async (content: string, truncated: boolean): Promise<string | null> => {
+      const answer = api.request(
+        'GET',
+        `/api/sessions/${from.session.id}/workspace/file?path=notes/remote.txt`,
+      );
+      const asked = await waitFor(() => {
+        const index = runner.received.findIndex((message) => message.type === 'workspace.request');
+        if (index === -1) return undefined;
+        const [message] = runner.received.splice(index, 1);
+        return message?.type === 'workspace.request' ? message : undefined;
+      }, 'the workspace request');
+      runner.send({
+        type: 'workspace.response',
+        requestId: asked.requestId,
+        sessionId: asked.sessionId,
+        result: {
+          status: 'ok',
+          response: {
+            op: 'read',
+            path: 'notes/remote.txt',
+            size: content.length,
+            kind: 'text',
+            content,
+            truncated,
+            git: 'new',
+          },
+        },
+      });
+      const response = await answer;
+      expect(response.status).toBe(200);
+      return WorkspaceFileSchema.parse(await response.json()).content;
+    };
+    expect(await preview(`https://x-access-token:${legacy}@github.example\n`, false)).toBe(
+      'https://x-access-token:[redacted]@github.example\n',
+    );
+    expect(await preview(`token=${stateless.slice(0, 11)}`, true)).toBe('token=[redacted]');
 
     // A command its runner refuses, with the token in the reason.
     const { commandId } = await api.json<{ commandId: string }>(
@@ -983,5 +1065,134 @@ describe('git credentials on a server with a GitHub App', () => {
       operation: 'push',
       access: 'write',
     });
+  });
+});
+
+// Last in this file: it replaces the server's modules to start a second
+// server as a new process would, with a registry that knows no value yet.
+describe('git credentials across a server restart', () => {
+  it('keeps a token issued before the restart out of the history, though it forgot its value', async () => {
+    const fake = await FakeGitHub.start({ webOrigin: 'https://github.example' });
+    fake.addInstallation({ account: 'acme' });
+    fake.addRepository({ owner: 'acme', name: 'widgets' });
+    const database = await createTestDatabase();
+    const config = testConfig(database.url, {
+      ORCH_GITHUB_APP_ID: fake.appId,
+      ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
+      ORCH_GITHUB_API_URL: fake.url,
+      ORCH_GITHUB_HOST: 'github.example',
+    });
+    const sandboxes = new StubSandboxProvider();
+    const before = await startTestServer(config, sandboxes);
+    let after: RunningServer | undefined;
+    const runners: FakeRunner[] = [];
+    const output = (text: string): EventBody => ({
+      type: 'tool.result',
+      payload: {
+        turnId: 't1',
+        toolCallId: 'call-1',
+        status: 'completed',
+        output: text,
+        truncated: false,
+        blobKey: null,
+      },
+    });
+    const outputs = async (api: ApiClient, sessionId: string): Promise<unknown[]> =>
+      EventsPageSchema.parse(await api.json('GET', `/api/sessions/${sessionId}/events`))
+        .events.filter((event) => event.type === 'tool.result')
+        .map((event) => (event.payload as { output: string }).output);
+    try {
+      const api = new ApiClient(before.url);
+      await api.login();
+      const project = await api.json<Project>('POST', '/api/projects', {
+        name: 'Widgets',
+        repoUrl: WIDGETS_URL,
+        defaultBranch: 'main',
+      });
+      const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+        name: 'survives a restart',
+        projectId: project.id,
+      });
+      const sandboxId = session.sandboxId ?? '';
+      await waitForSandboxStart(api, session.id);
+      const runnerToken = sandboxes.tokenOf(sandboxId);
+      const issued = GitCredentialResponseSchema.parse(
+        (
+          await ask(before.url, runnerToken, session.id, {
+            operation: 'push',
+            repoUrl: WIDGETS_URL,
+          })
+        ).body,
+      );
+      // A value the registry holds and no format describes: what a restart loses.
+      const marker = `synthetic-value-only-${randomUUID()}`;
+      secrets.addExpiring(marker, new Date(Date.now() + 60 * 60_000));
+
+      const runner = new FakeRunner(before.url, sandboxId, runnerToken);
+      runners.push(runner);
+      await runner.connect();
+      await runner.nextCommand('session.attach');
+      const sent = await runner.emit(session.id, 2, [
+        { type: 'turn.started', payload: { turnId: 't1' } },
+        output(`remote ${issued.token}`),
+        output(`value ${marker}`),
+      ]);
+      // While the server that issued it lives, both are known by their value.
+      expect(await outputs(api, session.id)).toEqual(['remote [redacted]', 'value [redacted]']);
+      await runner.close();
+
+      // The server restarts: a new process state, a registry that holds no token.
+      await before.close();
+      vi.resetModules();
+      const fresh = await import('../src/server.js');
+      const { JsonLogger } = await import('../src/common/logger.js');
+      const registry = (await import('../src/common/secrets.js')).secrets;
+      expect(registry).not.toBe(secrets);
+      after = await fresh.startServer(config, sandboxes, new JsonLogger(config.logLevel));
+      expect(registry.redact(marker)).toBe(marker);
+
+      // The token is still valid on the host.
+      const probe = await fetch(`${fake.url}/repos/acme/widgets`, {
+        headers: { authorization: `Bearer ${issued.token}` },
+      });
+      expect(probe.status).toBe(200);
+
+      // The sandbox reconnects, resends what the old server had not acked (the
+      // same event: no conflict), then delivers what it had buffered.
+      const again = new FakeRunner(after.url, sandboxId, runnerToken);
+      runners.push(again);
+      await again.connect([{ sessionId: session.id, lastSeq: 4 }]);
+      const resent = sent[1];
+      if (resent === undefined) throw new Error('missing event');
+      again.send({ type: 'events', sessionId: session.id, events: [resent] });
+      await again.emit(session.id, 5, [output(`again ${issued.token} and ${marker}`)]);
+      expect(again.received.filter((message) => message.type === 'error')).toEqual([]);
+
+      const apiAfter = new ApiClient(after.url);
+      await apiAfter.login();
+      // The value it forgot passes; the token does not.
+      expect(await outputs(apiAfter, session.id)).toEqual([
+        'remote [redacted]',
+        'value [redacted]',
+        `again [redacted] and ${marker}`,
+      ]);
+      const client = new pg.Client({ connectionString: database.url });
+      await client.connect();
+      try {
+        const hits = await client.query<{ hits: string }>(
+          `select count(*) as hits from session_events where payload::text like '%' || $1 || '%'`,
+          [issued.token],
+        );
+        expect(hits.rows[0]?.hits).toBe('0');
+      } finally {
+        await client.end();
+      }
+    } finally {
+      await Promise.all(runners.map((runner) => runner.close()));
+      await (after ?? before).close();
+      await database.drop();
+      await rm(config.blob.dir, { recursive: true, force: true });
+      await fake.close();
+    }
   });
 });
