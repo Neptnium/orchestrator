@@ -385,7 +385,9 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     // Node's native deadline uses an internal timer outside Vitest's fake clock.
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
       const deadline = new AbortController();
-      setTimeout(() => deadline.abort(), ms);
+      setTimeout(() => {
+        deadline.abort();
+      }, ms);
       return deadline.signal;
     });
     onTestFinished(async () => {
@@ -415,7 +417,7 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     await vi.advanceTimersByTimeAsync(requestTimeoutMs);
     const error = await pending;
     expect(error).toBeInstanceOf(DockerSandboxError);
-    expect(error).toMatchObject({ message: expect.stringMatching(/deadline/i) });
+    expect((error as DockerSandboxError).message).toMatch(/deadline/i);
     await closed;
   }, 30_000);
 

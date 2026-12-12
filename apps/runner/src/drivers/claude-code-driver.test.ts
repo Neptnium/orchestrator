@@ -1,5 +1,5 @@
 import * as acp from '@agentclientprotocol/sdk/unstable';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createLogger } from '../log.js';
 import {
   type DriverEvent,
