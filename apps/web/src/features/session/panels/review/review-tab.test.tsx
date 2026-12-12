@@ -5,6 +5,7 @@ import {
   type ReviewRun,
   type SessionReviews,
 } from '@app/protocol';
+import { focusManager } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -40,6 +41,7 @@ import {
 } from '../../../../../test/fixtures/v2/session/panels/review/fixtures';
 import { fixtureSessionPath } from '../../../../../test/fixtures/v2/shared/sessions';
 import { resetFilesViews } from '../files/files-view';
+import { ENDED_REFRESH_MS, endedSessionRefresh } from './queries';
 import { REVIEW_ERROR_MESSAGES } from './review-state';
 import { resetReviewerChoices } from './reviewer-choice';
 
@@ -515,6 +517,39 @@ describe('Review tab: the history', () => {
     await held.release(reviewRefusal('not_finished'));
     await waitFor(() => hasText('Show archived reviews (2)', panel));
     expect(list.querySelectorAll(':scope > li')).toHaveLength(12);
+    // The row that failed is back, closed: the section says what happened.
+    const alert = await waitFor(() =>
+      panel.querySelector('section[aria-label="Review history"] [role="alert"]'),
+    );
+    expect(alert.textContent).toBe(
+      `Could not archive the review. ${REVIEW_ERROR_MESSAGES.not_finished}`,
+    );
+  });
+
+  it('says when bringing an archived run back fails', async () => {
+    const { panel } = await renderReview('speed-trap', {
+      scenario: 'history',
+      respond: (request) =>
+        request.method === 'PATCH'
+          ? error(500, 'Internal Server Error', 'Database unavailable')
+          : undefined,
+    });
+    click(panelButton(panel, 'Show archived reviews (2)'));
+    const archived = await waitFor(() =>
+      panel.querySelector<HTMLElement>('ul[aria-label="Archived reviews"]:not([hidden])'),
+    );
+    click(archived.querySelector<HTMLElement>(':scope > li > button')!);
+    click(
+      Array.from(archived.querySelectorAll('button')).find((b) => b.textContent === 'Restore')!,
+    );
+    const alert = await waitFor(() =>
+      panel.querySelector('section[aria-label="Review history"] [role="alert"]'),
+    );
+    expect(alert.textContent).toBe('Could not restore the review. Database unavailable');
+    expect(
+      hasText('Show archived reviews (2)', panel) || hasText('Hide archived reviews', panel),
+    ).toBe(true);
+    expect(archived.querySelectorAll(':scope > li')).toHaveLength(2);
   });
 
   it('brings an archived run back', async () => {
@@ -533,6 +568,81 @@ describe('Review tab: the history', () => {
     expect(app.requests.find(({ method }) => method === 'PATCH')?.body).toEqual({
       archived: false,
     });
+  });
+});
+
+describe('Review tab: after the session ended', () => {
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+  });
+
+  /**
+   * The reads of the reviews and the pull request so far.
+   *
+   * @param app - The app.
+   * @returns Their count.
+   */
+  function reads(app: RenderedApp): number {
+    return app.requests.filter(
+      ({ method, path }) =>
+        method === 'GET' && (path.endsWith('/reviews') || path.endsWith('/pull-request')),
+    ).length;
+  }
+
+  it('reads the pull request and reviews again on focus once no frame can come', async () => {
+    const fixture = workerBySlug('speed-trap');
+    const stopped = { ...sessionDetail(fixture), status: 'stopped' as const };
+    const { app } = await renderReview('speed-trap', {
+      streams: {
+        ...sessionStreams(),
+        [stopped.id]: { status: stopped, events: sessionEvents(fixture) },
+      },
+      respond: (request) =>
+        request.method === 'GET' && request.pathname === `/api/sessions/${stopped.id}`
+          ? json(200, stopped)
+          : undefined,
+    });
+    await settle();
+    const before = reads(app);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => reads(app) >= before + 2);
+  });
+
+  it('leaves the reads to the frames while the session runs', async () => {
+    const { app } = await renderReview('speed-trap');
+    await settle();
+    const before = reads(app);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    expect(reads(app)).toBe(before);
+  });
+
+  it('polls only once the session ended', () => {
+    expect(endedSessionRefresh(false)).toEqual({});
+    expect(endedSessionRefresh(true)).toEqual({
+      refetchInterval: ENDED_REFRESH_MS,
+      refetchOnWindowFocus: 'always',
+    });
+  });
+
+  it('reads the pull request again after a refused review request', async () => {
+    const { app, panel } = await renderReview('star-trails', {
+      respond: (request) =>
+        request.method === 'POST' && request.pathname.endsWith('/reviews')
+          ? reviewRefusal('pull_request_closed')
+          : undefined,
+    });
+    const before = app.requests.filter(({ path }) => path.endsWith('/pull-request')).length;
+    click(panelButton(panel, 'Trigger review'));
+    await waitFor(
+      () => app.requests.filter(({ path }) => path.endsWith('/pull-request')).length > before,
+    );
   });
 });
 

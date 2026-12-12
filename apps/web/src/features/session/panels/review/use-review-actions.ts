@@ -112,7 +112,7 @@ export interface TriggerReviewInput {
 /**
  * "Trigger review" / "Re-run review" (`POST /api/sessions/:id/reviews`). The
  * new run is put in the cache as soon as the server answers (Queued), before
- * the stream's frame.
+ * the stream's frame; the reviews and the pull request are read again after.
  *
  * @param sessionId - Worker session.
  * @returns The mutation.
@@ -126,7 +126,12 @@ export function useTriggerReview(sessionId: string) {
         withRun(reviews, run),
       );
     },
-    onSettled: () => refreshReviews(queryClient, sessionId),
+    // A refusal can mean the pull request changed (closed, merged, gone): read it too.
+    onSettled: () =>
+      Promise.all([
+        refreshReviews(queryClient, sessionId),
+        queryClient.invalidateQueries({ queryKey: reviewKeys.pullRequest(sessionId) }),
+      ]),
   });
 }
 
@@ -215,9 +220,15 @@ export interface ArchiveReviewInput {
  * between the history and the archived list at once.
  *
  * @param sessionId - Session whose reviews show the run.
+ * @param onFailure - Called for every failed request, even one whose
+ *   mutation state was replaced by a later request (the history keeps its
+ *   own message: the row that asked has moved away and back).
  * @returns The mutation.
  */
-export function useArchiveReview(sessionId: string) {
+export function useArchiveReview(
+  sessionId: string,
+  onFailure?: (error: Error, input: ArchiveReviewInput) => void,
+) {
   const queryClient = useQueryClient();
   return useMutation<
     ReviewRun,
@@ -235,8 +246,9 @@ export function useArchiveReview(sessionId: string) {
         withRun(reviews, run),
       );
     },
-    onError: (_error, _input, context) => {
+    onError: (error, input, context) => {
       undoRun(queryClient, sessionId, context);
+      onFailure?.(error, input);
     },
     onSettled: () => refreshReviews(queryClient, sessionId),
   });

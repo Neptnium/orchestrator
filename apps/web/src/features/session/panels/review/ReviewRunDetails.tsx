@@ -19,7 +19,6 @@ import {
 import {
   PENDING_COMMAND_ID,
   reviewActionError,
-  useArchiveReview,
   useCancelReview,
   useDeliverReview,
 } from './use-review-actions';
@@ -29,8 +28,12 @@ import { useOpenInFiles } from './use-open-in-files';
 export interface RunDetailActions {
   /** "Send to agent" for comments not sent yet, with whether the worker session ended. */
   deliver?: { workerEnded: boolean };
-  /** "Archive review" / "Restore" (history and archived runs; the latest is archived from the controls). */
-  archive?: boolean;
+  /**
+   * "Archive review" / "Restore" (history and archived runs; the latest is
+   * archived from the controls). The list owns the request: the row moves
+   * to the other list at once, and back if the server refuses.
+   */
+  archive?: { busy: boolean; onPress: (archived: boolean) => void };
   /** "Cancel review" while the run is not final (reviewer sessions; workers cancel from the controls). */
   cancel?: boolean;
 }
@@ -43,11 +46,6 @@ export interface ReviewRunDetailsProps {
   run: ReviewRun;
   /** Actions to offer. */
   actions?: RunDetailActions;
-  /**
-   * Called when "Archive review" or "Restore" is pressed: the run is about to
-   * leave its list, so the list can move focus somewhere that stays.
-   */
-  onMove?: () => void;
 }
 
 /**
@@ -58,12 +56,11 @@ export interface ReviewRunDetailsProps {
  * @param props - See {@link ReviewRunDetailsProps}.
  * @returns The details.
  */
-export function ReviewRunDetails({ sessionId, run, actions = {}, onMove }: ReviewRunDetailsProps) {
+export function ReviewRunDetails({ sessionId, run, actions = {} }: ReviewRunDetailsProps) {
   const now = useNow();
   const { data: drivers } = useQuery(driversQuery());
   const openInFiles = useOpenInFiles(sessionId);
   const deliver = useDeliverReview(sessionId);
-  const archive = useArchiveReview(sessionId);
   const cancel = useCancelReview(sessionId);
   const facts = runFacts(run, now);
   const agent = reviewerAgentLabel(run.agent, drivers);
@@ -92,7 +89,7 @@ export function ReviewRunDetails({ sessionId, run, actions = {}, onMove }: Revie
   }, [offerDelivery]);
   const archivable = archivePermission(run);
   const cancellable = cancelPermission(run);
-  const error = [deliver, archive, cancel].find((mutation) => mutation.isError)?.error;
+  const error = [deliver, cancel].find((mutation) => mutation.isError)?.error;
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
       <p className="m-0 text-meta text-ink-3 [overflow-wrap:anywhere]">
@@ -132,7 +129,7 @@ export function ReviewRunDetails({ sessionId, run, actions = {}, onMove }: Revie
         </div>
       )}
       <ReviewComments comments={run.comments} onOpenFile={openInFiles} />
-      {(actions.archive === true || (actions.cancel === true && cancellable.allowed)) && (
+      {(actions.archive !== undefined || (actions.cancel === true && cancellable.allowed)) && (
         <div className="flex items-center gap-2">
           {actions.cancel === true && cancellable.allowed && (
             <FieldButton
@@ -145,14 +142,13 @@ export function ReviewRunDetails({ sessionId, run, actions = {}, onMove }: Revie
               Cancel review
             </FieldButton>
           )}
-          {actions.archive === true && (
+          {actions.archive !== undefined && (
             <FieldButton
               icon={run.archivedAt === null ? 'archive' : 'undo'}
-              busy={archive.isPending}
+              busy={actions.archive.busy}
               disabledReason={archivable.allowed ? null : REVIEW_ERROR_MESSAGES[archivable.code]}
               onClick={() => {
-                archive.mutate({ run, archived: run.archivedAt === null });
-                onMove?.();
+                actions.archive?.onPress(run.archivedAt === null);
               }}
             >
               {run.archivedAt === null ? 'Archive review' : 'Restore'}

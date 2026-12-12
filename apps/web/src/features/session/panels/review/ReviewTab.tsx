@@ -16,7 +16,7 @@ import { ReviewRunCard } from './ReviewRunCard';
 import { ReviewRunDetails } from './ReviewRunDetails';
 import { ReviewerSessionView } from './ReviewerSessionView';
 import { reviewsUnavailable } from './api';
-import { pullRequestQuery, sessionReviewsQuery } from './queries';
+import { endedSessionRefresh, pullRequestQuery, sessionReviewsQuery } from './queries';
 import { layoutRuns, reviewPullRequestOf } from './review-state';
 import { useReviewLive } from './use-review-live';
 
@@ -90,12 +90,21 @@ function WorkerReviewView({ session, reviews, pullRequestDetail }: WorkerReviewV
 export function ReviewTab({ sessionId }: SidePanelTabProps) {
   useReviewLive(sessionId);
   const { data: session } = useQuery(sessionQuery(sessionId));
-  // Frames sent while the panel was closed are not replayed: read again on mount.
-  const reviews = useQuery({ ...sessionReviewsQuery(sessionId), refetchOnMount: 'always' });
+  // Frames sent while the panel was closed are not replayed: read again on
+  // mount. Once the session ended no frame comes at all: poll.
+  const refresh = endedSessionRefresh(
+    session !== undefined && isTerminalSessionStatus(session.status),
+  );
+  const reviews = useQuery({
+    ...sessionReviewsQuery(sessionId),
+    refetchOnMount: 'always',
+    ...refresh,
+  });
   const worker = session?.role === 'worker';
   const pullRequest = useQuery({
     ...pullRequestQuery(sessionId, worker),
     refetchOnMount: 'always',
+    ...refresh,
   });
   if (session !== undefined && session.role === 'orchestrator') {
     return (

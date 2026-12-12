@@ -3,10 +3,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useNow } from '../../../../lib/use-now';
 import { Icon } from '../../../../ui/Icon';
 import { Pill } from '../../../../ui/Pill';
-import { ReviewSection, RunStatus } from './ReviewParts';
+import { InlineAlert, ReviewSection, RunStatus } from './ReviewParts';
 import { ReviewRunDetails } from './ReviewRunDetails';
 import { PHONE_HIT_AREA } from './ReviewComments';
 import { runAgeLabel, runFacts } from './review-state';
+import { reviewActionError, useArchiveReview } from './use-review-actions';
 
 /** Props of {@link HistoryRow}. */
 interface HistoryRowProps {
@@ -16,8 +17,8 @@ interface HistoryRowProps {
   run: ReviewRun;
   /** Whether the worker session ended ("Send to agent" is then refused). */
   workerEnded: boolean;
-  /** Called when the run is archived or brought back (it leaves this list). */
-  onMove: () => void;
+  /** "Archive review" / "Restore", owned by the section (the row moves between lists). */
+  archive: { busy: boolean; onPress: (archived: boolean) => void };
 }
 
 /**
@@ -27,7 +28,7 @@ interface HistoryRowProps {
  * @param props - See {@link HistoryRowProps}.
  * @returns The list item.
  */
-function HistoryRow({ sessionId, run, workerEnded, onMove }: HistoryRowProps) {
+function HistoryRow({ sessionId, run, workerEnded, archive }: HistoryRowProps) {
   const [open, setOpen] = useState(false);
   const now = useNow();
   const detailsId = useId();
@@ -61,8 +62,7 @@ function HistoryRow({ sessionId, run, workerEnded, onMove }: HistoryRowProps) {
           <ReviewRunDetails
             sessionId={sessionId}
             run={run}
-            actions={{ deliver: { workerEnded }, archive: true }}
-            onMove={onMove}
+            actions={{ deliver: { workerEnded }, archive }}
           />
         )}
       </div>
@@ -85,7 +85,9 @@ export interface ReviewHistoryProps {
 /**
  * The "Review history" section: the runs before the latest one, newest
  * first, each opening to read it, and the archived runs on demand (to read
- * or bring back).
+ * or bring back). It owns "Archive review" and "Restore": the run moves to
+ * the other list at once, and when the server refuses it comes back, closed,
+ * with the section saying why.
  *
  * @param props - See {@link ReviewHistoryProps}.
  * @returns The section.
@@ -96,6 +98,19 @@ export function ReviewHistory({ sessionId, history, archived, workerEnded }: Rev
   const rootRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const archive = useArchiveReview(sessionId, (error, { archived: archiving }) => {
+    const action = archiving ? 'archive' : 'restore';
+    setFailure(`Could not ${action} the review. ${reviewActionError(error)}`);
+  });
+  const archiveOf = (run: ReviewRun): HistoryRowProps['archive'] => ({
+    busy: archive.isPending && archive.variables.run.id === run.id,
+    onPress: (archived) => {
+      setFailure(null);
+      refocus.current = true;
+      archive.mutate({ run, archived });
+    },
+  });
   // A run archived or brought back leaves its list with the focused button:
   // focus goes to the archived reviews' toggle, or the section's heading.
   useEffect(() => {
@@ -103,12 +118,10 @@ export function ReviewHistory({ sessionId, history, archived, workerEnded }: Rev
     refocus.current = false;
     (toggleRef.current ?? rootRef.current?.querySelector<HTMLElement>('h2 button'))?.focus();
   }, [archived.length]);
-  const onMove = (): void => {
-    refocus.current = true;
-  };
   return (
     <div ref={rootRef} className="contents">
       <ReviewSection title="Review history">
+        <InlineAlert message={failure} className="pb-2" />
         {history.length === 0 ? (
           <p className="m-0 py-2 text-secondary text-ink-3">No earlier reviews.</p>
         ) : (
@@ -119,7 +132,7 @@ export function ReviewHistory({ sessionId, history, archived, workerEnded }: Rev
                 sessionId={sessionId}
                 run={run}
                 workerEnded={workerEnded}
-                onMove={onMove}
+                archive={archiveOf(run)}
               />
             ))}
           </ul>
@@ -154,7 +167,7 @@ export function ReviewHistory({ sessionId, history, archived, workerEnded }: Rev
                     sessionId={sessionId}
                     run={run}
                     workerEnded={workerEnded}
-                    onMove={onMove}
+                    archive={archiveOf(run)}
                   />
                 ))}
             </ul>
