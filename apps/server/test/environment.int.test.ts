@@ -477,6 +477,8 @@ describe('with a key', () => {
     const params: Record<string, (path: string) => string> = {
       id: idFor,
       scope: idFor,
+      sessionId: () => session.id,
+      attachmentId: () => randomUUID(),
       seq: () => String(seq),
       name: () => 'TOKEN',
     };
