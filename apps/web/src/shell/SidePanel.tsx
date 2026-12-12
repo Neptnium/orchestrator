@@ -179,7 +179,8 @@ export function SidePanel({ sessionId }: SidePanelProps) {
       id={SIDE_PANEL_ID}
       aria-label={active.label}
       className={cx(
-        'flex w-side-panel flex-none flex-col border-l border-line bg-white/[0.015]',
+        'flex min-w-0 flex-none flex-col border-l border-line bg-white/[0.015]',
+        active.wide === true ? 'w-[52%]' : 'w-side-panel',
         active.fill === true ? 'min-h-0 overflow-hidden' : 'overflow-y-auto px-5 pt-[18px] pb-6',
       )}
     >

@@ -30,6 +30,15 @@ export interface Shot {
   waitFor?: string;
   /** CSS selector to wait for after the shot's interactions. */
   waitForAfter?: string;
+  /** Same-origin socket replies, in order, replayed for every connection. */
+  webSockets?: readonly {
+    /** URL pathname of the mock socket. */
+    path: string;
+    /** Text or binary replies to send on connection. */
+    messages: readonly (string | Uint8Array)[];
+    /** Close after sending the replies. */
+    close?: boolean;
+  }[];
   /**
    * Design file this screen implements, in {@link MOCKUP_DIR} (for example
    * `V2Board.html`). The harness shoots it too, named after the shot, at its

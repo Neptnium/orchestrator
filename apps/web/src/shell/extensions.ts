@@ -109,6 +109,8 @@ export interface SidePanelTab {
   Toolbar?: ComponentType<SidePanelToolbarProps>;
   /** The view fills its column edge to edge and scrolls by itself (no padding, no column scroll). */
   fill?: boolean;
+  /** Use 52% of the content width when the tab is shown inline. */
+  wide?: boolean;
 }
 
 /** A component mounted once in the signed-in layout, independent of its triggers. */

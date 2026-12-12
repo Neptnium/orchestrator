@@ -322,6 +322,17 @@ async function shootApp(browser, baseUrl, options) {
         events: eventStreams(scenario),
       });
       if (shot.initScript !== undefined) await context.addInitScript(shot.initScript);
+      for (const { path, messages, close } of shot.webSockets ?? []) {
+        await context.routeWebSocket(
+          (url) => url.host === new URL(baseUrl).host && url.pathname === path,
+          (socket) => {
+            for (const message of messages) {
+              socket.send(typeof message === 'string' ? message : Buffer.from(message));
+            }
+            if (close === true) return socket.close();
+          },
+        );
+      }
       await context.route(`${baseUrl}/api/**`, (route) => {
         const request = route.request();
         const url = new URL(request.url());
