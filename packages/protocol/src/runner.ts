@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
+import { BrowserRequestMessageSchema, BrowserResponseMessageSchema } from './browser.js';
 import {
   AgentDriverIdSchema,
   IdSchema,
@@ -13,6 +14,10 @@ import {
 import { SessionEventSchema } from './events.js';
 import { EventChunkMessageSchema } from './frames.js';
 import { GitRefNameSchema, GitRefTextSchema } from './git.js';
+import {
+  OrchestratorRequestMessageSchema,
+  OrchestratorResponseMessageSchema,
+} from './orchestrator.js';
 import { GitBranchNameSchema } from './projects.js';
 import {
   MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH,
@@ -20,11 +25,14 @@ import {
   PullRequestErrorCodeSchema,
   PullRequestLinkOriginSchema,
 } from './pull-requests.js';
+import { SessionRoleSchema } from './session-meta.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
 /*
  * Runner ↔ server WebSocket messages and runner commands.
- * Every message is one JSON text frame with a `type` discriminator.
+ * Every message is one JSON text frame with a `type` discriminator. The one
+ * exception is a browser frame, a binary frame (`encodeBrowserFrame`), which
+ * a runner sends only after the server started a stream.
  *
  * Compatibility: commands are stored in `runner_commands` and resent, and the
  * runner and the server can run different versions. A field added to an
@@ -72,6 +80,16 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   into `user.message`, and always writes `turn.started.commandId`.
  * - `reviews`: in a reviewer session, the runner emits `review.submitted`
  *   for a prompt whose source is `review_request`; implies `prompt.source`.
+ * - `orchestrator.tools`: for a session attached with the `orchestrator`
+ *   role, the runner gives the agent the orchestrator tools, sends
+ *   `orchestrator.request` for each call and emits `worker.spawned`.
+ * - `orchestrator.prompts`: the runner knows the prompt sources
+ *   `orchestrator` and `worker_waiting` and copies them into
+ *   `user.message`; implies `prompt.source`.
+ * - `browser`: the runner has a browser for its sessions' agents: it emits
+ *   `browser.opened`, `browser.navigated`, `browser.agent_browsing` and
+ *   `browser.closed`, answers `browser.request`, and sends browser frames
+ *   (binary) while a stream is started.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -93,6 +111,9 @@ export const RUNNER_CAPABILITIES = [
   'pull_requests',
   'prompt.source',
   'reviews',
+  'orchestrator.tools',
+  'orchestrator.prompts',
+  'browser',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -136,6 +157,14 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     branch: GitBranchNameSchema.optional(),
     /** Branch to start `branch` from; absent: the repository's default branch. */
     baseBranch: GitRefNameSchema.optional(),
+    /**
+     * The session's role; absent: `worker`. A runner announcing
+     * `orchestrator.tools` gives the agent of an `orchestrator` session the
+     * orchestrator tools; an older runner ignores the field, and the session
+     * is then a chat without them. It only says which tools to offer: the
+     * server authorizes every request from its own rows.
+     */
+    role: SessionRoleSchema.optional(),
   }),
   z.object({
     ...commandBase,
@@ -266,6 +295,8 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
     message: z.string(),
   }),
   WorkspaceResponseMessageSchema,
+  OrchestratorRequestMessageSchema,
+  BrowserResponseMessageSchema,
 ]);
 
 /** A message sent by a runner to the server. */
@@ -297,6 +328,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('error'), code: z.string(), message: z.string() }),
   WorkspaceRequestMessageSchema,
+  OrchestratorResponseMessageSchema,
+  BrowserRequestMessageSchema,
 ]);
 
 /** A message sent by the server to a runner. */

@@ -25,6 +25,9 @@ export const MAX_PROMPT_LENGTH = 20_000;
 /** Maximum length of a session name, in characters. */
 export const MAX_SESSION_NAME_LENGTH = 100;
 
+/** Maximum length of a session title, in characters. */
+export const MAX_SESSION_TITLE_LENGTH = 200;
+
 /**
  * Shortest value the redactor treats as a secret, in characters: a shorter
  * one is too likely to match ordinary text (see `SecretRedactor.add`).
