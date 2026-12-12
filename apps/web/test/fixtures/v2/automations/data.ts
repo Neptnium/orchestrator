@@ -20,7 +20,8 @@ const automationId = (index: number) => fixtureId(60, index);
 function run(
   index: number,
   minute: number,
-  fields: Pick<AutomationRun, 'status' | 'reason' | 'sessionId'>,
+  fields: Pick<AutomationRun, 'status' | 'reason' | 'sessionId'> &
+    Partial<Pick<AutomationRun, 'trigger'>>,
   offset = 0,
 ) {
   return AutomationRunSchema.parse({
@@ -44,8 +45,14 @@ export const histories: Record<string, AutomationRun[]> = {
     run(1, 90, { status: 'skipped', reason: 'previous_run_active', sessionId: null }, 1),
   ],
   [automationId(2)]: [
-    run(2, 60, { status: 'failed', reason: 'turn_failed', sessionId: bauble }),
-    run(2, 0, { status: 'cancelled', reason: 'stopped', sessionId: bauble }, 1),
+    run(2, 110, { status: 'failed', reason: 'turn_failed', sessionId: bauble, trigger: 'manual' }),
+    run(
+      2,
+      7,
+      { status: 'skipped', reason: 'minimum_interval', sessionId: null, trigger: 'manual' },
+      1,
+    ),
+    run(2, 0, { status: 'cancelled', reason: 'stopped', sessionId: bauble }, 2),
   ],
   [automationId(3)]: [
     nightly,

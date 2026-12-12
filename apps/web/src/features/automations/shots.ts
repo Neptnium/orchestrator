@@ -60,6 +60,12 @@ export default [
         hover: 'main [role="alert"]',
       },
       {
+        name: 'automation-run-cooldown',
+        route: '/automations',
+        clicks: ['button[aria-label="Run now: Forensics verification"]'],
+        hover: 'main [role="alert"]',
+      },
+      {
         name: 'automation-delete-confirmation',
         route: '/automations',
         clicks: ['button[aria-label="Delete Nightly triage"]'],

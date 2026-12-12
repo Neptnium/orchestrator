@@ -8,6 +8,7 @@ import {
   SchedulePreviewRequestSchema,
   SchedulePreviewSchema,
   UpdateAutomationRequestSchema,
+  hasAutomationRunIntervalElapsed,
   type Artifact,
   type Automation,
 } from '@app/protocol';
@@ -149,6 +150,19 @@ export default {
               error: 'Conflict',
               message: 'A run is already in progress',
               code: 'run_in_progress',
+            }),
+          );
+        }
+        const previousStart =
+          histories[row.id]?.find(({ status }) => status !== 'skipped')?.startedAt ?? null;
+        if (!hasAutomationRunIntervalElapsed(previousStart, FIXTURE_NOW)) {
+          return json(
+            409,
+            AutomationApiErrorSchema.parse({
+              statusCode: 409,
+              error: 'Conflict',
+              message: 'Automation run started too recently',
+              code: 'run_too_soon',
             }),
           );
         }

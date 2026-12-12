@@ -5,6 +5,7 @@ import {
   AutomationRunPageSchema,
   AutomationRunSchema,
   AutomationSchema,
+  MIN_AUTOMATION_INTERVAL_MINUTES,
   SchedulePreviewSchema,
   type ArtifactListQuery,
   type CreateAutomationRequest,
@@ -151,6 +152,9 @@ export function automationError(error: unknown): string {
     const body = AutomationApiErrorSchema.safeParse(error.body);
     if (body.success && body.data.code === 'run_in_progress') {
       return 'A run is already in progress. Try again after it finishes.';
+    }
+    if (body.success && body.data.code === 'run_too_soon') {
+      return `Wait at least ${MIN_AUTOMATION_INTERVAL_MINUTES.toString()} minutes after the last run started before running again.`;
     }
   }
   return errorMessage(error);

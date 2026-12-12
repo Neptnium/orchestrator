@@ -234,10 +234,14 @@ describe('Automations', () => {
     expect(focused()?.textContent).toBe('Schedules');
   });
 
-  it('reports the manual-run conflict and accepts a run for a different automation', async () => {
+  it('reports overlap and cooldown conflicts and accepts a run for an eligible automation', async () => {
     await renderApp({ route: '/automations' });
     click(await waitFor(() => button('Run now: Check pending reviews')));
     await waitFor(() => hasText('A run is already in progress. Try again after it finishes.'));
+    click(button('Run now: Forensics verification'));
+    await waitFor(() =>
+      hasText('Wait at least 15 minutes after the last run started before running again.'),
+    );
     click(button('Run now: Nightly triage'));
     await waitFor(() => hasText('Run requested.'));
   });
@@ -270,6 +274,9 @@ describe('Automations', () => {
 
     click(button('Run history: Forensics verification'));
     await waitFor(() => hasText('Prompt turn failed', queryByRole('dialog') ?? document.body));
+    expect(
+      hasText('Minimum run interval has not elapsed', queryByRole('dialog') ?? document.body),
+    ).toBe(true);
     expect(hasText('Run stopped', queryByRole('dialog') ?? document.body)).toBe(true);
   });
 

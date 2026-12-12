@@ -19,6 +19,7 @@ export const runStatuses: Record<AutomationRunStatus, { label: string; tone: Sta
 /** Display names for the protocol's automation run reasons. */
 export const runReasons: Record<AutomationRunReason, string> = {
   previous_run_active: 'Previous run still active',
+  minimum_interval: 'Minimum run interval has not elapsed',
   project_archived: 'Project archived',
   session_not_created: 'Session could not be created',
   session_failed: 'Session failed',
@@ -65,8 +66,16 @@ export function describeSchedule(cron: string): string {
     time = `At minutes ${minutes.join(', ')} of hours ${hours.map(padded).join(', ')}`;
   }
 
-  const monthDays = daysOfMonth.length === 31 ? '' : `days ${daysOfMonth.join(', ')} of the month`;
-  let weekDays = daysOfWeek.length === 7 ? '' : daysOfWeek.map((day) => weekdays[day]).join(', ');
+  // Only a literal wildcard is ignored. A restricted field that covers
+  // every day satisfies the scheduler's either-day rule on its own.
+  const [, , monthDayField, , weekDayField] = cron.trim().split(/[ \t]+/);
+  const everyDay =
+    (monthDayField !== '*' && daysOfMonth.length === 31) ||
+    (weekDayField !== '*' && daysOfWeek.length === 7);
+  const monthDays =
+    everyDay || monthDayField === '*' ? '' : `days ${daysOfMonth.join(', ')} of the month`;
+  let weekDays =
+    everyDay || weekDayField === '*' ? '' : daysOfWeek.map((day) => weekdays[day]).join(', ');
   if (weekDays === 'Mon, Tue, Wed, Thu, Fri') weekDays = 'weekdays';
   const days = [monthDays, weekDays].filter(Boolean).join(' or ');
   const month =
