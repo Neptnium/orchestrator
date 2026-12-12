@@ -451,9 +451,12 @@ that raised it while another waits leaves it unread (and its push is still
 sent); it is marked read once no request waits. Once it is read, the next
 request raises a new one. Each subscription gets one push per notification, so registering a
 push subscription beyond `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` drops the user's
-oldest (by registration). Notification receipts (which make a notification
-appear once even after it was cleared) record their session and are deleted
-with it. The migration marks all but the newest unread `needs_input` of a
+oldest (by registration), and so does a notification for a user still above
+the limit (after an upgrade or a lowered setting) before its pushes are queued.
+Notification receipts (which make a notification appear once even after it
+was cleared) record their session and are deleted with it, except CI failure
+receipts: pull request sync dedupes those by repository, pull request and head
+across the sessions of a branch. The migration marks all but the newest unread `needs_input` of a
 session read, and gives existing receipts their session where it can be known:
 from a permission receipt's key, or from its notification while it is shown.
 Permission receipts of deleted sessions are deleted; other receipts whose

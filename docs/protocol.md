@@ -2829,7 +2829,8 @@ proxies from closing the stream.
   `{ id, createdAt }`: no response ever returns an endpoint or a key. The
   same endpoint again replaces its keys. The server keeps the newest
   `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` (10 by default) subscriptions of a user:
-  registering one more drops the oldest. The server posts to the endpoint,
+  registering one more drops the oldest, and a notification first drops those
+  of a user still above it (after an upgrade or a lowered setting). The server posts to the endpoint,
   so it must also refuse one that resolves to a private address.
 
 - `POST /api/push/unsubscribe` with `{ "endpoint": … }` removes it. 204,

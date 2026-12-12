@@ -28,6 +28,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { WorkerPermissionWait } from '../orchestrator/worker-notifications.js';
 import type { NotificationTables } from './notification-tables.js';
+import { prunePushSubscriptions } from './push-subscriptions.js';
 
 type NotificationRow = Selectable<NotificationTables['notifications']>;
 type NotificationSession = Pick<SessionRow, 'id' | 'owner_id' | 'name' | 'title' | 'project_id'> & {
@@ -426,7 +427,9 @@ export class NotificationsService {
         user_id: userId,
         type: input.subject.type,
         dedupe_key: input.dedupeKey,
-        session_id: session.id,
+        // Pull request sync dedupes CI failures by repository, PR and head
+        // across sessions: their receipts outlive the session.
+        session_id: input.subject.type === 'ci_failed' ? null : session.id,
       })
       .onConflict((conflict) => conflict.doNothing())
       .returning('user_id')
@@ -474,6 +477,8 @@ export class NotificationsService {
       )
       .execute();
     if (this.config.push.encryptionKey !== null) {
+      // SEC-09: a user still above the cap (an upgrade, a lowered setting).
+      await prunePushSubscriptions(tx, userId, this.config.push.maxSubscriptionsPerUser);
       const subscriptions = await tx
         .selectFrom('push_subscriptions')
         .select(['id', 'revision'])

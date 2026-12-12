@@ -402,8 +402,8 @@ session and eight requests waiting per runner connection.
   `last_activity_at` or a usage reading in the future, and the usage
   projection keeps 10 accounts per user and driver
   (`ORCH_USAGE_ACCOUNTS_PER_DRIVER`). A session has at most one unread
-  `needs_input` notification, notification receipts are deleted with their
-  session, and a user keeps 10 push subscriptions
+  `needs_input` notification, notification receipts (CI failures excepted)
+  are deleted with their session, and a user keeps 10 push subscriptions
   (`ORCH_PUSH_SUBSCRIPTIONS_PER_USER`).
 - **Orchestrator tools**: the runner only carries the calls. The server
   believes a request only for a session attached to the sandbox of the

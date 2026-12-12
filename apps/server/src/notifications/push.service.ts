@@ -26,6 +26,7 @@ import {
   sealVapid,
   type VapidIdentity,
 } from './push-crypto.js';
+import { prunePushSubscriptions } from './push-subscriptions.js';
 import { PushEndpointRejected, PushTransport } from './push-transport.js';
 
 /** Web Push registration, installation keys and durable delivery. */
@@ -122,23 +123,8 @@ export class PushService {
         .returning(['id', 'created_at'])
         .executeTakeFirst();
       if (registered !== undefined) {
-        // SEC-09: each subscription gets one push per notification. Keep this
-        // one and the newest others, up to the cap.
-        await tx
-          .deleteFrom('push_subscriptions')
-          .where(
-            'id',
-            'in',
-            tx
-              .selectFrom('push_subscriptions')
-              .select('id')
-              .where('user_id', '=', userId)
-              .where('id', '!=', registered.id)
-              .orderBy('created_at', 'desc')
-              .orderBy('id', 'desc')
-              .offset(this.maxSubscriptions - 1),
-          )
-          .execute();
+        // SEC-09: keep this one and the newest others, up to the cap.
+        await prunePushSubscriptions(tx, userId, this.maxSubscriptions, registered.id);
       }
       return registered;
     });

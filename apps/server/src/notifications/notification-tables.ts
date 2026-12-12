@@ -8,7 +8,10 @@ export interface NotificationTables {
     user_id: string;
     type: NotificationType;
     dedupe_key: string;
-    /** Session the notification was about; receipts are deleted with it. Null for older receipts. */
+    /**
+     * Session the notification was about; receipts are deleted with it. Null
+     * for `ci_failed` (deduplicated across sessions) and for older receipts.
+     */
     session_id: string | null;
   };
   notifications: {

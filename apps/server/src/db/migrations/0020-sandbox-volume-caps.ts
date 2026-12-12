@@ -15,6 +15,8 @@ import { type Kysely, sql } from 'kysely';
  *   with it. Permission receipts name their session in their key; others take
  *   it from their notification while it is shown, and stay without one
  *   otherwise. Permission receipts of a deleted session are deleted.
+ *   `ci_failed` receipts stay without a session: pull request sync dedupes
+ *   them by repository, pull request and head across sessions.
  *
  * @param db - Database to migrate.
  */
@@ -53,6 +55,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     update notification_receipts receipt set session_id = notification.session_id
     from notifications notification
     where receipt.session_id is null and notification.session_id is not null
+      and receipt.type <> 'ci_failed'
       and notification.user_id = receipt.user_id and notification.type = receipt.type
       and notification.dedupe_key = receipt.dedupe_key
   `.execute(db);
