@@ -33,6 +33,7 @@ import { DriversController } from './sessions/drivers.controller.js';
 import { SessionsController } from './sessions/sessions.controller.js';
 import { WorkspaceController } from './sessions/workspace.controller.js';
 import { SessionsService } from './sessions/sessions.service.js';
+import { UsageController } from './usage/usage.controller.js';
 
 /** Everything the application module needs from its creator. */
 export interface AppModuleOptions {
@@ -75,6 +76,7 @@ export class AppModule {
         DriversController,
         SandboxesController,
         HealthController,
+        UsageController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },

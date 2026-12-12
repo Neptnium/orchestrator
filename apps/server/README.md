@@ -20,6 +20,7 @@ through the socket proxy.
 | `src/sessions/`         | Sessions API (create, list by scope, metadata), SSE stream, commands    |
 | `src/projects/`         | Projects API, board, project stream, default branch lookup              |
 | `src/events/`           | Append-only event log, ingest, status and activity projection           |
+| `src/usage/`            | Usage projection and authenticated account usage API                    |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
 | `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, command delivery           |
 | `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
@@ -93,6 +94,22 @@ project and get their activity from their history.
   changes with no frame to carry it, so the client reconnects to a fresh
   snapshot. Each refresh reads its data in one repeatable-read
   transaction. Keep-alive comment every 15 s.
+
+## Account usage
+
+`GET /api/usage` reads a per-user projection in Postgres. Runner ingest
+writes it in the same transaction as the accepted `usage.updated` event,
+using the session's owner and accepting reports for its configured driver.
+The newest event wins for each driver and exact reported account label,
+ordered by event time, then sequence number, then source session ID for
+identical times and sequence numbers across sessions. A null account label
+has its own entry per driver.
+
+The usage migration backfills from events in sessions that still exist.
+After migration a reading survives deletion of its source session, including
+its provenance ID. Deleting the owner removes the projection rows. The
+route returns expired windows as reported. The existing session stream
+carries live `usage.updated` events.
 
 ## Runner and blob budgets
 

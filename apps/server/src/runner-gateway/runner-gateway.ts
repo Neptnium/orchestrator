@@ -311,12 +311,9 @@ export class RunnerGateway {
             connection.lastChunkCodeUnit = message.data.charCodeAt(message.data.length - 1);
           }
           event = connection.chunks.add(message);
-        } catch (error) {
-          this.closeWithError(
-            connection,
-            'protocol_error',
-            `Invalid event chunk: ${String(error).slice(0, 300)}`,
-          );
+        } catch {
+          // JSON and schema errors can contain private text from the event.
+          this.closeWithError(connection, 'protocol_error', 'Invalid event chunk');
           return;
         }
         if (event !== null) {
