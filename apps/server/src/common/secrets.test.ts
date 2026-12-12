@@ -285,7 +285,9 @@ describe('ServerSecrets: credentials known by their format', () => {
 });
 
 describe('registerConfigSecrets: runner tokens', () => {
-  beforeAll(() => registerConfigSecrets(loadConfig({ ORCH_DATABASE_URL: 'postgres://x' })));
+  beforeAll(() => {
+    registerConfigSecrets(loadConfig({ ORCH_DATABASE_URL: 'postgres://x' }));
+  });
 
   it('preserves identifiers containing the prefix or a longer suffix', () => {
     const identifiers = [

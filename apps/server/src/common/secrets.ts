@@ -27,10 +27,18 @@ export interface SecretFormat {
   partialTail: RegExp;
 }
 
-/** The prefix followed by the 43 base64url characters of a 256-bit runner token. */
+/** Base64url characters, also excluded immediately beside a runner token. */
+const RUNNER_TOKEN_CHAR = '[A-Za-z0-9_-]';
+
+/** A delimited prefix and the 43 base64url characters of a 256-bit runner token. */
 const RUNNER_TOKEN_FORMAT: SecretFormat = {
-  pattern: new RegExp(`${RUNNER_TOKEN_PREFIX}[A-Za-z0-9_-]{43}`, 'g'),
-  partialTail: new RegExp(`${RUNNER_TOKEN_PREFIX}[A-Za-z0-9_-]*$`),
+  pattern: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${RUNNER_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{43}(?!${RUNNER_TOKEN_CHAR})`,
+    'g',
+  ),
+  partialTail: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${RUNNER_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
+  ),
 };
 
 /**
