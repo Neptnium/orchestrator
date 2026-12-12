@@ -6,7 +6,7 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { errorMessage } from '../../lib/http';
 import { SessionEventsContext } from '../../lib/session-events-context';
 import { SESSION_STATUS_LABELS, SESSION_STATUS_TONES } from '../../lib/status';
@@ -162,6 +162,53 @@ function PhoneHeader({
 /** Prompts waiting for a turn are listed above the composer, not in the conversation. */
 const NOT_IN_CONVERSATION: readonly QueuedPrompt[] = [];
 
+/**
+ * Fits the phone conversation to the visible viewport. A keyboard can shrink
+ * and pan that viewport without resizing the layout viewport or `dvh`.
+ *
+ * @param props - Phone layout state and the session header and content panel.
+ * @returns The session viewport wrapper.
+ */
+function SessionViewport({ mobile, children }: { mobile: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const page = ref.current;
+    const viewport = window.visualViewport;
+    if (!mobile || !page || !viewport) return;
+
+    const sync = () => {
+      // Pinch zoom should still pan the original layout. At scale 1, use the
+      // visible bounds, including any scroll the browser applies on focus.
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        page.style.setProperty('--session-viewport-height', `${viewport.height}px`);
+        page.style.setProperty('--session-viewport-top', `${Math.max(0, viewport.offsetTop)}px`);
+      } else {
+        page.style.removeProperty('--session-viewport-height');
+        page.style.removeProperty('--session-viewport-top');
+      }
+    };
+    sync();
+    viewport.addEventListener('resize', sync);
+    viewport.addEventListener('scroll', sync);
+    return () => {
+      viewport.removeEventListener('resize', sync);
+      viewport.removeEventListener('scroll', sync);
+      page.style.removeProperty('--session-viewport-height');
+      page.style.removeProperty('--session-viewport-top');
+    };
+  }, [mobile]);
+
+  return (
+    <div
+      ref={ref}
+      className="contents mobile:fixed mobile:inset-x-0 mobile:top-[var(--session-viewport-top,0px)] mobile:flex mobile:h-[var(--session-viewport-height,100dvh)] mobile:flex-col"
+    >
+      {children}
+    </div>
+  );
+}
+
 /** Props of {@link SessionPage}. */
 export interface SessionPageProps {
   /** Session to show; mount with `key={sessionId}`. */
@@ -234,67 +281,72 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   if (error !== null && session === undefined && timeline.lastSeq === 0) {
     return (
       <>
-        {topBar}
-        <ContentPanel>
-          <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
-            <h1 className="m-0 text-title">This session could not be loaded</h1>
-            <p role="alert" className="m-0 text-ink-3">
-              {errorMessage(error)}
-            </p>
-            <Link to="/" className="text-ui">
-              Back to sessions
-            </Link>
-          </div>
-        </ContentPanel>
+        <SessionViewport mobile={isMobile}>
+          {topBar}
+          <ContentPanel>
+            <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
+              <h1 className="m-0 text-title">This session could not be loaded</h1>
+              <p role="alert" className="m-0 text-ink-3">
+                {errorMessage(error)}
+              </p>
+              <Link to="/" className="text-ui">
+                Back to sessions
+              </Link>
+            </div>
+          </ContentPanel>
+        </SessionViewport>
       </>
     );
   }
 
   return (
     <>
-      {topBar}
-      <ContentPanel>
-        <div className="relative flex min-w-0 flex-1 flex-col">
-          <h1 className="sr-only">{title}</h1>
-          <p aria-live="polite" className="sr-only">
-            Session status: {SESSION_STATUS_LABELS[status]}
-          </p>
-          <StreamIndicator state={streamState} />
-          <div
-            ref={scrollRef}
-            tabIndex={-1}
-            className="min-h-0 flex-1 overflow-y-auto px-7 outline-none mobile:px-4"
-          >
-            <div className="mx-auto flex min-h-full w-full max-w-chat flex-col justify-end pt-5 pb-3.5 mobile:pt-3">
-              <ChatTimeline
-                sessionId={sessionId}
-                timeline={shown}
-                queued={NOT_IN_CONVERSATION}
-                status={status}
-                live={{ events, replayThrough }}
-                onReview={onReview}
-              />
+      <SessionViewport mobile={isMobile}>
+        {topBar}
+        <ContentPanel>
+          <div className="relative flex min-w-0 flex-1 flex-col">
+            <h1 className="sr-only">{title}</h1>
+            <p aria-live="polite" className="sr-only">
+              Session status: {SESSION_STATUS_LABELS[status]}
+            </p>
+            <StreamIndicator state={streamState} />
+            <div
+              ref={scrollRef}
+              tabIndex={-1}
+              className="min-h-0 flex-1 overflow-y-auto px-7 outline-none mobile:px-4"
+            >
+              <div className="mx-auto flex min-h-full w-full max-w-chat flex-col justify-end pt-5 pb-3.5 mobile:py-3">
+                <ChatTimeline
+                  sessionId={sessionId}
+                  timeline={shown}
+                  queued={NOT_IN_CONVERSATION}
+                  status={status}
+                  live={{ events, replayThrough }}
+                  onReview={onReview}
+                />
+              </div>
+            </div>
+            <div className="flex-none px-7 pb-5 mobile:flex mobile:max-h-full mobile:flex-col mobile:px-3 mobile:pt-1 mobile:pb-[max(24px,env(safe-area-inset-bottom))]">
+              <div className="relative mx-auto w-full max-w-chat mobile:flex mobile:min-h-0 mobile:flex-col">
+                {unseen && <JumpToLatest onJump={jumpToLatest} />}
+                <SessionComposer
+                  sessionId={sessionId}
+                  session={session}
+                  status={status}
+                  events={events}
+                  replayThrough={replayThrough}
+                  backgroundTasks={
+                    <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
+                  }
+                />
+              </div>
             </div>
           </div>
-          <div className="flex-none px-7 pb-5 mobile:px-3 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
-            <div className="relative mx-auto w-full max-w-chat">
-              {unseen && <JumpToLatest onJump={jumpToLatest} />}
-              <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
-              <SessionComposer
-                sessionId={sessionId}
-                session={session}
-                status={status}
-                events={events}
-              />
-            </div>
-          </div>
-        </div>
-        {/* Only around the panel: the page keeps the same root as its error state,
-            so switching between them does not remount the top bar and the chat. */}
-        <SessionEventsContext value={sessionEvents}>
-          <SidePanel sessionId={sessionId} />
-        </SessionEventsContext>
-      </ContentPanel>
+          <SessionEventsContext value={sessionEvents}>
+            <SidePanel sessionId={sessionId} />
+          </SessionEventsContext>
+        </ContentPanel>
+      </SessionViewport>
       <SessionEventsContext value={sessionEvents}>
         <SidePanelSheet
           sessionId={sessionId}

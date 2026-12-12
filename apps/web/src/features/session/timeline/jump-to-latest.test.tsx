@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, useRef } from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { button, cleanup, click, render } from '../../../../test/dom';
 import { useStickToBottom } from '../../../lib/use-stick-to-bottom';
 import { JumpToLatest } from './JumpToLatest';
@@ -28,6 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   for (const name of NAMES) {
     const descriptor = saved.get(name);
     if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, name);
@@ -69,6 +70,39 @@ function jumpShown(): boolean {
 }
 
 describe('jump to latest', () => {
+  it('follows a scroller resize while at the bottom and respects an earlier reading position', () => {
+    let resize = (): void => undefined;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe = observe;
+        disconnect = disconnect;
+      },
+    );
+
+    render(<Chat content={1} />);
+    // The browser clamps the first scrollTop to the old bottom.
+    scrollTo(600);
+    layout.clientHeight = 180;
+    act(resize);
+    expect(layout.scrollTop).toBe(1000);
+    expect(jumpShown()).toBe(false);
+    expect(observe).toHaveBeenCalledWith(document.querySelector('[data-scroller]'));
+
+    scrollTo(100);
+    layout.clientHeight = 400;
+    act(resize);
+    expect(layout.scrollTop).toBe(100);
+    expect(jumpShown()).toBe(false);
+    cleanup();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
   it('sticks to the bottom while the user is there', () => {
     const { rerender } = render(<Chat content={1} />);
     expect(layout.scrollTop).toBe(1000);

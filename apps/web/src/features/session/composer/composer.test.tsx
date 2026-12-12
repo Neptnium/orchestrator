@@ -52,6 +52,11 @@ function alertText(): string {
   return document.querySelector('form [role="alert"]')?.textContent ?? '';
 }
 
+/** Returns the composer's persistent announcement region. */
+function composerStatus(): HTMLElement | null {
+  return document.querySelector('[role="status"][aria-label="Composer"]');
+}
+
 /**
  * Picks files with the composer's hidden file input.
  *
@@ -171,6 +176,7 @@ function renderComposer(
         session={{ ...detail, status }}
         status={status}
         events={events}
+        replayThrough={detail.lastSeq}
         upload={upload}
       />
     </QueryClientProvider>,
@@ -295,7 +301,12 @@ describe('composer attachments', () => {
   it('retries a failed upload, and removing a file aborts its upload', async () => {
     const { upload, uploads } = manualUploader();
     renderComposer(upload);
+    const status = composerStatus();
+    expect(status?.textContent).toBe('');
     pickFiles([file('capture.txt'), file('slow.bin')]);
+    expect(status?.textContent).toBe('Uploading 2 files.');
+    uploads[0]!.progress(0.5);
+    expect(status?.textContent).toBe('Uploading 2 files.');
     await act(async () => {
       uploads[0]!.reject(new Error('Le serveur a refusé le fichier'));
       await Promise.resolve();
@@ -308,6 +319,13 @@ describe('composer attachments', () => {
     expect(uploads).toHaveLength(3);
     expect(uploads[2]?.file.name).toBe('capture.txt');
     expect(alertText()).toBe('');
+    expect(status?.textContent).toBe('Retrying upload of capture.txt.');
+    await act(async () => {
+      uploads[2]!.resolve(refFor(1, 'capture.txt'));
+      await Promise.resolve();
+    });
+    expect(status?.textContent).toBe('Uploaded capture.txt.');
+    expect(composerStatus()).toBe(status);
 
     click(named<HTMLButtonElement>('button', 'Remove slow.bin')!);
     expect(uploads[1]?.signal?.aborted).toBe(true);
@@ -378,6 +396,41 @@ function queueStrip(): HTMLElement | null {
 }
 
 describe('composer on a session page', () => {
+  it('keeps queue replay quiet even when the last replay batch includes a live turn', async () => {
+    const { detail, events } = composerSessionBySlug('composer-queued');
+    const firstQueued = fixtureId(4, 2012);
+    const secondQueued = fixtureId(4, 2013);
+    const historicalCancellation = makeEvent(events.length + 1, 'prompt.cancelled', {
+      commandId: firstQueued,
+      reason: 'user',
+    });
+    const { streams } = await renderApp({
+      route: routeOf('composer-queued'),
+      streams: {
+        [detail.id]: {
+          status: { ...detail, lastSeq: historicalCancellation.seq },
+          events: events.slice(0, -2),
+        },
+      },
+    });
+    const status = composerStatus();
+    expect(status?.textContent).toBe('');
+
+    for (const event of events.slice(-2)) streams[0]!.emit(event);
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '2 queued messages');
+    expect(status?.textContent).toBe('');
+
+    streams[0]!.emit(historicalCancellation);
+    streams[0]!.emit(
+      makeEvent(historicalCancellation.seq + 1, 'turn.started', {
+        turnId: 'live-turn',
+        commandId: secondQueued,
+      }),
+    );
+    await waitFor(() => queueStrip() === null);
+    expect(status?.textContent).toBe('Queued message started.');
+  });
+
   it('lists the queued prompts in order above the composer, not in the conversation, and cancels one', async () => {
     const { detail, events } = composerSessionBySlug('composer-queued');
     const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });
@@ -412,6 +465,7 @@ describe('composer on a session page', () => {
     );
     await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
     expect(queueStrip()?.textContent).toContain('Puis vérifie la trace GPX jointe');
+    expect(composerStatus()?.textContent).toBe('Queued message cancelled.');
   });
 
   it('keeps a cancelled prompt out of the conversation (review: cancelled prompt)', async () => {
@@ -432,6 +486,7 @@ describe('composer on a session page', () => {
     const { detail, events } = composerSessionBySlug('composer-queued');
     const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });
     await waitFor(() => queueStrip());
+    const status = composerStatus();
     typeInto(messageBox(), 'Ajoute un test pour le checker.');
     press(messageBox(), 'Enter');
     await waitFor(() => queueStrip()?.getAttribute('aria-label') === '3 queued messages');
@@ -449,6 +504,7 @@ describe('composer on a session page', () => {
     );
     await waitFor(() => !cancel().disabled);
     expect(row().textContent).toContain('Queued');
+    expect(status?.textContent).toBe('Message queued.');
     click(cancel());
     await waitFor(() =>
       requests.find(
@@ -457,6 +513,8 @@ describe('composer on a session page', () => {
           request.path === `/api/sessions/${detail.id}/prompts/${fixtureId(4, 99)}`,
       ),
     );
+    expect(status?.textContent).toBe('Cancelling queued message…');
+    expect(composerStatus()).toBe(status);
   });
 
   it('bounds the queue so the composer stays reachable (review: queue height)', async () => {

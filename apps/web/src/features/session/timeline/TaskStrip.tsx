@@ -131,7 +131,7 @@ export function TaskStrip({ sessionId, status, tasks }: TaskStripProps) {
     <section
       aria-label="Background tasks"
       // SPEC's strip ground (#1b1c20) is not a token: it sits between panel and surface.
-      className="mx-3.5 flex flex-col rounded-t-card border border-b-0 border-line bg-[#1b1c20] text-ui mobile:mx-2"
+      className="mx-3.5 flex flex-col rounded-t-card border border-b-0 border-line bg-[#1b1c20] text-ui mobile:mx-2 mobile:min-h-0 mobile:overflow-y-auto mobile:overscroll-contain"
     >
       {more > 0 && (
         <p className="m-0 px-3.5 pt-2.5 text-secondary text-ink-3">

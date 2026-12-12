@@ -21,6 +21,8 @@ export type ComposerAction = 'send' | 'queue' | 'stop';
 
 /** Props of {@link Composer}. */
 export interface ComposerProps {
+  /** Persistent announcement region for the composer's status changes. */
+  statusRegion?: ReactNode;
   /** Message text. */
   text: string;
   /** Called with the new text. */
@@ -51,6 +53,8 @@ export interface ComposerProps {
   approvalControl?: ReactNode;
   /** The attachment chips, above the text. */
   attachments?: ReactNode;
+  /** Background tasks, above the errors and queued messages. */
+  backgroundTasks?: ReactNode;
   /** Attached above the frame (the queue strip). */
   above?: ReactNode;
   /** Project strip under the frame (folder icon and project name). */
@@ -102,6 +106,7 @@ const CIRCLE_CLASSES = 'inline-flex size-[34px] items-center justify-center roun
  * @returns The composer form.
  */
 export function Composer({
+  statusRegion,
   text,
   onTextChange,
   placeholder,
@@ -117,6 +122,7 @@ export function Composer({
   modelControl,
   approvalControl,
   attachments,
+  backgroundTasks,
   above,
   project,
   errors = [],
@@ -169,29 +175,37 @@ export function Composer({
         };
 
   return (
-    <form onSubmit={onFormSubmit} className="flex flex-col gap-2">
-      {errors.length > 0 && (
-        <div role="alert" className="flex items-start gap-2 px-1 text-secondary text-red">
-          <ul className="m-0 flex min-w-0 flex-1 list-none flex-col gap-0.5 p-0">
-            {errors.map((message) => (
-              <li key={message}>{message}</li>
-            ))}
-          </ul>
-          {onDismissErrors !== undefined && (
-            <IconButton
-              icon="x"
-              size={24}
-              iconSize={13}
-              muted
-              label="Dismiss"
-              onClick={onDismissErrors}
-              className="-mt-0.5 mobile:size-9"
-            />
-          )}
-        </div>
-      )}
-      <div className="flex flex-col">
+    <form onSubmit={onFormSubmit} className="flex flex-col mobile:min-h-0">
+      {statusRegion}
+      {/* On a short phone all three strips share the space above the draft and controls. */}
+      <div className="contents mobile:flex mobile:min-h-0 mobile:flex-col">
+        {backgroundTasks}
+        {errors.length > 0 && (
+          <div
+            role="alert"
+            className="mb-2 flex items-start gap-2 px-1 text-secondary wrap-anywhere text-red mobile:min-h-0 mobile:max-h-24 mobile:overflow-y-auto mobile:overscroll-contain"
+          >
+            <ul className="m-0 flex min-w-0 flex-1 list-none flex-col gap-0.5 p-0">
+              {errors.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+            {onDismissErrors !== undefined && (
+              <IconButton
+                icon="x"
+                size={24}
+                iconSize={13}
+                muted
+                label="Dismiss"
+                onClick={onDismissErrors}
+                className="-mt-0.5 mobile:size-9"
+              />
+            )}
+          </div>
+        )}
         {above}
+      </div>
+      <div className="flex flex-col mobile:shrink-0">
         <div
           {...dropHandlers}
           className={cx(
@@ -213,7 +227,8 @@ export function Composer({
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            className="[&_textarea]:max-h-[40dvh] [&_textarea]:min-h-12 [&_textarea]:field-sizing-content mobile:pr-2"
+            // A 16px phone input prevents Safari from zooming on focus.
+            className="[&_textarea]:max-h-[40dvh] [&_textarea]:min-h-12 [&_textarea]:field-sizing-content mobile:pr-2 mobile:[&_textarea]:max-h-[calc(var(--session-viewport-height,100dvh)*0.24)] mobile:[&_textarea]:text-base/6"
           />
           <div className="-ml-1.5 flex min-w-0 items-center gap-1.5 mobile:-ml-2.5 mobile:gap-1">
             {/* The model picker lines up with this cluster (V2Composer.html). */}

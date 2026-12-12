@@ -25,7 +25,10 @@ export interface AttachmentChipsProps {
 export function AttachmentChips({ drafts, onRemove, onRetry }: AttachmentChipsProps) {
   if (drafts.length === 0) return null;
   return (
-    <ul aria-label="Attached files" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+    <ul
+      aria-label="Attached files"
+      className="m-0 flex list-none flex-wrap content-start gap-1.5 p-0 mobile:max-h-[min(11rem,calc(var(--session-viewport-height,100dvh)*0.22))] mobile:overflow-y-auto mobile:overscroll-contain"
+    >
       {drafts.map((draft) => {
         const percent = Math.round(draft.progress * 100);
         const failed = draft.status === 'failed';
@@ -62,7 +65,7 @@ export function AttachmentChips({ drafts, onRemove, onRetry }: AttachmentChipsPr
                 onClick={() => {
                   onRetry(draft.key);
                 }}
-                className="mobile:size-9"
+                className="focus-visible:outline-offset-[-2px] mobile:size-10"
               />
             )}
             <IconButton
@@ -74,7 +77,7 @@ export function AttachmentChips({ drafts, onRemove, onRetry }: AttachmentChipsPr
               onClick={() => {
                 onRemove(draft.key);
               }}
-              className="mobile:size-9"
+              className="focus-visible:outline-offset-[-2px] mobile:size-10"
             />
             {draft.status === 'uploading' && (
               <span

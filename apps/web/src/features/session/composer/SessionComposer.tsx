@@ -7,7 +7,7 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { canSendPrompt, isTurnRunning } from '../../../lib/status';
 import { cancelTurn } from '../api';
@@ -18,6 +18,7 @@ import { AttachmentChips } from './AttachmentChips';
 import { draftsReady } from './attachments';
 import { agentChoices, latestModelReport } from './catalog';
 import { Composer, type ComposerAction } from './Composer';
+import { ComposerStatus } from './ComposerStatus';
 import { ModelPicker } from './ModelPicker';
 import { promptQueue, promptStarted, type SentPrompt } from './queue';
 import { QueueStrip } from './QueueStrip';
@@ -81,6 +82,10 @@ export interface SessionComposerProps {
   status: SessionStatus;
   /** The session's events, in seq order. */
   events: readonly SessionEvent[];
+  /** Last sequence included in the initial stream snapshot, once received. */
+  replayThrough: number | null;
+  /** Background task strip from the conversation. */
+  backgroundTasks?: ReactNode;
   /** Uploads one file; `POST /api/attachments` by default (tests pass a stub). */
   upload?: Uploader;
 }
@@ -100,6 +105,8 @@ export function SessionComposer({
   session,
   status,
   events,
+  replayThrough,
+  backgroundTasks,
   upload,
 }: SessionComposerProps) {
   const [text, setText] = useState('');
@@ -200,6 +207,17 @@ export function SessionComposer({
 
   return (
     <Composer
+      backgroundTasks={backgroundTasks}
+      statusRegion={
+        <ComposerStatus
+          queue={queue}
+          events={events}
+          replayThrough={replayThrough}
+          cancelling={cancelling}
+          sending={send.isPending}
+          drafts={drafts.drafts}
+        />
+      }
       text={text}
       onTextChange={setText}
       placeholder={placeholderFor(status)}

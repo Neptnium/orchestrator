@@ -44,6 +44,7 @@ export function ToolGroup({ sessionId, item }: ToolGroupProps) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <CollapsedLine
+        className="mobile:min-h-11"
         icon={running ? <Spinner size={15} label="Running" /> : undefined}
         suffix={
           failed > 0 ? (

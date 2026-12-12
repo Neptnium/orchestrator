@@ -6,6 +6,8 @@ import { Icon } from './Icon';
 export interface SearchFieldProps extends Omit<ComponentPropsWithRef<'input'>, 'type'> {
   /** Accessible name of the input (there is no visible label; the placeholder is not one). */
   label: string;
+  /** Size of the top bar field (default) or the model picker input. */
+  variant?: 'toolbar' | 'picker';
 }
 
 /**
@@ -17,11 +19,14 @@ export interface SearchFieldProps extends Omit<ComponentPropsWithRef<'input'>, '
  *   `className` sizes the field (280px wide by default).
  * @returns The field.
  */
-export function SearchField({ label, className, ...input }: SearchFieldProps) {
+export function SearchField({ label, variant = 'toolbar', className, ...input }: SearchFieldProps) {
   return (
     <label
       className={cx(
-        'flex h-[34px] w-[280px] min-w-0 items-center gap-2 rounded-[9px] border border-input-stroke bg-field px-2.5 text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
+        'flex min-w-0 items-center gap-2 rounded-[9px] border border-input-stroke text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
+        variant === 'picker'
+          ? 'h-9 w-full flex-none bg-surface px-3 mobile:h-10'
+          : 'h-[34px] w-[280px] bg-field px-2.5',
         className,
       )}
     >

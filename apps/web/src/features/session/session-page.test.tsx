@@ -95,6 +95,45 @@ function messageBox(): HTMLTextAreaElement {
 }
 
 describe('session page', () => {
+  it('fits a phone session to the visual viewport and keeps the draft across resizing', async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+    vi.stubGlobal('visualViewport', viewport);
+    vi.stubGlobal('innerHeight', 844);
+    const { resize } = await renderApp({ route: routeOf('elf-run'), mobile: true });
+    const box = messageBox();
+    const layout = box.closest('main')!.parentElement!;
+    const height = () => layout.style.getPropertyValue('--session-viewport-height');
+    const top = () => layout.style.getPropertyValue('--session-viewport-top');
+    typeInto(box, 'Draft in progress');
+    expect(height()).toBe('');
+
+    viewport.height = 505;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(height()).toBe('505px');
+    viewport.offsetTop = 42;
+    viewport.dispatchEvent(new Event('scroll'));
+    expect(top()).toBe('42px');
+
+    viewport.scale = 2;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(height()).toBe('');
+    expect(top()).toBe('');
+
+    Object.assign(viewport, { height: 844, offsetTop: 0, scale: 1 });
+    viewport.dispatchEvent(new Event('resize'));
+    expect(height()).toBe('');
+    viewport.height = 505;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(height()).toBe('505px');
+
+    resize(1440);
+    expect(height()).toBe('');
+    viewport.dispatchEvent(new Event('resize'));
+    expect(height()).toBe('');
+    expect(messageBox()).toBe(box);
+    expect(box.value).toBe('Draft in progress');
+  });
+
   it('shows the live conversation as V2 chat blocks and expands a tool call', async () => {
     await renderApp({ route: routeOf('elf-run') });
     await waitFor(() => hasText('Le checker valide le flag.'));
