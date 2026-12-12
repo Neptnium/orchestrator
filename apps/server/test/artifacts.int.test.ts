@@ -42,11 +42,12 @@ let blobs: BlobStore;
 const provider = new StubSandboxProvider();
 const runners: FakeRunner[] = [];
 const bytes = Buffer.from('<script>alert(1)</script>');
+const sessionBlobBudget = 128;
 const digest = createHash('sha256').update(bytes).digest('hex');
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  config = testConfig(database.url);
+  config = testConfig(database.url, { ORCH_BLOB_MAX_SESSION_BYTES: String(sessionBlobBudget) });
   server = await startTestServer(config, provider);
   api = new ApiClient(server.url);
   await api.login();
@@ -253,6 +254,20 @@ it('refuses unauthorized, foreign, oversized, mismatched and unstoreable uploads
       await api.json('GET', `/api/artifacts?projectId=none&sessionId=${worker.session.id}`),
     ).artifacts,
   ).toHaveLength(1);
+});
+
+it('reports a shared session byte quota refusal as a final upload error', async () => {
+  const worker = await session();
+  // Event output consumes the same session byte quota as an artifact.
+  await blobs.put(
+    `sessions/${worker.session.id}/events/quota-test/output.txt`,
+    Buffer.alloc(sessionBlobBudget - bytes.length + 1),
+  );
+  expectError(await upload(worker.session.id, worker.token), 'limit_reached', 409);
+  expect(await api.json('GET', `/api/artifacts?sessionId=${worker.session.id}`)).toEqual({
+    artifacts: [],
+    hasMore: false,
+  });
 });
 
 it('enforces the per-session limit and rejects an upload to a closed session', async () => {

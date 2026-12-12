@@ -3877,7 +3877,8 @@ Content-Length: 1834
   Errors are `ArtifactUploadError` bodies: `unauthorized` 401, `not_found`
   404, `session_closed` 410, `too_large` 413, `size_mismatch` 400 (the body
   is not its `Content-Length`), `digest_mismatch` 422, `limit_reached` 409
-  (100 artifacts per session), `internal` 500. The runner tries a file 3
+  (100 artifacts per session or a configured BlobStore object, session or
+  store byte quota), `internal` 500. The runner tries a file 3
   times after `size_mismatch`, `digest_mismatch`, `internal` or a network
   error (`isRetryableArtifactUploadError`), gives each try 10 minutes, and
   runs 2 uploads at once at most; then the agent's tool fails.

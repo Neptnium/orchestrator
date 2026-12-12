@@ -17,7 +17,7 @@ import {
 import type { Request } from 'express';
 import { sql, type Selectable } from 'kysely';
 import type { z } from 'zod';
-import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
+import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import type { ArtifactsTable } from '../db/schema.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
@@ -33,7 +33,7 @@ const uploadMessages: Record<ArtifactUploadErrorCode, string> = {
   too_large: 'Artifact exceeds 100 MiB',
   size_mismatch: 'The body must match its Content-Length',
   digest_mismatch: 'The body does not match its SHA-256 digest',
-  limit_reached: 'Session artifact limit reached',
+  limit_reached: 'Artifact quota reached',
   internal: 'Could not store the artifact',
 };
 
@@ -141,6 +141,7 @@ export class ArtifactsService {
         try {
           await this.blobs.putStream(key, size, verifiedBytes(request, size, ref.sha256));
         } catch (error) {
+          if (error instanceof BlobLimitError) throw uploadError('limit_reached');
           if (!(error instanceof HttpException)) {
             // Session deletion can remove the staging file while bytes are still arriving.
             const current = await attached(this.db).executeTakeFirst();
