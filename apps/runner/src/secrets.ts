@@ -30,3 +30,19 @@ export function withoutSecrets(
   const dropped = new Set<string>(SECRET_ENV_NAMES.filter((name) => !keep.includes(name)));
   return Object.fromEntries(Object.entries(env).filter(([name]) => !dropped.has(name)));
 }
+
+/**
+ * Copies the sandbox environment for a script or agent CLI.
+ *
+ * @param env - The runner's process environment.
+ * @param keep - Credential variables required by the child.
+ * @returns The environment with runner internals and unrelated credentials removed.
+ */
+export function sandboxEnvironment(
+  env: NodeJS.ProcessEnv,
+  keep: readonly string[] = [],
+): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(withoutSecrets(env, keep)).filter(([name]) => !name.startsWith('ORCH_')),
+  );
+}

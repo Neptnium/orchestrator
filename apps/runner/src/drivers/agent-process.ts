@@ -1,9 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { AgentDriverId } from '@app/protocol';
+import { REDACTED, type AgentDriverId } from '@app/protocol';
 import { DEFAULT_AGENT_DEADLINES } from '../config.js';
-import { secrets, withoutSecrets } from '../secrets.js';
+import { sandboxEnvironment, secrets } from '../secrets.js';
 import { sliceText } from '../session/event-bounds.js';
 
 /** Lines of the agent's stderr kept to explain a crash. */
@@ -36,6 +36,8 @@ export class AgentProcess {
   private readonly child: ChildProcessWithoutNullStreams;
   private stopping: Promise<void> | null = null;
   private readonly stderrTail: string[] = [];
+  private stderrHeld = '';
+  private stderrHandled = 0;
   /** Start of a stderr line whose end has not arrived yet. */
   private stderrPending = '';
   /** True while dropping the rest of a line that overflowed. */
@@ -68,28 +70,20 @@ export class AgentProcess {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stderr.setEncoding('utf8');
-    // Whole lines are redacted before they are shortened: a secret split
-    // across two reads, or across the length limit, is still caught (F07).
+    // Redact the stream before splitting into lines or shortening the tail.
     this.child.stderr.on('data', (chunk: string) => {
-      let text = chunk;
-      if (this.stderrSkipping) {
-        const end = text.indexOf('\n');
-        if (end === -1) return;
-        this.stderrSkipping = false;
-        text = text.slice(end + 1);
-      }
-      const lines = (this.stderrPending + text).split('\n');
-      this.stderrPending = lines.pop() ?? '';
-      for (const line of lines) this.keepStderrLine(line);
-      if (this.stderrPending.length > STDERR_PENDING_CHARS) {
-        // Only the start of a line is ever kept: keep it now (redacted as a
-        // whole) and drop the rest of the line, so nothing is cut mid-line.
-        this.keepStderrLine(this.stderrPending);
-        this.stderrPending = '';
-        this.stderrSkipping = true;
-      }
+      const { ready, held, handled } = secrets.redactStreamPart(
+        this.stderrHeld + chunk,
+        this.stderrHandled,
+      );
+      this.stderrHeld = held;
+      this.stderrHandled = handled;
+      this.receiveStderr(ready);
     });
     this.child.stderr.once('end', () => {
+      this.receiveStderr(secrets.redactStreamPart(this.stderrHeld, this.stderrHandled, true).ready);
+      this.stderrHeld = '';
+      this.stderrHandled = 0;
       this.keepStderrLine(this.stderrPending);
       this.stderrPending = '';
     });
@@ -105,6 +99,29 @@ export class AgentProcess {
         void this.stop().catch(() => undefined);
       });
     });
+  }
+
+  /**
+   * Adds already redacted stderr to the bounded line buffer.
+   *
+   * @param chunk - Text ready after stream redaction.
+   */
+  private receiveStderr(chunk: string): void {
+    let text = chunk;
+    if (this.stderrSkipping) {
+      const end = text.indexOf('\n');
+      if (end === -1) return;
+      this.stderrSkipping = false;
+      text = text.slice(end + 1);
+    }
+    const lines = (this.stderrPending + text).split('\n');
+    this.stderrPending = lines.pop() ?? '';
+    for (const line of lines) this.keepStderrLine(line);
+    if (this.stderrPending.length > STDERR_PENDING_CHARS) {
+      this.keepStderrLine(this.stderrPending);
+      this.stderrPending = '';
+      this.stderrSkipping = true;
+    }
   }
 
   /**
@@ -148,11 +165,10 @@ export class AgentProcess {
     // The unterminated last line is often the error itself (a process that
     // reports and keeps running, or whose 'end' comes after 'exit').
     // Its end has not arrived: it may stop in the middle of a secret.
-    const pending =
-      this.stderrPending.trim() === ''
-        ? []
-        : [sliceText(secrets.redactPartialTail(this.stderrPending), STDERR_LINE_CHARS)];
-    return [...this.stderrTail, ...pending].join('\n');
+    const marker = this.stderrHeld.length > this.stderrHandled ? REDACTED : '';
+    const pending = this.stderrSkipping ? '' : this.stderrPending + marker;
+    const tail = pending.trim() === '' ? [] : [sliceText(pending, STDERR_LINE_CHARS)];
+    return [...this.stderrTail, ...tail].join('\n');
   }
 
   /**
@@ -222,13 +238,7 @@ export function agentEnvironment(
   extra: Record<string, string> = {},
   keep: readonly string[] = [],
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(withoutSecrets(base, keep))) {
-    // Runner configuration is not the agent's business.
-    if (key.startsWith('ORCH_')) continue;
-    env[key] = value;
-  }
-  return { ...env, NO_BROWSER: '1', ...extra };
+  return { ...sandboxEnvironment(base, keep), NO_BROWSER: '1', ...extra };
 }
 
 /**

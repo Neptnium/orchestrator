@@ -3520,8 +3520,9 @@ non-whitespace text. It keeps its original whitespace from the settings
 request through `session.attach`.
 
 **How a run works.** The runner runs `/bin/sh -c <command>` as the agent's
-user, in the workspace, with standard input empty. Its environment is the
-project's variables (see "Environment") plus `ORCH_WORKTREE` (the
+user, in the workspace, with standard input empty. It starts with the
+sandbox environment with credentials and runner internals removed. It
+adds the project's variables (see "Environment") and `ORCH_WORKTREE` (the
 workspace), `ORCH_PROJECT_ROOT` (the same path: a sandbox has one checkout)
 and `ORCH_BRANCH` (the session's branch, empty when none)
 (`SCRIPT_PATH_VARIABLES`). Standard output and error are kept together, the
@@ -3626,7 +3627,8 @@ Authorization: Bearer <runner token>
   `session_closed` 410, `internal` 500).
 - The runner asks once per session start, before the setup and the agent
   start (and again after a runner restart), waits 30 s per try, and tries 3
-  times. Without an answer it writes a fatal `agent.error`
+  times. It waits 1 s before the first retry and 2 s before the second.
+  Without an answer it writes a fatal `agent.error`
   (`environment_unavailable`) and starts neither. So a running session
   keeps the values it started with; restarting the session picks up a
   change.

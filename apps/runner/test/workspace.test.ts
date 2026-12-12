@@ -59,6 +59,35 @@ describe('workspace preparation', () => {
     expectCompleteLog(h.storage, sessionId);
   });
 
+  it('runs Setup in the checkout after setting up its session branch', async () => {
+    const { url } = await makeRepo();
+    const sessionId = randomUUID();
+    const branch = 'test/with-setup';
+    h.storage.environmentHandler = (_sessionId, { requestId }) => ({
+      status: 200,
+      body: { requestId, variables: [] },
+    });
+    await h.startRunner();
+    h.server.sendCommand({
+      ...attachCommand(sessionId, { repoUrl: url, branch }),
+      scripts: {
+        setup: [
+          {
+            title: 'Inspect checkout',
+            command: 'test -f README.md && test "$(git branch --show-current)" = "$ORCH_BRANCH"',
+            timeLimitMinutes: 1,
+          },
+        ],
+        cleanup: [],
+      },
+    });
+    const checkout = await h.nth(sessionId, 'branch.created');
+    const script = await h.nth(sessionId, 'script.started');
+    expect(checkout.seq).toBeLessThan(script.seq);
+    expect((await h.nth(sessionId, 'script.finished')).payload.outcome).toBe('succeeded');
+    await h.nth(sessionId, 'session.ready');
+  });
+
   it('reports a failed clone as a non-fatal error and continues with the empty workspace', async () => {
     const sessionId = randomUUID();
     const url = `file://${join(h.dataDir, 'does-not-exist.git')}`;

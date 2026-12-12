@@ -40,6 +40,11 @@ import {
   type TurnResult,
 } from '../drivers/agent-driver.js';
 import { DriverUnavailableError } from '../drivers/agent-process.js';
+import {
+  fetchProjectEnvironment,
+  type EnvironmentEndpoint,
+} from '../environment/project-environment.js';
+import { SessionScripts, type ScriptWorkspace } from '../scripts/session-scripts.js';
 import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
@@ -132,6 +137,8 @@ export interface SessionRuntimeDeps {
    * and the agent no tool (the branch is still created).
    */
   git?: SessionGitDeps;
+  /** HTTP route serving each session's project environment. */
+  environmentEndpoint?: EnvironmentEndpoint;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -204,6 +211,13 @@ export class SessionRuntime {
   private storageError: string | null = null;
   /** Aborts workspace preparation and driver startup (detach, halt). */
   private readonly attachAbort = new AbortController();
+  /** Aborts Cleanup and cues when the runtime halts, including during detach. */
+  private readonly haltAbort = new AbortController();
+  private readonly scripts: SessionScripts;
+  private projectEnvironment: Record<string, string> | null = null;
+  private cue: { commandId: string; abort: AbortController; finished: Promise<unknown> } | null =
+    null;
+  private detaching: Promise<void> | null = null;
   private readonly filesAbort = new AbortController();
   /** Resolves once the attach procedure (or the driver restart) finished. */
   private readonly ready: Promise<void>;
@@ -232,6 +246,15 @@ export class SessionRuntime {
       this.markReady = resolve;
     });
     const { session } = deps.store.state;
+    const payloadBudget = Math.min(
+      deps.eventPayloadBytes ?? MAX_EVENT_PAYLOAD_CHARS,
+      deps.store.maxLogBytes - EVENT_LINE_ENVELOPE_BYTES,
+    );
+    this.scripts = new SessionScripts({
+      scripts: session.scripts,
+      emit: (body) => this.emit(body),
+      payloadBudget,
+    });
     this.reviews = new ReviewTurns({
       emit: (body) => this.emit(body),
       gitDir: () => this.gitDir,
@@ -239,10 +262,7 @@ export class SessionRuntime {
       submittedTurnIds: deps.store.recovered.reviewSubmittedTurnIds,
       // What can be delivered and what fits the event log, whichever is
       // smaller (the log line also holds seq, type and ts).
-      payloadBudget: Math.min(
-        deps.eventPayloadBytes ?? MAX_EVENT_PAYLOAD_CHARS,
-        deps.store.maxLogBytes - EVENT_LINE_ENVELOPE_BYTES,
-      ),
+      payloadBudget,
       log: deps.log,
     });
     this.credentials =
@@ -323,6 +343,7 @@ export class SessionRuntime {
       });
     }
 
+    await this.scripts.interrupt(recovered.scripts);
     if (state.detached) {
       if (!recovered.detachedEmitted) {
         await this.cancelDetachedPrompts();
@@ -354,7 +375,7 @@ export class SessionRuntime {
       return;
     }
 
-    const preparing = state.attached ? this.restartAttached() : this.runAttach();
+    const preparing = this.prepareSession();
     void preparing
       .catch((error: unknown) => {
         this.deps.log.error('Session start failed', { error: errorMessage(error) });
@@ -491,6 +512,24 @@ export class SessionRuntime {
         );
         return;
       }
+      case 'session.run_script':
+        await this.startCue(command, reply);
+        return;
+      case 'session.stop_script': {
+        const cue = this.cue;
+        if (
+          state.detached ||
+          cue?.commandId !== command.scriptCommandId ||
+          cue.abort.signal.aborted
+        ) {
+          reply.reject('Command cue is not running');
+          return;
+        }
+        await this.recordCommand(command.commandId);
+        cue.abort.abort();
+        reply.ack();
+        return;
+      }
       case 'session.detach': {
         if (state.detached) {
           await this.recordCommand(command.commandId);
@@ -500,12 +539,108 @@ export class SessionRuntime {
         state.detached = { reason: command.reason };
         await this.recordCommand(command.commandId);
         reply.ack();
-        void this.detach(command.reason).catch((error: unknown) => {
+        this.detaching = this.detach(command.reason).catch((error: unknown) => {
           this.deps.log.error('Detach failed', { error: errorMessage(error) });
         });
         return;
       }
     }
+  }
+
+  /**
+   * Records and starts a command cue once the agent has started.
+   *
+   * @param command - The command cue and its time limit.
+   * @param reply - Acknowledgement and rejection callbacks.
+   */
+  private async startCue(
+    command: Extract<RunnerCommand, { kind: 'session.run_script' }>,
+    reply: CommandReply,
+  ): Promise<void> {
+    const workspace = this.scriptWorkspace();
+    if (this.stopped() || !this.modelReportsEnabled || this.agent === null || workspace === null) {
+      reply.reject('Session is not ready');
+      return;
+    }
+    if (this.cue !== null) {
+      reply.reject('A command cue is already running');
+      return;
+    }
+    const abort = new AbortController();
+    const run = await this.scripts.startCue(
+      command,
+      workspace,
+      AbortSignal.any([abort.signal, this.haltAbort.signal]),
+    );
+    if (run === null) {
+      reply.reject('Could not record the command cue start');
+      return;
+    }
+    const finished = run.finished.finally(() => {
+      this.cue = null;
+    });
+    this.cue = { commandId: command.commandId, abort, finished };
+    // The start event itself records the cue id, even if a restart falls
+    // between the event append and saving the processed command id.
+    await this.recordCommand(command.commandId);
+    reply.ack();
+  }
+
+  /**
+   * Returns the workspace once both the checkout and the environment are ready.
+   *
+   * @returns Script context, or null until preparation completes.
+   */
+  private scriptWorkspace(): ScriptWorkspace | null {
+    const { workdir, branch } = this.store.state.session;
+    if (workdir === null || this.projectEnvironment === null) return null;
+    return { workdir, branch, environment: this.projectEnvironment };
+  }
+
+  /** Fetches the project environment before preparing or restarting the agent. */
+  private async prepareSession(): Promise<void> {
+    const { state } = this.store;
+    const signal = this.attachAbort.signal;
+    if (this.stopped()) return;
+    const endpoint = this.deps.environmentEndpoint;
+    this.projectEnvironment =
+      endpoint === undefined
+        ? {}
+        : await fetchProjectEnvironment(
+            endpoint,
+            this.sessionId,
+            signal,
+            state.session.scripts === undefined,
+          );
+    if (this.stopped()) return;
+    if (this.projectEnvironment === null) {
+      this.agentFailure = 'Could not fetch the project environment';
+      await this.emit({
+        type: 'agent.error',
+        payload: {
+          turnId: null,
+          code: 'environment_unavailable',
+          fatal: true,
+          message: this.agentFailure,
+        },
+      });
+      return;
+    }
+    if (state.attached) await this.restartAttached();
+    else await this.runAttach();
+  }
+
+  /**
+   * Runs Setup before starting the agent, preserving the failure for later prompts.
+   *
+   * @returns Whether Setup lets the agent start.
+   */
+  private async runSetup(): Promise<boolean> {
+    const workspace = this.scriptWorkspace();
+    if (workspace === null) return false;
+    const signal = this.attachAbort.signal;
+    this.agentFailure = await this.scripts.setup(workspace, this.store.recovered.scripts, signal);
+    return this.agentFailure === null && !signal.aborted;
   }
 
   /**
@@ -716,12 +851,16 @@ export class SessionRuntime {
     this.filesAbort.abort();
     this.queue.length = 0;
     this.attachAbort.abort();
+    this.haltAbort.abort();
     this.turn?.controller.abort();
     this.settlePullRequests({ kind: 'stopped' });
     this.credentials?.clear();
     await this.ready;
     await this.loop;
     await this.closeAgent();
+    await this.cue?.finished;
+    await this.detaching;
+    this.projectEnvironment = null;
   }
 
   /**
@@ -731,6 +870,40 @@ export class SessionRuntime {
    * @returns Resolves once done; failures are reported as events.
    */
   private async runAttach(): Promise<void> {
+    const { state } = this.store;
+    const signal = this.attachAbort.signal;
+    let workdir = state.session.workdir;
+    if (workdir === null) {
+      workdir = await this.prepareWorkspace();
+      if (signal.aborted) return;
+      // Setup may mutate the checkout. A restarted attach must reuse it.
+      state.session.workdir = workdir;
+      await this.store.save().catch((error: unknown) => {
+        this.failStorage(error);
+      });
+    } else {
+      await this.prepareGit(workdir, { checkoutBranch: true });
+    }
+    if ((await this.runSetup()) && (await this.startAgent(workdir))) {
+      await this.emit({
+        type: 'session.ready',
+        payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
+      });
+      await this.enableModelReports();
+    }
+    if (this.halted) return;
+    state.attached = true;
+    await this.store.save().catch((error: unknown) => {
+      this.failStorage(error);
+    });
+  }
+
+  /**
+   * Clones the repository and prepares its session branch.
+   *
+   * @returns The prepared workspace path.
+   */
+  private async prepareWorkspace(): Promise<string> {
     const { state } = this.store;
     const signal = this.attachAbort.signal;
     const root = workspaceRoot(this.deps.dataDir);
@@ -755,7 +928,7 @@ export class SessionRuntime {
         workdir = target;
         await this.emit({ type: 'workspace.ready', payload: { path: target, repoUrl, commit } });
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted) return workdir;
         this.deps.log.warn('Clone failed', { error: errorMessage(error) });
         await this.emit({
           type: 'agent.error',
@@ -773,20 +946,7 @@ export class SessionRuntime {
       }
     }
     if (workdir !== root) await this.prepareGit(workdir, { checkoutBranch: true });
-    if (signal.aborted) return;
-    state.session.workdir = workdir;
-    if (await this.startAgent(workdir)) {
-      await this.emit({
-        type: 'session.ready',
-        payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
-      });
-      await this.enableModelReports();
-    }
-    if (this.halted) return;
-    state.attached = true;
-    await this.store.save().catch((error: unknown) => {
-      this.failStorage(error);
-    });
+    return workdir;
   }
 
   /**
@@ -800,10 +960,12 @@ export class SessionRuntime {
    * @returns Resolves once the driver started or failed.
    */
   private async restartAttached(): Promise<void> {
-    const workdir = this.store.state.session.workdir ?? workspaceRoot(this.deps.dataDir);
+    const { session } = this.store.state;
+    const workdir = (session.workdir ??= workspaceRoot(this.deps.dataDir));
     await this.prepareGit(workdir, { checkoutBranch: true });
     void this.checkPush();
-    if (await this.startAgent(workdir)) await this.enableModelReports();
+    if ((await this.runSetup()) && (await this.startAgent(workdir)))
+      await this.enableModelReports();
   }
 
   /**
@@ -1175,8 +1337,9 @@ export class SessionRuntime {
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
-        env:
-          this.deps.git === undefined
+        env: {
+          ...this.projectEnvironment,
+          ...(this.deps.git === undefined
             ? GIT_NO_PROMPT_ENV
             : agentToolEnvironment(
                 this.deps.git.tools,
@@ -1184,7 +1347,8 @@ export class SessionRuntime {
                 undefined,
                 this.deps.git.orchestratorTools === true &&
                   this.store.state.session.role === 'orchestrator',
-              ),
+              )),
+        },
         settings: this.settings,
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
@@ -1917,6 +2081,7 @@ export class SessionRuntime {
   private async detach(reason: string): Promise<void> {
     this.queue.length = 0;
     this.attachAbort.abort();
+    this.cue?.abort.abort();
     this.turn?.controller.abort();
     this.settlePullRequests({ kind: 'stopped' });
     this.credentials?.clear();
@@ -1924,6 +2089,10 @@ export class SessionRuntime {
     await this.loop;
     await this.closeAgent();
     await this.cancelDetachedPrompts();
+    await this.cue?.finished;
+    const workspace = this.scriptWorkspace();
+    if (workspace !== null) await this.scripts.cleanup(workspace, this.haltAbort.signal);
+    this.projectEnvironment = null;
     await this.emit({ type: 'session.detached', payload: { reason } });
     this.deps.log.info('Session detached', { reason });
   }
@@ -2026,6 +2195,7 @@ export class SessionRuntime {
     this.filesAbort.abort();
     this.queue.length = 0;
     this.attachAbort.abort();
+    this.haltAbort.abort();
     this.turn?.controller.abort();
     this.settlePullRequests({ kind: 'stopped' });
     this.credentials?.clear();

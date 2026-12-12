@@ -18,6 +18,7 @@ import {
   type OrchestratorRequestMessage,
   type OrchestratorResponseMessage,
   type RunnerCommand,
+  type RunnerEnvironmentRequest,
   type RunnerMessage,
   type ServerMessage,
   type SessionEvent,
@@ -85,6 +86,15 @@ export class ServerStorage {
   credentialHandler: CredentialHandler | null = null;
   // When absent, the upload route falls through to the legacy 404.
   artifactHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+  readonly environmentRequests: Array<{
+    sessionId: string;
+    authorized: boolean;
+    body: RunnerEnvironmentRequest;
+  }> = [];
+  environmentHandler?: (
+    sessionId: string,
+    body: RunnerEnvironmentRequest,
+  ) => CredentialAnswer | Promise<CredentialAnswer>;
   readonly orchestratorRequests: OrchestratorRequestMessage[] = [];
   orchestratorHandler?: (
     request: OrchestratorRequestMessage,
@@ -319,6 +329,32 @@ export class FakeServer {
     const handler = this.storage.credentialHandler;
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
+    const environment = /^\/api\/runner\/sessions\/([^/]+)\/environment$/.exec(route);
+    if (environment && req.method === 'POST') {
+      const sessionId = environment[1]!;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RunnerEnvironmentRequest;
+      const authorized = req.headers.authorization === `Bearer ${this.options.token}`;
+      this.storage.environmentRequests.push({ sessionId, authorized, body });
+      const answer =
+        this.storage.environmentHandler === undefined
+          ? {
+              status: 404,
+              body: { statusCode: 404, message: `Cannot POST ${route}`, error: 'Not Found' },
+            }
+          : authorized
+            ? await this.storage.environmentHandler(sessionId, body)
+            : {
+                status: 401,
+                body: { statusCode: 401, code: 'unauthorized', requestId: body.requestId },
+              };
+      res
+        .writeHead(answer.status, {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        })
+        .end(JSON.stringify(answer.body));
+      return;
+    }
     if (!match || req.method !== 'POST' || handler === null) {
       res.writeHead(404, { 'content-type': 'text/plain' }).end('Not Found');
       return;

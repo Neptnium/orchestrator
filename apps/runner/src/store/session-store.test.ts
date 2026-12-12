@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { EventBody } from '@app/protocol';
+import { setupProgress, type EventBody } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readBufferedEvents } from '../../test/helpers.js';
 import { createLogger } from '../log.js';
@@ -579,4 +579,59 @@ describe('SessionStore', () => {
     expect(await readdir(root)).not.toContain(store.sessionId);
     await expect(store.append(delta('late'))).rejects.toThrow(/closed/);
   });
+});
+
+it('retains Setup progress and interrupted runs across event log compaction', async () => {
+  const store = await newStore(2, 2048);
+  const completed = randomUUID();
+  await store.append({
+    type: 'script.started',
+    payload: {
+      runId: completed,
+      origin: { kind: 'setup', stepIndex: 0, stepCount: 2 },
+      title: 'First',
+      command: 'exit 0',
+      timeLimitMinutes: 1,
+    },
+  });
+  await store.append({
+    type: 'script.finished',
+    payload: {
+      runId: completed,
+      outcome: 'succeeded',
+      exitCode: 0,
+      output: 'x'.repeat(800),
+      truncated: false,
+      blobKey: null,
+      durationMs: 1,
+    },
+  });
+  const interrupted = randomUUID();
+  const started = await store.append({
+    type: 'script.started',
+    payload: {
+      runId: interrupted,
+      origin: { kind: 'setup', stepIndex: 1, stepCount: 2 },
+      title: 'Second',
+      command: 'sleep 10',
+      timeLimitMinutes: 1,
+    },
+  });
+  store.ack(started.seq);
+  await store.append(delta('y'.repeat(1000)));
+  await store.close();
+
+  const loaded = await SessionStore.load(store.dir, log, 2048);
+  try {
+    expect(loaded.state.checkpoint?.throughSeq).toBe(started.seq);
+    expect(setupProgress(loaded.recovered.scripts.setup)).toEqual({
+      state: 'running',
+      stepIndex: 1,
+      stepCount: 2,
+    });
+    expect(loaded.recovered.scripts.open).toEqual([{ runId: interrupted, startedAt: started.ts }]);
+    expect(await readFile(join(store.dir, STATE_FILE), 'utf8')).not.toContain('x'.repeat(800));
+  } finally {
+    await loaded.close();
+  }
 });

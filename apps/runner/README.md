@@ -68,6 +68,34 @@ for the wire format.
   started run again. The driver is restarted (or the attach procedure redone
   if it had not finished).
 
+## Project settings
+
+The runner announces `environment` and `scripts`. On startup it fetches the
+session's project variables over runner-authenticated HTTP with a 30-second
+deadline per attempt and up to three attempts. Retries wait one and two
+seconds, respectively. The runner fetches again after a restart. It registers
+values for redaction before passing them to the agent process or scripts and
+holds them in memory. An unavailable environment ends startup with
+`environment_unavailable`.
+Values shorter than the protocol's redaction minimum cannot be masked.
+
+Setup runs in the prepared checkout before the agent starts. Each step
+produces `script.started` and `script.finished`; the runner uses those
+events to resume an interrupted step and skip previously successful steps.
+A failure blocks agent startup. On detach, Cleanup runs after the driver
+closes and continues past individual failures. An interrupted Cleanup ends
+when the runner stops.
+
+A command cue uses the same shell executor. One cue can run at a time per
+session and can be stopped by the user. Commands run in `/bin/sh` with
+empty stdin. They inherit the sandbox environment with credentials and
+runner internals removed, then get the project variables and
+`ORCH_WORKTREE`, `ORCH_PROJECT_ROOT` and `ORCH_BRANCH`. At the deadline the runner signals
+the process group with SIGTERM and gives it ten seconds before SIGKILL.
+The runner captures a redacted tail of up to 1 Mi characters and sends it
+in `script.finished`, where the server can offload a long result as it
+does for tools.
+
 ## Git
 
 Announced with the capabilities `git.credentials`, `git.branches`,
