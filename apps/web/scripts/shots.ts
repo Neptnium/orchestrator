@@ -28,6 +28,8 @@ export interface Shot {
   mock?: Partial<MockApiOptions>;
   /** CSS selector to wait for before shooting, when network idle is not enough. */
   waitFor?: string;
+  /** CSS selector to wait for after the shot's interactions. */
+  waitForAfter?: string;
   /**
    * Design file this screen implements, in {@link MOCKUP_DIR} (for example
    * `V2Board.html`). The harness shoots it too, named after the shot, at its

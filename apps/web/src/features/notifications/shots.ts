@@ -57,11 +57,17 @@ export default [
               : fetch(input, init);
         },
       },
-      { ...open, name: 'notifications-push-opt-in', mock: { webPush: 'configured' } },
+      {
+        ...open,
+        name: 'notifications-push-opt-in',
+        mock: { webPush: 'configured' },
+        waitForAfter: 'button:has-text("Enable push")',
+      },
       {
         ...open,
         name: 'notifications-push-granted',
         mock: { webPush: 'configured' },
+        waitForAfter: 'button:has-text("Enable push")',
         initScript: () => {
           Object.defineProperty(Notification, 'permission', { value: 'granted' });
         },
@@ -78,6 +84,7 @@ export default [
         ...open,
         name: 'notifications-push-enabled',
         mock: { webPush: 'configured' },
+        waitForAfter: 'button:has-text("Disable push")',
         initScript: () => {
           Object.defineProperty(Notification, 'permission', { value: 'granted' });
           const endpoint = 'https://push.example.com/device';

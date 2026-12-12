@@ -108,6 +108,9 @@ async function openNotification(sessionId: unknown): Promise<void> {
 worker.addEventListener('install', (event) => {
   event.waitUntil(worker.skipWaiting());
 });
+worker.addEventListener('activate', (event) => {
+  event.waitUntil(worker.clients.claim());
+});
 worker.addEventListener('push', (event) => {
   try {
     const payload: unknown = event.data?.json();

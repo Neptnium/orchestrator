@@ -47,6 +47,7 @@ function installPush(
   });
   const registration = { pushManager: { getSubscription, subscribe } };
   const workers = Object.assign(new EventTarget(), {
+    startMessages: vi.fn(),
     getRegistration: vi.fn(() => Promise.resolve(registration)),
     register: vi.fn(() => Promise.resolve(registration)),
     ready: Promise.resolve(registration),

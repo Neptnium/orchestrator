@@ -37,6 +37,7 @@ export function NotificationHost() {
       void reconcilePush().catch(() => undefined);
     };
     workers.addEventListener('message', respond);
+    workers.startMessages();
     window.addEventListener('online', sync);
     sync();
     return () => {

@@ -373,6 +373,7 @@ async function shootApp(browser, baseUrl, options) {
         await page.waitForTimeout(800);
         await settle(page, undefined);
       }
+      if (shot.waitForAfter !== undefined) await settle(page, shot.waitForAfter);
       const { width } = VIEWPORTS[viewportName];
       const file = path.join(options.out, `${shot.name}-${viewportName}-${width}-app.png`);
       await page.screenshot({
