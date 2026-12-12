@@ -18,6 +18,8 @@ import { DATABASE, type Db } from '../src/db/database.js';
 import { AttachmentRetentionService } from '../src/jobs/attachment-retention.service.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import type { RunningServer } from '../src/server.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
+import { SessionsService } from '../src/sessions/sessions.service.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -484,4 +486,91 @@ it('bounds the bytes each user keeps, including attachments prompts used', async
   expect(
     await db.selectFrom('attachments').select('id').where('id', 'in', ids).execute(),
   ).toHaveLength(2);
+});
+
+it('marks attachments used only with the prompt command that names them', async () => {
+  const owner = await newUser();
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await upload(owner.client, 4);
+    expect(response.status).toBe(201);
+    ids.push(((await response.json()) as AttachmentRef).id);
+  }
+  const [kept = '', deleted = ''] = ids;
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'atomic prompt',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+  const usedAt = async (id: string): Promise<Date | null | undefined> =>
+    (
+      await db
+        .selectFrom('attachments')
+        .select('referenced_at')
+        .where('id', '=', id)
+        .executeTakeFirst()
+    )?.referenced_at;
+  const prompts = async (): Promise<number> =>
+    (
+      await db
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.prompt')
+        .execute()
+    ).length;
+
+  // Retention deletes one of the two after the prompt read them (the
+  // capability check runs in between): the other one must not stay marked used.
+  const service = server.app.get(SessionsService);
+  const sessions = service as unknown as {
+    requireCapability: (...args: unknown[]) => Promise<void>;
+  };
+  const requireCapability = sessions.requireCapability;
+  sessions.requireCapability = async (...args) => {
+    await db.deleteFrom('attachments').where('id', '=', deleted).execute();
+    await requireCapability.apply(sessions, args);
+  };
+  try {
+    const raced = await owner.client.request('POST', `/api/sessions/${session.id}/prompts`, {
+      text: 'two files',
+      attachmentIds: [kept, deleted],
+    });
+    expect(raced.status).toBe(404);
+  } finally {
+    sessions.requireCapability = requireCapability;
+  }
+  expect(await usedAt(kept)).toBeNull();
+  expect(await prompts()).toBe(0);
+
+  // A command that cannot be queued leaves the attachment unused too.
+  const commands = server.app.get(CommandsService);
+  const enqueue = commands.enqueue.bind(commands);
+  commands.enqueue = () => Promise.reject(new Error('enqueue failed'));
+  try {
+    const failed = await owner.client.request('POST', `/api/sessions/${session.id}/prompts`, {
+      text: 'one file',
+      attachmentIds: [kept],
+    });
+    expect(failed.status).toBe(500);
+  } finally {
+    commands.enqueue = enqueue;
+  }
+  expect(await usedAt(kept)).toBeNull();
+  expect(await prompts()).toBe(0);
+
+  // The same prompt queued for real marks it used.
+  const accepted = await owner.client.json<CommandAccepted>(
+    'POST',
+    `/api/sessions/${session.id}/prompts`,
+    { text: 'one file', attachmentIds: [kept] },
+  );
+  expect(await runner.nextCommand('session.prompt')).toMatchObject({
+    commandId: accepted.commandId,
+  });
+  expect(await usedAt(kept)).toBeInstanceOf(Date);
 });
