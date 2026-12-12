@@ -165,7 +165,7 @@ export const secrets = new ServerSecrets();
  */
 export function registerConfigSecrets(config: AppConfig): void {
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
-  secrets.add(config.admin.password);
+  secrets.add(config.admin?.password);
   const url = URL.parse(config.databaseUrl);
   if (url !== null && url.password !== '') secrets.add(decodeURIComponent(url.password));
   if (config.gitHost.provider === 'github') {

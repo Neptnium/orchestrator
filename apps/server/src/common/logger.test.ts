@@ -35,3 +35,26 @@ describe('F07: the server logger redacts known secrets', () => {
     expect(JSON.parse(line)).toMatchObject({ password: '[redacted]' });
   });
 });
+
+describe('first-run setup notice', () => {
+  it('is the one line that shows a registered secret, whatever the level', () => {
+    const token = 'synthetic-setup-token-for-tests';
+    secrets.add(token);
+    const lines: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    const logger = new JsonLogger('error');
+    logger.unredactedSetupNotice(`setup token: ${token}`, { expiresAt: 'later' });
+    logger.error(`echoed ${token}`);
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({
+      level: 'warn',
+      msg: `setup token: ${token}`,
+      expiresAt: 'later',
+    });
+    expect(lines[1]).not.toContain(token);
+    expect(lines[1]).toContain('[redacted]');
+  });
+});

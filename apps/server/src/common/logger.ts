@@ -97,8 +97,26 @@ export class JsonLogger implements LoggerService {
     this.write('debug', message, fields);
   }
 
-  private write(level: LogLevel, message: unknown, fields: unknown): void {
-    if (LEVELS[level] < LEVELS[this.level]) return;
+  /**
+   * Writes a warning line that is neither filtered by level nor redacted.
+   *
+   * @remarks
+   * The one exception to "never log a secret": the first-run setup token
+   * (`SetupService`) is meant to be read in the logs by the owner, once.
+   * The token is registered with the redactor too, so this line is the
+   * only one that can show it; every other line that would contain it gets
+   * `[redacted]`. It ignores the level so that `ORCH_LOG_LEVEL=error` cannot
+   * hide it. Do not use it for anything else.
+   *
+   * @param message - Message, including the secret.
+   * @param fields - Extra structured fields.
+   */
+  unredactedSetupNotice(message: string, fields: Record<string, unknown>): void {
+    this.write('warn', message, fields, true);
+  }
+
+  private write(level: LogLevel, message: unknown, fields: unknown, setupNotice = false): void {
+    if (!setupNotice && LEVELS[level] < LEVELS[this.level]) return;
     const line: Record<string, unknown> = {
       ts: new Date().toISOString(),
       level,
@@ -109,7 +127,8 @@ export class JsonLogger implements LoggerService {
     if (typeof fields === 'string') line.context = fields;
     else if (fields instanceof Error) line.error = fields.message;
     else if (fields !== null && typeof fields === 'object') Object.assign(line, fields);
-    process.stdout.write(`${secrets.redact(JSON.stringify(line))}\n`);
+    const text = JSON.stringify(line);
+    process.stdout.write(`${setupNotice ? text : secrets.redact(text)}\n`);
   }
 }
 

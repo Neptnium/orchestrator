@@ -5,6 +5,24 @@ import { hashPassword } from './password.js';
 /** Shortest accepted password, in characters (same rule as `ORCH_ADMIN_PASSWORD`). */
 export const MIN_PASSWORD_LENGTH = 8;
 
+/**
+ * Checks a new password against the rules every way of setting one applies
+ * (password reset, first-run setup): at least {@link MIN_PASSWORD_LENGTH}
+ * characters, and not the `.env.example` placeholder.
+ *
+ * @param password - Proposed password.
+ * @returns Why the password is refused, or null when it is accepted.
+ */
+export function newPasswordProblem(password: string): string | null {
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `The password must have at least ${String(MIN_PASSWORD_LENGTH)} characters`;
+  }
+  if (password === PLACEHOLDER_ADMIN_PASSWORD) {
+    return 'The new password cannot be the placeholder from .env.example';
+  }
+  return null;
+}
+
 /** Outcome of a password reset. */
 export interface PasswordResetResult {
   /** Login sessions of the account that were revoked. */
@@ -34,12 +52,8 @@ export async function resetUserPassword(
   email: string,
   newPassword: string,
 ): Promise<PasswordResetResult> {
-  if (newPassword.length < MIN_PASSWORD_LENGTH) {
-    throw new Error(`The password must have at least ${String(MIN_PASSWORD_LENGTH)} characters`);
-  }
-  if (newPassword === PLACEHOLDER_ADMIN_PASSWORD) {
-    throw new Error('The new password cannot be the placeholder from .env.example');
-  }
+  const problem = newPasswordProblem(newPassword);
+  if (problem !== null) throw new Error(problem);
   const hash = await hashPassword(newPassword);
   return db.transaction().execute(async (tx) => {
     const user = await tx

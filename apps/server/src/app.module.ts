@@ -3,6 +3,8 @@ import { APP_GUARD } from '@nestjs/core';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthService } from './auth/auth.service.js';
+import { SetupController } from './auth/setup.controller.js';
+import { SetupService } from './auth/setup.service.js';
 import { AttachmentsController } from './blob/attachments.controller.js';
 import { BLOB_STORE } from './blob/blob-store.js';
 import { LocalDiskBlobStore } from './blob/local-disk-blob-store.js';
@@ -65,6 +67,7 @@ export class AppModule {
       module: AppModule,
       controllers: [
         AuthController,
+        SetupController,
         AttachmentsController,
         SessionsController,
         WorkspaceController,
@@ -92,6 +95,7 @@ export class AppModule {
         },
         { provide: APP_GUARD, useClass: AuthGuard },
         AuthService,
+        SetupService,
         EventLogService,
         CommandsService,
         JobsService,
