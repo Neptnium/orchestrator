@@ -26,6 +26,11 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'approval_modes',
     'agent.models',
     'workspace.rpc',
+    'plan.updated',
+    'tool.updated',
+    'tasks',
+    'files.changed',
+    'usage.updated',
   ]);
   const sessionId = randomUUID();
   await h.attach(sessionId);

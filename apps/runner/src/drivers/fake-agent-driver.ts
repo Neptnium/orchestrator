@@ -1,6 +1,8 @@
-import type { AgentModel } from '@app/protocol';
+import { DEFAULT_PLAN_ID, type AgentModel, type EventPayload, type PlanEntry } from '@app/protocol';
 import { execFile } from 'node:child_process';
-import { readdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { withoutSecrets } from '../secrets.js';
@@ -21,6 +23,7 @@ const CHUNKS_PER_MESSAGE = 8;
 
 /** The command the fake agent asks permission to run. */
 const FAKE_COMMAND = ['echo', 'hello from the sandbox'] as const;
+const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline fixture';
 
 /**
  * Scripted driver for development and tests: the same script for every
@@ -42,8 +45,12 @@ export class FakeAgentDriver implements AgentDriver {
    * Creates the driver.
    *
    * @param speed - Multiplier applied to every delay (1 = about 15 s per turn).
+   * @param usage - Account snapshot explicitly supplied by a test.
    */
-  constructor(private readonly speed: number) {}
+  constructor(
+    private readonly speed: number,
+    private readonly usage?: Omit<EventPayload<'usage.updated'>, 'driver'>,
+  ) {}
 
   /**
    * Starts a fake session; nothing to spawn.
@@ -52,6 +59,9 @@ export class FakeAgentDriver implements AgentDriver {
    * @returns The session.
    */
   startSession(ctx: DriverSessionContext): Promise<AgentSession> {
+    if (this.usage !== undefined) {
+      ctx.emit?.({ type: 'usage.updated', payload: { ...this.usage, driver: 'fake' } });
+    }
     return Promise.resolve(new FakeAgentSession(ctx.workdir, this.speed));
   }
 }
@@ -124,6 +134,23 @@ class FakeAgentSession implements AgentSession {
       }
     };
 
+    const fixturePath = turn.text === FIXTURE_PROMPT ? `fake-timeline-${randomUUID()}.txt` : null;
+    const plan = (first: PlanEntry['status'], second: PlanEntry['status']): void => {
+      turn.emit({
+        type: 'plan.updated',
+        payload: {
+          turnId,
+          planId: DEFAULT_PLAN_ID,
+          explanation: null,
+          entries: [
+            { content: 'List the workspace', status: first, priority: null },
+            { content: 'Check shell commands', status: second, priority: null },
+          ],
+        },
+      });
+    };
+    plan('in_progress', 'pending');
+
     // (1) Acknowledge the prompt.
     await wait(1000);
     await say(
@@ -141,12 +168,16 @@ class FakeAgentSession implements AgentSession {
         turnId,
         toolCallId: listId,
         name: 'list_files',
-        title: 'List files in the workspace',
+        title: 'Inspect the workspace',
         kind: 'read',
         input: { path: '.' },
       },
     });
     await wait(1200);
+    turn.emit({
+      type: 'tool.updated',
+      payload: { turnId, toolCallId: listId, title: 'List files in the workspace' },
+    });
     turn.emit({
       type: 'tool.result',
       payload: {
@@ -156,6 +187,8 @@ class FakeAgentSession implements AgentSession {
         output: await listWorkspace(this.workdir),
       },
     });
+
+    plan('completed', 'in_progress');
 
     // (3) Explain the next step.
     await say(
@@ -177,12 +210,16 @@ class FakeAgentSession implements AgentSession {
         title: `Run \`${commandLine}\``,
         kind: 'execute',
         input: { command: commandLine },
+        command: commandLine,
       },
     });
     const answer = await turn.requestPermission({
       toolCallId: runId,
       title: `Run \`${commandLine}\``,
-      description: 'The agent wants to execute a shell command in the workspace.',
+      description:
+        fixturePath !== null
+          ? `Run the command and write ${fixturePath} in the workspace.`
+          : 'The agent wants to execute a shell command in the workspace.',
       options: [
         { optionId: 'allow', label: 'Allow', kind: 'allow_once' },
         { optionId: 'deny', label: 'Deny', kind: 'reject_once' },
@@ -199,9 +236,14 @@ class FakeAgentSession implements AgentSession {
         signal,
         env: withoutSecrets(process.env),
       });
+      if (fixturePath !== null)
+        await writeFile(join(this.workdir, fixturePath), 'timeline fixture\n', {
+          flag: 'wx',
+          signal,
+        });
       turn.emit({
         type: 'tool.result',
-        payload: { turnId, toolCallId: runId, status: 'completed', output: stdout },
+        payload: { turnId, toolCallId: runId, status: 'completed', output: stdout, exitCode: 0 },
       });
       await say('The command succeeded.', 4, 250);
     } else {
@@ -218,10 +260,13 @@ class FakeAgentSession implements AgentSession {
       await say('Okay, I skipped running the command.', 4, 250);
     }
 
+    plan('completed', answer.decision === 'allow' ? 'completed' : 'pending');
     // (6) Final summary.
     await wait(800);
     await say(
-      'Summary: I listed the files in the workspace and checked whether a shell command could run. This is a scripted fake agent, so nothing in the repository was changed.',
+      fixturePath !== null && answer.decision === 'allow'
+        ? `Summary: I listed the workspace, ran the command and wrote ${fixturePath}.`
+        : 'Summary: I listed the files in the workspace and checked whether a shell command could run. This is a scripted fake agent, so nothing in the repository was changed.',
       16,
       250,
     );

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import * as acp from '@agentclientprotocol/sdk';
+import * as acp from '@agentclientprotocol/sdk/unstable';
 import { foldSessionActivity } from '@app/protocol';
 import { expect, it, vi } from 'vitest';
 import type { TurnContext, TurnResult } from '../src/drivers/agent-driver.js';

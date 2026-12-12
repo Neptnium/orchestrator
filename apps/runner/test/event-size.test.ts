@@ -16,6 +16,33 @@ afterEach(async () => {
 });
 
 describe('F09: every event stays deliverable', () => {
+  it('bounds a plan reported between turns by the configured event budget', async () => {
+    const eventPayloadBytes = 2048;
+    harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }), {
+      eventPayloadBytes,
+      startSession: (ctx) => {
+        ctx.emit?.({
+          type: 'plan.updated',
+          payload: {
+            turnId: null,
+            planId: 'plan',
+            explanation: 'x'.repeat(4000),
+            entries: [],
+          },
+        });
+        return Promise.resolve({
+          runTurn: () => Promise.resolve({ stopReason: 'end_turn', usage: null }),
+          close: () => Promise.resolve(),
+        });
+      },
+    });
+    const plan = (await readBufferedEvents(harness.store)).find(
+      (event) => event.type === 'plan.updated',
+    );
+    expect(plan?.payload.explanation).toContain('[truncated by the runner]');
+    expect(Buffer.byteLength(JSON.stringify(plan?.payload))).toBeLessThanOrEqual(eventPayloadBytes);
+  });
+
   it('truncates a tool output above the per-event text limit and marks it', async () => {
     harness = await runtimeHarness((turn) => {
       turn.emit({

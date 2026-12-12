@@ -11,20 +11,10 @@ afterEach(async () => {
 });
 
 describe('commands this runner does not implement yet', () => {
-  it('rejects session.stop_task and the pull request commands instead of leaving them unanswered', async () => {
+  it('rejects the pull request commands instead of leaving them unanswered', async () => {
     harness = await runtimeHarness(() => Promise.resolve({ stopReason: 'end_turn', usage: null }));
     const sessionId = harness.store.sessionId;
     const before = (await readBufferedEvents(harness.store)).length;
-    const stopTask = await harness.command({
-      kind: 'session.stop_task',
-      commandId: randomUUID(),
-      sessionId,
-      taskId: 'bg-1',
-    });
-    expect(stopTask).toEqual({
-      acked: false,
-      rejected: 'session.stop_task is not supported by this runner',
-    });
     const linkPullRequest = await harness.command({
       kind: 'session.link_pull_request',
       commandId: randomUUID(),
