@@ -28,6 +28,9 @@ function optional<T extends z.ZodType>(schema: T) {
 /** Default REST API of github.com; GitHub Enterprise Server uses `https://HOST/api/v3`. */
 export const DEFAULT_GITHUB_API_URL = 'https://api.github.com';
 
+/** Host of the repositories of github.com, whose API lives on another host. */
+const GITHUB_COM_HOST = 'github.com';
+
 /** A GitHub App id (digits) or client id. */
 const GITHUB_APP_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 
@@ -127,6 +130,7 @@ const ConfigSchema = z.object({
   ORCH_GITHUB_APP_PRIVATE_KEY: optional(z.string()),
   ORCH_GITHUB_APP_PRIVATE_KEY_FILE: optional(z.string()),
   ORCH_GITHUB_API_URL: optional(z.string()),
+  ORCH_GITHUB_HOST: optional(z.string()),
   ORCH_GITHUB_WEBHOOK_SECRET: optional(z.string()),
 });
 
@@ -144,6 +148,12 @@ export interface GitHubAppConfig {
   privateKey: string;
   /** Base URL of the REST API, without a trailing slash. */
   apiUrl: string;
+  /**
+   * Host of the repositories' URLs (`https://HOST/owner/name`), lowercase,
+   * with its port when it has one. A credential is only ever issued for a
+   * repository URL on this host.
+   */
+  host: string;
   /** Secret that signs the App's webhook deliveries; null when webhooks are not set up. */
   webhookSecret: string | null;
 }
@@ -389,6 +399,7 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
     );
   }
   const apiUrl = checkedApiUrl(c.ORCH_GITHUB_API_URL ?? DEFAULT_GITHUB_API_URL, problems);
+  const host = checkedRepositoryHost(c.ORCH_GITHUB_HOST, apiUrl, problems);
   const webhookSecret = c.ORCH_GITHUB_WEBHOOK_SECRET ?? null;
   if (webhookSecret !== null && webhookSecret.length < GITHUB_WEBHOOK_SECRET_MIN_LENGTH) {
     problems.push(
@@ -404,9 +415,45 @@ function resolveGitHost(c: z.infer<typeof ConfigSchema>): GitHostConfig {
       appId: c.ORCH_GITHUB_APP_ID,
       privateKey,
       apiUrl,
+      host,
       webhookSecret,
     },
   };
+}
+
+/**
+ * Resolves the host of the repositories' URLs (`ORCH_GITHUB_HOST`).
+ *
+ * @remarks
+ * Default: `github.com` for the API of github.com, otherwise the host of
+ * the API URL (GitHub Enterprise Server serves both on one host). It is
+ * what decides that a repository URL belongs to this GitHub, so a token is
+ * never issued for a URL git would send to another host.
+ *
+ * @param value - Configured host, if any.
+ * @param apiUrl - The API base URL, already checked.
+ * @param problems - Receives a message when the host is invalid.
+ * @returns The host in lowercase, with its port when it has one.
+ */
+function checkedRepositoryHost(
+  value: string | undefined,
+  apiUrl: string,
+  problems: string[],
+): string {
+  if (value === undefined) {
+    // An invalid API URL is already reported; no host can be derived from it.
+    const api = URL.parse(apiUrl)?.host ?? '';
+    return api === URL.parse(DEFAULT_GITHUB_API_URL)?.host ? GITHUB_COM_HOST : api;
+  }
+  const host = value.toLowerCase();
+  // Exactly what `URL.host` gives for a repository URL: a name and, when it
+  // is not the default one, a port. Nothing else (a scheme, a path, a user).
+  if (!/^[a-z0-9.-]+(?::\d+)?$/.test(host) || URL.parse(`https://${host}`)?.host !== host) {
+    problems.push(
+      'ORCH_GITHUB_HOST: must be the host of repository URLs, for example github.com (no scheme, no path, no default port)',
+    );
+  }
+  return host;
 }
 
 /**

@@ -200,6 +200,11 @@ export interface FakeGitHubOptions {
   basePath?: string;
   /** Lifetime of the tokens it issues. Default one hour, as GitHub. */
   tokenTtlMs?: number;
+  /**
+   * Origin of the web pages it reports (`html_url`, `clone_url`), for example
+   * `https://github.example`. Default: its own HTTP origin.
+   */
+  webOrigin?: string;
 }
 
 /** Key pair of a fake App. */
@@ -272,6 +277,7 @@ export class FakeGitHub {
 
   private readonly publicKey: KeyObject;
   private readonly basePath: string;
+  private readonly webOrigin: string | null;
   private readonly server: Server;
   private readonly faults: FakeFault[] = [];
   private offsetMs = 0;
@@ -280,6 +286,7 @@ export class FakeGitHub {
   private constructor(options: FakeGitHubOptions, keys: FakeAppKeys) {
     this.appId = options.appId ?? '424242';
     this.basePath = options.basePath ?? '';
+    this.webOrigin = options.webOrigin ?? null;
     this.tokenTtlMs = options.tokenTtlMs ?? 60 * 60 * 1000;
     this.privateKeyPem = keys.privateKeyPem;
     this.publicKey = keys.publicKey;
@@ -313,6 +320,11 @@ export class FakeGitHub {
   /** API base URL to configure on the server under test. */
   get url(): string {
     return `${this.origin}${this.basePath}`;
+  }
+
+  /** Origin of the web pages and clone URLs it reports. */
+  get web(): string {
+    return this.webOrigin ?? this.origin;
   }
 
   async close(): Promise<void> {
@@ -570,6 +582,11 @@ export class FakeGitHub {
   failNext(fault: FakeFault): void {
     const times = fault.times ?? 1;
     if (times > 0) this.faults.push({ ...fault, times });
+  }
+
+  /** Drops the faults that no request consumed. */
+  clearFaults(): void {
+    this.faults.length = 0;
   }
 
   /** Requests received for a method and a path pattern. */
@@ -840,6 +857,17 @@ export class FakeGitHub {
         }
       }
     }
+    if ((match = /^\/git\/ref\/heads\/(.+)$/.exec(rest)) && method === 'GET') {
+      if (!allowed('contents', 'read')) return forbidden;
+      const branch = decodeURIComponent(segment(match, 1));
+      const sha = repository.branches.get(branch);
+      // Like GitHub: one reference, or 404 (never the references it prefixes).
+      if (sha === undefined) return notFound();
+      return {
+        status: 200,
+        body: { ref: `refs/heads/${branch}`, object: { sha, type: 'commit' } },
+      };
+    }
     if ((match = /^\/commits\/(.+)\/(check-runs|status)$/.exec(rest)) && method === 'GET') {
       const ref = segment(match, 1);
       const kind = match[2];
@@ -1047,7 +1075,7 @@ export class FakeGitHub {
       head_sha: run.headSha,
       status: run.status,
       conclusion: run.conclusion,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/runs/${run.id}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/runs/${run.id}`,
       started_at: run.startedAt,
       completed_at: run.completedAt,
       app: { slug: run.app },
@@ -1118,8 +1146,8 @@ export class FakeGitHub {
       private: repository.private,
       archived: repository.archived,
       default_branch: repository.defaultBranch,
-      clone_url: `${this.origin}/${fullName}.git`,
-      html_url: `${this.origin}/${fullName}`,
+      clone_url: `${this.web}/${fullName}.git`,
+      html_url: `${this.web}/${fullName}`,
     };
   }
 
@@ -1133,7 +1161,7 @@ export class FakeGitHub {
     return {
       id: pull.id,
       number: pull.number,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/pull/${pull.number}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/pull/${pull.number}`,
       state: pull.state,
       title: pull.title,
       body: pull.body,
@@ -1162,7 +1190,7 @@ export class FakeGitHub {
   private commitJson(repository: FakeRepository, commit: FakeCommit): Record<string, unknown> {
     return {
       sha: commit.sha,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/commit/${commit.sha}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/commit/${commit.sha}`,
       commit: {
         message: commit.message,
         author: { name: commit.authorName, date: commit.date },
@@ -1183,7 +1211,7 @@ export class FakeGitHub {
       state: review.state,
       commit_id: review.commitId,
       submitted_at: review.submittedAt,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/pull/${pull.number}#pullrequestreview-${review.id}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/pull/${pull.number}#pullrequestreview-${review.id}`,
     };
   }
 
@@ -1205,7 +1233,7 @@ export class FakeGitHub {
       diff_hunk: comment.diffHunk,
       created_at: comment.createdAt,
       updated_at: comment.updatedAt,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/pull/${pull.number}#discussion_r${comment.id}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/pull/${pull.number}#discussion_r${comment.id}`,
     };
   }
 

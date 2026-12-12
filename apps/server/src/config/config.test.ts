@@ -130,6 +130,7 @@ describe('config: git host', () => {
       ORCH_GITHUB_APP_PRIVATE_KEY: '',
       ORCH_GITHUB_APP_PRIVATE_KEY_FILE: '',
       ORCH_GITHUB_API_URL: '',
+      ORCH_GITHUB_HOST: '',
       ORCH_GITHUB_WEBHOOK_SECRET: '',
     });
     expect(config.gitHost).toEqual({ provider: 'none' });
@@ -142,11 +143,46 @@ describe('config: git host', () => {
         appId: '424242',
         privateKey: pem,
         apiUrl: DEFAULT_GITHUB_API_URL,
+        host: 'github.com',
         webhookSecret: null,
       },
     });
     expect(DEFAULT_GITHUB_API_URL).toBe('https://api.github.com');
     expect(loadConfig({ ...app, ORCH_GIT_HOST: 'github' }).gitHost.provider).toBe('github');
+  });
+
+  it('takes the host of repository URLs from the API URL, unless it is set', () => {
+    const hostOf = (env: Record<string, string>): string | undefined => {
+      const { gitHost } = loadConfig({ ...app, ...env });
+      return gitHost.provider === 'github' ? gitHost.github.host : undefined;
+    };
+    // github.com serves its API on another host; an Enterprise Server on its own.
+    expect(hostOf({})).toBe('github.com');
+    expect(hostOf({ ORCH_GITHUB_API_URL: 'https://ghe.example.com/api/v3/' })).toBe(
+      'ghe.example.com',
+    );
+    expect(hostOf({ ORCH_GITHUB_API_URL: 'http://127.0.0.1:8080' })).toBe('127.0.0.1:8080');
+    expect(
+      hostOf({ ORCH_GITHUB_API_URL: 'http://127.0.0.1:8080', ORCH_GITHUB_HOST: 'Git.Example.com' }),
+    ).toBe('git.example.com');
+    expect(hostOf({ ORCH_GITHUB_HOST: 'git.example.com:8443' })).toBe('git.example.com:8443');
+
+    for (const invalid of [
+      'https://github.com',
+      'github.com/acme',
+      'user@github.com',
+      'github.com:443',
+      'git hub.com',
+    ]) {
+      expect(problem({ ...app, ORCH_GITHUB_HOST: invalid })).toBe(
+        'Invalid configuration: ORCH_GITHUB_HOST: must be the host of repository URLs, ' +
+          'for example github.com (no scheme, no path, no default port)',
+      );
+    }
+    // Ignored, valid or not, when no git host is selected.
+    expect(loadConfig({ ...base, ORCH_GITHUB_HOST: 'not a host' }).gitHost).toEqual({
+      provider: 'none',
+    });
   });
 
   it('ignores the GitHub settings when the git host is explicitly none', () => {
