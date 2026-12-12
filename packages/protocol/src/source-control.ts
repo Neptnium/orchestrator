@@ -108,8 +108,14 @@ export type VersionControlSystem = z.infer<typeof VersionControlSystemSchema>;
  * What a connection can do for the product.
  *
  * @remarks
- * - `repository_credentials`: short-lived credentials limited to one
- *   repository, for sandboxes (fetch, push).
+ * - `repository_fetch`: short-lived credentials that read one repository,
+ *   for sandboxes (clone, fetch), and nothing else: the provider itself
+ *   confines them to that repository.
+ * - `repository_push`: the same, to write it (push). Declared only when the
+ *   provider confines a write credential to the one repository for reads
+ *   too: a credential that could also clone the instance's other
+ *   repositories is never issued (GitLab's project access tokens can read
+ *   every Internal project, so GitLab does not declare it).
  * - `branches`: read the branches of a repository.
  * - `change_requests`: open and follow change requests (GitHub's pull
  *   requests, GitLab's merge requests): state, commits, mergeability.
@@ -123,7 +129,8 @@ export type VersionControlSystem = z.infer<typeof VersionControlSystemSchema>;
  * (no `webhooks` for a GitHub App without a webhook secret).
  */
 export const SOURCE_CONTROL_CAPABILITIES = [
-  'repository_credentials',
+  'repository_fetch',
+  'repository_push',
   'branches',
   'change_requests',
   'checks',
@@ -149,6 +156,32 @@ export function hasSourceControlCapability(
   capability: SourceControlCapability,
 ): boolean {
   return connection.capabilities.includes(capability);
+}
+
+/**
+ * Caps the repository access a git credential may carry by what the
+ * connection that serves the repository declares.
+ *
+ * @remarks
+ * The server applies it after `decideGitCredential`: `write` needs
+ * `repository_push`, and falls back to `read` without it, so a worker on a
+ * connection that cannot push still clones and fetches (its runner asks
+ * `push` for every git operation); its push is then refused by the
+ * provider. `read` needs `repository_fetch`. Null: no credential
+ * (`not_configured`; git goes on without one).
+ *
+ * @param access - The access `decideGitCredential` allowed.
+ * @param connection - The declared capabilities of the connection.
+ * @returns The access to issue, or null.
+ */
+export function grantableRepositoryAccess(
+  access: 'read' | 'write',
+  connection: { capabilities: readonly string[] },
+): 'read' | 'write' | null {
+  if (access === 'write' && hasSourceControlCapability(connection, 'repository_push')) {
+    return 'write';
+  }
+  return hasSourceControlCapability(connection, 'repository_fetch') ? 'read' : null;
 }
 
 /**
@@ -188,7 +221,11 @@ export const GITLAB_COM_BASE_URL = 'https://gitlab.com';
  * The providers this protocol version knows.
  *
  * @remarks
- * GitLab has no `webhooks` yet: the server polls it (docs/gitlab.md).
+ * GitLab has no `repository_push`: no credential GitLab issues over its API
+ * is confined to one project for reads (a project access token is an
+ * internal user, which can clone every Internal project of the instance),
+ * so its sandboxes fetch only (docs/gitlab.md, "Credentials for
+ * sandboxes"). No `webhooks` yet either: the server polls it.
  */
 export const SOURCE_CONTROL_PROVIDER_PROFILES: Readonly<
   Record<SourceControlProviderKind, SourceControlProviderProfile>
@@ -203,7 +240,7 @@ export const SOURCE_CONTROL_PROVIDER_PROFILES: Readonly<
   gitlab: {
     label: 'GitLab',
     vcs: 'git',
-    capabilities: ['repository_credentials', 'branches', 'change_requests', 'checks', 'reviews'],
+    capabilities: ['repository_fetch', 'branches', 'change_requests', 'checks', 'reviews'],
     defaultBaseUrl: GITLAB_COM_BASE_URL,
     connectMethod: 'oauth_application',
   },
@@ -1163,7 +1200,7 @@ export type GitHubAppSetupQuery = z.infer<typeof GitHubAppSetupQuerySchema>;
  *
  * @remarks
  * `api` alone: opening merge requests, reading pipelines and approvals, and
- * creating the single-project tokens of sandboxes need it, and it covers
+ * creating the sandboxes' project deploy tokens need it, and it covers
  * reading the user (`GET /user`). The server never uses this token for git,
  * so `read_repository` and `write_repository` are not asked. An application
  * created with more scopes still works: an authorization may ask fewer.

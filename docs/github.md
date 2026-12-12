@@ -81,8 +81,10 @@ repository").
 
 **What a connection declares.** A GitHub connection is a source control
 connection of provider `github` and VCS `git`, with every capability
-(repository credentials, branches, change requests, checks, reviews,
-webhooks), but `webhooks` only when GitHub gave the App a webhook secret
+(fetch and push credentials, branches, change requests, checks, reviews,
+webhooks), but `webhooks` only when GitHub gave the App a webhook secret. An
+installation token is bound to the repository it names, so GitHub declares
+`repository_push`
 ([protocol.md](protocol.md), "Providers, VCS and capabilities"). The
 server's `GitHubGitHostProvider` is its git implementation ("The server
 side: `SourceControlProvider` and `GitHostProvider`").

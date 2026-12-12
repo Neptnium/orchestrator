@@ -5,6 +5,7 @@ import {
   buildGitHubAppManifest,
   defaultGitHubAppName,
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+  grantableRepositoryAccess,
   GIT_HOST_LABELS,
   GIT_HOSTS,
   GITHUB_APP_CALLBACK_PATH,
@@ -156,9 +157,10 @@ describe('source control providers', () => {
     expect(isKnownSourceControlProvider('bitbucket')).toBe(false);
   });
 
-  it('declare what each provider can do: GitLab has no webhooks yet', () => {
+  it('declare what each provider can do: GitLab has no push and no webhooks', () => {
     expect([...SOURCE_CONTROL_PROVIDER_PROFILES.github.capabilities]).toEqual([
-      'repository_credentials',
+      'repository_fetch',
+      'repository_push',
       'branches',
       'change_requests',
       'checks',
@@ -166,6 +168,9 @@ describe('source control providers', () => {
       'webhooks',
     ]);
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).not.toContain('webhooks');
+    // A GitLab project access token can clone every Internal project: no push.
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).toContain('repository_fetch');
+    expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.capabilities).not.toContain('repository_push');
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.github.connectMethod).toBe('app_manifest');
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.connectMethod).toBe('oauth_application');
     expect(SOURCE_CONTROL_PROVIDER_PROFILES.gitlab.defaultBaseUrl).toBe(GITLAB_COM_BASE_URL);
@@ -175,6 +180,17 @@ describe('source control providers', () => {
     expect(hasSourceControlCapability(github, 'webhooks')).toBe(true);
     expect(hasSourceControlCapability(gitlab, 'webhooks')).toBe(false);
     expect(hasSourceControlCapability({ capabilities: ['something_new'] }, 'checks')).toBe(false);
+  });
+
+  it('never grant a write credential without repository_push', () => {
+    expect(grantableRepositoryAccess('write', github)).toBe('write');
+    expect(grantableRepositoryAccess('read', github)).toBe('read');
+    // A GitLab worker asks push for every git operation: it fetches, never pushes.
+    expect(grantableRepositoryAccess('write', gitlab)).toBe('read');
+    expect(grantableRepositoryAccess('read', gitlab)).toBe('read');
+    expect(grantableRepositoryAccess('write', { capabilities: ['repository_push'] })).toBe('write');
+    expect(grantableRepositoryAccess('read', { capabilities: ['repository_push'] })).toBeNull();
+    expect(grantableRepositoryAccess('write', { capabilities: ['change_requests'] })).toBeNull();
   });
 });
 
@@ -237,7 +253,7 @@ describe('source control connections', () => {
       id: OTHER_ID,
       provider: 'heptapod',
       vcs: 'mercurial',
-      capabilities: ['repository_credentials', 'change_requests', 'stacked_changes'],
+      capabilities: ['repository_fetch', 'change_requests', 'stacked_changes'],
       details: { provider: 'heptapod', anything: { nested: true } },
     };
     const parsed = SourceControlConnectionSchema.parse(later);
@@ -388,7 +404,7 @@ describe('source control connections', () => {
           provider: 'heptapod',
           label: 'Heptapod',
           vcs: 'mercurial',
-          capabilities: ['repository_credentials'],
+          capabilities: ['repository_fetch'],
           defaultBaseUrl: 'https://foss.heptapod.net',
           connectMethod: 'personal_token',
         },
@@ -876,7 +892,7 @@ describe('compatibility of the bodies this change extends', () => {
         vcs: 'git',
         displayName: 'gitlab.example.com',
         status: 'connected',
-        capabilities: ['repository_credentials', 'change_requests'],
+        capabilities: ['repository_fetch', 'change_requests'],
       },
     };
     expect(ProjectSchema.parse(served).sourceControl).toEqual(served.sourceControl);

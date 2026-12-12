@@ -219,8 +219,10 @@ add tests that run the shared contract tests if they exist.
   once, added by an admin from the app:
   - **What a connection is:** a GitHub App, or a GitLab user. Each has a
     provider (`github`, `gitlab`), a version control system (`vcs`, `git`
-    today) and the capabilities it declares (repository credentials,
-    branches, change requests, checks, reviews, webhooks).
+    today) and the capabilities it declares (fetch and push credentials,
+    branches, change requests, checks, reviews, webhooks). A provider
+    declares push only for a credential it confines to one repository,
+    reads included: GitLab's sandboxes fetch only.
   - **What replaces `GIT_HOST_PROVIDER`:** a `SourceControlProvider` per
     connection, and a registry that chooses the connection serving a
     repository URL (`selectSourceControlConnection`).

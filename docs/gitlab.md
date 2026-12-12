@@ -43,15 +43,17 @@ the browser back to. GitLab does not need to reach the server: the
 redirects go through the browser, and the server polls.
 
 **What a connection declares.** Provider `gitlab`, VCS `git`, and the
-capabilities repository credentials, branches, change requests (merge
-requests), checks and reviews; not `webhooks` yet
+capabilities `repository_fetch`, `branches`, `change_requests` (merge
+requests), `checks` and `reviews`; not `repository_push` (sandboxes cannot
+push to GitLab, see "Credentials for sandboxes") and not `webhooks` yet
 ([protocol.md](protocol.md), "Providers, VCS and capabilities"). Its server
 side is a `GitHostProvider` like GitHub's, wrapped as the connection's
 `SourceControlProvider`.
 
 **Which user.** The connection acts as the user who authorized, and reaches
-what that user reaches. Sandbox credentials are project tokens the user
-creates, which GitLab only allows a **Maintainer or Owner** of the project:
+what that user reaches. Sandbox credentials are project deploy tokens the
+user creates, which GitLab only allows a **Maintainer or Owner** of the
+project:
 use an account that is a Maintainer of the projects the server works on (a
 dedicated service account is best; its own projects then stay out of
 reach). One GitLab connection per GitLab URL.
@@ -96,7 +98,7 @@ the server knows its numeric id (stable across renames and moves).
 | `getCombinedStatus`         | nothing to ask: GitLab's statuses all come through `listCheckRuns`; an empty `pending` list                                 |
 | `listReviews`               | `GET /projects/:id/merge_requests/:iid/reviewers` and `…/approvals`                                                         |
 | `listReviewComments`        | `GET /projects/:id/merge_requests/:iid/discussions` (diff notes)                                                            |
-| `issueRepositoryCredential` | deploy tokens and project access tokens, below                                                                              |
+| `issueRepositoryCredential` | deploy tokens, read only, below                                                                                             |
 | connection check            | `GET /user`                                                                                                                 |
 
 How their answers become a `PullRequestDetail` (states, checks from
@@ -115,36 +117,38 @@ behaviour").
 ## Credentials for sandboxes
 
 What GitLab offers, and what the server uses, is in
-[protocol.md](protocol.md), "Repository credentials on GitLab". In short:
+[protocol.md](protocol.md), "Repository credentials on GitLab". The rule:
+a sandbox only gets a credential that GitLab itself confines to the
+session's project, for reads too.
 
 - `fetch`: a **deploy token** of the project, `read_repository`, one per
-  answer. Every tier, gitlab.com Free included.
-- `push`: a **project access token** of the project, `write_repository`
-  only, Developer role, one per session (each its own bot user), rotated for
-  each new answer.
+  answer. Every tier, gitlab.com Free included. A deploy token is not a
+  user: its permissions apply only to its project.
+- `push`: **none**. The credential that could push over HTTPS, a project
+  access token, belongs to a bot that GitLab treats as an internal user: it
+  can clone every Internal project of the instance, not only the session's.
+  So a GitLab connection does not declare `repository_push`, and a worker's
+  `push` request is answered with read access: it clones and fetches, and
+  its push is refused.
 - Each answer says `expiresAt` one hour ahead; the server revokes the token
-  itself after that, since GitLab's expiry is a date (00:00 UTC).
+  itself after that (and every token of a session when it ends), since
+  GitLab's expiry is a date (00:00 UTC).
 
 **What this does not give**, compared with GitHub:
 
+- **No push from sandboxes.** Workers of a GitLab project can read and
+  change their workspace but cannot push their branch, so they open no merge
+  request themselves: someone pushes the branch, and the server then follows
+  its merge request. Closing this needs a write credential GitLab confines
+  to the project. The candidate is a read-write deploy key per session
+  (confined to the project it is enabled on, every tier), which needs SSH in
+  the runner; see [protocol.md](protocol.md), "Push later".
 - **Expiry is a day, not an hour.** GitLab ends a token at a UTC midnight.
   The one-hour lifetime depends on the server revoking the token; if every
   revocation attempt fails, the token lives until its date, at most about 26
-  hours.
-- **No push on gitlab.com Free.** Project access tokens need Premium or
-  Ultimate on gitlab.com (any tier on a self-managed GitLab). Without them a
-  worker can fetch but not push: the credential route answers `forbidden`.
-  An opt-in that hands sandboxes a second OAuth token limited to
-  `write_repository` (two hours, but every project of the user) would close
-  the gap at that cost; it is not specified.
-- **A Maintainer must connect.** Both token kinds need the Maintainer or
-  Owner role on the project.
-- **Bot users.** Each pushing session leaves a bot member on the project
-  (`project_<id>_bot_<random>`), which GitLab removes 30 days after its last
-  token stopped working.
-- **Not limited to a branch**, as on GitHub. A Developer bot cannot push to
-  a branch protected for Maintainers (GitLab's default for the default
-  branch), which here is a feature.
+  hours: read-only, one project.
+- **A Maintainer must connect.** Deploy tokens need the Maintainer or Owner
+  role on the project.
 
 ## Merge requests
 
@@ -171,9 +175,10 @@ differences:
 The application secret, the access and refresh tokens and every sandbox
 token are registered with the server's redactor when GitLab returns them and
 when the server opens them, like a GitHub App's. By format too, after a
-restart: GitLab prefixes project and personal access tokens with `glpat-`
-(an admin of a self-managed GitLab can change it), deploy tokens with
-`gldt-` and application secrets with `gloas-`. OAuth access and refresh
+restart: GitLab prefixes deploy tokens with `gldt-`, application secrets
+with `gloas-`, and personal and project access tokens (which the server does
+not issue, but an agent may print) with `glpat-` (an admin of a self-managed
+GitLab can change that one). OAuth access and refresh
 tokens have no documented prefix: they are redacted by value only, and they
 never leave the server.
 
@@ -185,20 +190,20 @@ No test calls gitlab.com. A fake GitLab in the style of
 (the PKCE check, codes valid once, refresh tokens that rotate and die when
 reused), `/oauth/revoke`, `/api/v4/user`, projects, branches, merge
 requests, commit statuses, reviewers, approvals, discussions, and the deploy
-token and project access token endpoints (with their date-only expiry and
-rotation), with scripted faults and rate limits.
+token endpoints (with their date-only expiry), with scripted faults and rate
+limits.
 
 ## Not covered yet
 
 - Not built (see Status), and not run against a real GitLab. To check
   before relying on it: that GitLab accepts an OAuth token with `api` to
-  create deploy tokens and project access tokens and to rotate them (its
-  documentation says the project access token endpoint wants a personal
-  access token); what an `expires_at` of tomorrow means exactly; that a
-  Developer bot pushes to an unprotected branch; whether approvals carry
-  `approved_at`; the reviewer states on the GitLab versions in use.
+  create and delete deploy tokens; that a project deploy token cannot clone
+  another project, an Internal one included (GitLab's docs say its
+  "permissions apply only to the project", and a deploy token is not a
+  user); what an `expires_at` of tomorrow means exactly; whether approvals
+  carry `approved_at`; the reviewer states on the GitLab versions in use.
 - Webhooks (polling only), a GitLab under a relative URL root, and several
   GitLab connections on one GitLab URL.
-- Pushing from gitlab.com Free namespaces (see "Credentials for sandboxes").
+- Pushing from sandboxes, on any GitLab (see "Credentials for sandboxes").
 - Group or instance-wide "trusted" applications that skip the authorization
   page work as any application; nothing uses that.

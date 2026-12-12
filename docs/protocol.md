@@ -2081,23 +2081,24 @@ the web app the settings page (G3). [github.md](github.md) and
 
 ### Providers, VCS and capabilities
 
-| Provider | Label  | `vcs` | Capabilities       | Connected through                           | Default base URL     |
-| -------- | ------ | ----- | ------------------ | ------------------------------------------- | -------------------- |
-| `github` | GitHub | `git` | all six            | `app_manifest`: the server describes an App | `https://github.com` |
-| `gitlab` | GitLab | `git` | all but `webhooks` | `oauth_application`: register, authorize    | `https://gitlab.com` |
+| Provider | Label  | `vcs` | Capabilities                             | Connected through                           | Default base URL     |
+| -------- | ------ | ----- | ---------------------------------------- | ------------------------------------------- | -------------------- |
+| `github` | GitHub | `git` | all seven                                | `app_manifest`: the server describes an App | `https://github.com` |
+| `gitlab` | GitLab | `git` | all but `repository_push` and `webhooks` | `oauth_application`: register, authorize    | `https://gitlab.com` |
 
 `SOURCE_CONTROL_PROVIDER_PROFILES` holds this table: the provider's label,
 VCS, every capability a connection of it can offer, its connect method and
 its default base URL.
 
-| Capability               | What it means                                                           | Without it                                          |
-| ------------------------ | ----------------------------------------------------------------------- | --------------------------------------------------- |
-| `repository_credentials` | short-lived credentials for one repository, for sandboxes (fetch, push) | git works without credentials (public repositories) |
-| `branches`               | read a repository's branches                                            | no "pushed?" answer, no pull request                |
-| `change_requests`        | open and follow change requests (pull requests, merge requests)         | no pull request, no board stage from it             |
-| `checks`                 | CI results of a change request's head commit                            | checks read `none`                                  |
-| `reviews`                | reviews, approvals and review comments                                  | review state from built-in reviews only             |
-| `webhooks`               | the provider tells the server about changes                             | the server polls                                    |
+| Capability         | What it means                                                                                   | Without it                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `repository_fetch` | short-lived credentials that read one repository (clone, fetch), confined to it by the provider | git works without credentials (public repositories)                           |
+| `repository_push`  | the same to push, and confined by the provider for reads too                                    | a push request gets read access (`grantableRepositoryAccess`); the push fails |
+| `branches`         | read a repository's branches                                                                    | no "pushed?" answer, no pull request                                          |
+| `change_requests`  | open and follow change requests (pull requests, merge requests)                                 | no pull request, no board stage from it                                       |
+| `checks`           | CI results of a change request's head commit                                                    | checks read `none`                                                            |
+| `reviews`          | reviews, approvals and review comments                                                          | review state from built-in reviews only                                       |
+| `webhooks`         | the provider tells the server about changes                                                     | the server polls                                                              |
 
 A connection declares the capabilities of its provider that its
 configuration allows. For example, a GitHub App without a webhook secret has
@@ -2145,15 +2146,16 @@ Today the server talks to its one git host through `GitHostProvider`
   `UnconfiguredGitHostProvider` expresses today). It caches only rebuildable
   clients, never a choice.
 
-| Capability               | `GitHostProvider` operations (the git implementation)                                     |
-| ------------------------ | ----------------------------------------------------------------------------------------- |
-| (every connection)       | `repositoryOf`, `getRepository`                                                           |
-| `repository_credentials` | `issueRepositoryCredential`                                                               |
-| `branches`               | `getBranch` (a `listBranches` comes with the first caller that lists)                     |
-| `change_requests`        | `findPullRequestsByHead`, `getPullRequest`, `createPullRequest`, `listPullRequestCommits` |
-| `checks`                 | `listCheckRuns`, `getCombinedStatus`                                                      |
-| `reviews`                | `listReviews`, `listReviewComments`                                                       |
-| `webhooks`               | the provider's webhook route: verify a delivery, name the change requests it concerns     |
+| Capability         | `GitHostProvider` operations (the git implementation)                                     |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| (every connection) | `repositoryOf`, `getRepository`                                                           |
+| `repository_fetch` | `issueRepositoryCredential` with `contents: read`                                         |
+| `repository_push`  | `issueRepositoryCredential` with `contents: write`                                        |
+| `branches`         | `getBranch` (a `listBranches` comes with the first caller that lists)                     |
+| `change_requests`  | `findPullRequestsByHead`, `getPullRequest`, `createPullRequest`, `listPullRequestCommits` |
+| `checks`           | `listCheckRuns`, `getCombinedStatus`                                                      |
+| `reviews`          | `listReviews`, `listReviewComments`                                                       |
+| `webhooks`         | the provider's webhook route: verify a delivery, name the change requests it concerns     |
 
 A caller asks the registry and checks the capability before calling the
 operation. An operation a connection does not declare is never called, and
@@ -2195,7 +2197,8 @@ this is in the schemas yet: it is the naming rule a second VCS follows.
   "provider": "github",
   "vcs": "git",
   "capabilities": [
-    "repository_credentials",
+    "repository_fetch",
+    "repository_push",
     "branches",
     "change_requests",
     "checks",
@@ -2549,7 +2552,7 @@ The GitHub App Manifest flow
    - the redirect URI, `gitlab.redirectUri`:
      `<public origin>/api/source-control/gitlab/callback`;
    - the scopes, `gitlab.scopes`: `GITLAB_OAUTH_SCOPES`, which is `api`
-     alone. Merge requests, pipelines, approvals and the sandboxes' project
+     alone. Merge requests, pipelines, approvals and the sandboxes' deploy
      tokens need it, and it covers `GET /user`. The server never uses this
      token for git, so neither `read_repository` nor `write_repository` is
      asked.
@@ -2680,57 +2683,64 @@ connections:
 ### Repository credentials on GitLab
 
 Sandboxes get git credentials through the same route and rules as on GitHub
-("Git credentials"):
-
-- for the session's repository only;
-- short-lived;
-- a new token for each answer;
-- never with a permission on merge requests.
+("Git credentials"): for the session's repository only, short-lived, a new
+token for each answer, never with a permission on merge requests. One more
+rule decides what a GitLab connection declares: **a credential is issued
+only when GitLab itself confines it to that repository, for reads too.** The
+runner's repository check (`canReuseGitCredential`) only governs which
+credential the runner hands to git; a credential that GitLab lets clone
+other repositories would let anything in the sandbox clone them.
 
 What GitLab allows:
 
-| GitLab credential           | One project                                  | Push                        | Lifetime                                        | Available                                                                         |
-| --------------------------- | -------------------------------------------- | --------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
-| OAuth access token          | no (the user's every project, the whole API) | yes                         | 2 h, refreshable                                | everywhere                                                                        |
-| Deploy token                | yes                                          | no (`read_repository` only) | until a date (00:00 UTC), or forever; revocable | every tier, Maintainer of the project                                             |
-| Project access token        | yes                                          | yes (`write_repository`)    | until a date (00:00 UTC); revocable, rotatable  | self-managed any tier; gitlab.com Premium and Ultimate; Maintainer of the project |
-| Fine-grained personal token | yes                                          | yes                         | until a date                                    | GitLab 19.2 and later; created in the UI only                                     |
-| Deploy key                  | yes                                          | yes                         | optional date                                   | SSH only                                                                          |
+| GitLab credential           | Confined by GitLab to one project                                                                                              | Push                        | Lifetime                                        | Available                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| OAuth access token          | no: every project of its user, the whole API                                                                                   | yes                         | 2 h, refreshable                                | everywhere                                                                        |
+| Deploy token                | yes: not a user; "permissions apply only to the project"                                                                       | no (`read_repository` only) | until a date (00:00 UTC), or forever; revocable | every tier, Maintainer of the project                                             |
+| Project access token        | **no**: its bot is an internal user, and "can access all projects that have visibility level set to Internal" (clone included) | yes (`write_repository`)    | until a date (00:00 UTC); revocable, rotatable  | self-managed any tier; gitlab.com Premium and Ultimate; Maintainer of the project |
+| Fine-grained personal token | yes                                                                                                                            | yes                         | until a date                                    | GitLab 19.2 and later; created in the UI only, so not issued per session          |
+| Deploy key (read-write)     | yes: "access is limited to the selected project"                                                                               | yes                         | optional date; revocable                        | every tier, Maintainer of the project; **SSH only**                               |
 
-The OAuth token reaches every project of its user with the full API, so it
-never leaves the server. The server issues the following with the
-connection's token; the connected user must be a Maintainer or Owner of the
-project.
+So a GitLab connection declares **`repository_fetch` and not
+`repository_push`** (`SOURCE_CONTROL_PROVIDER_PROFILES`). The OAuth token
+reaches every project of its user with the full API: it never leaves the
+server.
 
 - **`fetch`**: a project **deploy token**
   (`POST /projects/:id/deploy_tokens`, scope `read_repository`), one per
-  answer. Username: the token's `username` (`gitlab+deploy-token-N`).
-- **`push`**: a project **access token**
-  (`POST /projects/:id/access_tokens`, scope `write_repository` alone,
-  access level Developer, 30), one per session.
-  - GitLab creates a bot user for each such token. So each later answer of
-    that session **rotates** the token
-    (`POST /projects/:id/access_tokens/:token_id/rotate`): this revokes the
-    session's previous token at once, and keeps one bot per session.
-  - Rotations of a session run one at a time: rotating a token that was
-    already rotated revokes the whole family.
-  - Username: `project-access-token` (GitLab accepts any non-blank one).
+  answer, issued with the connection's token (its user must be a Maintainer
+  or Owner of the project). Username: the token's `username`
+  (`gitlab+deploy-token-N`).
+- **`push`**: not offered. A worker's runner asks `push` for every git
+  operation; the server answers it with read access
+  (`grantableRepositoryAccess`), so the worker clones and fetches, and
+  GitLab refuses its push. Nothing in the sandbox can push to GitLab, and no
+  credential issued to it can read anything but its project.
 - **Lifetime.** GitLab only takes a date: a token expires at 00:00 UTC on
   its `expires_at`.
   - The server sets the first date whose midnight is at least two hours
     away, and answers `expiresAt` one hour after issuance.
-  - It revokes the token itself shortly after that: a `DELETE` for a deploy
-    token; the session's project access token at its next rotation, or when
-    the session ends.
+  - It revokes the token itself shortly after that (`DELETE
+/projects/:id/deploy_tokens/:token_id`), and every token of a session
+    when the session ends.
   - A job recorded in the issuance transaction does the revocation, retried
     until GitLab confirms. The token's id (not its value) is kept on the
     `git_credential_issuances` row for that.
   - If revocation keeps failing, the date still ends the token: at most
-    about 26 hours.
-- **Errors.** A user who is not a Maintainer of the project, or a gitlab.com
-  namespace without project access tokens, makes GitLab refuse. The answer
-  is `forbidden`, with the reason in the server's log. Without push, workers
-  of such a project can still fetch.
+    about 26 hours, read-only, one project.
+- **Errors.** A user who is not a Maintainer of the project makes GitLab
+  refuse: `forbidden`, with the reason in the server's log.
+
+**Push later.** A GitLab connection declares `repository_push` only once a
+write credential confined by GitLab exists in the protocol. The candidate
+is a read-write **deploy key** per session (`POST /projects/:id/deploy_keys`
+with `can_push`, enabled on the session's project only, deleted after use).
+It needs what this version does not have: an SSH credential path in the
+runner (the key in memory, the instance's host keys verified, pushes sent
+over SSH while fetches stay on HTTPS) and a credential response for a key.
+Project access tokens qualify only where an instance has no Internal
+projects, which the server cannot verify without admin rights; they are not
+used.
 
 What this does not give, compared with GitHub, is listed in
 [gitlab.md](gitlab.md), "Credentials for sandboxes".
@@ -2785,7 +2795,11 @@ mapping functions of `packages/protocol/src/merge-requests.ts`:
   prefixed with `Draft: `. GitLab answers 409 when the branch already has an
   open merge request. That leads to the same lookup as on GitHub
   (`GET /projects/:id/merge_requests?source_branch=…&state=opened`), with
-  merge requests from forks left out.
+  merge requests from forks left out. While GitLab connections declare no
+  `repository_push`, a sandbox cannot push the session's branch: opening
+  answers `no_branch` until the branch reaches GitLab another way (someone
+  pushes it), and a merge request of that branch is then followed as
+  `detected`.
 - **Polling, no webhook yet.** GitLab webhooks are per project (Maintainer)
   or per group (Premium), so a GitLab connection does not declare
   `webhooks`. It is polled on the schedule of [github.md](github.md), "Pull
@@ -2948,16 +2962,20 @@ The message never contains a credential.
 `isRetryableGitCredentialError` gives the last column. The server gets the
 credential from the git host client of the connection that serves the
 session's repository ("Source control", "Which connection serves a
-repository"):
-`issueRepositoryCredential` with `contents: read` or `contents: write`, an
-installation token on GitHub ([github.md](github.md)), a deploy token or a
-project access token on GitLab ("Repository credentials on GitLab",
-[gitlab.md](gitlab.md)). It maps the client's failures
+repository"). First it caps the access `decideGitCredential` allowed by what
+that connection declares (`grantableRepositoryAccess`): `write` needs
+`repository_push` and becomes `read` without it, `read` needs
+`repository_fetch`, and nothing left is `not_configured`. A provider
+declares a capability only for credentials it confines to the one
+repository itself, reads included. Then it calls `issueRepositoryCredential`
+with `contents: read` or `contents: write`: an installation token on GitHub
+([github.md](github.md)), a deploy token (read only) on GitLab ("Repository
+credentials on GitLab", [gitlab.md](gitlab.md)). It maps the client's failures
 (`GitHostError.kind`): `not_configured` as is, `not_found` to
 `repository_unavailable`, `forbidden` as is, `rate_limited` as is with
 `retryAt`, and `unauthorized`, `validation`, `server`, `transport` and
 `timeout` to `host_unavailable`. The `username` is the host's: GitHub's
-`x-access-token`, a GitLab deploy token's own, or `project-access-token`.
+`x-access-token`, or a GitLab deploy token's own.
 
 ### Why HTTP, and what it does not cover
 
