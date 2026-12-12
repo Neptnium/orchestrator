@@ -21,6 +21,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { ReviewProjection } from '../reviews/review-projection.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
+import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 
@@ -72,6 +73,7 @@ export class EventLogService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewProjection) private readonly reviews: ReviewProjection,
   ) {
@@ -271,6 +273,16 @@ export class EventLogService {
                 conflict.column('driver').doUpdateSet({ models: catalog.models }),
               )
               .execute();
+          } else if (event.type === 'branch.created' || event.type === 'branch.pushed') {
+            await this.recordBranch(tx, session, event);
+          } else if (event.type === 'pull_request.requested') {
+            // With the event, or not at all: the job reads the request from
+            // the stored event, and answers it once (see `PullRequestsService`).
+            await this.jobs.send(
+              'pull_request.open',
+              { sessionId, seq: event.seq },
+              { db: tx, singletonKey: `${sessionId}:${event.seq.toString()}` },
+            );
           }
           lastSeq = event.seq;
           const previous: SessionProjection = projection ?? {
@@ -479,6 +491,68 @@ export class EventLogService {
       return offset === expected.length;
     }
     return deepEqual(kept, sent);
+  }
+
+  /**
+   * Records what a runner reported about its session's branch, in the
+   * transaction that stores the event.
+   *
+   * @remarks
+   * Bookkeeping, not truth: a sandbox writes these events. The row says
+   * when the branch was checked out and what was last pushed, which is when
+   * the git host is worth asking. Only the branch the server assigned to
+   * the session is recorded; a report about another one stays an event and
+   * nothing more.
+   *
+   * @param tx - The ingest transaction.
+   * @param session - The locked session row.
+   * @param event - The stored (redacted) event.
+   */
+  private async recordBranch(
+    tx: Tx,
+    session: SessionRow,
+    event: Extract<SessionEvent, { type: 'branch.created' | 'branch.pushed' }>,
+  ): Promise<void> {
+    if (session.branch === null || event.payload.branch !== session.branch) {
+      this.logger.warn('runner reported a branch that is not the session branch; not recorded', {
+        sessionId: session.id,
+        type: event.type,
+        seq: event.seq,
+      });
+      return;
+    }
+    const row = { session_id: session.id, branch: session.branch };
+    if (event.type === 'branch.created') {
+      const created = {
+        base_branch: event.payload.baseBranch,
+        base_commit: event.payload.baseCommit,
+        created_at: event.ts,
+      };
+      await tx
+        .insertInto('session_branches')
+        .values({ ...row, ...created, head_commit: null, pushed_at: null })
+        .onConflict((conflict) => conflict.column('session_id').doUpdateSet(created))
+        .execute();
+      return;
+    }
+    const pushed = { head_commit: event.payload.headCommit, pushed_at: event.ts };
+    await tx
+      .insertInto('session_branches')
+      .values({
+        ...row,
+        ...pushed,
+        base_branch: null,
+        base_commit: null,
+        created_at: null,
+        push_count: 1,
+      })
+      .onConflict((conflict) =>
+        conflict.column('session_id').doUpdateSet({
+          ...pushed,
+          push_count: sql<number>`session_branches.push_count + 1`,
+        }),
+      )
+      .execute();
   }
 
   private lockSession(tx: Tx, sessionId: string): Promise<SessionRow | undefined> {

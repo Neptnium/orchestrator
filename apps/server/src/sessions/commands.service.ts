@@ -55,6 +55,48 @@ export class CommandsService {
   }
 
   /**
+   * Stores the answer to an agent's pull request request, unless that
+   * request already has one. Call {@link notify} after the transaction
+   * commits.
+   *
+   * @remarks
+   * A unique index allows one `session.link_pull_request` or
+   * `session.fail_pull_request` per session and `requestId` (migration
+   * `0092-git`), so the job that handles a request can run twice and the
+   * runner still gets one answer.
+   *
+   * @param db - Connection or transaction.
+   * @param sandboxId - Sandbox whose runner receives the command.
+   * @param body - The answer, naming the request.
+   * @returns The stored command, or null when the request was already answered.
+   */
+  async enqueueAnswer(
+    db: DbOrTx,
+    sandboxId: string,
+    body: Extract<
+      NewRunnerCommand,
+      { kind: 'session.link_pull_request' | 'session.fail_pull_request' }
+    > & { requestId: string },
+  ): Promise<RunnerCommand | null> {
+    const command = { ...body, commandId: randomUUID() } as RunnerCommand;
+    const stored = await db
+      .insertInto('runner_commands')
+      .values({
+        id: command.commandId,
+        sandbox_id: sandboxId,
+        session_id: command.sessionId,
+        kind: command.kind,
+        command: JSON.stringify(command),
+        error: null,
+        acked_at: null,
+      })
+      .onConflict((conflict) => conflict.doNothing())
+      .returning('id')
+      .executeTakeFirst();
+    return stored === undefined ? null : command;
+  }
+
+  /**
    * Signals that a sandbox has pending commands.
    *
    * @param sandboxId - Sandbox.

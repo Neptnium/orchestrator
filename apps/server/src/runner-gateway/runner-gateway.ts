@@ -575,6 +575,23 @@ export class RunnerGateway {
           } else if (!supports('approval_modes')) {
             delete command.approvalMode;
           }
+          if (!supports('git.branches')) {
+            delete command.branch;
+            delete command.baseBranch;
+          }
+          break;
+        case 'session.link_pull_request':
+        case 'session.fail_pull_request':
+          // Stored for a runner that announced the capability; another one
+          // (an older image after a restart) would never ack them.
+          if (!supports('pull_requests')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support pull requests',
+            );
+            continue;
+          }
           break;
       }
       if (!this.isCurrent(connection)) return;

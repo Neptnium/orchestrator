@@ -31,6 +31,8 @@ import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
+import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
+import { PullRequestsService } from './pull-requests/pull-requests.service.js';
 import {
   noReviewNotifications,
   noReviewPullRequests,
@@ -97,6 +99,7 @@ export class AppModule {
         DriversController,
         SandboxesController,
         RunnerGitController,
+        PullRequestsController,
         HealthController,
         UsageController,
         NotificationsController,
@@ -133,6 +136,7 @@ export class AppModule {
         PushTransport,
         SandboxesService,
         GitCredentialsService,
+        PullRequestsService,
         SessionsService,
         SessionStreamService,
         DefaultBranchResolver,

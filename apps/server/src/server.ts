@@ -18,6 +18,7 @@ import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
+import { PullRequestsService } from './pull-requests/pull-requests.service.js';
 import type { ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
@@ -89,6 +90,7 @@ export async function startServer(
   await sandboxes.start();
   const reviews = app.get(ReviewReconciler);
   await reviews.start();
+  await app.get(PullRequestsService).start();
 
   await app.listen(config.listenPort, config.listenHost);
   const server = app.getHttpServer() as Server;
