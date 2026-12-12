@@ -1,5 +1,6 @@
 import {
   SESSION_AUTOMATION_INFO,
+  reviewRunLabel,
   type ReviewRun,
   type SessionDetail,
   type SessionReviews,
@@ -130,11 +131,12 @@ function AutoReviewRow({ session }: AutoReviewRowProps) {
         <Toggle
           label={info.label}
           checked={session.automation.autoReview}
-          disabled={autoReview.isPending}
+          aria-disabled={autoReview.isPending ? true : undefined}
           onCheckedChange={(checked) => {
-            autoReview.mutate(checked);
+            // Stays focusable while the change is on its way; a second press waits.
+            if (!autoReview.isPending) autoReview.mutate(checked);
           }}
-          className={cx('ml-auto', PHONE_HIT_AREA)}
+          className={cx('ml-auto aria-disabled:opacity-50', PHONE_HIT_AREA)}
         />
       </div>
       <InlineAlert
@@ -143,6 +145,28 @@ function AutoReviewRow({ session }: AutoReviewRowProps) {
       />
     </>
   );
+}
+
+/**
+ * What a screen reader is told when the loop changes: its state alone,
+ * without the elapsed time that changes every second.
+ *
+ * @param loop - Where the loop stands.
+ * @param requesting - True while a review request is on its way.
+ * @returns The announcement.
+ */
+function loopAnnouncement(loop: ReviewLoop, requesting: boolean): string {
+  if (requesting) return 'Requesting a review';
+  switch (loop.kind) {
+    case 'no_pull_request':
+      return 'No pull request yet';
+    case 'closed':
+      return loop.state === 'merged' ? 'Pull request merged' : 'Pull request closed';
+    case 'ready':
+      return 'Ready to review';
+    case 'run':
+      return `Review ${reviewRunLabel(loop.run).label.toLowerCase()}`;
+  }
 }
 
 /** Props of {@link LoopLine}. */
@@ -159,7 +183,7 @@ interface LoopLineProps {
  * commit once done, the reason of a cancelled or failed run).
  *
  * @param props - See {@link LoopLineProps}.
- * @returns The line, announced politely when it changes.
+ * @returns The line, and a polite announcement of its state when it changes.
  */
 function LoopLine({ loop, requesting }: LoopLineProps) {
   const now = useNow();
@@ -216,9 +240,14 @@ function LoopLine({ loop, requesting }: LoopLineProps) {
     );
   }
   return (
-    <span aria-live="polite" className="-mt-2 flex min-w-0 flex-col gap-0.5 pb-1 text-secondary">
-      {content}
-    </span>
+    <>
+      <span data-review-loop className="-mt-2 flex min-w-0 flex-col gap-0.5 pb-1 text-secondary">
+        {content}
+      </span>
+      <span aria-live="polite" className="v2-sr-only">
+        {loopAnnouncement(loop, requesting)}
+      </span>
+    </>
   );
 }
 

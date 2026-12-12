@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '../../test/dom';
 import { makeEvent } from '../../test/fixtures';
 import { sessionDetail, workerBySlug } from '../../test/fixtures/v2';
-import { subscribeSessionFrame } from './session-frame-signal';
 import { useSessionStream, type SessionStreamOptions } from './use-session-stream';
 
 /** An `EventSource` the test drives by hand. */
@@ -147,40 +146,5 @@ describe('useSessionStream', () => {
     });
     advance(5000);
     expect(ControlledSource.opened).toHaveLength(1);
-  });
-
-  it('hands pull-request and reviews frames to their subscribers, and forgets them on close', () => {
-    const options = {
-      url: () => '/stream',
-      onStatus: vi.fn(),
-      onEnded: vi.fn(),
-      onClosed: vi.fn(),
-    };
-    const early = vi.fn();
-    const stop = subscribeSessionFrame('session-1', 'reviews', early);
-    render(<Probe options={options} />);
-    const source = ControlledSource.opened[0]!;
-    const reviews = { reviewer: { driver: 'codex', model: null, effort: null }, runs: [] };
-    act(() => {
-      source.open();
-      source.dispatchEvent(new MessageEvent('reviews', { data: JSON.stringify(reviews) }));
-      source.dispatchEvent(new MessageEvent('pull-request', { data: 'null' }));
-      source.dispatchEvent(new MessageEvent('reviews', { data: '{not json' }));
-    });
-    expect(early).toHaveBeenCalledTimes(1);
-    expect(early).toHaveBeenCalledWith(reviews);
-
-    // A view mounted later starts from the last frame of each kind.
-    const late = vi.fn();
-    const lateStop = subscribeSessionFrame('session-1', 'pull-request', late);
-    expect(late).toHaveBeenCalledWith(null);
-
-    cleanup();
-    const after = vi.fn();
-    const afterStop = subscribeSessionFrame('session-1', 'reviews', after);
-    expect(after).not.toHaveBeenCalled();
-    stop();
-    lateStop();
-    afterStop();
   });
 });

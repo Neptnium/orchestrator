@@ -151,7 +151,7 @@ async function renderReview(
  * @returns Its text.
  */
 function loopText(panel: HTMLElement): string {
-  return panel.querySelector('[aria-live="polite"]')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
+  return panel.querySelector('[data-review-loop]')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
 }
 
 /**
@@ -224,6 +224,8 @@ describe('Review tab: the review loop', () => {
     await waitFor(() => loopText(panel) === line);
     const button = panelButton(panel, action);
     expect(button.getAttribute('aria-disabled')).toBe(refused ? 'true' : null);
+    // Screen readers hear the state alone, never the ticking elapsed time.
+    expect(panel.querySelector('[aria-live="polite"]')?.textContent).not.toMatch(/\d+[sm]\b/);
   });
 
   it('disables refused actions, with the reason as their tooltip, and sends nothing', async () => {
@@ -553,6 +555,20 @@ describe('Review tab: live updates and other states', () => {
     expect(panelButton(panel, 'Trigger review').getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('reads the reviews again when the panel opens (frames are not replayed)', async () => {
+    const { app } = await renderReview('star-trails');
+    const reads = (): number =>
+      app.requests.filter(({ method, path }) => method === 'GET' && path.endsWith('/reviews'))
+        .length;
+    const before = reads();
+    const review = named<HTMLButtonElement>('header button', 'Review')!;
+    click(review);
+    await waitFor(() => document.querySelector('aside[aria-label="Review"]') === null);
+    click(review);
+    await waitFor(() => document.querySelector('aside[aria-label="Review"]'));
+    await waitFor(() => reads() > before);
+  });
+
   it('ignores a frame that does not match the protocol', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { app, panel } = await renderReview('christmas-bauble');
@@ -664,14 +680,22 @@ describe('Review tab: live updates and other states', () => {
 
   it('puts Auto review back when the change fails', async () => {
     const held = hold();
-    const { panel } = await renderReview('speed-trap', {
+    const { app, panel } = await renderReview('speed-trap', {
       respond: (request) => (request.method === 'PATCH' ? held.promise : undefined),
     });
     const toggle = panel.querySelector<HTMLButtonElement>(
       '[role="switch"][aria-label="Auto review"]',
     )!;
+    act(() => {
+      toggle.focus();
+    });
     click(toggle);
     await waitFor(() => toggle.getAttribute('aria-checked') === 'true');
+    // Pending: refused but still focused, and a second press sends nothing.
+    expect(toggle.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(toggle);
+    click(toggle);
+    expect(app.requests.filter(({ method }) => method === 'PATCH')).toHaveLength(1);
     await held.release(error(500, 'Internal Server Error', 'Database unavailable'));
     await waitFor(() => toggle.getAttribute('aria-checked') === 'false');
     expect(panel.querySelector('[role="alert"]')?.textContent).toBe('Database unavailable');

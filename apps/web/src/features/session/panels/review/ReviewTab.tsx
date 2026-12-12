@@ -90,9 +90,13 @@ function WorkerReviewView({ session, reviews, pullRequestDetail }: WorkerReviewV
 export function ReviewTab({ sessionId }: SidePanelTabProps) {
   useReviewLive(sessionId);
   const { data: session } = useQuery(sessionQuery(sessionId));
-  const reviews = useQuery(sessionReviewsQuery(sessionId));
+  // Frames sent while the panel was closed are not replayed: read again on mount.
+  const reviews = useQuery({ ...sessionReviewsQuery(sessionId), refetchOnMount: 'always' });
   const worker = session?.role === 'worker';
-  const pullRequest = useQuery(pullRequestQuery(sessionId, worker));
+  const pullRequest = useQuery({
+    ...pullRequestQuery(sessionId, worker),
+    refetchOnMount: 'always',
+  });
   if (session !== undefined && session.role === 'orchestrator') {
     return (
       <ReviewMessage

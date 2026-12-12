@@ -22,7 +22,9 @@ and each refusal code has its own message (`REVIEW_ERROR_MESSAGES`).
 `api.ts` holds the five review routes, the pull request (for its head
 commit) and the "Auto review" toggle (`PATCH /api/sessions/:id`).
 `use-review-live.ts` folds the stream's `reviews` and `pull-request` frames
-(`lib/session-frame-signal.ts`) into the queries; `use-review-actions.ts`
+(`lib/session-frame-signal.ts`, shared with the Info panel) into the
+queries, which the panel reads again when it opens (frames are not
+replayed); `use-review-actions.ts`
 changes one run optimistically and undoes that run alone when the server
 refuses. A server without the routes (404, 501) gets "Reviews are not
 available"; a missing pull request route leaves the head commit unknown,
