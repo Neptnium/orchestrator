@@ -951,16 +951,19 @@ export class SessionRuntime {
    * runner has not seen yet, writes `pull_request.requested` and waits for
    * the server's answer (a `session.link_pull_request` or
    * `session.fail_pull_request` command), at most
-   * `PULL_REQUEST_REQUEST_TIMEOUT_MS`. A later answer is still written.
+   * `PULL_REQUEST_REQUEST_TIMEOUT_MS` from the moment the request is
+   * recorded. The push check before it is bounded by
+   * {@link PUSH_DETECTION_TIMEOUT_MS} (a slower one reports its push later).
+   * A later answer is still written.
    *
    * @param request - Title, description and draft flag, as the agent gave them.
+   * @param onRecorded - Called once the request is on disk: the answer window starts.
    * @returns What the tool prints, and its exit code.
    */
-  async requestPullRequest(request: {
-    title: string;
-    body: string;
-    draft: boolean;
-  }): Promise<ToolResponse> {
+  async requestPullRequest(
+    request: { title: string; body: string; draft: boolean },
+    onRecorded?: () => void,
+  ): Promise<ToolResponse> {
     const fail = (exitCode: number, message: string): ToolResponse => ({
       exitCode,
       stdout: '',
@@ -987,8 +990,16 @@ export class SessionRuntime {
         `The description must have at most ${String(MAX_PULL_REQUEST_BODY_LENGTH)} characters.`,
       );
     }
-    // The server opens the pull request from what was pushed: report a push first.
-    await this.checkPush();
+    // The server opens the pull request from what was pushed: report a push
+    // first, within a bound the tool's record wait covers.
+    let pushTimer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.checkPush(),
+      new Promise<void>((resolve) => {
+        pushTimer = setTimeout(resolve, PUSH_DETECTION_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(pushTimer);
     if (this.stopped()) return fail(1, 'The session is not running.');
     const requestId = randomUUID();
     const answer = new Promise<PullRequestOutcome>((resolve) => {
@@ -1009,6 +1020,7 @@ export class SessionRuntime {
       this.pendingPullRequests.delete(requestId);
       return fail(1, 'The request could not be recorded.');
     }
+    onRecorded?.();
     const timeoutMs = this.deps.git?.pullRequestTimeoutMs ?? PULL_REQUEST_REQUEST_TIMEOUT_MS;
     let timer: NodeJS.Timeout | undefined;
     const outcome = await Promise.race([

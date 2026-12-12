@@ -55,6 +55,10 @@ export class GitHost {
   readonly attempts: Attempt[] = [];
   private readonly grants = new Map<string, Grant>();
   private readonly publicRepos = new Set<string>();
+  // While true, pack transfers (upload-pack POSTs) are accepted and never
+  // answered: a clone stops after creating its repository.
+  stallPacks = false;
+  private readonly stalled = new Set<ServerResponse>();
   private server!: Server;
   port = 0;
 
@@ -199,7 +203,19 @@ export class GitHost {
     return this.attempts.flatMap((attempt) => (attempt.token === null ? [] : [attempt.token]));
   }
 
+  // Pack transfers held by stallPacks, still unanswered.
+  get stalledCount(): number {
+    return this.stalled.size;
+  }
+
+  // Drops the held pack transfers (their clients see the connection close).
+  releaseStalled(): void {
+    for (const res of this.stalled) res.destroy();
+    this.stalled.clear();
+  }
+
   async close(): Promise<void> {
+    this.releaseStalled();
     await new Promise<void>((resolve) => {
       this.server.close(() => {
         resolve();
@@ -234,6 +250,10 @@ export class GitHost {
     }
     if (outcome === 'forbidden') {
       res.writeHead(403).end();
+      return;
+    }
+    if (this.stallPacks && req.method === 'POST' && service === 'git-upload-pack') {
+      this.stalled.add(res);
       return;
     }
     await this.backend(req, res, `/${repo}.git${match[2]!}`, url.search.slice(1), valid);

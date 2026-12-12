@@ -1,5 +1,5 @@
-import { readdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readdir, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { runGit } from '../git/git-command.js';
 import { commitOf } from '../git/repository.js';
 
@@ -42,9 +42,13 @@ export function repoDirName(repoUrl: string): string {
  * read as an option, and without prompts (`GIT_TERMINAL_PROMPT=0`, no
  * askpass): a private repository without a credential fails instead of
  * waiting. `config` is passed with `git -c` for the clone only (the
- * credential helper: the clone has no configuration of its own yet). An
- * existing non-empty target (the runner restarted during or after a clone)
- * is reused as is.
+ * credential helper: the clone has no configuration of its own yet).
+ *
+ * Git clones into a hidden sibling directory ({@link partialCloneDir}),
+ * renamed to the target only once the clone succeeded. So a non-empty
+ * target is always a complete clone (of an empty repository too), reused as
+ * is after a runner restart; a clone the runner stopped half way (killed,
+ * crashed) is left in the hidden directory, removed and done again.
  *
  * @param repoUrl - Repository URL.
  * @param target - Destination directory.
@@ -60,14 +64,29 @@ export async function cloneRepository(
   config: readonly (readonly [string, string])[] = [],
 ): Promise<string | null> {
   if (!(await isNonEmptyDir(target))) {
-    await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, target], {
+    const partial = partialCloneDir(target);
+    await rm(partial, { recursive: true, force: true });
+    await runGit(['clone', '--quiet', '--depth', '1', '--', repoUrl, partial], {
       cwd: dirname(target),
       signal,
       timeoutMs: CLONE_TIMEOUT_MS,
       config,
     });
+    // Replaces an empty target directory, if any.
+    await rename(partial, target);
   }
   return commitOf(target, 'HEAD', signal);
+}
+
+/**
+ * Returns where a clone is made before it is complete: a hidden directory
+ * next to its target.
+ *
+ * @param target - The clone's final directory.
+ * @returns `<parent>/.<name>.partial`.
+ */
+export function partialCloneDir(target: string): string {
+  return join(dirname(target), `.${basename(target)}.partial`);
 }
 
 /**

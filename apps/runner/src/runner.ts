@@ -247,7 +247,7 @@ export class Runner {
       await installPullRequestCommand(tools);
       this.toolServer = await ToolServer.listen(
         tools.socketPath,
-        (request) => this.handleTool(request),
+        (request, progress) => this.handleTool(request, progress),
         this.log,
       );
     } catch (error) {
@@ -260,9 +260,13 @@ export class Runner {
    * request command of a session this runner runs.
    *
    * @param request - The validated request.
+   * @param progress - Sends a progress line to the tool.
    * @returns What the tool prints.
    */
-  private async handleTool(request: ParsedToolRequest): Promise<ToolResponse> {
+  private async handleTool(
+    request: ParsedToolRequest,
+    progress: (event: 'recorded') => void,
+  ): Promise<ToolResponse> {
     const runtime = this.sessions.get(request.sessionId);
     const usable =
       runtime !== undefined && this.isCurrent(request.sessionId, runtime) && !runtime.storageFailed;
@@ -271,7 +275,9 @@ export class Runner {
       return runtime.gitCredential(request.action, request.input);
     }
     if (!usable) return { exitCode: 1, stdout: '', stderr: 'Unknown session\n' };
-    return runtime.requestPullRequest(request);
+    return runtime.requestPullRequest(request, () => {
+      progress('recorded');
+    });
   }
 
   /** Git dependencies of every session runtime. */

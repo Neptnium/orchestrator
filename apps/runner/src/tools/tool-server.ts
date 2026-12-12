@@ -10,6 +10,7 @@ import {
   MAX_TOOL_REQUEST_BYTES,
   TOOL_EXIT_USAGE,
   TOOL_PROTOCOL_VERSION,
+  type ToolProgress,
   type ToolResponse,
 } from './tool-protocol.js';
 
@@ -39,8 +40,14 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
 /** A validated tool request. */
 export type ParsedToolRequest = z.infer<typeof ToolRequestSchema>;
 
-/** Answers a validated tool request. */
-export type ToolHandler = (request: ParsedToolRequest) => Promise<ToolResponse>;
+/**
+ * Answers a validated tool request. `progress` sends a progress line before
+ * the answer ({@link ToolProgress}).
+ */
+export type ToolHandler = (
+  request: ParsedToolRequest,
+  progress: (event: ToolProgress['progress']) => void,
+) => Promise<ToolResponse>;
 
 /**
  * The runner's tool socket: a Unix socket on which git's credential helper
@@ -142,7 +149,10 @@ export class ToolServer {
         reply({ exitCode: TOOL_EXIT_USAGE, stdout: '', stderr: 'Invalid tool request\n' });
         return;
       }
-      handler(request).then(reply, (error: unknown) => {
+      const progress = (event: ToolProgress['progress']): void => {
+        if (!socket.destroyed) socket.write(`${JSON.stringify({ progress: event })}\n`);
+      };
+      handler(request, progress).then(reply, (error: unknown) => {
         log.error('Tool request failed', { tool: request.tool, error: errorMessage(error) });
         reply({ exitCode: 1, stdout: '', stderr: 'The runner could not answer\n' });
       });

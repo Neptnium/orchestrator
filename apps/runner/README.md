@@ -33,7 +33,7 @@ for the wire format.
   rejected with `command.reject`.
   - `session.attach`: prepares `${ORCH_DATA_DIR}/workspace` (shallow
     `git clone` of `repoUrl` into `workspace/<repo name>`, 5 min timeout,
-    no prompts, no shell, git credentials through the runner, see "Git"),
+    no prompts, no shell, git credentials through the runner, see "Git"; git clones into `.<repo name>.partial` and the runner renames it once complete, so a clone interrupted by a crash is redone, never reused),
     emits `workspace.cloning` / `workspace.ready`, checks out the session's
     `branch` when the command has one (`branch.created`), starts the driver
     and emits `session.ready`. A failed
@@ -114,8 +114,7 @@ rewrites, paired by `git patch-id --verbatim`. Local reads only, bounded by
 
 **Pull requests.** `orch-pr --title <title> [--body <text> | --body-file
 <path|->] [--draft]` is on the agent's `PATH` (`${ORCH_DATA_DIR}/runner/bin`,
-written at start). It writes `pull_request.requested`, waits up to 60 s for
-the server's command and prints `Pull request #<n> is open: <title>` (exit
+written at start). It writes `pull_request.requested` (after a push check bounded by 30 s), tells the tool the request is recorded, waits up to 60 s from then for the server's command and prints `Pull request #<n> is open: <title>` (exit
 0), the refusal with its code (exit 1), or that the request stays open
 (exit 3). A session without a branch is refused at once. The server's
 command carries no URL, so the tool prints none.

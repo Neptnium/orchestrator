@@ -13,7 +13,15 @@ import {
   shellQuote,
   toolPaths,
 } from './install.js';
-import { MAX_TOOL_REQUEST_BYTES, type ToolResponse } from './tool-protocol.js';
+import { PULL_REQUEST_REQUEST_TIMEOUT_MS } from '@app/protocol';
+import { PUSH_DETECTION_TIMEOUT_MS } from '../session/session-runtime.js';
+import { ask } from './tool-client.js';
+import {
+  MAX_TOOL_REQUEST_BYTES,
+  PULL_REQUEST_ANSWER_WAIT_MS,
+  PULL_REQUEST_RECORD_WAIT_MS,
+  type ToolResponse,
+} from './tool-protocol.js';
 import { ToolServer } from './tool-server.js';
 
 const exec = promisify(execFile);
@@ -158,5 +166,66 @@ describe('ToolServer', () => {
       await second.close();
       await first.close().catch(() => undefined);
     }
+  });
+});
+
+describe('ask', () => {
+  const request = {
+    v: 1 as const,
+    tool: 'pull-request' as const,
+    sessionId: '0b6f1c1e-5d2a-4c3b-9a8e-7f6d5c4b3a21',
+    title: 't',
+    body: '',
+    draft: false,
+  };
+  const sleep = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
+  it('starts the answer window when the runner recorded the request, not at connection', async () => {
+    const path = join(dir, 'tools.sock');
+    const server = await ToolServer.listen(
+      path,
+      async (_request, progress) => {
+        await sleep(100); // the push check, then the request is recorded
+        progress('recorded');
+        await sleep(190); // the answer comes within the runner's window
+        return { exitCode: 0, stdout: 'linked\n', stderr: '' };
+      },
+      createLogger('silent'),
+    );
+    try {
+      const answer = await ask(path, request, { firstMs: 150, afterProgressMs: 250 });
+      expect(answer).toEqual({ exitCode: 0, stdout: 'linked\n', stderr: '' });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('gives up when the runner records nothing in time', async () => {
+    const path = join(dir, 'tools.sock');
+    const server = await ToolServer.listen(
+      path,
+      async () => {
+        await sleep(300);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      createLogger('silent'),
+    );
+    try {
+      await expect(ask(path, request, { firstMs: 100, afterProgressMs: 1000 })).rejects.toThrow(
+        /did not answer in time/,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('waits longer than the runner in each phase', () => {
+    expect(PULL_REQUEST_RECORD_WAIT_MS).toBeGreaterThanOrEqual(PUSH_DETECTION_TIMEOUT_MS + 10_000);
+    expect(PULL_REQUEST_ANSWER_WAIT_MS).toBeGreaterThanOrEqual(
+      PULL_REQUEST_REQUEST_TIMEOUT_MS + 10_000,
+    );
   });
 });

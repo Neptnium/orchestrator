@@ -29,6 +29,30 @@ export const TOOL_EXIT_USAGE = 2;
 /** Exit code of the pull request tool when the outcome is not known yet. */
 export const TOOL_EXIT_PENDING = 3;
 
+/**
+ * How long the pull request tool waits for the runner to record its request
+ * (`pull_request.requested`), in milliseconds: the runner first looks for a
+ * push, for at most 30 s (`PUSH_DETECTION_TIMEOUT_MS`), then appends the
+ * event.
+ */
+export const PULL_REQUEST_RECORD_WAIT_MS = 45_000;
+
+/**
+ * How long the pull request tool then waits for the answer, in
+ * milliseconds: the runner's own wait from the moment it recorded the
+ * request (`PULL_REQUEST_REQUEST_TIMEOUT_MS`, 60 s), plus a margin.
+ */
+export const PULL_REQUEST_ANSWER_WAIT_MS = 75_000;
+
+/**
+ * A line the runner may send before its answer. `recorded`: the request is
+ * on disk and the answer window starts; the tool restarts its deadline.
+ */
+export interface ToolProgress {
+  /** What happened. */
+  progress: 'recorded';
+}
+
 /** A request of a tool to the runner. */
 export type ToolRequest =
   | {

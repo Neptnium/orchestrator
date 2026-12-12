@@ -16,24 +16,21 @@
  * @packageDocumentation
  */
 import { readFile } from 'node:fs/promises';
-import { connect } from 'node:net';
 import { parseArgs } from 'node:util';
 import {
   MAX_CREDENTIAL_INPUT_BYTES,
+  PULL_REQUEST_ANSWER_WAIT_MS,
+  PULL_REQUEST_RECORD_WAIT_MS,
   PULL_REQUEST_TOOL_NAME,
   RUNNER_SOCKET_ENV,
   SESSION_ID_ENV,
   TOOL_EXIT_USAGE,
   TOOL_PROTOCOL_VERSION,
-  type ToolRequest,
-  type ToolResponse,
 } from './tool-protocol.js';
+import { ask } from './tool-client.js';
 
 /** How long the credential helper waits for the runner (its own wait is 30 s). */
 const CREDENTIAL_WAIT_MS = 40_000;
-
-/** How long the pull request tool waits for the runner (its own wait is 60 s). */
-const PULL_REQUEST_WAIT_MS = 75_000;
 
 const PR_USAGE = `Usage: ${PULL_REQUEST_TOOL_NAME} --title <title> [--body <text> | --body-file <path|->] [--draft]
 
@@ -43,44 +40,6 @@ is already open) and this command prints the outcome. Commit and push the
 branch first (git push). Exit codes: 0 opened or linked, 1 refused,
 2 wrong usage, 3 no answer yet (the request stays open).
 `;
-
-/**
- * Sends one request to the runner and reads its answer.
- *
- * @param socketPath - The runner's tool socket.
- * @param request - The request.
- * @param waitMs - How long to wait for the answer.
- * @returns The answer.
- * @throws Error when the runner cannot be reached or does not answer in time.
- */
-function ask(socketPath: string, request: ToolRequest, waitMs: number): Promise<ToolResponse> {
-  return new Promise((resolve, reject) => {
-    const socket = connect(socketPath);
-    const chunks: Buffer[] = [];
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error('the runner did not answer in time'));
-    }, waitMs);
-    socket.on('connect', () => {
-      socket.write(`${JSON.stringify(request)}\n`);
-    });
-    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
-    socket.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    socket.on('end', () => {
-      clearTimeout(timer);
-      try {
-        const answer = JSON.parse(Buffer.concat(chunks).toString('utf8')) as ToolResponse;
-        if (typeof answer.exitCode !== 'number') throw new Error('invalid answer');
-        resolve(answer);
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
-  });
-}
 
 /**
  * Reads standard input to its end, up to a limit.
@@ -124,7 +83,7 @@ async function gitCredential(args: string[]): Promise<number> {
     const answer = await ask(
       socketPath,
       { v: TOOL_PROTOCOL_VERSION, tool: 'git-credential', sessionId, action, input },
-      CREDENTIAL_WAIT_MS,
+      { firstMs: CREDENTIAL_WAIT_MS },
     );
     process.stdout.write(answer.stdout);
     process.stderr.write(answer.stderr);
@@ -211,7 +170,7 @@ async function pullRequest(args: string[]): Promise<number> {
         body,
         draft: values.draft === true,
       },
-      PULL_REQUEST_WAIT_MS,
+      { firstMs: PULL_REQUEST_RECORD_WAIT_MS, afterProgressMs: PULL_REQUEST_ANSWER_WAIT_MS },
     );
     process.stdout.write(answer.stdout);
     process.stderr.write(answer.stderr);

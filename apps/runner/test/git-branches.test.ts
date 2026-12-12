@@ -208,6 +208,27 @@ describe('the session branch', () => {
     });
   });
 
+  it('clones again after a runner stop interrupted the clone, instead of using the partial repository', async () => {
+    const repo = `acme/${randomUUID()}`;
+    const head = await host.createRepo(repo);
+    host.stallPacks = true;
+    const sessionId = randomUUID();
+    const first = await h.startRunner();
+    h.server.sendCommand(attachCommand(sessionId, { repoUrl: host.url(repo) }));
+    await vi.waitFor(() => {
+      expect(host.stalledCount).toBe(1);
+    });
+    // The stop kills git mid-clone, as a crash would: no cleanup.
+    await h.stopRunner(first);
+    host.stallPacks = false;
+    host.releaseStalled();
+    await h.startRunner();
+    const ready = await h.nth(sessionId, 'workspace.ready');
+    expect(ready.payload.commit).toBe(head);
+    const session = await h.nth(sessionId, 'session.ready');
+    expect((await agentGit(session.payload.workdir, 'rev-parse', 'HEAD')).stdout.trim()).toBe(head);
+  });
+
   it('does not create a branch without one in session.attach, and stays on the cloned branch', async () => {
     const repo = `acme/${randomUUID()}`;
     await host.createRepo(repo);
