@@ -2,12 +2,13 @@
 // server store or send.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import type { EventsPage, SessionDetail, SessionEvent } from '@app/protocol';
+import type { EventBody, EventsPage, SessionDetail, SessionEvent } from '@app/protocol';
 import { Migrator } from 'kysely/migration';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createDatabase, DATABASE, type Db, MIGRATIONS } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import {
@@ -40,6 +41,23 @@ function usage(
     payload: { driver, accountLabel, planLabel, meters: [] },
   };
 }
+
+/** A `permission.requested` body of turn `t-1`. */
+function permission(requestId: string): EventBody {
+  return {
+    type: 'permission.requested',
+    payload: {
+      turnId: 't-1',
+      requestId,
+      toolCallId: null,
+      title: 'Run a command',
+      description: null,
+      options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }],
+    },
+  };
+}
+
+const TURN: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
 
 /** A numbered and stamped {@link usage} event. */
 function reading(
@@ -118,6 +136,28 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
       .orderBy('seq')
       .execute();
     return rows.map((row) => row.account_label);
+  }
+
+  /** The session's `needs_input` notifications, oldest first. */
+  function needsInput(sessionId: string) {
+    return db
+      .selectFrom('notifications')
+      .select(['id', 'read_at', 'dedupe_key'])
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'needs_input')
+      .orderBy('position')
+      .execute();
+  }
+
+  /** Receipt keys naming a session: permission keys start with its id, the PR keys here contain it. */
+  async function receiptKeys(sessionId: string): Promise<string[]> {
+    const rows = await db
+      .selectFrom('notification_receipts')
+      .select('dedupe_key')
+      .where('dedupe_key', 'like', `%${sessionId}%`)
+      .orderBy('dedupe_key')
+      .execute();
+    return rows.map((row) => row.dedupe_key);
   }
 
   function sessionRow(sessionId: string) {
@@ -324,9 +364,90 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     expect(await labels(ownerId, 'fake')).toEqual(fakeLabels);
     expect(await labels(otherId, 'codex')).toEqual(['other@x.test']);
   });
+
+  it('keeps one unread needs_input notification per session and links later requests to it', async () => {
+    const { session, runner } = await attachedSession('needs input');
+    const other = await attachedSession('other needs input');
+    await runner.emit(session.id, 3, [
+      TURN,
+      ...Array.from({ length: 30 }, (_, i) => permission(`p-${String(i)}`)),
+    ]);
+    await other.runner.emit(other.session.id, 3, [TURN, permission('p-0')]);
+
+    const [unread, ...more] = await needsInput(session.id);
+    expect(more).toEqual([]);
+    expect(unread?.read_at).toBeNull();
+    expect(await needsInput(other.session.id)).toHaveLength(1);
+    // Only the request that raised the notification leaves a receipt.
+    expect(await receiptKeys(session.id)).toEqual([JSON.stringify([session.id, 't-1', 'p-0'])]);
+    // An orchestrator's notice about a later request links the same notification.
+    const { owner_id: ownerId } = await db
+      .selectFrom('sessions')
+      .select('owner_id')
+      .where('id', '=', session.id)
+      .executeTakeFirstOrThrow();
+    const notifications = server.app.get(NotificationsService);
+    expect(
+      await db.transaction().execute((tx) =>
+        notifications.needsInputNotificationId(tx, {
+          workerSessionId: session.id,
+          ownerId,
+          turnId: 't-1',
+          requestId: 'p-29',
+        }),
+      ),
+    ).toBe(unread?.id);
+
+    // Once it is read, the next request is new input to give: a new notification.
+    await runner.emit(session.id, 34, [
+      {
+        type: 'permission.resolved',
+        payload: {
+          turnId: 't-1',
+          requestId: 'p-0',
+          decision: 'allow',
+          optionId: 'allow',
+          source: 'user',
+        },
+      },
+      permission('p-30'),
+    ]);
+    const after = await needsInput(session.id);
+    expect(after.map((row) => row.read_at === null)).toEqual([false, true]);
+    expect(after[0]?.id).toBe(unread?.id);
+  });
+
+  it('deletes notification receipts with their session', async () => {
+    const { session, runner } = await attachedSession('receipts');
+    const kept = await attachedSession('kept receipts');
+    await runner.emit(session.id, 3, [TURN, permission('r-1')]);
+    await kept.runner.emit(kept.session.id, 3, [TURN, permission('r-1')]);
+    const raised = await server.app.get(NotificationsService).raise({
+      sessionId: session.id,
+      dedupeKey: `pr:${session.id}`,
+      subject: { type: 'pr_opened', pullRequestNumber: 7, baseRef: 'main' },
+      pullRequest: { number: 7, url: 'https://github.com/example/repo/pull/7' },
+    });
+    expect(raised).not.toBeNull();
+    expect(await receiptKeys(session.id)).toHaveLength(2);
+
+    const path = `/api/sessions/${session.id}`;
+    expect((await api.request('POST', `${path}/stop`)).status).toBe(202);
+    await runner.nextCommand('session.detach');
+    await runner.emit(session.id, 5, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', path);
+      return detail.status === 'stopped' ? true : undefined;
+    }, 'stopped session');
+    expect((await api.request('DELETE', path)).status).toBe(204);
+    expect(await receiptKeys(session.id)).toEqual([]);
+    expect(await receiptKeys(kept.session.id)).toHaveLength(1);
+  });
 });
 
-it('SEC-09: the migration drops usage readings and last activity planted in the future', async () => {
+it('SEC-09: the migration repairs what a sandbox planted and ties receipts to their session', async () => {
   const name = Object.keys(MIGRATIONS).find((key) => key.endsWith('-sandbox-volume-caps')) ?? '';
   expect(name).not.toBe('');
   const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
@@ -382,6 +503,52 @@ it('SEC-09: the migration drops usage readings and last activity planted in the 
         })),
       )
       .execute();
+    // Three unread requests of one session, one of another; receipts of a
+    // deleted session, of a PR notification still shown and of one cleared.
+    const key = (sessionId: string, request: string) => JSON.stringify([sessionId, 't', request]);
+    const gone = randomUUID();
+    await db
+      .insertInto('notifications')
+      .values(
+        (
+          [
+            [planted, 'needs_input', key(planted, 'k1')],
+            [planted, 'needs_input', key(planted, 'k2')],
+            [planted, 'needs_input', key(planted, 'k3')],
+            [honest, 'needs_input', key(honest, 'k1')],
+            [honest, 'pr_opened', 'repo:1'],
+          ] as const
+        ).map(([session_id, type, dedupe_key]) => ({
+          id: randomUUID(),
+          user_id: ownerId,
+          type,
+          session_id,
+          project_id: null,
+          title: 'title',
+          description: 'description',
+          context: null,
+          pull_request_number: null,
+          pull_request_url: null,
+          read_at: null,
+          dedupe_key,
+        })),
+      )
+      .execute();
+    await db
+      .insertInto('notification_receipts')
+      .values(
+        (
+          [
+            ['needs_input', key(planted, 'k1')],
+            ['needs_input', key(planted, 'k2')],
+            ['needs_input', key(planted, 'k3')],
+            ['needs_input', key(gone, 'k1')],
+            ['pr_opened', 'repo:1'],
+            ['pr_opened', 'repo:2'],
+          ] as const
+        ).map(([type, dedupe_key]) => ({ user_id: ownerId, type, dedupe_key })),
+      )
+      .execute();
 
     const migrated = await new Migrator({
       db,
@@ -401,6 +568,42 @@ it('SEC-09: the migration drops usage readings and last activity planted in the 
     expect(byId.get(honest)).toBe(recent.getTime());
     expect(byId.get(planted)).toBeLessThanOrEqual(Date.now());
     expect(byId.get(planted)).toBeGreaterThan(recent.getTime());
+
+    // One unread needs_input per session is left, the newest.
+    const unread = await db
+      .selectFrom('notifications')
+      .select(['session_id', 'dedupe_key'])
+      .where('type', '=', 'needs_input')
+      .where('read_at', 'is', null)
+      .execute();
+    expect(new Map(unread.map((row) => [row.session_id, row.dedupe_key]))).toEqual(
+      new Map([
+        [planted, key(planted, 'k3')],
+        [honest, key(honest, 'k1')],
+      ]),
+    );
+    expect(unread).toHaveLength(2);
+    // Receipts name their session where it can be known; the deleted session's go.
+    const receipts = await db
+      .selectFrom('notification_receipts')
+      .select(['dedupe_key', 'session_id'])
+      .execute();
+    expect(new Map(receipts.map((row) => [row.dedupe_key, row.session_id]))).toEqual(
+      new Map([
+        [key(planted, 'k1'), planted],
+        [key(planted, 'k2'), planted],
+        [key(planted, 'k3'), planted],
+        ['repo:1', honest],
+        ['repo:2', null],
+      ]),
+    );
+    expect(receipts).toHaveLength(5);
+    await db.deleteFrom('sessions').where('id', '=', planted).execute();
+    expect(
+      (await db.selectFrom('notification_receipts').select('dedupe_key').execute())
+        .map((row) => row.dedupe_key)
+        .sort(),
+    ).toEqual(['repo:1', 'repo:2']);
   } finally {
     await db.destroy();
     await database.drop();

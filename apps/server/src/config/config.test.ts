@@ -137,6 +137,20 @@ describe('config', () => {
     );
   });
 
+  it('SEC-09: keeps 10 push subscriptions per user by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).push.maxSubscriptionsPerUser).toBe(10);
+    expect(Number(example.ORCH_PUSH_SUBSCRIPTIONS_PER_USER)).toBe(10);
+    expect(
+      loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '2' }).push.maxSubscriptionsPerUser,
+    ).toBe(2);
+    expect(() => loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '0' })).toThrow(
+      /ORCH_PUSH_SUBSCRIPTIONS_PER_USER/,
+    );
+  });
+
   it('lists every invalid variable', () => {
     expect(() =>
       loadConfig({ ORCH_ADMIN_EMAIL: 'not-an-email', ORCH_ADMIN_PASSWORD: 'short' }),

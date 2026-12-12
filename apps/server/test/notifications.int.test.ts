@@ -679,6 +679,53 @@ describe('Web Push', () => {
     expect(await db.selectFrom('push_subscriptions').select('id').execute()).toEqual([]);
   });
 
+  it('SEC-09: keeps the newest 10 subscriptions per user, and pushes a flood of requests in one session once', async () => {
+    await start(randomBytes(32).toString('base64url'));
+    const other = await loginOther();
+    const transport = server.app.get(PushTransport);
+    vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
+    vi.spyOn(transport, 'send').mockResolvedValue(201);
+    const theirs = await other.json<PushSubscriptionInfo>(
+      'POST',
+      PUSH + '/subscriptions',
+      browserSubscription('theirs'),
+    );
+    const ours: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const registered = await owner.json<PushSubscriptionInfo>(
+        'POST',
+        PUSH + '/subscriptions',
+        browserSubscription(`device-${String(i)}`),
+      );
+      ours.push(registered.id);
+    }
+    const ids = async () =>
+      (await db.selectFrom('push_subscriptions').select('id').execute())
+        .map((row) => row.id)
+        .sort();
+    expect(await ids()).toEqual([theirs.id, ...ours.slice(2)].sort());
+
+    const session = await createSession();
+    await waitForSandboxStart(owner, session.id);
+    const sandboxId = session.sandboxId ?? '';
+    const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => runner.close());
+    await runner.connect();
+    const attach = await runner.nextCommand('session.attach');
+    await runner.emit(
+      session.id,
+      attach.nextSeq,
+      Array.from({ length: 20 }, (_, i) => ({
+        ...permissionRequest,
+        payload: { ...permissionRequest.payload, requestId: `flood-${String(i)}` },
+      })),
+    );
+    const { rows } = await sql<{ n: string }>`
+      select count(*) as n from pgboss.job where name = 'notifications.push'
+    `.execute(db);
+    expect(Number(rows[0]?.n)).toBe(10);
+  });
+
   it('dedupes concurrent transactional raises, drops rolled-back jobs, retries independently, and removes 404/410 endpoints', async () => {
     await start(randomBytes(32).toString('base64url'));
     const transport = server.app.get(PushTransport);
