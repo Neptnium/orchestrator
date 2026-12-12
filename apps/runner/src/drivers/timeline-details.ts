@@ -70,10 +70,10 @@ export class ToolOutput {
   /**
    * Returns the buffered result with any truncation recorded.
    * @param fallback - Final output to use when no fragments were received.
-   * @returns The result text and truncation flag.
+   * @returns The result text, with a truncation flag when clipped.
    */
-  result(fallback: string): { output: string; truncated: boolean } {
-    if (!this.truncated) return { output: this.received ? this.text : fallback, truncated: false };
+  result(fallback: string): { output: string; truncated?: true } {
+    if (!this.truncated) return { output: this.received ? this.text : fallback };
     return { output: secrets.redactPartialTail(this.text) + TRUNCATION_NOTE, truncated: true };
   }
 }
