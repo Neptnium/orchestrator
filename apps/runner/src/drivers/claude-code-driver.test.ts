@@ -504,7 +504,9 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     try {
       const attachments = await Promise.all(
         files.map(async ({ mediaType, size }, index) => {
-          const path = join(dir, String(index));
+          const extension =
+            mediaType === 'image/png' ? '.png' : mediaType === 'application/pdf' ? '.pdf' : '';
+          const path = join(dir, `${index}${extension}`);
           await writeFile(path, Buffer.alloc(size, 0x41));
           return { id: randomUUID(), path, name: `file-${index}`, mediaType, size };
         }),
@@ -520,7 +522,9 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
         await run.result;
         const blocks = agent.seen.promptBlocks[0]?.filter(({ type }) => type !== 'text');
         expect(blocks?.map(({ type }) => type)).toEqual(files.map(({ expected }) => expected));
-        expect(blocks?.[0]).toMatchObject({ uri: pathToFileURL(attachments[0]!.path).href });
+        expect(blocks?.[0]).toMatchObject({ uri: pathToFileURL(join(dir, '0.png')).href });
+        expect(blocks?.[1]).toMatchObject({ uri: pathToFileURL(join(dir, '1.pdf')).href });
+        expect(blocks?.[9]).toMatchObject({ uri: pathToFileURL(join(dir, '9.png')).href });
       } finally {
         await run.session.close();
       }

@@ -81,6 +81,36 @@ it('advertises delivery and gives the fake agent the verified bytes outside the 
   expect((await harness.nth(sessionId, 'turn.completed')).payload.stopReason).toBe('end_turn');
 });
 
+it('stages images and PDFs with extensions derived from their media types', async () => {
+  await harness.startRunner();
+  await harness.attach(sessionId);
+  harness.storage.attachmentHandler = (_request, response) => {
+    response.end(bytes);
+  };
+  const mediaTypes = [
+    ['image/png', '.png'],
+    ['image/jpeg', '.jpg'],
+    ['image/jpg', '.jpg'],
+    ['image/gif', '.gif'],
+    ['image/webp', '.webp'],
+    ['application/pdf', '.pdf'],
+    ['application/octet-stream', ''],
+  ] as const;
+  const attachments = mediaTypes.map(([mediaType]) => ({
+    ...ref,
+    id: randomUUID(),
+    name: 'upload.txt',
+    mediaType,
+  }));
+  sendPrompt(attachments);
+  await harness.nth(sessionId, 'assistant.delta');
+  const dirs = await attachmentDirs();
+  expect(dirs).toHaveLength(1);
+  expect((await readdir(dirs[0]!)).sort()).toEqual(
+    attachments.map(({ id }, index) => `${index}-${id}${mediaTypes[index]![1]}`),
+  );
+});
+
 it.each([
   ['checksum mismatch', 200, Buffer.alloc(bytes.length), MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS],
   ['too large', 200, Buffer.concat([bytes, Buffer.from([0])]), MAX_ATTACHMENT_DOWNLOAD_ATTEMPTS],

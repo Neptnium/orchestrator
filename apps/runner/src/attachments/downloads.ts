@@ -17,6 +17,16 @@ import {
 import type { DriverAttachment } from '../drivers/agent-driver.js';
 
 const INITIAL_RETRY_DELAY_MS = 1_000;
+// Claude Code uses extensions when opening linked images and PDFs. Only fixed
+// suffixes are used here, keeping the original name out of the local path.
+const ATTACHMENT_EXTENSIONS = new Map([
+  ['image/png', '.png'],
+  ['image/jpeg', '.jpg'],
+  ['image/jpg', '.jpg'],
+  ['image/gif', '.gif'],
+  ['image/webp', '.webp'],
+  ['application/pdf', '.pdf'],
+]);
 
 /** A required prompt attachment could not be downloaded, checked or stored. */
 export class AttachmentUnavailableError extends Error {
@@ -72,7 +82,8 @@ export class AttachmentDownloads {
     const batchSignal = AbortSignal.any([signal, batch.signal]);
     const pending = refs.map(async (ref, index) => {
       try {
-        const path = join(dir, `${index}-${ref.id}`);
+        const extension = ATTACHMENT_EXTENSIONS.get(ref.mediaType) ?? '';
+        const path = join(dir, `${index}-${ref.id}${extension}`);
         await this.acquire(batchSignal);
         try {
           batchSignal.throwIfAborted();
