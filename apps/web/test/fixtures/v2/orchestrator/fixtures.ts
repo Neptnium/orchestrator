@@ -1,4 +1,11 @@
-import { OrchestratorHomeSchema } from '@app/protocol';
+import {
+  EnsureOrchestratorRequestSchema,
+  OrchestratorHomeSchema,
+  type AgentDriverId,
+  type AgentEffort,
+  type ApprovalMode,
+  type OrchestratorHome,
+} from '@app/protocol';
 import type { FixtureContribution, MockApiOptions } from '../contracts.ts';
 import { error, json } from '../responses.ts';
 import { project } from '../shared/project.ts';
@@ -12,11 +19,47 @@ import { activeHome, emptyHome, orchestratorSessions, startedHome } from './data
  */
 export type OrchestratorScenario = 'none' | 'active' | 'started' | 'unavailable' | 'failing';
 
+/** The agent settings of an orchestrator session. */
+export interface OrchestratorSettings {
+  driver: AgentDriverId;
+  model: string | null;
+  effort: AgentEffort | null;
+  approvalMode: ApprovalMode;
+}
+
 declare module '../contracts.ts' {
   interface MockApiOptions {
     /** State of the cctf-2 orchestrator; `none` (the home) by default. */
     orchestrator?: OrchestratorScenario;
+    /** Settings the home's `POST` created the session with (`started`), as the server keeps them. */
+    orchestratorSettings?: OrchestratorSettings;
   }
+}
+
+/**
+ * The home with its session's settings replaced, as the server returns a
+ * session created with them.
+ *
+ * @param home - A home with a session.
+ * @param settings - The settings, or undefined to keep the fixture's.
+ * @returns The home.
+ */
+function withSettings(home: OrchestratorHome, settings: OrchestratorSettings | undefined) {
+  if (settings === undefined || home.session === null) return home;
+  return OrchestratorHomeSchema.parse({ ...home, session: { ...home.session, ...settings } });
+}
+
+/**
+ * The settings of a session, from a home's JSON body.
+ *
+ * @param body - The response body.
+ * @returns Its session's settings, or undefined.
+ */
+function settingsOf(body: string): OrchestratorSettings | undefined {
+  const { session } = OrchestratorHomeSchema.parse(JSON.parse(body));
+  if (session === null) return undefined;
+  const { driver, model, effort, approvalMode } = session;
+  return { driver, model, effort, approvalMode };
 }
 
 /** Path of the orchestrator home of any project; the capture is the project id. */
@@ -65,7 +108,7 @@ export default {
           case 'active':
             return json(200, activeHome);
           case 'started':
-            return json(200, startedHome);
+            return json(200, withSettings(startedHome, options.orchestratorSettings));
           case 'none':
             return json(200, emptyHome);
         }
@@ -74,7 +117,7 @@ export default {
     {
       method: 'POST',
       path: HOME_PATH,
-      respond: (_request, options, match) => {
+      respond: ({ body }, options, match) => {
         switch (scenarioOf(options, match)) {
           case null:
             return error(404, 'Not Found', 'Project not found');
@@ -85,13 +128,20 @@ export default {
           case 'active':
             return json(200, activeHome);
           case 'started':
-            return json(200, startedHome);
-          case 'none':
-            return json(201, startedHome);
+            // An existing session is returned as it is, whatever the request asks.
+            return json(200, withSettings(startedHome, options.orchestratorSettings));
+          case 'none': {
+            // Created with the settings asked for.
+            const asked = EnsureOrchestratorRequestSchema.safeParse(body ?? {});
+            return json(201, withSettings(startedHome, asked.success ? asked.data : undefined));
+          }
         }
       },
-      // The session exists from now on: the next GET returns it.
-      update: (response) => (response.status === 201 ? { orchestrator: 'started' } : {}),
+      // The session exists from now on, with its settings: the next reads return it.
+      update: (response) =>
+        response.status === 201
+          ? { orchestrator: 'started', orchestratorSettings: settingsOf(response.body) }
+          : {},
     },
   ],
 } satisfies FixtureContribution;

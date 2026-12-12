@@ -34,6 +34,7 @@ import {
   STARTED_ORCHESTRATOR_ID,
   emptyHome,
   orchestratorSession,
+  startedHome,
 } from '../../../test/fixtures/v2/orchestrator/data';
 import { error, json } from '../../../test/fixtures/v2/responses';
 
@@ -377,6 +378,33 @@ describe('orchestrator home', () => {
     failPrompt = false;
     click(named<HTMLButtonElement>('main button', 'Send')!);
     await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+  });
+
+  it("sends nothing under settings other than the composer's, until the user accepts them", async () => {
+    // Another tab created the orchestrator meanwhile, in Auto-approve.
+    const existing = {
+      ...startedHome,
+      session: { ...startedHome.session!, approvalMode: 'auto_approve' as const },
+    };
+    const { requests, streams } = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === HOME_PATH
+          ? json(200, existing)
+          : undefined,
+    });
+    await sendFromHome(PROMPT);
+    // The session is returned as it is: no prompt under a mode the composer did not show.
+    await waitFor(() => hasText('already exists'));
+    expect(requests.some((request) => request.path.endsWith('/prompts'))).toBe(false);
+    expect(messageBox()?.value).toBe(PROMPT);
+    // The composer now shows the session's own settings; sending again accepts them.
+    expect(named('main button', 'Approval mode: Auto-approve')).not.toBeNull();
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    expect(
+      requests.filter((request) => request.path.endsWith('/prompts')).map((r) => r.body),
+    ).toEqual([{ text: PROMPT }]);
   });
 
   it('sends the prompt again to the session it created when the prompt failed', async () => {

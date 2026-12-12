@@ -1,4 +1,6 @@
 import {
+  AGENT_DRIVER_LABELS,
+  APPROVAL_MODE_INFO,
   DEFAULT_APPROVAL_MODE,
   PromptRequestSchema,
   type ApprovalMode,
@@ -54,15 +56,62 @@ export function defaultSelection(drivers: readonly DriverInfo[] | undefined): Mo
 }
 
 /** Which step of the first prompt failed. */
-type StartStage = 'start' | 'wait' | 'send';
+type StartStage = 'start' | 'settings' | 'wait' | 'send';
+
+/** The agent settings the home sends, or a session runs with. */
+type AgentSettings = ModelSelection & { approvalMode: ApprovalMode };
+
+/**
+ * The session `POST /api/projects/:id/orchestrator` returned runs with
+ * other settings than the composer shows: it existed already, and an
+ * existing session is returned as it is.
+ */
+class OtherSettings extends Error {
+  /**
+   * Keeps the session's settings.
+   *
+   * @param settings - What the session runs with.
+   */
+  constructor(readonly settings: AgentSettings) {
+    super('The orchestrator already exists with other settings');
+  }
+}
+
+/**
+ * The settings a session runs with.
+ *
+ * @param session - The session.
+ * @returns Its agent, model, effort and approval mode.
+ */
+function settingsOf(session: SessionSummary): AgentSettings {
+  const { driver, model, effort, approvalMode } = session;
+  return { driver, model, effort, approvalMode };
+}
+
+/**
+ * Tells whether two sets of settings differ.
+ *
+ * @param a - Settings.
+ * @param b - Other settings.
+ * @returns True when the agent, the model, the effort or the approval mode differs.
+ */
+function differ(a: AgentSettings, b: AgentSettings): boolean {
+  return (
+    a.driver !== b.driver ||
+    a.model !== b.model ||
+    a.effort !== b.effort ||
+    a.approvalMode !== b.approvalMode
+  );
+}
 
 /** Failure of the first prompt, with the request that failed. */
 class StartFailure extends Error {
   /**
    * Wraps the error of one of the two requests.
    *
-   * @param stage - `start`: creating the session; `wait`: waiting for its
-   *   runner (a prompt with files); `send`: posting the prompt.
+   * @param stage - `start`: creating the session; `settings`: it exists
+   *   with other settings; `wait`: waiting for its runner (a prompt with
+   *   files); `send`: posting the prompt.
    * @param cause - The request's error.
    */
   constructor(
@@ -82,6 +131,14 @@ class StartFailure extends Error {
 function failureText(error: unknown): string {
   if (!(error instanceof StartFailure))
     return `The orchestrator did not start: ${errorMessage(error)}`;
+  if (error.stage === 'settings' && error.cause instanceof OtherSettings) {
+    const { driver, approvalMode } = error.cause.settings;
+    return (
+      `The orchestrator already exists, with ${AGENT_DRIVER_LABELS[driver]} in ` +
+      `${APPROVAL_MODE_INFO[approvalMode].label}: your message was not sent. The composer now ` +
+      'shows its settings; send again to use them, or change them in its chat.'
+    );
+  }
   if (error.stage === 'wait' && error.cause instanceof RunnerWaitError) return error.message;
   if (error.stage !== 'start') {
     return `The orchestrator started, but your message was not sent: ${error.message}`;
@@ -127,7 +184,10 @@ export interface OrchestratorHomeProps {
  * when there is one) and then posts the prompt to it, as to any session. A
  * suggestion only fills the composer. A prompt with files waits for the
  * session's runner first: the server takes attachments only once the runner
- * announced it handles them. When the prompt fails after the session was
+ * announced it handles them. An existing session is returned as it is: when
+ * its settings differ from the composer's, nothing is sent, the composer
+ * takes the session's settings and says so, and sending again accepts them.
+ * When the prompt fails after the session was
  * created, the home stays with the text and the files: sending again finds
  * that session and posts the prompt once more. While a send is on its way
  * the draft is locked (text, files, suggestions, settings): what the
@@ -166,11 +226,15 @@ export function OrchestratorHome({
   const start = useMutation({
     mutationFn: async (prompt: FirstPrompt) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
+      const asked: AgentSettings = { ...selection, approvalMode };
       try {
-        started = await ensureOrchestrator(projectId, { ...selection, approvalMode });
+        started = await ensureOrchestrator(projectId, asked);
       } catch (error) {
         throw new StartFailure('start', error);
       }
+      // An existing session keeps its settings: never send under others than shown.
+      const actual = settingsOf(started.session);
+      if (differ(actual, asked)) throw new StartFailure('settings', new OtherSettings(actual));
       if (prompt.attachmentIds.length > 0) {
         setWaitingForRunner(true);
         try {
@@ -187,6 +251,13 @@ export function OrchestratorHome({
         throw new StartFailure('send', error);
       }
       return started;
+    },
+    onError: (error) => {
+      // Show what the session runs with: sending again accepts it.
+      if (!(error instanceof StartFailure) || !(error.cause instanceof OtherSettings)) return;
+      const { approvalMode: mode, ...selected } = error.cause.settings;
+      setChosen(selected);
+      setApprovalMode(mode);
     },
     onSuccess: (started, prompt) => {
       drafts.release(prompt.draftKeys);

@@ -24,7 +24,10 @@ V2MobileSession.html).
   `POST /api/projects/:id/orchestrator` (which returns the existing session
   when there is one), then posts the prompt to that session. A prompt with
   files first waits for the session's runner (`waitForRunner`): the server
-  takes attachments only once the runner announced `prompt.attachments`. If
+  takes attachments only once the runner announced `prompt.attachments`. An
+  existing session is returned as it is: when its agent, model, effort or
+  approval mode differ from the composer's, nothing is sent, the composer
+  takes the session's settings and says so, and sending again accepts them. If
   the prompt fails, the home keeps the text and the files, and sending again
   reaches the same session. While a send is on its way, the draft (text,
   files, suggestions, settings) is locked.
