@@ -7,6 +7,7 @@ import { archivedRoute, projectRoute } from '../features/projects/routes';
 import { InfoTab } from '../features/session/info/InfoTab';
 import { devComposerRoute } from '../features/session/composer/dev-route';
 import { NewTaskAction } from '../features/session/NewTaskButton';
+import { filesPanelTab } from '../features/session/panels/files/files-tab';
 import { homeRoute, sessionRoute } from '../features/session/routes';
 import type { ShellExtensions } from '../shell/extensions';
 import { SessionsGroup } from './sessions-section';
@@ -43,5 +44,5 @@ export const shellExtensions: ShellExtensions = {
     { id: 'new-task', Component: NewTaskAction },
     { id: 'project-task', Component: ProjectTaskAction },
   ],
-  sidePanelTabs: [{ id: 'info', label: 'Info', icon: 'list', Component: InfoTab }],
+  sidePanelTabs: [{ id: 'info', label: 'Info', icon: 'list', Component: InfoTab }, filesPanelTab],
 };

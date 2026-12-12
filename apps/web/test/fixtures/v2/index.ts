@@ -48,3 +48,14 @@ export {
   workers,
 } from './sessions.ts';
 export type { V2Stage, V2WorkerFixture } from './sessions.ts';
+export {
+  BINARY_FILE,
+  MODIFIED_FILE,
+  NEW_FILE,
+  TRUNCATED_FILE,
+  workspaceError,
+  workspaceFile,
+  workspaceGitSummary,
+  workspaceListing,
+  workspaceResponse,
+} from './workspace.ts';

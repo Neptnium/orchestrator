@@ -24,6 +24,7 @@ import { composerSessions } from './composer.ts';
 import { FIXTURE_NOW, fixtureId } from './ids.ts';
 import { project, projectRecord } from './project.ts';
 import { archivedWorkers, board, sessionDetail, sessionEvents, workers } from './sessions.ts';
+import { workspaceResponse } from './workspace.ts';
 
 /*
  * The REST API of @app/server, answered from the V2 fixtures. Pure functions:
@@ -336,6 +337,10 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
   if (method === 'GET' && suffix === '') return json(200, session.detail);
   if (method === 'PATCH' && suffix === '') {
     return json(200, patchedSession(session.detail, request.body));
+  }
+  const workspaceRoute = /^\/workspace\/(tree|file|git)$/.exec(suffix)?.[1];
+  if (method === 'GET' && workspaceRoute !== undefined) {
+    return workspaceResponse(session.detail, workspaceRoute, searchParams);
   }
   if (method === 'GET' && suffix === '/events') {
     const after = Number(searchParams.get('after') ?? '0');

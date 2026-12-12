@@ -23,10 +23,13 @@ export class ApiRequestError extends Error {
    *
    * @param message - Human-readable message, shown in the UI.
    * @param status - HTTP status, 0 for network or contract errors.
+   * @param body - Decoded error body, for routes whose errors carry more than a
+   *   message (the workspace routes' `code`); null when there was none.
    */
   constructor(
     message: string,
     readonly status: number,
+    readonly body: unknown = null,
   ) {
     super(message);
   }
@@ -110,7 +113,7 @@ async function send(method: HttpMethod, path: string, body?: unknown): Promise<R
     // Not JSON (proxy error page, empty body): fall back to the status text.
   }
   const fallback = `${response.status} ${response.statusText}`.trim();
-  throw new ApiRequestError(bodyMessage(decoded) ?? fallback, response.status);
+  throw new ApiRequestError(bodyMessage(decoded) ?? fallback, response.status, decoded);
 }
 
 /**

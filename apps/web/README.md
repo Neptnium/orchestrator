@@ -40,7 +40,8 @@ src/
                             "New task" dialog, Stop/Delete, info/ (Info tab),
                             timeline/ (the fold and the chat blocks, see "How the session page works"),
                             composer/ (composer, model picker, approval menu, queue, attachments;
-                            its own api.ts; the /dev/composer sheet)
+                            its own api.ts; the /dev/composer sheet),
+                            panels/files/ (Files tab: workspace tree, filter, preview, git footer)
     projects/               api.ts, queries.ts, the project stream (project-stream.ts: pure fold;
                             project-stream-hub.ts: one connection per scope; use-project-stream.ts:
                             useProjectStream, useProjectBoard), the sidebar's Sessions and Projects
@@ -56,6 +57,7 @@ src/
     http.ts                 fetch wrapper: cookie, JSON content type, ApiRequestError
     event-log.ts            merge events by seq (dedupe, order)
     use-session-stream.ts   EventSource hook (replay + live + resume); the caller handles status frames
+    session-event-signal.ts the batches the stream receives, for views that react to them (Files refresh)
     use-stick-to-bottom.ts  keeps a scroll container at the bottom when the user is there,
                             tells when content arrived out of view ("Jump to latest")
     use-now.ts              one shared clock for relative times ("5m", "Thinking · 12s")
@@ -145,7 +147,11 @@ link. A top-bar action receives the page it is drawn for (`{ kind: 'page' }`,
 `{ kind: 'project', projectId }` on a project's pages, or
 `{ kind: 'session', sessionId }`) and returns nothing where it does not
 apply. Each side panel tab gets a switch in the desktop top bar and a tab in
-the phone sheet. `src/shell/shell.test.tsx` registers one of each.
+the phone sheet. A tab may also give `useBadge` (a hook: the switch's count
+badge, "Files, 2 changed"), `Toolbar` (its controls, in the top bar after the
+switches while the panel is beside the chat, above the content in the sheet)
+and `fill: true` (the view fills the column edge to edge and scrolls by
+itself). `src/shell/shell.test.tsx` registers one of each.
 
 Every `+` / "+ Task" opens the same "New task" dialog, mounted once by the
 signed-in layout route (`app/shell-route.tsx`), so a creation in progress

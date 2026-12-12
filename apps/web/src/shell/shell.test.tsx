@@ -54,10 +54,12 @@ const EXTENDED: ShellExtensions = {
   sidePanelTabs: [
     ...shellExtensions.sidePanelTabs,
     {
-      id: 'files',
-      label: 'Files',
-      icon: 'folder',
-      Component: ({ sessionId }) => <p>Files of {sessionId}</p>,
+      id: 'example',
+      label: 'Example',
+      icon: 'globe',
+      Component: ({ sessionId }) => <p>Example of {sessionId}</p>,
+      useBadge: () => ({ count: 3, description: 'new' }),
+      Toolbar: ({ placement }) => <input aria-label={`Example toolbar (${placement})`} />,
     },
   ],
 };
@@ -112,15 +114,21 @@ describe('screen shell', () => {
     const group = document.querySelector('[role="group"][aria-label="Side panel view"]')!;
     expect(
       Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label')),
-    ).toEqual(['Info', 'Files']);
-    click(named<HTMLButtonElement>('button', 'Files')!);
+    ).toEqual(['Info', expect.stringMatching(/^Files/), 'Example, 3 new']);
+    expect(document.querySelector('[aria-label^="Example toolbar"]')).toBeNull();
+    click(named<HTMLButtonElement>('button', 'Example, 3 new')!);
     const aside = await waitFor(() => document.querySelector('aside'));
-    expect(aside.getAttribute('aria-label')).toBe('Files');
-    expect(aside.textContent).toBe(`Files of ${workerBySlug('elf-run').summary.id}`);
-    expect(named('button', 'Files')?.getAttribute('aria-pressed')).toBe('true');
-    expect(localStorage.getItem('shell.sidePanelTab')).toBe('"files"');
-    click(named<HTMLButtonElement>('button', 'Files')!);
+    expect(aside.getAttribute('aria-label')).toBe('Example');
+    expect(aside.textContent).toBe(`Example of ${workerBySlug('elf-run').summary.id}`);
+    expect(named('button', 'Example, 3 new')?.getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('shell.sidePanelTab')).toBe('"example"');
+    // The shown tab's toolbar sits in the top bar while the panel is beside the chat.
+    expect(
+      document.querySelector('header [aria-label="Example toolbar (top-bar)"]'),
+    ).not.toBeNull();
+    click(named<HTMLButtonElement>('button', 'Example, 3 new')!);
     expect(document.querySelector('aside')).toBeNull();
+    expect(document.querySelector('[aria-label^="Example toolbar"]')).toBeNull();
   });
 });
 

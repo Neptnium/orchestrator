@@ -8,6 +8,7 @@ import {
 } from '@app/protocol';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { mergeEvents } from './event-log';
+import { publishSessionEvents } from './session-event-signal';
 
 /**
  * State of the SSE connection: `connecting` before the first open,
@@ -99,6 +100,7 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
       const batch = pending;
       pending = [];
       setEvents((current) => mergeEvents(current, batch));
+      publishSessionEvents(sessionId, batch);
     };
 
     const end = (): void => {

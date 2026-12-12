@@ -220,7 +220,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
       panelButtonRef={panelButtonRef}
     />
   ) : (
-    <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches />}>
+    <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches sessionId={sessionId} />}>
       <SessionTab title={title} driver={session?.driver} />
       <NewTaskButton variant="tab" />
     </TopBar>
