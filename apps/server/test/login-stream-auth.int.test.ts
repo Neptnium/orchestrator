@@ -1,7 +1,10 @@
 import { rm } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthService } from '../src/auth/auth.service.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
@@ -142,6 +145,29 @@ describe('F17: login throttling', () => {
     expect(denied.status).toBe(429);
     expect(denied.headers.get('retry-after')).toBe('60');
     expect((await loginFrom(server, '192.0.2.1', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+  });
+
+  it('uses the proxy header only for the configured peer on a dual-stack listener', async () => {
+    const proxyConfig = testConfig(config.databaseUrl, {
+      ORCH_LISTEN_HOST: '::',
+      ORCH_TRUST_REAL_IP: 'true',
+      ORCH_TRUSTED_PROXIES: '192.0.2.10, 127.0.0.0/24',
+    });
+    cleanups.push(() => rm(proxyConfig.blob.dir, { recursive: true, force: true }));
+    const dualStack = await startTestServer(proxyConfig, provider);
+    cleanups.push(() => dualStack.close());
+    const { port } = (dualStack.app.getHttpServer() as Server).address() as AddressInfo;
+    const trusted = { ...dualStack, url: `http://127.0.0.1:${port.toString()}` };
+    const direct = { ...dualStack, url: `http://[::1]:${port.toString()}` };
+    const login = vi.spyOn(dualStack.app.get(AuthService), 'login');
+    try {
+      expect((await loginFrom(trusted, '192.0.2.1', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      expect((await loginFrom(direct, '192.0.2.1', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      expect(login).toHaveBeenNthCalledWith(1, ADMIN_EMAIL, ADMIN_PASSWORD, '192.0.2.1');
+      expect(login).toHaveBeenNthCalledWith(2, ADMIN_EMAIL, ADMIN_PASSWORD, '::1');
+    } finally {
+      login.mockRestore();
+    }
   });
 
   it('gives each address at most one local verification slot', async () => {

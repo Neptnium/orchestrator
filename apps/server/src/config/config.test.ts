@@ -49,6 +49,15 @@ describe('config', () => {
     expect(() => loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: origin })).toThrow(/ORCH_PUBLIC_ORIGIN/);
   });
 
+  it.each(['proxy.example', '192.0.2.1/33', '2001:db8::1/129', '192.0.2.1,'])(
+    'rejects a malformed trusted proxy entry in %s',
+    (proxies) => {
+      expect(() => loadConfig({ ...base, ORCH_TRUSTED_PROXIES: proxies })).toThrow(
+        /ORCH_TRUSTED_PROXIES/,
+      );
+    },
+  );
+
   it('F14: passes configured agent deadlines to sandbox runners', () => {
     const deadlines = {
       ORCH_AGENT_STARTUP_TIMEOUT_MS: '45000',
