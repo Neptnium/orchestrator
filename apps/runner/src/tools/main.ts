@@ -12,6 +12,8 @@
  *   (`orch-pr` on the agent's `PATH`), and prints the outcome.
  * - `submit-review --file <path|->`: submits the review of a review turn
  *   (`submit_review` on the agent's `PATH`, see `submit-review.ts`).
+ * - `artifact [--] <path>`: saves a workspace file as a session artifact
+ *   (`orch-artifact` on the agent's `PATH`).
  *
  * Only Node built-ins: the bundle stays small and starts fast.
  *
@@ -19,6 +21,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import { saveArtifact } from '../artifacts/command.js';
 import {
   MAX_CREDENTIAL_INPUT_BYTES,
   PULL_REQUEST_ANSWER_WAIT_MS,
@@ -182,11 +185,14 @@ switch (tool) {
   case 'submit-review':
     exitCode = await submitReview(rest);
     break;
+  case 'artifact':
+    exitCode = await saveArtifact(rest);
+    break;
   default: {
     const op = orchestratorCommands.find((name) => name === tool);
     if (op === undefined) {
       process.stderr.write(
-        `Usage: tools.mjs git-credential|pr|submit-review|${orchestratorCommands.join('|')} …\n`,
+        `Usage: tools.mjs git-credential|pr|submit-review|artifact|${orchestratorCommands.join('|')} …\n`,
       );
       exitCode = TOOL_EXIT_USAGE;
     } else {

@@ -17,6 +17,9 @@ export const SESSION_ID_ENV = 'ORCH_SESSION_ID';
 /** Name of the pull request command on the agent's `PATH`. */
 export const PULL_REQUEST_TOOL_NAME = 'orch-pr';
 
+/** Name of the artifact command on the agent's `PATH`. */
+export const ARTIFACT_TOOL_NAME = 'orch-artifact';
+
 /**
  * Name of the review submission command on the agent's `PATH`: the name the
  * server's review prompt gives the agent (`SUBMIT_REVIEW_TOOL` of the
@@ -86,6 +89,16 @@ export interface ToolProgress {
 
 /** A request of a tool to the runner. */
 export type ToolRequest =
+  | {
+      /** Protocol version. */
+      v: typeof TOOL_PROTOCOL_VERSION;
+      /** Saves a workspace file as an artifact. */
+      tool: 'artifact';
+      /** Session that owns the file. */
+      sessionId: string;
+      /** Absolute path as resolved by the command. */
+      path: string;
+    }
   | {
       /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */
       v: typeof TOOL_PROTOCOL_VERSION;

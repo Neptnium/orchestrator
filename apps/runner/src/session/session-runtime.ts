@@ -21,6 +21,7 @@ import {
   type OrchestratorToolResult,
   type RunnerCommand,
 } from '@app/protocol';
+import type { ArtifactUploads } from '../artifacts/uploads.js';
 import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
 import {
   DRIVER_EVENT_TYPES,
@@ -934,6 +935,39 @@ export class SessionRuntime {
    */
   private stopped(): boolean {
     return this.halted || this.store.state.detached !== null;
+  }
+
+  /**
+   * Saves one workspace file and records the server's artifact reference.
+   *
+   * @param uploads - Runner-wide upload service.
+   * @param path - Absolute path supplied by the tool.
+   * @param signal - Aborted when the caller disconnects.
+   * @returns The tool's exit code and output.
+   */
+  async saveArtifact(
+    uploads: ArtifactUploads,
+    path: string,
+    signal: AbortSignal,
+  ): Promise<ToolResponse> {
+    const workdir = this.store.state.session.workdir;
+    if (this.stopped() || workdir === null) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Open an active session with a ready workspace before saving an artifact.\n',
+      };
+    }
+    const turnId = this.turn?.turnId ?? null;
+    return uploads.save(
+      this.sessionId,
+      workdir,
+      path,
+      AbortSignal.any([signal, this.attachAbort.signal]),
+      async (artifact) =>
+        !this.stopped() &&
+        this.emit({ type: 'artifact.created', payload: { artifact, turnId, toolCallId: null } }),
+    );
   }
 
   /** One push detection, bounded by {@link PUSH_DETECTION_TIMEOUT_MS}; failures are logged. */
