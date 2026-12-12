@@ -26,7 +26,7 @@ let hidden = false;
 const sessionId = browserFixture().status.id;
 const png = Uint8Array.from(
   Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQzFoKAAH4ATnbYrd/AAAAAElFTkSuQmCC',
     'base64',
   ),
 );
