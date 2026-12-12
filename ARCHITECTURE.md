@@ -309,11 +309,14 @@ state. The browser closes after ten minutes without use or viewer (`idle`),
 when its process dies (`crashed`), when the agent closes it, and without an
 event when the session is detached or ends. It never outlives the runner:
 the runner holds a pipe the browser exits on, so even a killed runner takes
-its browser with it.
+its browser with it. When a recovered session's log still shows an open
+browser, the new runner records `browser.closed` with reason `crashed`.
 
 **Frames only flow while somebody watches, and only the latest.** The first
 viewer of a session makes the server send `screencast_start`; the last one
-leaving, `screencast_stop`. The runner keeps one pending picture and
+leaving, `screencast_stop`. The relay sends the stop for that stream even
+while other browser requests are pending, and cleans up a start whose
+reply timed out. The runner keeps one pending picture and
 acknowledges each picture to Chromium when it sends or drops it. A newer
 picture replaces the one still waiting. The runner sends when the socket has
 at most 256 KiB waiting and 100 ms have passed since the previous frame.
@@ -512,15 +515,15 @@ session and eight requests waiting per runner connection.
     `Host` is not local.
   - **Chromium runs without its own sandbox** (`--no-sandbox`), in the
     sandbox image only (`ORCH_BROWSER_NO_SANDBOX=1`; the runner's default
-    keeps the sandbox). In a container as the provider creates it there is
-    no alternative, checked with Chromium 156 on Docker 29:
+    keeps the sandbox). The probes with Chromium 156 on Docker 29 used a
+    provider-shaped container with default seccomp and capabilities:
 
-    | Container                                                   | Chromium's sandbox                                                             |
-    | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
-    | as created today (default seccomp profile and capabilities) | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
-    | plus `no-new-privileges` (the planned hardening)            | fails: the setuid helper is no longer root                                     |
-    | `seccomp=unconfined`                                        | starts                                                                         |
-    | `--cap-add SYS_ADMIN`                                       | starts                                                                         |
+    | Container                                        | Chromium's sandbox                                                             |
+    | ------------------------------------------------ | ------------------------------------------------------------------------------ |
+    | default seccomp profile and capabilities         | fails: the setuid helper cannot create namespaces, user namespaces are blocked |
+    | plus `no-new-privileges` (the planned hardening) | fails: the setuid helper is no longer root                                     |
+    | `seccomp=unconfined`                             | starts                                                                         |
+    | `--cap-add SYS_ADMIN`                            | starts                                                                         |
 
     The settings that allow Chromium's sandbox broaden the kernel surface
     available to every container process. The image keeps the provider's
@@ -528,6 +531,7 @@ session and eight requests waiting per runner connection.
     isolation boundary. A compromised renderer can access the workspace,
     passwordless `sudo`, the runner token readable by the sandbox user, the
     local tool socket, and any network services reachable from the sandbox.
+    The sandbox's agent credentials have the same exposure described above.
     For a session with Git credentials, the same tool socket can request
     the repository access described above.
     Chromium starts with a temporary profile, a filtered environment, and

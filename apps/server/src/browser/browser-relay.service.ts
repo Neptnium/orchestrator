@@ -327,20 +327,16 @@ export class BrowserRelay implements OnModuleDestroy {
     watch.latest = null;
     this.streaming.add(link);
     const result = await this.send(link, watch.sessionId, { op: 'screencast_start', streamId });
-    if (this.watches.get(watch.sessionId) !== watch) {
-      // Everybody left while the runner answered: nobody watches its stream.
-      if (result.status === 'ok') {
-        void this.send(link, watch.sessionId, { op: 'screencast_stop', streamId });
-      }
-      return;
-    }
+    if (this.watches.get(watch.sessionId) !== watch) return;
     // Replaced meanwhile: the runner went away, or came back on a new connection.
     if (watch.starting !== streamId) return;
-    watch.starting = null;
     if (result.status === 'error') {
+      // The runner may have started capturing before the reply timed out.
+      if (result.error.code !== 'timeout') watch.starting = null;
       this.end(watch, result.error);
       return;
     }
+    watch.starting = null;
     watch.streamId = streamId;
     // Set by `onFrame` while the runner answered: its first picture, if it overtook the answer.
     const first = latestFrame(watch);
@@ -431,16 +427,24 @@ export class BrowserRelay implements OnModuleDestroy {
 
   /**
    * Tells the runner to stop the stream of a session nobody watches anymore.
-   * A start still waiting for its answer stops its own stream ({@link BrowserRelay.start}).
+   * This can also cancel a start whose answer has yet to arrive.
+   * Cleanup does not wait for a reply or occupy a slot in the request pool.
    *
    * @param watch - The session, already removed from the watched ones.
    */
   private stop(watch: Watch): void {
-    const { link, streamId } = watch;
+    const { link } = watch;
+    const streamId = watch.streamId ?? watch.starting;
     watch.latest = null;
     watch.streamId = null;
+    watch.starting = null;
     if (link === null || streamId === null) return;
-    void this.send(link, watch.sessionId, { op: 'screencast_stop', streamId });
+    link.send({
+      type: 'browser.request',
+      requestId: randomUUID(),
+      sessionId: watch.sessionId,
+      request: { op: 'screencast_stop', streamId },
+    });
   }
 
   /**

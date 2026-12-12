@@ -31,7 +31,7 @@ export function browserFailure(code: BrowserErrorCode, message: string): Browser
 
 /**
  * The browser requests waiting on one runner connection: a user's commands
- * and the start and stop of the frame stream.
+ * and the start of the frame stream. A stream stop does not wait for an answer.
  *
  * @remarks
  * Like the workspace RPC: a request is sent once, never stored and never

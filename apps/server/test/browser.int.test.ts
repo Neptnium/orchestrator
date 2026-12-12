@@ -507,13 +507,47 @@ describe('viewer stream', () => {
     const impatient = await open();
     const start = await nextRequest('screencast_start');
     await impatient.close();
-    await sleep(100);
-    reply(start);
     const stop = await nextRequest('screencast_stop');
+    reply(start);
     expect(stop.request).toMatchObject({
       streamId: start.request.op === 'screencast_start' ? start.request.streamId : '',
     });
   });
+
+  it('stops the stream when the last viewer leaves with a full request pool', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const streamId = await acceptStream();
+    await waitFor(() => viewer.ready[0], 'ready');
+    const pending = Array.from({ length: MAX_BROWSER_REQUESTS_IN_FLIGHT }, () =>
+      command({ op: 'reload' }),
+    );
+    const requests = [];
+    for (const _ of pending) requests.push(await nextRequest('reload'));
+    try {
+      await viewer.close();
+      expect((await nextRequest('screencast_stop')).request).toEqual({
+        op: 'screencast_stop',
+        streamId,
+      });
+    } finally {
+      for (const request of requests) reply(request);
+      await Promise.all(pending);
+    }
+  });
+
+  it('sends cleanup when a screencast start times out', async () => {
+    await runner.connect([], ['browser']);
+    const viewer = await open();
+    const start = await nextRequest('screencast_start');
+    if (start.request.op !== 'screencast_start') throw new Error('Expected a screencast start');
+    await waitFor(() => viewer.error, 'the viewer timeout', 20_000);
+    expect(viewer.error).toMatchObject({ code: 'timeout' });
+    expect((await nextRequest('screencast_stop')).request).toEqual({
+      op: 'screencast_stop',
+      streamId: start.request.streamId,
+    });
+  }, 40_000);
 
   it('does not let a slow viewer delay a fast one: the slow one skips frames', async () => {
     await runner.connect([], ['browser']);
