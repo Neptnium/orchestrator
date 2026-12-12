@@ -345,6 +345,38 @@ describe('ProjectStream', () => {
     expect(closed).toBe(1);
   });
 
+  it('reconnects when the archived count changes with no session frame to carry it', async () => {
+    scope.limit = 2;
+    const old = scope.put(session({ archivedAt: '2026-12-09T23:00:00.000Z' }));
+    scope.put(session());
+    scope.put(session());
+    await open();
+    // Unarchived, but older than the two active sessions: it stays out of the list.
+    scope.change(old.id, { archivedAt: null });
+    stream.onProjectChanged();
+    await settle();
+    expect(sink.sessionFrames()).toEqual([]);
+    expect(sink.ended).toBe(true);
+  });
+
+  it('waits for a coalesced frame to carry a new archived count', async () => {
+    const busy = scope.put(session());
+    await open();
+    scope.change(busy.id, { lastSeq: 2 });
+    stream.onSessionChanged(busy.id);
+    await settle();
+    scope.change(busy.id, { archivedAt: '2026-12-10T23:00:00.000Z' });
+    stream.onProjectChanged();
+    await settle();
+    expect(sink.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(TIMINGS.coalesceMs);
+    expect(sink.sessionFrames(busy.id).at(-1)).toMatchObject({
+      session: { archivedAt: '2026-12-10T23:00:00.000Z' },
+      archivedSessionCount: 1,
+    });
+    expect(sink.ended).toBe(false);
+  });
+
   it('sends an unarchived session back as an upsert', async () => {
     const back = scope.put(session({ archivedAt: '2026-12-09T23:00:00.000Z' }));
     await open();

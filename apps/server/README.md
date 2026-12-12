@@ -88,8 +88,9 @@ project and get their activity from their history.
   snapshot). The login
   session is checked before every write and every second; the stream ends
   after logout or expiry. It also ends when newer sessions push a session
-  the client holds out of the 500-session list, so the client reconnects to
-  the bounded list. Each refresh reads its data in one repeatable-read
+  the client holds out of the 500-session list, or when the archived count
+  changes with no frame to carry it, so the client reconnects to a fresh
+  snapshot. Each refresh reads its data in one repeatable-read
   transaction. Keep-alive comment every 15 s.
 
 ## Commands

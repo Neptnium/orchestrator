@@ -1228,8 +1228,9 @@ then returns 401). While the response buffer is full the server skips
 frames and re-reads once it drains; after 30 s without drain it closes the
 stream, and the reconnecting client gets a new `snapshot`. The active list
 is bounded (500 sessions, newest first): when newer sessions push out a
-session the client holds, the server also ends the stream, so the client
-reconnects to the bounded list. The sidebar opens
+session the client holds, or when the archived count changes with no
+`session` or `session-removed` frame to carry it, the server also ends the
+stream, so the client reconnects to a fresh snapshot. The sidebar opens
 the stream of the selected project and of `none` only (each stream holds a
 connection).
 

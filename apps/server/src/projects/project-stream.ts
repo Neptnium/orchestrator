@@ -131,7 +131,8 @@ interface HeldSession {
  *   `drainTimeoutMs` ends the stream, as on the session stream.
  * - The active list is bounded (`MAX_LISTED_SESSIONS`). When newer
  *   sessions push a session the client holds out of it, the stream ends:
- *   the client reconnects and gets the bounded list in a new snapshot.
+ *   the client reconnects and gets the bounded list in a new snapshot. So
+ *   does an archived count that changed with no frame to carry it.
  * - The login session is checked before every write and once per
  *   `authPollMs`; the stream ends after logout or expiry, or when the
  *   check fails or stalls.
@@ -139,6 +140,8 @@ interface HeldSession {
 export class ProjectStream {
   private readonly held = new Map<string, HeldSession>();
   private archivedIds = new Set<string>();
+  /** The archived count the client last received (snapshot or frame). */
+  private sentCount = 0;
   private projectJson: string | null = null;
   private snapshotSent = false;
   private fullDue = false;
@@ -313,6 +316,7 @@ export class ProjectStream {
       });
     }
     this.archivedIds = new Set(archived.ids);
+    this.sentCount = archived.count;
     this.projectJson = JSON.stringify(project);
     this.snapshotSent = true;
   }
@@ -382,6 +386,12 @@ export class ProjectStream {
       if (session?.archivedAt != null) this.offer(session, archived.count, now);
     }
     for (const session of sessions) this.offer(session, archived.count, now);
+    // A count change no frame carried (an archived session unarchived but
+    // left out of the bounded list, or deleted past the archived ids
+    // bound): the client reconnects and gets it in a new snapshot. Not
+    // while frames wait (the client is behind, or a frame is coalesced):
+    // they carry the count when they are written.
+    if (archived.count !== this.sentCount && !this.blocked && this.due.size === 0) this.close();
   }
 
   /**
@@ -419,6 +429,7 @@ export class ProjectStream {
       const frame: ProjectSessionFrame = { session, archivedSessionCount };
       if (this.writeFrame(PROJECT_SSE_EVENT_NAMES.session, frame)) {
         this.archivedIds.add(session.id);
+        this.sentCount = archivedSessionCount;
       }
       return;
     }
@@ -430,6 +441,7 @@ export class ProjectStream {
     }
     const frame: ProjectSessionFrame = { session, archivedSessionCount };
     if (!this.writeFrame(PROJECT_SSE_EVENT_NAMES.session, frame)) return;
+    this.sentCount = archivedSessionCount;
     if (archived) {
       this.held.delete(session.id);
       this.archivedIds.add(session.id);
@@ -449,6 +461,7 @@ export class ProjectStream {
     if (!this.held.has(sessionId) && !this.archivedIds.has(sessionId)) return;
     const frame: ProjectSessionRemovedFrame = { sessionId, archivedSessionCount };
     if (!this.writeFrame(PROJECT_SSE_EVENT_NAMES.sessionRemoved, frame)) return;
+    this.sentCount = archivedSessionCount;
     this.held.delete(sessionId);
     this.archivedIds.delete(sessionId);
     this.due.delete(sessionId);
