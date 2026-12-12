@@ -227,6 +227,8 @@ describe('phone layout', () => {
     expect(focused()).toBe(open);
 
     click(open);
+    // elf-run is cctf-2's oldest session: past the first six rows.
+    click(await waitFor(() => named<HTMLButtonElement>('[role="dialog"] button', 'Show 3 more')));
     const link = await waitFor(() =>
       Array.from(document.querySelectorAll<HTMLAnchorElement>('[role="dialog"] a')).find((a) =>
         a.textContent.includes('(elf-run)'),

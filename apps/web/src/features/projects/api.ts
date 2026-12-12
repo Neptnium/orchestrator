@@ -1,0 +1,170 @@
+import {
+  DriverInfoSchema,
+  ProjectListSchema,
+  ProjectSchema,
+  SessionDetailSchema,
+  SessionSummarySchema,
+  type CreateProjectRequest,
+  type CreateSessionRequest,
+  type DriverInfo,
+  type Project,
+  type ProjectScope,
+  type SessionDetail,
+  type SessionSummary,
+  type UpdateProjectRequest,
+  type UpdateSessionRequest,
+} from '@app/protocol';
+import { apiJson } from '../../lib/http';
+
+/*
+ * Project routes of the REST API, and the session routes the sidebar uses
+ * (docs/protocol.md "REST API", "Projects", "Session metadata"). Responses
+ * are validated with the protocol schemas.
+ */
+
+/** Schema of `GET /api/sessions`. */
+const SessionListSchema = SessionSummarySchema.array();
+
+/** Schema of `GET /api/drivers`. */
+const DriverListSchema = DriverInfoSchema.array();
+
+/**
+ * Builds the path of a project or one of its sub-resources.
+ *
+ * @param scope - Project id, or `none` for the project-less sessions (stream only).
+ * @param suffix - Path after the id, starting with `/`, or empty.
+ * @returns The path.
+ */
+function projectPath(scope: ProjectScope, suffix = ''): string {
+  return `/api/projects/${encodeURIComponent(scope)}${suffix}`;
+}
+
+/**
+ * `GET /api/projects`: the user's projects, archived ones included, by name.
+ *
+ * @returns The projects.
+ * @throws ApiRequestError when the request fails.
+ */
+export function fetchProjects(): Promise<Project[]> {
+  return apiJson('GET', '/api/projects', ProjectListSchema);
+}
+
+/**
+ * `GET /api/projects/:id`: one project.
+ *
+ * @param projectId - Project id.
+ * @returns The project.
+ * @throws ApiRequestError with status 404 when the project does not exist.
+ */
+export function fetchProject(projectId: string): Promise<Project> {
+  return apiJson('GET', projectPath(projectId), ProjectSchema);
+}
+
+/**
+ * `POST /api/projects`: creates a project.
+ *
+ * @param request - Name and repository; default branch, branch prefix, colour
+ *   and initial are optional (the server fills them in).
+ * @returns The new project.
+ * @throws ApiRequestError when the request fails (400 when invalid).
+ */
+export function createProject(request: CreateProjectRequest): Promise<Project> {
+  return apiJson('POST', '/api/projects', ProjectSchema, request);
+}
+
+/**
+ * `PATCH /api/projects/:id`: changes a project's settings, or archives it.
+ *
+ * @param projectId - Project id.
+ * @param request - Fields to change, at least one.
+ * @returns The updated project.
+ * @throws ApiRequestError when the request fails.
+ */
+export function updateProject(projectId: string, request: UpdateProjectRequest): Promise<Project> {
+  return apiJson('PATCH', projectPath(projectId), ProjectSchema, request);
+}
+
+/**
+ * Archives or restores a project (`PATCH { archived }`).
+ *
+ * @param projectId - Project id.
+ * @param archived - True to archive, false to restore.
+ * @returns The updated project.
+ * @throws ApiRequestError when the request fails.
+ */
+export function setProjectArchived(projectId: string, archived: boolean): Promise<Project> {
+  return updateProject(projectId, { archived });
+}
+
+/**
+ * `GET /api/sessions?projectId=&archived=`: the sessions of a scope.
+ *
+ * @param scope - A project id, `none` for the project-less sessions, or
+ *   null for every session.
+ * @param archived - True lists the archived sessions only; false (the
+ *   default) the others.
+ * @returns Session summaries, newest first (at most 500).
+ * @throws ApiRequestError when the request fails (404 for an unknown project).
+ */
+export function fetchScopeSessions(
+  scope: ProjectScope | null,
+  archived = false,
+): Promise<SessionSummary[]> {
+  const query = new URLSearchParams();
+  if (scope !== null) query.set('projectId', scope);
+  if (archived) query.set('archived', 'true');
+  const search = query.toString();
+  return apiJson('GET', `/api/sessions${search === '' ? '' : `?${search}`}`, SessionListSchema);
+}
+
+/**
+ * `POST /api/sessions`: creates a session, here a worker in a project.
+ *
+ * @param request - Name, project, role, title, driver.
+ * @returns The new session.
+ * @throws ApiRequestError when the request fails (409 for an archived
+ *   project or an unavailable driver, 429 at the sandbox limit).
+ */
+export function createProjectSession(request: CreateSessionRequest): Promise<SessionDetail> {
+  return apiJson('POST', '/api/sessions', SessionDetailSchema, request);
+}
+
+/**
+ * `PATCH /api/sessions/:id`: changes a session's title, pin or archive state.
+ *
+ * @param sessionId - Session id.
+ * @param request - Fields to change, at least one.
+ * @returns The updated session.
+ * @throws ApiRequestError when the request fails.
+ */
+export function updateSession(
+  sessionId: string,
+  request: UpdateSessionRequest,
+): Promise<SessionDetail> {
+  return apiJson(
+    'PATCH',
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    SessionDetailSchema,
+    request,
+  );
+}
+
+/**
+ * `GET /api/drivers`: agent drivers and whether this server can use them.
+ *
+ * @returns One entry per driver.
+ * @throws ApiRequestError when the request fails.
+ */
+export function fetchDrivers(): Promise<DriverInfo[]> {
+  return apiJson('GET', '/api/drivers', DriverListSchema);
+}
+
+/**
+ * Path of a scope's project stream (`GET /api/projects/:scope/stream`).
+ *
+ * @param scope - Project id, or `none` for the project-less sessions.
+ * @returns The path.
+ */
+export function projectStreamPath(scope: ProjectScope): string {
+  return projectPath(scope, '/stream');
+}

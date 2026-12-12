@@ -63,4 +63,20 @@ describe('computePosition', () => {
     expect(computePosition(anchor(950, 100), BOX, VIEWPORT, 'bottom-start', 6).left).toBe(792);
     expect(computePosition(anchor(-50, 100), BOX, VIEWPORT, 'bottom-end', 6).left).toBe(8);
   });
+
+  it('places a right-start box beside the anchor, tops aligned, flipping to the left', () => {
+    expect(computePosition(anchor(100, 100), BOX, VIEWPORT, 'right-start', 8)).toEqual({
+      top: 100,
+      left: 208,
+      side: 'right',
+      maxHeight: 784,
+    });
+    // No room on the right: on the left of the anchor.
+    expect(computePosition(anchor(750, 100), BOX, VIEWPORT, 'right-start', 8)).toMatchObject({
+      left: 542,
+      side: 'left',
+    });
+    // Near the bottom: moved up to stay inside the viewport.
+    expect(computePosition(anchor(100, 760), BOX, VIEWPORT, 'right-start', 8).top).toBe(642);
+  });
 });

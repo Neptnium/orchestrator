@@ -53,7 +53,7 @@ export function errorMessage(error: unknown): string {
 }
 
 /** HTTP methods the app uses. */
-export type HttpMethod = 'GET' | 'POST' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 /**
  * Extracts the message of an API error body (`{statusCode, error, message}`).

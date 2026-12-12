@@ -1,14 +1,20 @@
 import {
   AttachmentRefSchema,
   DriverInfoSchema,
+  ProjectSchema,
   SessionDetailSchema,
   queuedPrompts,
+  defaultProjectColor,
+  projectInitial,
+  sessionSlug,
+  workerBranchName,
   type AgentDriverId,
   type AgentEffort,
   type ApiError,
   type CommandAccepted,
   type DriverInfo,
   type EventsPage,
+  type Project,
   type SessionDetail,
   type SessionEvent,
 } from '@app/protocol';
@@ -16,7 +22,7 @@ import { account } from './account.ts';
 import { composerSessions } from './composer.ts';
 import { FIXTURE_NOW, fixtureId } from './ids.ts';
 import { project, projectRecord } from './project.ts';
-import { board, sessionDetail, sessionEvents, workers } from './sessions.ts';
+import { archivedWorkers, board, sessionDetail, sessionEvents, workers } from './sessions.ts';
 
 /*
  * The REST API of @app/server, answered from the V2 fixtures. Pure functions:
@@ -132,28 +138,48 @@ export const uploadedAttachment = AttachmentRefSchema.parse({
 /** Id given to the session `POST /api/sessions` creates. */
 export const CREATED_SESSION_ID = fixtureId(2, 100);
 
+/** Id given to the project `POST /api/projects` creates. */
+export const CREATED_PROJECT_ID = fixtureId(5, 100);
+
+/**
+ * Reads a request body as an object of unknown fields.
+ *
+ * @param body - Decoded JSON body.
+ * @returns Its fields, or an empty object.
+ */
+function fields(body: unknown): Record<string, unknown> {
+  return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+}
+
 /**
  * What `POST /api/sessions` answers: a new session, starting, with its
- * sandbox being provisioned. The mock keeps no state: the new id is not
- * known to the other routes.
+ * sandbox being provisioned. In the cctf-2 project a worker gets its branch
+ * (`ao/<slug>/root`) and the project's repository, as on the server. The
+ * mock keeps no state: the new id is not known to the other routes.
  *
- * @param body - Request body (`name`, `repoUrl`, `driver`).
+ * @param body - Request body (`name`, `repoUrl`, `driver`, `projectId`, `role`, `title`).
  * @returns The new session, parsed (schema defaults applied).
  */
 export function createdSession(body: unknown): SessionDetail {
-  const input = (typeof body === 'object' && body !== null ? body : {}) as {
-    name?: unknown;
-    repoUrl?: unknown;
-    driver?: unknown;
-  };
+  const input = fields(body);
   const driver: AgentDriverId =
     input.driver === 'claude-code' || input.driver === 'codex' ? input.driver : 'fake';
+  const name = typeof input.name === 'string' ? input.name.trim() : 'New session';
+  const inProject = input.projectId === project.id;
+  const role = input.role === 'orchestrator' || input.role === 'reviewer' ? input.role : 'worker';
   return SessionDetailSchema.parse({
     id: CREATED_SESSION_ID,
-    name: typeof input.name === 'string' ? input.name.trim() : 'New session',
+    name,
     status: 'provisioning',
     driver,
-    repoUrl: typeof input.repoUrl === 'string' ? input.repoUrl : null,
+    repoUrl: inProject ? project.repoUrl : typeof input.repoUrl === 'string' ? input.repoUrl : null,
+    projectId: inProject ? project.id : null,
+    role,
+    title: typeof input.title === 'string' ? input.title.trim() : null,
+    branch:
+      inProject && role === 'worker'
+        ? workerBranchName(project.branchPrefix, sessionSlug(name))
+        : null,
     sandboxId: fixtureId(3, 100),
     lastSeq: 1,
     createdAt: FIXTURE_NOW,
@@ -174,6 +200,60 @@ export function createdSession(body: unknown): SessionDetail {
 }
 
 /**
+ * What `POST /api/projects` answers: the new project, with the server's
+ * defaults (`main`, `orch`, the colour and initial of its name).
+ *
+ * @param body - Request body (`name`, `repoUrl`, optional settings).
+ * @returns The new project, parsed.
+ */
+export function createdProject(body: unknown): Project {
+  const input = fields(body);
+  const name = typeof input.name === 'string' ? input.name.trim() : 'New project';
+  return ProjectSchema.parse({
+    id: CREATED_PROJECT_ID,
+    name,
+    repoUrl: typeof input.repoUrl === 'string' ? input.repoUrl : project.repoUrl,
+    defaultBranch: typeof input.defaultBranch === 'string' ? input.defaultBranch : 'main',
+    branchPrefix: typeof input.branchPrefix === 'string' ? input.branchPrefix : 'orch',
+    color: typeof input.color === 'string' ? input.color : defaultProjectColor(name),
+    initial: typeof input.initial === 'string' ? input.initial : projectInitial(name),
+    createdAt: FIXTURE_NOW,
+    updatedAt: FIXTURE_NOW,
+  });
+}
+
+/**
+ * What `PATCH /api/sessions/:id` answers: the session with the request's
+ * title, pin and archive changes (nothing is stored).
+ *
+ * @param detail - The session.
+ * @param body - Request body (`title`, `pinned`, `archived`).
+ * @returns The updated session.
+ */
+function patchedSession(detail: SessionDetail, body: unknown): SessionDetail {
+  const input = fields(body);
+  const next = { ...detail, updatedAt: FIXTURE_NOW };
+  if (input.title === null || typeof input.title === 'string') next.title = input.title;
+  if (typeof input.pinned === 'boolean') next.pinnedAt = input.pinned ? FIXTURE_NOW : null;
+  if (typeof input.archived === 'boolean') next.archivedAt = input.archived ? FIXTURE_NOW : null;
+  return SessionDetailSchema.parse(next);
+}
+
+/**
+ * What `PATCH /api/projects/:id` answers for cctf-2: the project with the
+ * request's changes (nothing is stored; the repository never changes).
+ *
+ * @param body - Request body.
+ * @returns The updated project.
+ */
+function patchedProject(body: unknown): Project {
+  const { repoUrl: _repoUrl, archived, ...changes } = fields(body);
+  const next: Record<string, unknown> = { ...projectRecord(), ...changes, updatedAt: FIXTURE_NOW };
+  if (typeof archived === 'boolean') next.archivedAt = archived ? FIXTURE_NOW : null;
+  return ProjectSchema.parse(next);
+}
+
+/**
  * Finds the detail and events of a session id.
  *
  * @param sessionId - Session id from the URL.
@@ -182,7 +262,9 @@ export function createdSession(body: unknown): SessionDetail {
 function findSession(
   sessionId: string,
 ): { detail: SessionDetail; events: SessionEvent[] } | undefined {
-  const fixture = workers.find((candidate) => candidate.summary.id === sessionId);
+  const fixture = [...workers, ...archivedWorkers].find(
+    (candidate) => candidate.summary.id === sessionId,
+  );
   if (fixture === undefined) {
     const composer = composerSessions.find((candidate) => candidate.detail.id === sessionId);
     return composer === undefined ? undefined : { ...composer, events: [...composer.events] };
@@ -194,9 +276,10 @@ function findSession(
  * Answers a REST request from the fixtures, like `@app/server` would.
  *
  * @remarks
- * Mutations (create, prompts, permissions, cancel, stop, delete, config,
- * cancelling a queued prompt, uploads) are accepted and change nothing: screenshots show a fixed state. The session streams are not
- * served here (see {@link sessionStreams}), nor is the project stream yet.
+ * Mutations (create, update, prompts, permissions, cancel, stop, delete,
+ * config, cancelling a queued prompt, uploads) are accepted and change
+ * nothing: screenshots show a fixed state. The session and project streams
+ * are not served here (see {@link sessionStreams} and `projectStreams`).
  *
  * @param request - Method, path and query.
  * @param options - Whether the user is logged in.
@@ -214,21 +297,27 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
   if (method === 'GET' && pathname === '/api/drivers') return json(200, drivers);
   if (method === 'POST' && pathname === '/api/attachments') return json(201, uploadedAttachment);
   if (method === 'GET' && pathname === '/api/projects') return json(200, [projectRecord()]);
+  if (method === 'POST' && pathname === '/api/projects') {
+    return json(201, createdProject(request.body));
+  }
   if (method === 'GET' && pathname === `/api/projects/${project.id}`) {
     return json(200, projectRecord());
+  }
+  if (method === 'PATCH' && pathname === `/api/projects/${project.id}`) {
+    return json(200, patchedProject(request.body));
   }
   if (method === 'GET' && pathname === `/api/projects/${project.id}/board`) return json(200, board);
   if (method === 'POST' && pathname === '/api/sessions') {
     return json(201, createdSession(request.body));
   }
   if (method === 'GET' && pathname === '/api/sessions') {
-    // `projectId` is a project id or `none` (project-less sessions); none archived.
+    // `projectId` is a project id or `none` (project-less sessions); newest first.
     const scope = searchParams.get('projectId');
     const archived = searchParams.get('archived') === 'true';
-    const summaries = workers
+    const summaries = (archived ? archivedWorkers : workers)
       .map((fixture) => fixture.summary)
       .filter((summary) => scope === null || (summary.projectId ?? 'none') === scope)
-      .filter(() => !archived);
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return json(200, summaries);
   }
 
@@ -239,6 +328,9 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
   const suffix = match[2] ?? '';
 
   if (method === 'GET' && suffix === '') return json(200, session.detail);
+  if (method === 'PATCH' && suffix === '') {
+    return json(200, patchedSession(session.detail, request.body));
+  }
   if (method === 'GET' && suffix === '/events') {
     const after = Number(searchParams.get('after') ?? '0');
     const limit = Number(searchParams.get('limit') ?? '500');
@@ -294,8 +386,8 @@ export interface SessionStreamFixture {
 }
 
 /**
- * Streams of every fixture session (SPEC's workers and the composer's
- * sessions), keyed by session id, for the harness's
+ * Streams of every fixture session (SPEC's workers, the archived one and
+ * the composer's sessions), keyed by session id, for the harness's
  * `EventSource` stand-in (Playwright can fulfil a request but cannot keep a
  * response open, so a real SSE stream would end and reconnect).
  *
@@ -303,7 +395,7 @@ export interface SessionStreamFixture {
  */
 export function sessionStreams(): Record<string, SessionStreamFixture> {
   const entries: [string, SessionStreamFixture][] = [
-    ...workers.map((fixture): [string, SessionStreamFixture] => [
+    ...[...workers, ...archivedWorkers].map((fixture): [string, SessionStreamFixture] => [
       fixture.summary.id,
       { status: sessionDetail(fixture), events: sessionEvents(fixture) },
     ]),

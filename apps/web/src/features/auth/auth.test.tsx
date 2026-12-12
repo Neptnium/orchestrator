@@ -111,16 +111,18 @@ describe('login', () => {
 });
 
 describe('sidebar session list', () => {
-  it('lists every session newest first, with its status and the open one selected', async () => {
+  it('lists sessions by project, newest first, with their status and the open one selected', async () => {
     const elfRun = workerBySlug('elf-run');
     await renderApp({ route: `/sessions/${elfRun.summary.id}` });
     const nav = document.querySelector('nav[aria-label="Main"]')!;
+    // The project-less session, then cctf-2's six newest and the open one (its oldest).
     const links = await waitFor(() => {
       const found = Array.from(nav.querySelectorAll<HTMLAnchorElement>('a[href^="/sessions/"]'));
-      return found.length === 10 ? found : null;
+      return found.length === 8 ? found : null;
     });
-    // Newest first: the last row of SPEC's table was created last.
     expect(links[0]?.textContent).toContain('Liste des challenges');
+    // Newest first: the last row of SPEC's table was created last.
+    expect(links[1]?.textContent).toContain('(sleigh-bus)');
     expect(links.at(-1)?.textContent).toContain('(elf-run)');
     expect(links.at(-1)?.textContent).toContain('Working');
     expect(links.at(-1)?.getAttribute('aria-current')).toBe('page');
