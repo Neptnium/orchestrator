@@ -38,12 +38,13 @@ import {
   spawnGroups,
 } from '@app/protocol';
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { SessionsService } from '../src/sessions/sessions.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -1307,6 +1308,27 @@ describe('idempotency by request id', () => {
     expect(await sessionIds(project.id, 'worker')).toEqual([
       okOf(answer, 'create_worker').worker.sessionId,
     ]);
+  });
+
+  it('answers ok when the worker was created and only reading it back failed', async () => {
+    const { project, lead } = await startOrchestrator();
+    // The creation commits, then the read that follows it fails.
+    const read = vi
+      .spyOn(server.app.get(SessionsService), 'get')
+      .mockRejectedValueOnce(new Error('connection lost'));
+    cleanups.push(() => {
+      read.mockRestore();
+      return Promise.resolve();
+    });
+    const requestId = randomUUID();
+    const request = creation({ title: 'Read back fails' });
+    const answer = await lead.ask(request, requestId);
+    expect(read).toHaveBeenCalledTimes(1);
+    // The worker exists: the tool call succeeded, and is not made again.
+    const worker = okOf(answer, 'create_worker').worker;
+    expect(await sessionIds(project.id, 'worker')).toEqual([worker.sessionId]);
+    expect(await lead.ask(request, requestId)).toEqual(answer);
+    expect(await sessionIds(project.id, 'worker')).toEqual([worker.sessionId]);
   });
 
   it('answers after a server restart a request it served before', async () => {

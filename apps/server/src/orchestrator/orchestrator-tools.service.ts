@@ -175,6 +175,8 @@ export class OrchestratorToolsService implements OnModuleDestroy {
   private readonly logger: JsonLogger;
   /** Requests being served, so shutdown can wait for them. */
   private readonly serving = new Set<Promise<unknown>>();
+  /** Set at shutdown: a request that starts afterwards is not served. */
+  private closed = false;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -194,6 +196,9 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    * @returns The `result` to answer; never rejects.
    */
   handle(sandboxId: string, message: OrchestratorRequestMessage): Promise<OrchestratorToolResult> {
+    // Its connection is closing: the runner repeats the request, with the
+    // same id, to the server that answers next.
+    if (this.closed) return Promise.resolve(toolFailure('internal', 'The server is stopping.'));
     const serving = this.serve(sandboxId, message).catch((error: unknown) => {
       if (error instanceof Replayed) return error.result;
       if (error instanceof ToolRefusal) return toolFailure(error.code, error.message);
@@ -211,6 +216,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
 
   /** Waits for the requests being served, so none runs on a closed database pool. */
   async onModuleDestroy(): Promise<void> {
+    this.closed = true;
     await Promise.allSettled([...this.serving]);
   }
 
@@ -441,7 +447,17 @@ export class OrchestratorToolsService implements OnModuleDestroy {
         },
       });
     } catch (error) {
-      if (!(error instanceof HttpException)) throw error;
+      if (!(error instanceof HttpException)) {
+        // The creation may have committed before something after it failed
+        // (reading the session back). The stored answer tells: the worker
+        // exists, so the tool call succeeded.
+        const stored =
+          answer.result === null
+            ? null
+            : await this.replay(this.db, caller, requestId, request).catch(() => null);
+        if (stored !== null) return stored;
+        throw error;
+      }
       // The session rules of "+ Task" refused: say why in the tools' terms.
       if (error.getStatus() === (HttpStatus.TOO_MANY_REQUESTS as number)) {
         throw new ToolRefusal(

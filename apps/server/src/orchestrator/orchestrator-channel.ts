@@ -25,14 +25,21 @@ const EnvelopeSchema = z.object({
  * The orchestrator requests of one runner connection.
  *
  * @remarks
- * Connection-scoped state only (a count): losing it loses nothing. Requests
- * are served beside the connection's message queue, not in it, so a worker
- * being created never delays the events of the same runner; at most
- * `MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT` at once, one more is answered `busy`
- * at once.
+ * Connection-scoped state only (a count, and the turn of creations): losing
+ * it loses nothing. Requests are served beside the connection's message
+ * queue, not in it, so a worker being created never delays the events of the
+ * same runner; at most `MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT` at once, one
+ * more is answered `busy` at once.
+ *
+ * Creations of one connection take turns here. The database serialises
+ * every creation anyway (one lock); waiting in memory instead, a queued
+ * creation does not hold a pooled connection, so an agent that asks for
+ * eight workers at once leaves the pool to everything else.
  */
 export class OrchestratorChannel {
   private inFlight = 0;
+  /** Settles when the creations started so far on this connection are done. */
+  private creating: Promise<unknown> = Promise.resolve();
 
   /**
    * Creates the channel of one runner connection.
@@ -71,12 +78,17 @@ export class OrchestratorChannel {
       return;
     }
     this.inFlight += 1;
-    void this.tools
-      .handle(this.sandboxId, message)
-      .then(answer)
-      .finally(() => {
-        this.inFlight -= 1;
-      });
+    const serve = (): Promise<OrchestratorToolResult> => this.tools.handle(this.sandboxId, message);
+    let served: Promise<OrchestratorToolResult>;
+    if (message.request.op === 'create_worker') {
+      served = this.creating.then(serve, serve);
+      this.creating = served;
+    } else {
+      served = serve();
+    }
+    void served.then(answer).finally(() => {
+      this.inFlight -= 1;
+    });
   }
 
   /**

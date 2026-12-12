@@ -83,6 +83,59 @@ describe('OrchestratorChannel', () => {
     expect(sent.at(-1)).toMatchObject({ result: { status: 'error', error: { code: 'busy' } } });
   });
 
+  it('serves the creations of a connection one at a time, and nothing else behind them', async () => {
+    const { channel, waiting, sent, send } = fixture();
+    const creation = (): OrchestratorRequestMessage => ({
+      ...request(),
+      request: {
+        op: 'create_worker',
+        title: 'A task',
+        name: null,
+        prompt: 'Do the task.',
+        driver: null,
+        model: null,
+        effort: null,
+        approvalMode: null,
+      },
+    });
+    const [first, second, third] = [creation(), creation(), creation()];
+    channel.receive(first, send);
+    channel.receive(second, send);
+    channel.receive(third, send);
+    await settle();
+    // Only the first creation reached the service.
+    expect(waiting).toHaveLength(1);
+    // Another tool does not wait for the creations.
+    const listing = request();
+    channel.receive(listing, send);
+    expect(waiting).toHaveLength(2);
+    waiting[1]?.finish(ok);
+    await settle();
+    expect(sent.map((response) => response.requestId)).toEqual([listing.requestId]);
+
+    // Each creation starts when the one before it ended, in arrival order.
+    waiting[0]?.finish(ok);
+    await settle();
+    expect(waiting).toHaveLength(3);
+    waiting[2]?.finish(ok);
+    await settle();
+    expect(waiting).toHaveLength(4);
+    waiting[3]?.finish(ok);
+    await settle();
+    expect(sent.map((response) => response.requestId)).toEqual([
+      listing.requestId,
+      first.requestId,
+      second.requestId,
+      third.requestId,
+    ]);
+    // Waiting creations count as requests in progress.
+    for (let index = 0; index < MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT; index++) {
+      channel.receive(creation(), send);
+    }
+    channel.receive(request(), send);
+    expect(sent.at(-1)).toMatchObject({ result: { status: 'error', error: { code: 'busy' } } });
+  });
+
   it('frees the place of a request whose answer could not be written', async () => {
     const { channel, waiting, send } = fixture();
     const closed = (): void => {
