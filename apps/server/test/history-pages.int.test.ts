@@ -13,7 +13,7 @@ import {
   waitForSandboxStart,
 } from './harness.js';
 
-it('pages history by bytes without skipping entries and replays the same history over SSE', async () => {
+it('pages history by bytes and replays it over SSE alongside the pull request snapshot', async () => {
   const database = await createTestDatabase();
   const config = testConfig(database.url, { ORCH_SESSION_HISTORY_PAGE_MAX_BYTES: '1024' });
   const provider = new StubSandboxProvider();
@@ -71,6 +71,7 @@ it('pages history by bytes without skipping entries and replays the same history
       'full history replay',
       2500,
     );
+    expect(stream.pullRequests).toEqual([null]);
     expect(stream.events).toEqual([first, second, small, ...omitted.events, last]);
   } finally {
     await stream.close();
