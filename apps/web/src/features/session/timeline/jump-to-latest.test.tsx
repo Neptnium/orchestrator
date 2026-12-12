@@ -38,12 +38,12 @@ afterEach(() => {
 /**
  * The chat's scroller and the button, as the session page wires them.
  *
- * @param props - What changes when content arrives.
+ * @param props - What changes when content arrives, and when the layout changes.
  * @returns The harness.
  */
-function Chat({ content }: { content: number }) {
+function Chat({ content, layout = 0 }: { content: number; layout?: number }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { unseen, jumpToLatest } = useStickToBottom(ref, content);
+  const { unseen, jumpToLatest } = useStickToBottom(ref, content, layout);
   return (
     <div>
       <div ref={ref} tabIndex={-1} data-scroller="">
@@ -101,6 +101,22 @@ describe('jump to latest', () => {
     rerender(<Chat content={3} />);
     expect(layout.scrollTop).toBe(1600);
     expect(jumpShown()).toBe(false);
+  });
+
+  it('follows a layout change at the bottom, and shows nothing for it while reading above', () => {
+    const { rerender } = render(<Chat content={1} />);
+    layout.scrollHeight = 1100;
+    rerender(<Chat content={1} layout={1} />);
+    expect(layout.scrollTop).toBe(1100);
+
+    scrollTo(100);
+    layout.scrollHeight = 1200;
+    rerender(<Chat content={1} layout={2} />);
+    expect(layout.scrollTop).toBe(100);
+    // Only the strip above the composer changed, not the conversation.
+    expect(jumpShown()).toBe(false);
+    rerender(<Chat content={2} layout={2} />);
+    expect(jumpShown()).toBe(true);
   });
 
   it('hides when the user scrolls back down by themselves', () => {

@@ -6,7 +6,7 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { SESSION_STATUS_LABELS, SESSION_STATUS_TONES } from '../../lib/status';
 import type { StreamState } from '../../lib/use-session-stream';
@@ -185,10 +185,13 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   );
   const queued = sent.filter((prompt) => !echoed.has(prompt.commandId));
   const title = session === undefined ? 'Session' : sessionDisplayTitle(session);
-  const { unseen, jumpToLatest } = useStickToBottom(
-    scrollRef,
-    `${timeline.lastSeq}:${timeline.items.length}:${queued.length}`,
+  // What the conversation draws: the items (kept as is by events that change
+  // none, such as task progress), the thinking row, the queued prompts.
+  const conversation = useMemo(
+    () => [timeline.items, timeline.activeTurnId, queued.length] as const,
+    [timeline.items, timeline.activeTurnId, queued.length],
   );
+  const { unseen, jumpToLatest } = useStickToBottom(scrollRef, conversation, timeline.tasks.length);
   const onReview = useReviewTarget();
 
   useEffect(() => {

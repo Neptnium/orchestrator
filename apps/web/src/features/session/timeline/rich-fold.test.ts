@@ -610,6 +610,21 @@ describe('foldTimeline: background tasks', () => {
     expect(foldOneByOne(events).timeline.tasks).toEqual(runningTasks(events));
   });
 
+  it('keeps the same items while only the tasks change', () => {
+    const log = opening().add('task.started', started('b1'));
+    const before = foldTimeline(null, log.events);
+    const after = foldTimeline(
+      before,
+      log
+        .add('task.updated', { taskId: 'b1', summary: '3 clients' })
+        .add('usage.updated', { driver: 'fake', accountLabel: null, planLabel: null, meters: [] })
+        .events,
+    );
+    expect(after.timeline.tasks).not.toBe(before.timeline.tasks);
+    expect(after.timeline.items).toBe(before.timeline.items);
+    expect(after.timeline.lastSeq).toBe(before.timeline.lastSeq + 2);
+  });
+
   it('keeps the same task list while no task changes', () => {
     const log = opening().add('task.started', started('b1'));
     const before = foldTimeline(null, log.events);

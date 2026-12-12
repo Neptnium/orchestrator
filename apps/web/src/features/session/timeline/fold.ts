@@ -70,8 +70,10 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 interface FoldState {
   /** Whether rich-timeline data was seen (decided on the whole log, see {@link isRichEvent}). */
   rich: boolean;
-  /** The items; a fresh array per step, so a published one never changes. */
+  /** The items; copied by the first change of a step, so a published array never changes. */
   items: TimelineItem[];
+  /** Whether `items` is the current step's own copy (see {@link writableItems}). */
+  itemsOwned: boolean;
   /** Objects created by the current step: the only ones it may change in place. */
   fresh: WeakSet<object>;
   /** Text items by `kind:turnId:messageId`. */
@@ -138,6 +140,7 @@ function emptyState(rich: boolean): FoldState {
   return {
     rich,
     items: [],
+    itemsOwned: false,
     fresh: new WeakSet(),
     texts: new Map(),
     toolCalls: new Map(),
@@ -189,7 +192,8 @@ export function buildTimeline(input: readonly SessionEvent[]): Timeline {
  * update, and the files a turn changed at its end. Both list the running
  * background tasks.
  *
- * Unchanged items keep their identity from one result to the next. The
+ * Unchanged items keep their identity from one result to the next, and the
+ * item array itself when no item changed. The
  * previous result is continued only if it is the latest one built from its
  * state and `events` starts with the events it folded; otherwise everything
  * is folded again, which gives the same timeline. Calling again with the
@@ -269,7 +273,7 @@ function appendedTail(
  * @returns The new result.
  */
 function publish(state: FoldState, events: readonly SessionEvent[]): TimelineFold {
-  state.items = state.items.slice();
+  state.itemsOwned = false;
   state.fresh = new WeakSet();
   for (const event of events) {
     state.status = nextSessionStatus(state.status, event.type);
@@ -299,6 +303,23 @@ function publish(state: FoldState, events: readonly SessionEvent[]): TimelineFol
 }
 
 /**
+ * Returns the item array the current step may change: the published array
+ * is copied on the step's first change, so a step that changes no item (a
+ * task or usage event) publishes the same array, and the chat sees that
+ * nothing it draws changed.
+ *
+ * @param state - Fold state.
+ * @returns The step's own array.
+ */
+function writableItems(state: FoldState): TimelineItem[] {
+  if (!state.itemsOwned) {
+    state.items = state.items.slice();
+    state.itemsOwned = true;
+  }
+  return state.items;
+}
+
+/**
  * Returns the item at an index as an object the current step may change,
  * replacing it with a copy if it was published before.
  *
@@ -311,7 +332,7 @@ function own<T extends TimelineItem>(state: FoldState, index: number): Mutable<T
   if (state.fresh.has(item)) return item;
   const copy = { ...item };
   state.fresh.add(copy);
-  state.items[index] = copy;
+  writableItems(state)[index] = copy;
   return copy;
 }
 
@@ -324,7 +345,7 @@ function own<T extends TimelineItem>(state: FoldState, index: number): Mutable<T
  */
 function push(state: FoldState, item: TimelineItem): number {
   state.fresh.add(item);
-  state.items.push(item);
+  writableItems(state).push(item);
   return state.items.length - 1;
 }
 

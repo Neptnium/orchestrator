@@ -34,11 +34,15 @@ export interface StickToBottom {
  *
  * @param containerRef - The scrolling element (the chat column).
  * @param content - Any value that changes when the content grows (compared with `Object.is`).
+ * @param layout - Any value that changes when something else resizes the
+ *   container (a strip above the composer): followed like content, but never
+ *   reported as unseen content.
  * @returns Whether content arrived out of view, and a function to jump to it.
  */
 export function useStickToBottom(
   containerRef: RefObject<HTMLElement | null>,
   content: unknown,
+  layout?: unknown,
 ): StickToBottom {
   const follow = useRef(true);
   const latest = useRef(content);
@@ -66,7 +70,7 @@ export function useStickToBottom(
   useLayoutEffect(() => {
     const element = containerRef.current;
     if (element !== null && follow.current) element.scrollTop = element.scrollHeight;
-  }, [containerRef, content]);
+  }, [containerRef, content, layout]);
 
   const jumpToLatest = useCallback(() => {
     const element = containerRef.current;
