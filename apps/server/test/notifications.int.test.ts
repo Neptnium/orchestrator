@@ -531,6 +531,41 @@ describe('Web Push', () => {
     },
   );
 
+  it.each(['session.configure', 'approval_modes'] as const)(
+    'notifies for a permission request when the runner announces only %s',
+    async (capability) => {
+      await start(randomBytes(32).toString('base64url'));
+      const transport = server.app.get(PushTransport);
+      vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
+      const send = vi.spyOn(transport, 'send').mockResolvedValue(201);
+      await owner.json('POST', PUSH + '/subscriptions', browserSubscription('compatibility'));
+      const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+        name: 'Compatibility worker',
+        approvalMode: 'auto_approve',
+      });
+      const sandboxId = session.sandboxId ?? '';
+      await waitForSandboxStart(owner, session.id);
+      const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+      cleanups.push(() => runner.close());
+      await runner.connect([], [capability]);
+      const attach = await runner.nextCommand('session.attach');
+      expect(attach.approvalMode).toBeUndefined();
+
+      await runner.emit(session.id, attach.nextSeq, [permissionRequest]);
+
+      expect(await owner.json<NotificationList>('GET', CENTRE)).toMatchObject({
+        total: 1,
+        unreadCount: 1,
+        notifications: [{ type: 'needs_input', sessionId: session.id }],
+      });
+      const payload = await waitFor(() => send.mock.calls[0]?.[1], 'push for manual permission');
+      expect(PushMessageSchema.parse(JSON.parse(payload.toString()))).toMatchObject({
+        type: 'needs_input',
+        sessionId: session.id,
+      });
+    },
+  );
+
   it('revokes push subscriptions on password reset and refuses a registration already in flight', async () => {
     await start(randomBytes(32).toString('base64url'));
     const other = await loginOther();

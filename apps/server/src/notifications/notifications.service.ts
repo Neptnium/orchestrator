@@ -321,7 +321,8 @@ export class NotificationsService {
     if (!options.some((option) => option.kind === 'allow_once')) return false;
     // The session summary has a default mode even when the runner received
     // none. Only an explicit attach or a configuration already applied at
-    // this sequence can turn on automatic approvals in the runner.
+    // this sequence can turn on automatic approvals in the runner. The
+    // gateway strips the attach mode unless both capabilities are present.
     const { rows } = await sql<{ mode: unknown; tool_kind: unknown }>`
       select coalesce(
         (select configured.payload->>'approvalMode'
@@ -333,9 +334,13 @@ export class NotificationsService {
            and configured.seq < ${event.seq} and command.kind = 'session.configure'
            and command.command ? 'approvalMode'
          order by configured.seq desc limit 1),
-        (select command->>'approvalMode' from runner_commands
-         where session_id = ${sessionId} and kind = 'session.attach'
-         order by position desc limit 1)
+        (select attach.command->>'approvalMode'
+         from runner_commands attach
+         join sandboxes sandbox on sandbox.id = attach.sandbox_id
+         where attach.session_id = ${sessionId} and attach.kind = 'session.attach'
+           and 'session.configure' = any(sandbox.runner_capabilities)
+           and 'approval_modes' = any(sandbox.runner_capabilities)
+         order by attach.position desc limit 1)
       ) as mode,
       (select payload->>'kind' from session_events
        where session_id = ${sessionId} and type = 'tool.call' and seq < ${event.seq}
