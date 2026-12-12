@@ -6,6 +6,8 @@ export const EVENT_BUS = Symbol('EVENT_BUS');
  * receivers re-read Postgres, so a lost or duplicated signal only costs latency.
  */
 export interface BusSignals {
+  /** Notifications changed for one user. Re-read the user’s rows. */
+  'notifications.changed': { userId: string };
   /** New rows were appended to `session_events` for the session. */
   'session.events': { sessionId: string };
   /** The session row or its sandbox row changed (status, activity, runner connection). */

@@ -7,6 +7,10 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 
 /** Payloads of every background job, by queue name. */
 export interface JobPayloads {
+  /** Send a notification to one specific version of a browser subscription. */
+  'notifications.push': { notificationId: string; subscriptionId: string; revision: string };
+  /** Repair notification counts above the retention limit. */
+  'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
   'sandbox.provision': { sandboxId: string };
   /** Stop a session's sandbox after a stop request. */
@@ -18,6 +22,8 @@ export type JobName = keyof JobPayloads;
 
 /** Queue settings: retries cover server crashes in the middle of a job. */
 const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> = {
+  'notifications.push': { retryLimit: 4, expireInSeconds: 30 },
+  'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
   'sandbox.stop': { retryLimit: 5, expireInSeconds: 300 },
 };
@@ -56,6 +62,7 @@ export class JobsService {
     for (const [name, options] of Object.entries(QUEUES)) {
       await boss.createQueue(name, { ...options, retryBackoff: true, retryDelay: 2 });
     }
+    await boss.schedule('notifications.retain', '17 * * * *', {});
     this.boss = boss;
   }
 

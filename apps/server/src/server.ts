@@ -16,6 +16,8 @@ import type { AppConfig } from './config/config.js';
 import { DATABASE, type Db, migrateToLatest } from './db/database.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
+import { NotificationsService } from './notifications/notifications.service.js';
+import { PushService } from './notifications/push.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
@@ -69,6 +71,8 @@ export async function startServer(
   await app.get(SetupService).prepare();
   const jobs = app.get(JobsService);
   await jobs.start();
+  await app.get(NotificationsService).start();
+  await app.get(PushService).start();
   const sandboxes = app.get(SandboxesService);
   await sandboxes.start();
 

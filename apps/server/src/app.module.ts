@@ -19,6 +19,12 @@ import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
+import { NotificationsController } from './notifications/notifications.controller.js';
+import { NotificationsService } from './notifications/notifications.service.js';
+import { NotificationStream } from './notifications/notification-stream.js';
+import { PushController } from './notifications/push.controller.js';
+import { PushService } from './notifications/push.service.js';
+import { PushTransport } from './notifications/push-transport.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
@@ -77,6 +83,8 @@ export class AppModule {
         SandboxesController,
         HealthController,
         UsageController,
+        NotificationsController,
+        PushController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -102,6 +110,10 @@ export class AppModule {
         CommandsService,
         JobsService,
         BlobCleanupService,
+        NotificationsService,
+        NotificationStream,
+        PushService,
+        PushTransport,
         SandboxesService,
         SessionsService,
         SessionStreamService,
