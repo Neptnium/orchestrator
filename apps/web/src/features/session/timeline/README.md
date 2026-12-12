@@ -12,6 +12,15 @@ its steps (calls, reasoning, intermediate messages) and leaves its plan,
 errors, last message and files changed visible, and adds the plan card and
 the files changed card.
 
+A plan is what the agent last sent (docs/protocol.md, "Plan card"), and
+nothing updates it once its turn ended (completed with any stop reason,
+replaced by another turn, or the session ended; a plan reported between
+turns ends with the session). The fold then marks it `ended`, as it marks
+the turn's running tool calls `interrupted` and its pending permission
+requests `abandoned`, and the plan card draws a step left `in_progress` as
+not finished: the pending look, no spinner, no current step, "Not finished"
+for screen readers. The header keeps the protocol's count.
+
 The chat blocks include user bubble with a copy
 button, agent text (paragraphs, inline code and file chips, fenced code; no
 other Markdown), collapsed tool lines labelled from the tool kind, command

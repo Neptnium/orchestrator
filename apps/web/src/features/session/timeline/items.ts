@@ -166,6 +166,12 @@ export interface PlanItem extends ItemBase {
   explanation: string | null;
   /** Seq of the latest update. */
   updatedSeq: number;
+  /**
+   * Whether nothing updates the plan any more: its turn ended (or was not
+   * running when the plan arrived), or the session did. A step the plan
+   * leaves `in_progress` then did not finish, and is not drawn as running.
+   */
+  ended: boolean;
 }
 
 /** The files a turn changed (`files.changed`), at the end of the turn. */

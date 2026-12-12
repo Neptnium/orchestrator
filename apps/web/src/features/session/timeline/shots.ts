@@ -49,6 +49,23 @@ export default [
           'button:has-text("Wrote r5.md")',
         ],
       },
+      // A turn the user cancelled while a plan step was in progress: no spinner
+      // left on the plan of the ended turn (speed-trap).
+      {
+        name: 'timeline-cancelled',
+        mockup: 'V2Conversation.html',
+        route: fixtureSessionPath('speed-trap'),
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+      },
+      {
+        name: 'timeline-mobile-cancelled',
+        mockup: 'V2MobileSession.html',
+        route: fixtureSessionPath('speed-trap'),
+        viewports: ['mobile'],
+        fullPage: false,
+      },
       {
         name: 'timeline-mobile',
         mockup: 'V2MobileSession.html',
