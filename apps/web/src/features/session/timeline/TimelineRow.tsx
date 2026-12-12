@@ -1,5 +1,9 @@
-import { useId, useState } from 'react';
+import { memo, useId, useState } from 'react';
 import { describeTerminal, formatDuration } from '../../../lib/format';
+import { Icon, type IconName } from '../../../ui/Icon';
+import { AgentText } from './AgentText';
+import { CollapsedLine } from './CollapsedLine';
+import { FilesCard } from './FilesCard';
 import type {
   ErrorItem,
   NoteItem,
@@ -8,12 +12,13 @@ import type {
   TextItem,
   TimelineItem,
   TurnEndItem,
-} from '../../../lib/timeline';
-import { Icon, type IconName } from '../../../ui/Icon';
-import { AgentText } from './AgentText';
-import { CollapsedLine } from './CollapsedLine';
+  TurnItem,
+} from './items';
 import { PermissionCard } from './PermissionCard';
-import { ToolCallBlock } from './ToolCallBlock';
+import { PlanCard } from './PlanCard';
+import { ToolCallLine } from './ToolCallLine';
+import { ToolGroup } from './ToolGroup';
+import { UserBubble } from './UserBubble';
 
 /** Token counts with thousands separators ("18,420"). */
 const TOKENS = new Intl.NumberFormat('en');
@@ -45,23 +50,6 @@ function NoteLine({ item }: { item: NoteItem }) {
         </span>
       )}
     </CollapsedLine>
-  );
-}
-
-/**
- * The user's prompt: right-aligned surface-2 bubble (SPEC.md "User message").
- *
- * @param props - The text.
- * @returns The bubble.
- */
-export function UserBubble({ text }: { text: string }) {
-  return (
-    <div className="flex justify-end">
-      <div className="max-w-[80%] rounded-panel bg-surface-2 px-4 py-2.5 text-chat break-words whitespace-pre-wrap text-ink mobile:max-w-[88%]">
-        <span className="sr-only">You: </span>
-        {text}
-      </div>
-    </div>
   );
 }
 
@@ -99,25 +87,86 @@ function ReasoningBlock({ item }: { item: TextItem }) {
 }
 
 /**
+ * Token usage of a turn ("18,420 in · 1,310 out tokens").
+ *
+ * @param usage - Usage reported with `turn.completed`.
+ * @returns The text.
+ */
+function formatUsage(usage: { inputTokens: number; outputTokens: number }): string {
+  return `${TOKENS.format(usage.inputTokens)} in · ${TOKENS.format(usage.outputTokens)} out tokens`;
+}
+
+/**
+ * How long a turn worked ("Worked for 52s"), or "Turn ended" without its
+ * start.
+ *
+ * @param startedAt - `turn.started` timestamp, or null.
+ * @param endedAt - `turn.completed` timestamp.
+ * @returns The text.
+ */
+function workedFor(startedAt: string | null, endedAt: string): string {
+  if (startedAt === null) return 'Turn ended';
+  return `Worked for ${formatDuration(Date.parse(endedAt) - Date.parse(startedAt))}`;
+}
+
+/**
  * End of a turn ("Worked for 52s"), with the stop reason when unusual and the
- * token usage when reported.
+ * token usage when reported. Timelines without rich data.
  *
  * @param props - The turn end item.
  * @returns The line.
  */
 function TurnEndLine({ item }: { item: TurnEndItem }) {
-  const parts: string[] = [];
-  if (item.startedAt !== null) {
-    parts.push(`Worked for ${formatDuration(Date.parse(item.ts) - Date.parse(item.startedAt))}`);
-  } else {
-    parts.push('Turn ended');
-  }
+  const parts = [workedFor(item.startedAt, item.ts)];
   if (item.stopReason !== 'end_turn') parts.push(item.stopReason.replaceAll('_', ' '));
-  if (item.usage !== null) {
-    const { inputTokens, outputTokens } = item.usage;
-    parts.push(`${TOKENS.format(inputTokens)} in · ${TOKENS.format(outputTokens)} out tokens`);
-  }
+  if (item.usage !== null) parts.push(formatUsage(item.usage));
   return <CollapsedLine className="num">{parts.join(' · ')}</CollapsedLine>;
+}
+
+/** Props of {@link TurnHead}. */
+interface TurnHeadProps {
+  /** The turn. */
+  item: TurnItem;
+  /** Items its fold hides (see `turn-fold.ts`); 0 makes the head a plain line. */
+  steps: number;
+  /** Whether the steps are shown. */
+  expanded: boolean;
+  /** Shows or hides the steps of a turn. */
+  onToggle: ((turnId: string) => void) | undefined;
+}
+
+/**
+ * Head of a completed turn (rich timelines): "Worked for 52s" with the stop
+ * reason when unusual, a disclosure that shows the turn's steps, and the
+ * token usage once open. Draws nothing until the turn completed.
+ *
+ * @param props - The turn and its fold.
+ * @returns The line, or nothing.
+ */
+function TurnHead({ item, steps, expanded, onToggle }: TurnHeadProps) {
+  if (item.endedAt === null) return null;
+  const parts = [workedFor(item.startedAt, item.endedAt)];
+  if (item.stopReason !== null && item.stopReason !== 'end_turn') {
+    parts.push(item.stopReason.replaceAll('_', ' '));
+  }
+  if (steps === 0 || onToggle === undefined) {
+    return <CollapsedLine className="num">{parts.join(' · ')}</CollapsedLine>;
+  }
+  if (expanded && item.usage !== null) parts.push(formatUsage(item.usage));
+  return (
+    <CollapsedLine
+      className="num"
+      expanded={expanded}
+      onToggle={() => {
+        onToggle(item.turnId);
+      }}
+    >
+      {parts.join(' · ')}
+      <span className="sr-only">
+        , {steps} {steps === 1 ? 'step' : 'steps'}
+      </span>
+    </CollapsedLine>
+  );
 }
 
 /**
@@ -176,21 +225,36 @@ function TerminalRow({ item }: { item: TerminalItem }) {
   return <ErrorNotice title={describeTerminal(item)} message={item.message} />;
 }
 
-/** Props of {@link TimelineItemView}. */
-export interface TimelineItemViewProps {
+/** Props of {@link TimelineRow}. */
+export interface TimelineRowProps {
   /** Session id, for permission answers and output links. */
   sessionId: string;
   /** The item. */
   item: TimelineItem;
+  /** For a turn head: how many items its fold hides. */
+  steps?: number;
+  /** For a turn head: whether its steps are shown. */
+  expanded?: boolean;
+  /** For a turn head: shows or hides the steps of a turn. */
+  onToggleTurn?: (turnId: string) => void;
+  /** For a files card: opens the Review panel, or null when there is none. */
+  onReview?: (() => void) | null;
 }
 
 /**
  * Renders one timeline item with its V2 chat block.
  *
- * @param props - Session id and item.
+ * @param props - Session id, item, and the turn fold or Review target it needs.
  * @returns The block.
  */
-export function TimelineItemView({ sessionId, item }: TimelineItemViewProps) {
+function TimelineRowView({
+  sessionId,
+  item,
+  steps = 0,
+  expanded = false,
+  onToggleTurn,
+  onReview = null,
+}: TimelineRowProps) {
   switch (item.kind) {
     case 'note':
       return <NoteLine item={item} />;
@@ -201,14 +265,29 @@ export function TimelineItemView({ sessionId, item }: TimelineItemViewProps) {
     case 'reasoning':
       return <ReasoningBlock item={item} />;
     case 'tool-call':
-      return <ToolCallBlock sessionId={sessionId} item={item} />;
+      return <ToolCallLine sessionId={sessionId} call={item} />;
+    case 'tool-group':
+      return <ToolGroup sessionId={sessionId} item={item} />;
     case 'permission':
       return <PermissionCard sessionId={sessionId} item={item} />;
     case 'turn-end':
       return <TurnEndLine item={item} />;
+    case 'turn':
+      return <TurnHead item={item} steps={steps} expanded={expanded} onToggle={onToggleTurn} />;
+    case 'plan':
+      return <PlanCard item={item} />;
+    case 'files-changed':
+      return <FilesCard item={item} onReview={onReview} />;
     case 'error':
       return <AgentError item={item} />;
     case 'terminal':
       return <TerminalRow item={item} />;
   }
 }
+
+/**
+ * One timeline item as its chat block, redrawn only when its props change:
+ * the fold replaces the items it changes and keeps the others, so a new
+ * event redraws only the rows it touched.
+ */
+export const TimelineRow = memo(TimelineRowView);

@@ -6,8 +6,8 @@ import {
   formatDuration,
   formatRelativeTime,
   formatToolInput,
+  type TerminalFacts,
 } from './format';
-import type { TerminalItem } from './timeline';
 
 const NOW = Date.parse('2026-12-10T22:00:00.000Z');
 
@@ -76,14 +76,10 @@ describe('countLines', () => {
 });
 
 describe('describeTerminal', () => {
-  const base = { key: 'e9', seq: 9, ts: '2026-12-10T22:00:00.000Z', kind: 'terminal' } as const;
-
   it('describes a crash with its exit code and OOM flag', () => {
-    const item: TerminalItem = {
-      ...base,
+    const item: TerminalFacts = {
       status: 'crashed',
       reason: 'oom_killed',
-      message: 'Sandbox container was killed: out of memory',
       exitCode: 137,
       oomKilled: true,
     };
@@ -93,11 +89,9 @@ describe('describeTerminal', () => {
   });
 
   it('describes a stop and keeps unknown reasons verbatim', () => {
-    const stopped: TerminalItem = {
-      ...base,
+    const stopped: TerminalFacts = {
       status: 'stopped',
       reason: 'user',
-      message: null,
       exitCode: null,
       oomKilled: false,
     };

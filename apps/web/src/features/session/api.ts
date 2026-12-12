@@ -148,15 +148,3 @@ export function deleteSession(sessionId: string): Promise<void> {
 export function sessionStreamPath(sessionId: string, after = 0): string {
   return sessionPath(sessionId, after > 0 ? `/stream?after=${after}` : '/stream');
 }
-
-/**
- * Path of the full output of a tool call whose output was truncated
- * (`GET /api/sessions/:id/events/:seq/output`, served from the blob store).
- *
- * @param sessionId - Session id.
- * @param resultSeq - Seq of the `tool.result` event.
- * @returns The path.
- */
-export function toolOutputPath(sessionId: string, resultSeq: number): string {
-  return sessionPath(sessionId, `/events/${String(resultSeq)}/output`);
-}

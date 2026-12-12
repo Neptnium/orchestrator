@@ -1,10 +1,12 @@
 import type { SessionStatus } from '@app/protocol';
+import { useCallback, useMemo, useState } from 'react';
 import { formatDuration } from '../../../lib/format';
-import type { Timeline } from '../../../lib/timeline';
 import { useNow } from '../../../lib/use-now';
 import { cx } from '../../../ui/cx';
 import { ThinkingIndicator } from '../../../ui/ThinkingIndicator';
-import { TimelineItemView } from './TimelineItemView';
+import type { Timeline, TimelineItem } from './items';
+import { TimelineRow } from './TimelineRow';
+import { isEmptyItem, isTurnStep, turnFolds, type TurnFold } from './turn-fold';
 
 /** A prompt the server accepted but the runner has not echoed yet. */
 export interface QueuedPrompt {
@@ -54,6 +56,42 @@ function QueuedBubble({ text }: { text: string }) {
   );
 }
 
+/** A row the chat draws, and for a turn head its fold. */
+interface VisibleRow {
+  item: TimelineItem;
+  head: (TurnFold & { turnId: string }) | undefined;
+}
+
+/**
+ * Picks the rows to draw: everything but empty items and the steps of
+ * folded turns.
+ *
+ * @param items - Timeline items.
+ * @param folds - Completed turns, from {@link turnFolds}.
+ * @param openTurns - Turns the user opened.
+ * @returns The rows, in order.
+ */
+function visibleRows(
+  items: readonly TimelineItem[],
+  folds: ReadonlyMap<string, TurnFold>,
+  openTurns: ReadonlySet<string>,
+): VisibleRow[] {
+  const rows: VisibleRow[] = [];
+  for (const item of items) {
+    if (isEmptyItem(item)) continue;
+    const turnId = 'turnId' in item ? item.turnId : null;
+    const fold = turnId === null ? undefined : folds.get(turnId);
+    if (fold === undefined || turnId === null) {
+      rows.push({ item, head: undefined });
+    } else if (item.kind === 'turn') {
+      rows.push({ item, head: { ...fold, turnId } });
+    } else if (openTurns.has(turnId) || !isTurnStep(item, fold.finalMessageKey)) {
+      rows.push({ item, head: undefined });
+    }
+  }
+  return rows;
+}
+
 /** Props of {@link ChatTimeline}. */
 export interface ChatTimelineProps {
   /** Session id, for permission answers and output links. */
@@ -64,24 +102,57 @@ export interface ChatTimelineProps {
   queued: readonly QueuedPrompt[];
   /** Current session status. */
   status: SessionStatus;
+  /** Opens the Review panel from a files card; null (or absent) when there is none. */
+  onReview?: (() => void) | null;
 }
 
 /**
  * The conversation: every timeline item as its V2 chat block, the queued
  * prompts, and the thinking indicator while a turn runs.
  *
- * @param props - Session id, timeline, queued prompts and status.
+ * @remarks
+ * A completed turn of a rich timeline is folded under its "Worked for" line:
+ * its steps (tool calls, reasoning, intermediate messages) are not rendered
+ * until the user opens it; its plan, errors, last message and files stay.
+ * Rows are memoized and the fold keeps unchanged items, so an event redraws
+ * only the rows it changed.
+ *
+ * @param props - Session id, timeline, queued prompts, status, Review target.
  * @returns The list.
  */
-export function ChatTimeline({ sessionId, timeline, queued, status }: ChatTimelineProps) {
+export function ChatTimeline({
+  sessionId,
+  timeline,
+  queued,
+  status,
+  onReview = null,
+}: ChatTimelineProps) {
+  const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleTurn = useCallback((turnId: string) => {
+    setOpenTurns((current) => {
+      const next = new Set(current);
+      if (!next.delete(turnId)) next.add(turnId);
+      return next;
+    });
+  }, []);
+  const folds = useMemo(() => turnFolds(timeline.items), [timeline.items]);
+
+  const rows = visibleRows(timeline.items, folds, openTurns);
   return (
     <ol className="m-0 flex list-none flex-col gap-3 p-0">
-      {timeline.items.map((item, index) => (
+      {rows.map(({ item, head }, index) => (
         <li
           key={item.key}
           className={cx('min-w-0', item.kind === 'user-message' && index > 0 && 'pt-3')}
         >
-          <TimelineItemView sessionId={sessionId} item={item} />
+          <TimelineRow
+            sessionId={sessionId}
+            item={item}
+            steps={head?.steps}
+            expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
+            onToggleTurn={head === undefined ? undefined : toggleTurn}
+            onReview={item.kind === 'files-changed' ? onReview : undefined}
+          />
         </li>
       ))}
       {queued.map((prompt) => (

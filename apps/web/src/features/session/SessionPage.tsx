@@ -21,10 +21,13 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
-import { ChatTimeline, type QueuedPrompt } from './chat/ChatTimeline';
 import { Composer } from './chat/Composer';
 import { NewTaskButton } from './NewTaskButton';
 import { SessionActivityIcon } from './SessionActivityIcon';
+import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
+import { JumpToLatest } from './timeline/JumpToLatest';
+import { useReviewTarget } from './timeline/review-target';
+import { TaskStrip } from './timeline/TaskStrip';
 import { useLiveSession } from './use-live-session';
 
 /** Classes of the phone top bar's 44px buttons. */
@@ -182,7 +185,14 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   );
   const queued = sent.filter((prompt) => !echoed.has(prompt.commandId));
   const title = session === undefined ? 'Session' : sessionDisplayTitle(session);
-  useStickToBottom(scrollRef, `${timeline.lastSeq}:${timeline.items.length}:${queued.length}`);
+  const { unseen, jumpToLatest } = useStickToBottom(
+    scrollRef,
+    `${timeline.lastSeq}:${timeline.items.length}:${queued.length}`,
+  );
+  const openSheet = useCallback(() => {
+    setSheetOpen(true);
+  }, []);
+  const onReview = useReviewTarget(openSheet);
 
   useEffect(() => {
     document.title = `${title} · ${APP_DISPLAY_NAME}`;
@@ -196,9 +206,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
       activity={activity}
       driver={session?.driver}
       sheetOpen={sheetOpen}
-      onOpenSheet={() => {
-        setSheetOpen(true);
-      }}
+      onOpenSheet={openSheet}
       panelButtonRef={panelButtonRef}
     />
   ) : (
@@ -244,11 +252,14 @@ export function SessionPage({ sessionId }: SessionPageProps) {
                 timeline={timeline}
                 queued={queued}
                 status={status}
+                onReview={onReview}
               />
             </div>
           </div>
           <div className="flex-none px-7 pb-5 mobile:px-3 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
-            <div className="mx-auto w-full max-w-chat">
+            <div className="relative mx-auto w-full max-w-chat">
+              {unseen && <JumpToLatest onJump={jumpToLatest} />}
+              <TaskStrip tasks={timeline.tasks} />
               <Composer sessionId={sessionId} status={status} onSent={onSent} />
             </div>
           </div>

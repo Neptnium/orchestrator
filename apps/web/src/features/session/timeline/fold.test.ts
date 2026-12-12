@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { makeEvent } from '../../test/fixtures';
-import { buildTimeline, type TextItem, type TimelineItem } from './timeline';
+import { makeEvent } from '../../../../test/fixtures';
+import { buildTimeline } from './fold';
+import type { TextItem, TimelineItem } from './items';
 
 const SANDBOX_ID = '3b4f6a1d-0000-4000-8000-000000000001';
 const COMMAND_ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e60';
@@ -37,10 +38,12 @@ const preamble = [created, cloning, workspaceReady, ready, prompt, turnStarted];
  * @param items - Timeline items.
  * @returns Their kinds.
  */
-function kinds(items: TimelineItem[]): string[] {
+function kinds(items: readonly TimelineItem[]): string[] {
   return items.map((item) => item.kind);
 }
 
+// Logs without rich-timeline data: the fold gives exactly the items it gave
+// before the rich timeline.
 describe('buildTimeline', () => {
   it('returns an empty timeline for no events', () => {
     const timeline = buildTimeline([]);
@@ -51,6 +54,8 @@ describe('buildTimeline', () => {
       activeTurnStartedAt: null,
       terminal: null,
       lastSeq: 0,
+      rich: false,
+      tasks: [],
     });
   });
 
