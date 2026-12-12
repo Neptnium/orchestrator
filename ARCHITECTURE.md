@@ -237,6 +237,11 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   (`ORCH_SANDBOX_NETWORK`), with CPU, memory and PID limits, internet egress,
   a non-root `agent` user that has passwordless sudo (owner decision: agents
   must be able to install what they need).
+- **Outbound requests from the server**: creating a project without a
+  default branch makes one HTTPS GET to the repository's `info/refs`, only
+  to public addresses (checked when the socket connects, so DNS answers
+  pointing at loopback, private or link-local ranges are refused), without
+  credentials or redirects. `ORCH_REPO_HEAD_LOOKUP=false` disables it.
 - **Known risks, not solved tonight**:
   - **Container creation with host access remains the main risk.** The proxy
     refuses host bind mounts, but it does not inspect the rest of a create

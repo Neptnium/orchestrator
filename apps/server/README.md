@@ -54,7 +54,11 @@ project and get their activity from their history.
 
 - **Creation.** Without `defaultBranch`, the server reads the repository's
   `HEAD` with one HTTPS request (`<repo>/info/refs?service=git-upload-pack`,
-  5 s, 64 KiB, no redirects) and uses `main` when that fails.
+  5 s, 64 KiB, no redirects) and uses `main` when that fails. The request
+  only reaches public addresses: the socket's `lookup` drops loopback,
+  private, link-local (cloud metadata), carrier-grade NAT, documentation,
+  multicast and reserved ranges, so a hostname that resolves to one of them
+  is refused at connection time (`ENONPUBLIC`, then `main`).
   `ORCH_REPO_HEAD_LOOKUP=false` turns the request off (tests do).
 - **Sessions in a project** clone the project's repository. A worker gets the
   branch `<prefix>/<slug>/root`, its slug made unique in the project under the
