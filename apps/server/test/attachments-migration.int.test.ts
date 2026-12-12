@@ -1,11 +1,11 @@
-// Migration 0019-attachments-retention on attachments written before it: they
+// Migration 0018-attachments-retention on attachments written before it: they
 // are ready, those a queued prompt names count as used, and deleting a row
 // queues its blob. Its `down` restores the previous table.
 import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
 import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
-import * as attachmentsMigration from '../src/db/migrations/0019-attachments-retention.js';
+import * as attachmentsMigration from '../src/db/migrations/0018-attachments-retention.js';
 import { createTestDatabase } from './harness.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;

@@ -2,7 +2,7 @@
  * Blob prefix of one attachment, `attachments/<owner>/<id>`: a directory that
  * holds its bytes. Deleting the prefix also removes any temporary file an
  * interrupted write left beside them. The `attachments_blob_deletion` trigger
- * (migration `0019-attachments-retention`) queues the same prefix when the row
+ * (migration `0018-attachments-retention`) queues the same prefix when the row
  * is deleted. Attachments stored before this layout are a file at this path,
  * which the same deletion removes.
  *
