@@ -253,7 +253,9 @@ function hasNoControlCharacter(value: string): boolean {
  * - never write it to an event, a log line, the runner's session store, a
  *   remote URL, git's configuration or a credential store on disk: give it
  *   to git through a credential helper, in memory;
- * - never use it after `expiresAt` ({@link isGitCredentialUsable}).
+ * - never hand it to git for another repository than the one it was asked
+ *   for, nor after `expiresAt` ({@link canReuseGitCredential}): git sends
+ *   what its helper answers to the host it asked about.
  *
  * This schema is the only place of the protocol that can carry it.
  */
@@ -375,6 +377,50 @@ export function isGitCredentialUsable(
 ): boolean {
   const expiry = Date.parse(expiresAt);
   return !Number.isNaN(expiry) && expiry - now >= minValidityMs;
+}
+
+/** What a runner remembers about a credential it holds in memory, next to the credential itself. */
+export interface HeldGitCredential {
+  /** The `repoUrl` of the request the credential answered. */
+  repoUrl: string;
+  /** The `operation` of that request. */
+  operation: GitCredentialOperation;
+  /** The credential's `expiresAt`. */
+  expiresAt: string;
+}
+
+/**
+ * Tells whether a runner may answer git with a credential it already holds,
+ * without asking the server.
+ *
+ * @remarks
+ * The rule of a runner's credential cache. Git asks its helper about every
+ * HTTPS remote it talks to in a session (another remote, a submodule), and
+ * sends whatever the helper answers to that remote's host. The server
+ * compares the repository only when it is asked, so a held credential must
+ * be bound to the repository it was issued for: it answers a request only
+ * when that request is about the same repository ({@link sameRepository}),
+ * for the same operation, and it stays valid long enough. Anything else is a
+ * new request to the server, which refuses another repository
+ * (`repository_mismatch`): git then gets no credential.
+ *
+ * @param held - What the runner remembers about the credential.
+ * @param request - What git asks now.
+ * @param now - Current time, in milliseconds since the epoch.
+ * @param minValidityMs - Validity the credential must still have.
+ * @returns True when the held credential may be handed to git.
+ */
+export function canReuseGitCredential(
+  held: HeldGitCredential,
+  request: Pick<GitCredentialRequest, 'operation' | 'repoUrl'>,
+  now: number,
+  minValidityMs = GIT_CREDENTIAL_MIN_VALIDITY_MS,
+): boolean {
+  return (
+    sameRepository(held.repoUrl, request.repoUrl) &&
+    held.operation === request.operation &&
+    isGitCredentialUsable(held.expiresAt, now, minValidityMs)
+  );
 }
 
 /** What the server knows of the session a git credential is asked for. */

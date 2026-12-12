@@ -1563,7 +1563,8 @@ to 4):
    path without `.git`, case ignored); another repository, another host or a
    session without repository answers `repository_mismatch`. Git sends a
    credential to the host it asked about, so this also keeps a credential
-   from ever reaching another host.
+   from ever reaching another host. A runner applies the same comparison
+   before it reuses a credential it holds (`canReuseGitCredential`).
 4. **The least access.** `fetch` gets read access to the content. `push`
    gets write access, and only a worker session that has a branch may ask
    it (`forbidden` otherwise): an orchestrator or a reviewer never writes to
@@ -1589,7 +1590,8 @@ to 4):
   own (`credential.helper`, with `credential.useHttpPath` so git tells the
   repository), which answers `get` from memory and ignores `store` and
   `erase`. It builds `repoUrl` as `https://<host>/<path>` from what git gave
-  the helper, and asks nothing for another protocol than `https`.
+  the helper, and answers nothing for another protocol than `https` or when
+  git gave no path (it never assumes the session's repository).
 - It never writes the credential to a remote URL, git's configuration, a
   credential store or cache, a file of the volume (`events.jsonl`,
   `state.json`), an environment variable of the agent's processes, a
@@ -1599,8 +1601,19 @@ to 4):
   and frame it sends afterwards. The server registers it when the git host
   issues it. Both redact, so a token an agent prints never enters the
   history.
-- It keeps a credential in memory, per session and operation, and reuses it
-  while `isGitCredentialUsable` holds.
+- It keeps a credential in memory together with the `repoUrl` and the
+  `operation` of the request it answered, per session, and reuses it only
+  under `canReuseGitCredential`: git must ask about the same repository
+  (`sameRepository`), for the same operation, and the credential must stay
+  valid long enough (`isGitCredentialUsable`). Git asks its helper about
+  every HTTPS remote of a session (another remote, a submodule) and sends
+  the answer to that remote's host, so a credential is never looked up by
+  session and operation alone. A request about anything else goes to the
+  server, which answers `repository_mismatch`, and git gets no credential.
+- It sets the helper for the repository's URL only
+  (`credential.<repository URL>.helper`), so git does not even ask it about
+  another remote. The check above holds whatever git's configuration says:
+  an agent can change that configuration.
 - Git's helper protocol does not say whether git fetches or pushes. A worker
   session with a branch asks `push` for every operation (write access
   includes read); any other session asks `fetch`.

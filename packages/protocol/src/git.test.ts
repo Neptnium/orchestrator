@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canReuseGitCredential,
   commitSubject,
   decideGitCredential,
   GIT_CREDENTIAL_ERROR_CODES,
   GIT_CREDENTIAL_ERROR_HTTP_STATUS,
   GIT_CREDENTIAL_MIN_VALIDITY_MS,
   type GitCredentialSessionInput,
+  type HeldGitCredential,
   GitCommitSummarySchema,
   GitCredentialErrorSchema,
   GitCredentialRequestSchema,
@@ -412,5 +414,94 @@ describe('decideGitCredential', () => {
         { operation: 'fetch', repoUrl: 'https://github.com/octocat/Private.git' },
       ),
     ).toEqual({ allowed: false, code: 'session_closed' });
+  });
+});
+
+describe('canReuseGitCredential: a held credential only answers its own repository (review of PR 27)', () => {
+  const now = Date.parse('2026-12-10T22:00:00.000Z');
+  const held: HeldGitCredential = {
+    repoUrl: REPO,
+    operation: 'push',
+    expiresAt: '2026-12-10T23:00:00.000Z',
+  };
+
+  it('reuses it for the same repository and operation, however the URL is written', () => {
+    expect(canReuseGitCredential(held, { operation: 'push', repoUrl: REPO }, now)).toBe(true);
+    expect(
+      canReuseGitCredential(
+        held,
+        { operation: 'push', repoUrl: 'https://github.com/OctoCat/hello-world' },
+        now,
+      ),
+    ).toBe(true);
+  });
+
+  it('never hands a cached write token to another host that git asks about in the same session', () => {
+    for (const repoUrl of [
+      'https://evil.example/octocat/Hello-World.git',
+      'https://github.com.evil.example/octocat/Hello-World.git',
+      'https://evil.example/collect.git',
+      'https://github.com:8443/octocat/Hello-World.git',
+    ]) {
+      expect(canReuseGitCredential(held, { operation: 'push', repoUrl }, now)).toBe(false);
+      expect(
+        canReuseGitCredential(
+          { ...held, operation: 'fetch' },
+          { operation: 'fetch', repoUrl },
+          now,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it('never hands it to another repository of the same host', () => {
+    for (const repoUrl of [
+      'https://github.com/octocat/Other.git',
+      'https://github.com/someone-else/Hello-World.git',
+      'https://github.com/octocat/Hello-World.git/extra',
+    ]) {
+      expect(canReuseGitCredential(held, { operation: 'push', repoUrl }, now)).toBe(false);
+    }
+  });
+
+  it('does not reuse it for a URL that names no repository, nor a held one without a valid URL', () => {
+    for (const repoUrl of ['', 'not a url', 'http://github.com/octocat/Hello-World.git']) {
+      expect(canReuseGitCredential(held, { operation: 'push', repoUrl }, now)).toBe(false);
+      expect(canReuseGitCredential({ ...held, repoUrl }, { operation: 'push', repoUrl }, now)).toBe(
+        false,
+      );
+    }
+  });
+
+  it('does not answer a fetch with a write token, nor a push with a read token', () => {
+    expect(canReuseGitCredential(held, { operation: 'fetch', repoUrl: REPO }, now)).toBe(false);
+    expect(
+      canReuseGitCredential(
+        { ...held, operation: 'fetch' },
+        { operation: 'push', repoUrl: REPO },
+        now,
+      ),
+    ).toBe(false);
+  });
+
+  it('does not reuse it once it is about to expire', () => {
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    const request = { operation: 'push', repoUrl: REPO } as const;
+    expect(
+      canReuseGitCredential(
+        { ...held, expiresAt: at(GIT_CREDENTIAL_MIN_VALIDITY_MS) },
+        request,
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      canReuseGitCredential(
+        { ...held, expiresAt: at(GIT_CREDENTIAL_MIN_VALIDITY_MS - 1) },
+        request,
+        now,
+      ),
+    ).toBe(false);
+    expect(canReuseGitCredential({ ...held, expiresAt: at(1000) }, request, now, 0)).toBe(true);
+    expect(canReuseGitCredential({ ...held, expiresAt: 'never' }, request, now)).toBe(false);
   });
 });
