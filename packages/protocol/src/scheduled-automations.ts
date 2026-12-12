@@ -179,12 +179,12 @@ export function parseCronExpression(expression: string): CronParseResult {
   }
   const [minutes = [], hours = [], daysOfMonth = [], months = [], daysOfWeek = []] = sets;
   const fields = { minutes, hours, daysOfMonth, months, daysOfWeek };
-  // With every weekday allowed, only the days of the month choose the days.
-  const everyWeekday = daysOfWeek.length === 7;
+  // cron-parser treats only the literal "*" in this subset as a wildcard.
+  const weekdayWildcard = parts[4] === '*';
   const someDay = months.some((month) =>
     daysOfMonth.some((day) => day <= (DAYS_IN_MONTH[month - 1] ?? 31)),
   );
-  if (everyWeekday && !someDay) return { ok: false, error: 'This schedule never runs' };
+  if (weekdayWildcard && !someDay) return { ok: false, error: 'This schedule never runs' };
   return { ok: true, fields };
 }
 

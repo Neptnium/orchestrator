@@ -581,6 +581,7 @@ Every field is required.
 `artifact.created` (runner): the agent saved a file as an artifact and its
 upload succeeded (see "Artifacts"). `artifact` is the reference the upload
 answered; `turnId` and `toolCallId` are `null` when the runner cannot tell.
+The live server rejects this event until artifact upload verification lands (O1).
 
 ```json
 {
@@ -1174,9 +1175,10 @@ Bodies extended with the projects, board and composer contracts:
   the toggles to change; ignored until session automation lands.
 - `Project` also returns `defaultBranchAuto` and the whole `settings` (see
   "Project settings"); today always `false` and the stored settings with
-  their defaults. `PATCH /api/projects/:id` (`UpdateProjectRequest`) also
-  takes `defaultBranchAuto` and `settings`; ignored until project settings
-  land (M1).
+  their defaults. The `UpdateProjectRequest` contract also defines
+  `defaultBranchAuto` and `settings`. The live `PATCH /api/projects/:id`
+  route rejects any request containing either field with 400 until project
+  settings land (M1).
 
 ### Planned routes
 
@@ -3615,9 +3617,11 @@ and hours with `cronMinIntervalMinutes`): every run starts a sandbox.
 Every expression of the subset is valid for pg-boss 12.41 (it reads cron
 with `cron-parser` 5.10.7, checked over 20,000 random expressions with
 identical fields), and means what it means there: with both the day of
-month and the day of week restricted, a day matching either runs. The time
-zone is checked with `Intl` (`TimeZoneSchema`), then by the scheduler,
-whose refusal is 422 `invalid_schedule`.
+month and the day of week restricted, a day matching either runs. Only a
+literal `*` makes a day field unrestricted. A range like `0-6` remains
+restricted even though it covers every weekday. The time zone is checked
+with `Intl` (`TimeZoneSchema`), then by the scheduler, whose refusal is 422
+`invalid_schedule`.
 
 **Scheduling** is pg-boss on the server: one schedule per enabled
 automation of a project that is not archived

@@ -269,7 +269,8 @@ export function parseDotEnv(text: string): DotEnvParseResult {
       continue;
     }
     const name = assignment.slice(0, equals).trim();
-    let rest = assignment.slice(equals + 1).trimStart();
+    const rawValue = assignment.slice(equals + 1);
+    const rest = rawValue.trimStart();
     let value: string;
     let trailing = '';
     if (rest.startsWith("'")) {
@@ -290,9 +291,8 @@ export function parseDotEnv(text: string): DotEnvParseResult {
       trailing = read.trailing;
       index = read.lastLine;
     } else {
-      const comment = rest.search(/\s#/);
-      rest = comment < 0 ? rest : rest.slice(0, comment);
-      value = rest.trim();
+      const comment = rawValue.search(/\s#/);
+      value = (comment < 0 ? rawValue : rawValue.slice(0, comment)).trim();
     }
     if (trailing.trim() !== '' && !trailing.trim().startsWith('#')) {
       errors.push({ line: lineNumber, message: 'Unexpected text after the closing quote' });

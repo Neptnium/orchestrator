@@ -168,14 +168,23 @@ export class EventLogService {
     events: SessionEvent[],
     isCurrentWriter: () => boolean = () => true,
   ): Promise<IngestResult> {
-    // Blob references are created by the server only: a runner-supplied key
-    // could point at another session's blob.
-    if (events.some((event) => event.type === 'tool.result' && event.payload.blobKey !== null)) {
+    // The server alone sets blob keys. Artifact events require the upload
+    // ownership check, which will land with the upload endpoint.
+    const unverifiedReference = events.find(
+      (event) =>
+        event.type === 'artifact.created' ||
+        ((event.type === 'tool.result' || event.type === 'script.finished') &&
+          event.payload.blobKey !== null),
+    );
+    if (unverifiedReference !== undefined) {
       return {
         upToSeq: 0,
         closedReason: null,
         gap: false,
-        rejected: 'Runners may not supply blob references',
+        rejected:
+          unverifiedReference.type === 'artifact.created'
+            ? 'Artifact uploads are not supported yet'
+            : 'Runners may not supply blob references',
         conflictSeq: null,
         superseded: false,
       };

@@ -199,6 +199,18 @@ describe('parseDotEnv', () => {
     });
   });
 
+  it('keeps an empty value before an inline comment and preserves literal hashes', () => {
+    expect(parseDotEnv('EMPTY= # comment\nTAB=\t# comment\nHASH=#literal\nQUOTED= " # "')).toEqual({
+      variables: [
+        { name: 'EMPTY', value: '' },
+        { name: 'TAB', value: '' },
+        { name: 'HASH', value: '#literal' },
+        { name: 'QUOTED', value: ' # ' },
+      ],
+      errors: [],
+    });
+  });
+
   it('keeps the last of a name defined twice', () => {
     expect(parseDotEnv('A=1\nB=2\nA=3').variables).toEqual([
       { name: 'B', value: '2' },

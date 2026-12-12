@@ -103,6 +103,16 @@ describe('parseCronExpression', () => {
     expect(parseCronExpression('0 0 29 2 *').ok).toBe(true);
     expect(parseCronExpression('0 0 31 2 1').ok).toBe(true);
   });
+
+  it.each(['0-6', '0-7', '*/1'])(
+    'accepts a restricted weekday field covering every day (%s)',
+    (weekdays) => {
+      expect(parseCronExpression(`0 9 31 2 ${weekdays}`)).toMatchObject({
+        ok: true,
+        fields: { daysOfWeek: [0, 1, 2, 3, 4, 5, 6] },
+      });
+    },
+  );
 });
 
 describe('cronMinIntervalMinutes', () => {
