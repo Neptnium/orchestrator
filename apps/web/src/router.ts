@@ -57,7 +57,8 @@ function shouldRetry(failureCount: number, error: unknown): boolean {
 /**
  * Creates the app's query client. A 401 from any query or mutation means the
  * session cookie expired: the cache is cleared and the user is sent to the
- * login page, keeping the current page to come back to.
+ * login page, keeping the current page to come back to. Mutations run even
+ * offline, so their error reports a lost connection at once.
  *
  * @param getRouter - Returns the router (created after the client).
  * @param retry - Whether failed queries are retried (tests turn it off); true by default.
@@ -75,7 +76,14 @@ export function createAppQueryClient(getRouter: () => AppRouter, retry = true): 
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({ onError: onApiError }),
     mutationCache: new MutationCache({ onError: onApiError }),
-    defaultOptions: { queries: { retry: retry ? shouldRetry : false } },
+    defaultOptions: {
+      queries: { retry: retry ? shouldRetry : false },
+      // Every mutation is something the user just did (log in, create, send,
+      // answer, stop, delete): try it even offline, so a lost connection is
+      // reported at once ("Cannot reach the server") instead of the mutation
+      // waiting, paused and pending, behind a dialog that cannot close.
+      mutations: { networkMode: 'always' },
+    },
   });
   return client;
 }

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused, press } from '../../../test/dom';
@@ -8,6 +9,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  onlineManager.setOnline(true);
 });
 
 /**
@@ -114,6 +116,29 @@ describe('new task dialog', () => {
     expect(
       requests.filter((request) => request.method === 'POST' && request.path === '/api/sessions'),
     ).toHaveLength(1);
+  });
+
+  it('reports a lost connection instead of waiting on "Starting…"', async () => {
+    let offline = false;
+    await renderApp({
+      route: '/',
+      // What fetch does without a network: it rejects.
+      respond: (request) =>
+        offline && request.method === 'POST'
+          ? Promise.reject(new TypeError('Failed to fetch'))
+          : undefined,
+    });
+    click(topBarTask());
+    await waitFor(() => dialog());
+    typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
+    offline = true;
+    onlineManager.setOnline(false);
+    click(named<HTMLButtonElement>('button', 'Start task')!);
+    await waitFor(() => hasText('Cannot reach the server. Check your connection.', dialog()));
+    expect(named<HTMLButtonElement>('button', 'Cancel')?.disabled).toBe(false);
+    expect(named<HTMLButtonElement>('button', 'Start task')?.disabled).toBe(false);
+    press(dialog(), 'Escape');
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
   });
 
   it('shows drivers this server cannot use as disabled, with the reason', async () => {

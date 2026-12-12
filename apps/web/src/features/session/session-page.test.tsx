@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { SessionDetail, SessionEvent } from '@app/protocol';
+import { onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, settle, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, press } from '../../../test/dom';
@@ -18,6 +19,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  onlineManager.setOnline(true);
 });
 
 /**
@@ -265,6 +267,30 @@ describe('session page', () => {
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
     await settle();
     expect(hasText('Stopping', panel)).toBe(true);
+  });
+
+  it('reports a lost connection in the Stop confirmation and lets it close', async () => {
+    let offline = false;
+    await renderApp({
+      route: routeOf('elf-run'),
+      respond: (request) =>
+        offline && request.method === 'POST'
+          ? Promise.reject(new TypeError('Failed to fetch'))
+          : undefined,
+    });
+    click(named<HTMLButtonElement>('button', 'Info')!);
+    const panel = await waitFor(() => document.querySelector('aside'));
+    click(
+      Array.from(panel.querySelectorAll('button')).find((button) => button.textContent === 'Stop')!,
+    );
+    const dialog = await waitFor(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    offline = true;
+    onlineManager.setOnline(false);
+    click(named<HTMLButtonElement>('button', 'Stop session')!);
+    await waitFor(() => hasText('Cannot reach the server. Check your connection.', dialog));
+    expect(named<HTMLButtonElement>('button', 'Cancel')?.disabled).toBe(false);
+    press(dialog, 'Escape');
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
   });
 
   it('links a truncated tool output to its full text', async () => {
