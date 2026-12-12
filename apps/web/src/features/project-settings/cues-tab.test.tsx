@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hasText, renderApp, typeInto, waitFor, type RenderAppOptions } from '../../../test/app';
+import {
+  hasText,
+  renderApp,
+  settle,
+  typeInto,
+  waitFor,
+  type RenderAppOptions,
+} from '../../../test/app';
 import { cleanup, click } from '../../../test/dom';
 import {
   cueLimit,
@@ -14,7 +22,9 @@ import {
   settingsTitle,
 } from '../../../test/fixtures/v2/project-settings/dom.ts';
 import { json } from '../../../test/fixtures/v2/responses.ts';
+import { fixtureId } from '../../../test/fixtures/v2/shared/ids.ts';
 import { project } from '../../../test/fixtures/v2/shared/project.ts';
+import { workerBySlug } from '../../../test/fixtures/v2/shared/sessions.ts';
 
 afterEach(() => {
   cleanup();
@@ -120,6 +130,18 @@ describe('Cues tab', () => {
     expect(requests.find((request) => request.method === 'PATCH')?.body).toEqual({ body });
   });
 
+  it('keeps the active cue draft when another row is clicked', async () => {
+    await openCues();
+    click(buttonNamed('Edit the Run checks cue'));
+    typeInto(formField<HTMLTextAreaElement>('Command'), 'pnpm lint');
+    const otherEdit = buttonNamed('Edit the Review my changes cue');
+    click(otherEdit);
+    expect(formField<HTMLTextAreaElement>('Command').value).toBe('pnpm lint');
+    expect(otherEdit.disabled).toBe(true);
+    click(buttonNamed('Cancel'));
+    expect(otherEdit.disabled).toBe(false);
+  });
+
   it('deletes a cue after asking', async () => {
     const requests = await openCues();
     click(buttonNamed('Delete the Run checks cue'));
@@ -134,6 +156,7 @@ describe('Cues tab', () => {
   it("runs a cue in one of the project's sessions, and explains a refusal", async () => {
     let refuse = false;
     const requests = await openCues({
+      projectStreams: {},
       respond: (request) =>
         refuse && request.pathname.endsWith('/run') ? json(409, cueScriptRunning) : undefined,
     });
@@ -157,6 +180,36 @@ describe('Cues tab', () => {
       ),
     );
     await waitFor(() => hasText('Another command cue is running in that session.'));
+  });
+
+  it('offers a newly streamed session while the cue picker is open on the board', async () => {
+    const app = await renderApp({ route: settingsUrl('cues', `/projects/${project.id}/board`) });
+    const trigger = await waitFor(() => buttonNamed('Run the Run checks cue'));
+    const stream = await waitFor(() =>
+      app.projectStreams.find(
+        (candidate) =>
+          candidate.url === `/api/projects/${project.id}/stream` && !candidate.closed(),
+      ),
+    );
+    click(trigger);
+    await waitFor(() => document.querySelector('[role="menuitem"]:not([aria-disabled])'));
+    const title = 'Nightly triage';
+    const session = {
+      ...workerBySlug('elf-run').summary,
+      id: fixtureId(2, 650),
+      name: 'nightly-triage',
+      title,
+    };
+    act(() => {
+      stream.send('session', { session, archivedSessionCount: 1 });
+    });
+    await settle();
+    expect(document.querySelector(`[data-session-id="${session.id}"]`)).not.toBeNull();
+    const choices = Array.from(document.querySelectorAll('[role="menuitem"]'));
+    const newSession = choices.find(
+      (item) => item.querySelector('.text-ui')?.textContent === title,
+    );
+    expect(newSession).toBeDefined();
   });
 
   it('stops at the limit, and degrades on a server without the routes', async () => {

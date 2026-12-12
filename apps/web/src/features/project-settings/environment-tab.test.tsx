@@ -246,6 +246,26 @@ describe('Environment tab', () => {
     expect(settingsDialog()!.querySelector('[aria-label="Delete GZCTF_URL"]')).toBeNull();
   });
 
+  it('keeps a replacement draft when another variable row is clicked', async () => {
+    await openEnvironment();
+    click(buttonNamed('Replace GZCTF_TOKEN'));
+    typeInto(formField<HTMLTextAreaElement>('Value'), SECRET);
+    const otherReplace = buttonNamed('Replace GZCTF_URL');
+    click(otherReplace);
+    expect(formField<HTMLTextAreaElement>('Value').value).toBe(SECRET);
+    expect(otherReplace.disabled).toBe(true);
+    click(buttonNamed('Cancel'));
+    expect(otherReplace.disabled).toBe(false);
+  });
+
+  it('keeps the pasted environment text when a variable row is clicked', async () => {
+    await openEnvironment();
+    click(buttonNamed('Paste .env'));
+    typeInto(formField<HTMLTextAreaElement>('Contents of a .env file'), PASTED_ENV);
+    click(buttonNamed('Replace GZCTF_URL'));
+    expect(formField<HTMLTextAreaElement>('Contents of a .env file').value).toBe(PASTED_ENV);
+  });
+
   it('stops adding at the limit, and degrades on a server without the routes', async () => {
     await openEnvironment({ mock: { projectSettings: { environment: 'full' } } });
     await waitFor(() => hasText('100 variables'));

@@ -352,6 +352,8 @@ interface VariableRowProps {
   variable: EnvironmentVariable;
   /** Current time, for "Updated 2 hours ago". */
   now: number;
+  /** No other environment form is open. */
+  canReplace: boolean;
   /** Opens the replace form. */
   onReplace: () => void;
   /** Asks to delete it. */
@@ -367,7 +369,14 @@ interface VariableRowProps {
  * @param props - Variable, time and handlers.
  * @returns The row.
  */
-function VariableRow({ variable, now, onReplace, onDelete, replaceRef }: VariableRowProps) {
+function VariableRow({
+  variable,
+  now,
+  canReplace,
+  onReplace,
+  onDelete,
+  replaceRef,
+}: VariableRowProps) {
   return (
     <div className="flex min-h-[52px] items-center gap-3 pr-2 pl-4">
       <div className="flex min-w-0 flex-1 items-center gap-3 mobile:flex-col mobile:items-start mobile:gap-0.5 mobile:py-2">
@@ -397,6 +406,7 @@ function VariableRow({ variable, now, onReplace, onDelete, replaceRef }: Variabl
         ref={replaceRef}
         variant="list"
         label={`Replace ${variable.name}`}
+        disabled={!canReplace}
         onClick={onReplace}
       />
       <IconButton
@@ -561,6 +571,7 @@ export function EnvironmentTab({ project }: { project: Project }) {
                   <VariableRow
                     variable={variable}
                     now={now}
+                    canReplace={form === null}
                     onReplace={() => {
                       setForm({ kind: 'replace', name: variable.name });
                     }}

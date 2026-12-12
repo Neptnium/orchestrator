@@ -138,7 +138,10 @@ interface RoleSectionProps {
  */
 function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
   const patch = useProjectPatch(project.id);
-  const [refused, setRefused] = useState<AgentSettingProblem[] | null>(null);
+  const [refused, setRefused] = useState<{
+    agent: RoleAgent;
+    problems: AgentSettingProblem[];
+  } | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const headingId = useId();
   const problemIds = { driver: useId(), model: useId(), effort: useId() };
@@ -148,7 +151,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
   const driver = drivers?.find((entry) => entry.id === agent.driver);
   // The server's refusal wins until the next choice; otherwise the catalog's own check.
   const problems =
-    refused ?? (drivers === undefined ? [] : checkAgentSettings(agent, drivers, role));
+    refused?.problems ?? (drivers === undefined ? [] : checkAgentSettings(agent, drivers, role));
   const problemOn = (field: AgentField): AgentSettingProblem | undefined =>
     problems.find((problem) => problem.field === field);
 
@@ -162,7 +165,8 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
           setAnnouncement(`${roleLabel} saved.`);
         },
         onError: (error) => {
-          setRefused(agentProblems(error));
+          const problems = agentProblems(error);
+          setRefused(problems === null ? null : { agent: next, problems });
         },
       },
     );
@@ -196,7 +200,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             <div className="flex flex-col gap-1">
               {agentProblemsShown.map(({ field, problem }) => (
                 <FieldMessage key={field} id={problemIds[field]}>
-                  {problemMessage(problem, agent, drivers)}
+                  {problemMessage(problem, refused?.agent ?? agent, drivers)}
                 </FieldMessage>
               ))}
               {otherError !== null && (

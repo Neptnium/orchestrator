@@ -174,6 +174,38 @@ describe('Agents tab', () => {
     expect(server.project().settings.agents.reviewer.model).toBe('gpt-6.2-sol');
   });
 
+  it('names the refused driver even after restoring the saved one', async () => {
+    const server = settingsServer();
+    await openAgents(server);
+    server.refuseNext(
+      json(422, {
+        ...agentRefusal,
+        problems: [{ role: 'reviewer', field: 'driver', code: 'driver_unavailable' }],
+      }),
+    );
+    choose('Reviewer agent', 'Claude Code');
+    await waitFor(() => buttonStarting('Reviewer agent:').getAttribute('aria-invalid') === 'true');
+    expect(buttonStarting('Reviewer agent:').getAttribute('aria-label')).toBe(
+      'Reviewer agent: Codex',
+    );
+    expect(hasText('Claude Code is not available on this server.')).toBe(true);
+  });
+
+  it('names the refused effort even after restoring the saved effort', async () => {
+    const server = settingsServer();
+    await openAgents(server);
+    server.refuseNext(
+      json(422, {
+        ...agentRefusal,
+        problems: [{ role: 'worker', field: 'effort', code: 'unsupported_effort' }],
+      }),
+    );
+    choose('Worker effort', 'Low');
+    await waitFor(() => buttonStarting('Worker effort:').getAttribute('aria-invalid') === 'true');
+    expect(buttonStarting('Worker effort:').textContent).toBe('High effort');
+    expect(hasText('does not support Low effort.')).toBe(true);
+  });
+
   it('starts from the defaults, and disables drivers the server cannot run', async () => {
     const catalog = DriverInfoSchema.array().parse([
       { id: 'fake', available: true, reason: null },

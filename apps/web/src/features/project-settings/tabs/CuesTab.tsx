@@ -21,7 +21,7 @@ import { Menu, type MenuItem } from '../../../ui/Menu';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
 import { Spinner } from '../../../ui/Spinner';
 import { TextField } from '../../../ui/TextField';
-import { scopeSessionsQuery } from '../../projects/queries';
+import { useScopeSessions } from '../../projects/use-sidebar';
 import { createCue, cueErrorCode, deleteCue, isMissingRoute, runCue, updateCue } from '../api';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { PencilButton } from '../controls';
@@ -246,6 +246,8 @@ interface CueRowProps {
   cue: Cue;
   /** Sessions it can be sent to, or undefined while they load. */
   sessions: readonly SessionSummary[] | undefined;
+  /** No other cue form is open. */
+  canEdit: boolean;
   /** Opens the edit form. */
   onEdit: () => void;
   /** Asks to delete it. */
@@ -261,7 +263,7 @@ interface CueRowProps {
  * @param props - Cue, sessions and handlers.
  * @returns The row.
  */
-function CueRow({ cue, sessions, onEdit, onDelete, editRef }: CueRowProps) {
+function CueRow({ cue, sessions, canEdit, onEdit, onDelete, editRef }: CueRowProps) {
   const run = useMutation({
     mutationFn: (session: SessionSummary) => runCue(session.id, cue.id),
   });
@@ -340,6 +342,7 @@ function CueRow({ cue, sessions, onEdit, onDelete, editRef }: CueRowProps) {
           ref={editRef}
           variant="list"
           label={`Edit the ${cue.name} cue`}
+          disabled={!canEdit}
           onClick={onEdit}
         />
         <IconButton
@@ -363,7 +366,7 @@ function CueRow({ cue, sessions, onEdit, onDelete, editRef }: CueRowProps) {
 export function CuesTab({ project }: { project: Project }) {
   const queryClient = useQueryClient();
   const list = useQuery(cuesQuery(project.id));
-  const sessionsQuery = useQuery({ ...scopeSessionsQuery(project.id), refetchInterval: false });
+  const { sessions: scopeSessions } = useScopeSessions(project.id, true);
   const [form, setForm] = useState<{ cue: Cue | null } | null>(null);
   const [deleting, setDeleting] = useState<Cue | null>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -373,7 +376,7 @@ export function CuesTab({ project }: { project: Project }) {
   const cues = list.data ?? [];
   const full = cues.length >= MAX_CUES_PER_PROJECT;
   const missing = list.isError && isMissingRoute(list.error);
-  const sessions = sessionsQuery.data?.filter(
+  const sessions = scopeSessions?.filter(
     (session) => session.archivedAt === null && RUNNABLE.includes(session.status),
   );
 
@@ -479,6 +482,7 @@ export function CuesTab({ project }: { project: Project }) {
                   <CueRow
                     cue={cue}
                     sessions={sessions}
+                    canEdit={form === null}
                     onEdit={() => {
                       setForm({ cue });
                     }}

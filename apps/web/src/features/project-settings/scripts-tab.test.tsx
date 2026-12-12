@@ -279,6 +279,25 @@ describe('Scripts tab', () => {
     expect(commands()[0]).toBe(command);
   });
 
+  it('keeps script edits made while an earlier version of the phase is saving', async () => {
+    const { requests, server } = await openScripts();
+    const held = server.hold();
+    typeInto(field('Step 1 command')!, 'pnpm install');
+    typeInto(field('Step 2 command')!, 'pnpm lint');
+    click(buttonNamed('Save changes'));
+    await waitFor(() => sentScripts(requests).length === 1);
+    typeInto(field('Step 1 command')!, 'pnpm install --offline');
+    held.release();
+
+    await waitFor(() => footer() !== 'Saving…');
+    expect(server.project().settings.scripts.setup[0]?.command).toBe('pnpm install');
+    expect(commands()).toEqual(['pnpm install --offline', 'pnpm lint']);
+    expect(footer()).toBe('Unsaved changes to Setup');
+    click(buttonNamed('Save changes'));
+    await waitFor(() => footer() === 'No unsaved changes');
+    expect(server.project().settings.scripts.setup[0]?.command).toBe('pnpm install --offline');
+  });
+
   it('keeps the drafts when the server refuses them', async () => {
     const server = settingsServer();
     await openScripts(server);

@@ -464,7 +464,9 @@ export function ScriptsTab({ project }: { project: Project }) {
         onSuccess: () => {
           setDrafts((current) => {
             const next = { ...current };
-            for (const of of dirty) next[of] = null;
+            for (const of of dirty) {
+              if (scripts[of] !== undefined && current[of] === drafts[of]) next[of] = null;
+            }
             return next;
           });
         },
