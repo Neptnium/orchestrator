@@ -8,9 +8,13 @@ import {
   ApprovalModeSchema,
   AttachmentListSchema,
   EventPayloadSchemas,
+  GitBranchNameSchema,
+  GitRefNameSchema,
+  GitShaSchema,
   ModelIdSchema,
   IdSchema,
   parseSessionEvent,
+  PromptSourceSchema,
   type EventBody,
   type EventPayload,
   type SessionEvent,
@@ -53,6 +57,10 @@ export const SessionStateSchema = z.object({
     model: ModelIdSchema.nullable().optional(),
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
+    /** The session's branch (`session.attach`), checked out once the workspace is ready. */
+    branch: GitBranchNameSchema.optional(),
+    /** Branch to start `branch` from; absent: the cloned one. */
+    baseBranch: GitRefNameSchema.optional(),
   }),
   /** True once the attach procedure (workspace and driver start) finished, successfully or not. */
   attached: z.boolean(),
@@ -66,9 +74,15 @@ export const SessionStateSchema = z.object({
       commandId: IdSchema,
       text: z.string(),
       attachments: AttachmentListSchema.optional(),
+      /** Where the prompt comes from when the user did not type it. */
+      source: PromptSourceSchema.optional(),
     }),
   ),
-  /** A composer command persisted with its state change before appending its event. */
+  /**
+   * A command persisted with its state change before appending its event
+   * (composer settings, a cancelled prompt, a pull request linked or failed),
+   * so a restart in between writes the event once.
+   */
   pendingComposerEvent: z
     .discriminatedUnion('type', [
       z.object({
@@ -78,6 +92,14 @@ export const SessionStateSchema = z.object({
       z.object({
         type: z.literal('prompt.cancelled'),
         payload: EventPayloadSchemas['prompt.cancelled'],
+      }),
+      z.object({
+        type: z.literal('pull_request.linked'),
+        payload: EventPayloadSchemas['pull_request.linked'],
+      }),
+      z.object({
+        type: z.literal('pull_request.failed'),
+        payload: EventPayloadSchemas['pull_request.failed'],
       }),
     ])
     .optional(),
@@ -95,6 +117,12 @@ export const SessionStateSchema = z.object({
       stoppedTaskCommandIds: z.array(IdSchema).optional(),
       lastUsage: EventPayloadSchemas['usage.updated'].nullable().optional(),
       detachedEmitted: z.boolean(),
+      /** The `branch.created` event, once written. */
+      branchCreated: EventPayloadSchemas['branch.created'].nullable().optional(),
+      /** Head of the last `branch.pushed` event. */
+      lastPushedHead: GitShaSchema.nullable().optional(),
+      /** The pending pull request command's id, when its event is in the compacted prefix. */
+      pullRequestCommandIds: z.array(z.string()).optional(),
     })
     .optional(),
 });
@@ -152,6 +180,12 @@ export interface LogSummary {
   lastUsage: EventPayload<'usage.updated'> | null;
   /** Whether a `session.detached` event was written. */
   detachedEmitted: boolean;
+  /** The `branch.created` event, once written. */
+  branchCreated: EventPayload<'branch.created'> | null;
+  /** Head of the last `branch.pushed` event, or null before the first push. */
+  lastPushedHead: string | null;
+  /** Command ids of the `pull_request.linked` and `pull_request.failed` events. */
+  pullRequestCommandIds: Set<string>;
 }
 
 /**
@@ -199,7 +233,10 @@ export class SessionStore {
     readonly dir: string,
     /** Persistent state; see {@link SessionState}. */
     readonly state: SessionState,
-    /** Startup recovery summary, with accepted prompt ids also recorded on live appends. */
+    /**
+     * Startup recovery summary. Accepted prompt ids, the `branch.created`
+     * event and the last pushed head are also recorded on live appends.
+     */
     readonly recovered: LogSummary,
     private events: FileHandle,
     /** Bytes of `events.jsonl` known to hold complete, durable lines. */
@@ -419,6 +456,8 @@ export class SessionStore {
         this.recovered.userMessageCommandIds.add(event.payload.commandId);
       if (event.type === 'task.ended' && event.payload.commandId !== null)
         this.recovered.stoppedTaskCommandIds.add(event.payload.commandId);
+      if (event.type === 'branch.created') this.recovered.branchCreated = event.payload;
+      if (event.type === 'branch.pushed') this.recovered.lastPushedHead = event.payload.headCommit;
       return event;
     });
   }
@@ -490,6 +529,13 @@ export class SessionStore {
         stoppedTaskCommandIds: [...summary.stoppedTaskCommandIds].slice(-MAX_PROCESSED_COMMAND_IDS),
         lastUsage: summary.lastUsage,
         detachedEmitted: summary.detachedEmitted,
+        branchCreated: summary.branchCreated,
+        lastPushedHead: summary.lastPushedHead,
+        pullRequestCommandIds:
+          (pending?.type === 'pull_request.linked' || pending?.type === 'pull_request.failed') &&
+          summary.pullRequestCommandIds.has(pending.payload.commandId)
+            ? [pending.payload.commandId]
+            : [],
       };
       // Recovery ignores checkpointed lines if interrupted before the log rename.
       await writeStateFile(this.dir, this.state);
@@ -895,6 +941,9 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     stoppedTaskCommandIds: new Set(checkpoint?.stoppedTaskCommandIds),
     lastUsage: checkpoint?.lastUsage ?? null,
     detachedEmitted: checkpoint?.detachedEmitted ?? false,
+    branchCreated: checkpoint?.branchCreated ?? null,
+    lastPushedHead: checkpoint?.lastPushedHead ?? null,
+    pullRequestCommandIds: new Set(checkpoint?.pullRequestCommandIds),
   };
 }
 
@@ -948,6 +997,16 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
     case 'session.detached':
       summary.openTaskIds.clear();
       summary.detachedEmitted = true;
+      break;
+    case 'branch.created':
+      summary.branchCreated = event.payload;
+      break;
+    case 'branch.pushed':
+      summary.lastPushedHead = event.payload.headCommit;
+      break;
+    case 'pull_request.linked':
+    case 'pull_request.failed':
+      summary.pullRequestCommandIds.add(event.payload.commandId);
       break;
     default:
       break;

@@ -7,6 +7,9 @@ import {
   choosePermissionOption,
   decideApproval,
   DEFAULT_APPROVAL_MODE,
+  MAX_PULL_REQUEST_BODY_LENGTH,
+  MAX_PULL_REQUEST_TITLE_LENGTH,
+  PULL_REQUEST_REQUEST_TIMEOUT_MS,
   type ApprovalMode,
   type ToolKind,
   type EventPayload,
@@ -37,6 +40,17 @@ import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
 import { turnIdFor, type QueuedPrompt, type SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
+import { GitCredentialBroker, type GitCredentialAction } from '../git/credential-broker.js';
+import { GIT_NO_PROMPT_ENV } from '../git/git-command.js';
+import { describePush, remoteBranchHead } from '../git/push-detection.js';
+import {
+  checkoutSessionBranch,
+  configureRepository,
+  credentialHelperConfig,
+  usesCredentialHelper,
+} from '../git/repository.js';
+import { agentToolEnvironment, credentialHelperCommand, type ToolPaths } from '../tools/install.js';
+import { TOOL_EXIT_PENDING, TOOL_EXIT_USAGE, type ToolResponse } from '../tools/tool-protocol.js';
 import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
@@ -46,6 +60,29 @@ export const RESTARTED_DURING_TURN = 'runner restarted during the turn';
 
 /** Longest error message copied into an event (git can be verbose). */
 const MAX_ERROR_MESSAGE_LENGTH = 2000;
+
+/** Deadline of one push detection (local git reads), in milliseconds. */
+export const PUSH_DETECTION_TIMEOUT_MS = 30_000;
+
+/** What a session needs for git: the runner's tools and the server's credential route. */
+export interface SessionGitDeps {
+  /** Where the runner's tools are. */
+  tools: ToolPaths;
+  /** Base URL of the server's HTTP API, `http(s)://host[:port][/prefix]`. */
+  serverUrl: string;
+  /** The sandbox's runner token, for the git credential route. */
+  runnerToken: string;
+  /** How long the pull request tool waits for the server; `PULL_REQUEST_REQUEST_TIMEOUT_MS` by default. */
+  pullRequestTimeoutMs?: number;
+  /** HTTP client of the credential route; the global `fetch` by default (tests). */
+  fetch?: typeof fetch;
+}
+
+/** How a pull request the agent asked for was answered. */
+type PullRequestOutcome =
+  | { kind: 'linked'; payload: EventPayload<'pull_request.linked'> }
+  | { kind: 'failed'; payload: EventPayload<'pull_request.failed'> }
+  | { kind: 'stopped' };
 
 /** What a {@link SessionRuntime} needs from the runner. */
 export interface SessionRuntimeDeps {
@@ -70,6 +107,11 @@ export interface SessionRuntimeDeps {
    * can reload the session from disk (F01).
    */
   onStorageFailed?: (sessionId: string) => void;
+  /**
+   * Git credentials and the runner's tools; absent: git gets no credential
+   * and the agent no tool (the branch is still created).
+   */
+  git?: SessionGitDeps;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -144,6 +186,16 @@ export class SessionRuntime {
   /** Resolves once the attach procedure (or the driver restart) finished. */
   private readonly ready: Promise<void>;
   private markReady!: () => void;
+  /** Answers git's credential helper; null without {@link SessionGitDeps}. */
+  private readonly credentials: GitCredentialBroker | null;
+  /** The clone of the session's repository, once the workspace is ready; null otherwise. */
+  private gitDir: string | null = null;
+  /** The push detection running, if any. */
+  private pushCheck: Promise<void> | null = null;
+  /** Set when a push detection was asked while one ran: it runs once more. */
+  private pushCheckAgain = false;
+  /** Pull requests the agent asked for and waits on, by request id. */
+  private readonly pendingPullRequests = new Map<string, (outcome: PullRequestOutcome) => void>();
 
   /**
    * Creates a runtime; call {@link SessionRuntime.start} next.
@@ -155,6 +207,22 @@ export class SessionRuntime {
     this.ready = new Promise((resolve) => {
       this.markReady = resolve;
     });
+    const { session } = deps.store.state;
+    this.credentials =
+      deps.git === undefined
+        ? null
+        : new GitCredentialBroker({
+            sessionId: deps.store.sessionId,
+            repoUrl: session.repoUrl,
+            operation: () => (session.branch === undefined ? 'fetch' : 'push'),
+            serverUrl: deps.git.serverUrl,
+            runnerToken: deps.git.runnerToken,
+            registerSecret: (value) => {
+              secrets.add(value);
+            },
+            log: deps.log,
+            ...(deps.git.fetch === undefined ? {} : { fetch: deps.git.fetch }),
+          });
   }
 
   /** The session's buffer. */
@@ -189,13 +257,14 @@ export class SessionRuntime {
       this.lastModelReport = { models, currentModelId };
     }
     const pending = state.pendingComposerEvent;
-    if (
-      pending !== undefined &&
-      !(pending.type === 'session.configured'
-        ? recovered.configuredCommandIds.has(pending.payload.commandId)
-        : recovered.cancelledPromptIds.has(pending.payload.commandId))
-    ) {
-      await this.emit(pending);
+    if (pending !== undefined) {
+      const written =
+        pending.type === 'session.configured'
+          ? recovered.configuredCommandIds.has(pending.payload.commandId)
+          : pending.type === 'prompt.cancelled'
+            ? recovered.cancelledPromptIds.has(pending.payload.commandId)
+            : recovered.pullRequestCommandIds.has(pending.payload.commandId);
+      if (!written) await this.emit(pending);
     }
     state.pendingComposerEvent = undefined;
     this.approvalMode = state.session.approvalMode;
@@ -248,13 +317,7 @@ export class SessionRuntime {
       return;
     }
 
-    const preparing = state.attached
-      ? this.startAgent(state.session.workdir ?? workspaceRoot(this.deps.dataDir)).then(
-          (started) => {
-            if (started) return this.enableModelReports();
-          },
-        )
-      : this.runAttach();
+    const preparing = state.attached ? this.restartAttached() : this.runAttach();
     void preparing
       .catch((error: unknown) => {
         this.deps.log.error('Session start failed', { error: errorMessage(error) });
@@ -290,6 +353,7 @@ export class SessionRuntime {
           commandId: command.commandId,
           text: command.text,
           ...(command.attachments === undefined ? {} : { attachments: command.attachments }),
+          ...(command.source === undefined ? {} : { source: command.source }),
         };
         state.queuedPrompts.push(prompt);
         await this.recordCommand(command.commandId);
@@ -313,9 +377,48 @@ export class SessionRuntime {
         await this.stopTask(command, reply);
         return;
       case 'session.link_pull_request':
-      case 'session.fail_pull_request':
-        reply.reject(`${command.kind} is not supported by this runner`);
+      case 'session.fail_pull_request': {
+        if (state.detached) {
+          reply.reject('Session is detached');
+          return;
+        }
+        const outcome: PullRequestOutcome =
+          command.kind === 'session.link_pull_request'
+            ? {
+                kind: 'linked',
+                payload: {
+                  commandId: command.commandId,
+                  requestId: command.requestId,
+                  origin: command.origin,
+                  number: command.number,
+                  title: command.title,
+                  draft: command.draft,
+                  headRef: command.headRef,
+                  baseRef: command.baseRef,
+                },
+              }
+            : {
+                kind: 'failed',
+                payload: {
+                  commandId: command.commandId,
+                  requestId: command.requestId,
+                  code: command.code,
+                  message: command.message,
+                },
+              };
+        await this.commitComposerEvent(
+          command.commandId,
+          outcome.kind === 'linked'
+            ? { type: 'pull_request.linked', payload: outcome.payload }
+            : { type: 'pull_request.failed', payload: outcome.payload },
+          reply,
+        );
+        // A link the user asked for (no request id) answers no waiting tool.
+        if (outcome.payload.requestId !== null) {
+          this.settlePullRequests(outcome, outcome.payload.requestId);
+        }
         return;
+      }
       case 'session.configure': {
         if (state.detached) {
           reply.reject('Session is detached');
@@ -577,6 +680,8 @@ export class SessionRuntime {
     this.queue.length = 0;
     this.attachAbort.abort();
     this.turn?.controller.abort();
+    this.settlePullRequests({ kind: 'stopped' });
+    this.credentials?.clear();
     await this.ready;
     await this.loop;
     await this.closeAgent();
@@ -603,8 +708,13 @@ export class SessionRuntime {
     } else {
       await this.emit({ type: 'workspace.cloning', payload: { repoUrl } });
       const target = join(root, repoDirName(repoUrl));
+      const { git } = this.deps;
+      const cloneConfig =
+        git !== undefined && usesCredentialHelper(repoUrl)
+          ? credentialHelperConfig(repoUrl, credentialHelperCommand(git.tools, this.sessionId))
+          : [];
       try {
-        const commit = await cloneRepository(repoUrl, target, signal);
+        const commit = await cloneRepository(repoUrl, target, signal, cloneConfig);
         workdir = target;
         await this.emit({ type: 'workspace.ready', payload: { path: target, repoUrl, commit } });
       } catch (error) {
@@ -625,6 +735,7 @@ export class SessionRuntime {
         });
       }
     }
+    if (workdir !== root) await this.prepareGit(workdir, { checkoutBranch: true });
     if (signal.aborted) return;
     state.session.workdir = workdir;
     if (await this.startAgent(workdir)) {
@@ -639,6 +750,293 @@ export class SessionRuntime {
     await this.store.save().catch((error: unknown) => {
       this.failStorage(error);
     });
+  }
+
+  /**
+   * Restarts an attached session after a runner restart: applies the git
+   * configuration again (the tools' paths may have changed with the
+   * runner), looks for a push the interrupted turn did not report, and
+   * restarts the driver. The branch is not checked out again: the agent may
+   * have switched on purpose.
+   *
+   * @returns Resolves once the driver started or failed.
+   */
+  private async restartAttached(): Promise<void> {
+    const workdir = this.store.state.session.workdir ?? workspaceRoot(this.deps.dataDir);
+    await this.prepareGit(workdir, { checkoutBranch: false });
+    void this.checkPush();
+    if (await this.startAgent(workdir)) await this.enableModelReports();
+  }
+
+  /**
+   * Sets git up in the session's clone: the credential helper and the
+   * default identity, then (on attach) the session's branch, reported once
+   * with `branch.created`. A failure is a non-fatal `agent.error`: the agent
+   * still works in the clone.
+   *
+   * @param workdir - The agent's working directory.
+   * @param options - Whether to check out the session's branch.
+   */
+  private async prepareGit(workdir: string, options: { checkoutBranch: boolean }): Promise<void> {
+    const { session } = this.store.state;
+    const { recovered } = this.store;
+    const signal = this.attachAbort.signal;
+    if (session.repoUrl === null || workdir === workspaceRoot(this.deps.dataDir)) return;
+    this.gitDir = workdir;
+    try {
+      await configureRepository(workdir, {
+        repoUrl: session.repoUrl,
+        helperCommand:
+          this.deps.git === undefined
+            ? null
+            : credentialHelperCommand(this.deps.git.tools, this.sessionId),
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted) return;
+      await this.reportGitFailure('git_setup_failed', 'Could not configure git', error);
+    }
+    const branch = session.branch;
+    if (!options.checkoutBranch || branch === undefined || recovered.branchCreated !== null) {
+      return;
+    }
+    try {
+      const created = await checkoutSessionBranch(workdir, {
+        branch,
+        baseBranch: session.baseBranch ?? null,
+        signal,
+      });
+      await this.emit({
+        type: 'branch.created',
+        payload: parseEventPayload('branch.created', created),
+      });
+    } catch (error) {
+      if (signal.aborted) return;
+      await this.reportGitFailure('branch_failed', `Could not check out ${branch}`, error);
+    }
+  }
+
+  /**
+   * Records a git failure of the runner as a non-fatal `agent.error`.
+   *
+   * @param code - Error code.
+   * @param what - What failed.
+   * @param error - The failure.
+   */
+  private async reportGitFailure(code: string, what: string, error: unknown): Promise<void> {
+    this.deps.log.warn(what, { error: errorMessage(error) });
+    await this.emit({
+      type: 'agent.error',
+      payload: {
+        turnId: null,
+        message: truncate(`${what}: ${errorMessage(error)}`),
+        code,
+        fatal: false,
+      },
+    });
+  }
+
+  /**
+   * Looks for a push of the session's branch and reports it
+   * (`branch.pushed`). Calls made while a detection runs share it and make
+   * it run once more, so a push is never missed nor reported twice.
+   *
+   * @returns Resolves once the detection (and any it absorbed) finished.
+   */
+  private checkPush(): Promise<void> {
+    if (this.pushCheck !== null) {
+      this.pushCheckAgain = true;
+      return this.pushCheck;
+    }
+    this.pushCheckAgain = false;
+    this.pushCheck = (async () => {
+      do await this.detectPush();
+      while (this.consumeRecheck());
+    })().finally(() => {
+      this.pushCheck = null;
+    });
+    return this.pushCheck;
+  }
+
+  /**
+   * Tells whether a push detection was asked while one ran, and clears the request.
+   *
+   * @returns True when the detection must run once more.
+   */
+  private consumeRecheck(): boolean {
+    const again = this.pushCheckAgain && !this.stopped();
+    this.pushCheckAgain = false;
+    return again;
+  }
+
+  /**
+   * Tells whether the runtime stopped (halted, detached or on a storage
+   * failure); read after every wait, since it changes meanwhile.
+   *
+   * @returns True once nothing more is done for the session.
+   */
+  private stopped(): boolean {
+    return this.halted || this.store.state.detached !== null;
+  }
+
+  /** One push detection, bounded by {@link PUSH_DETECTION_TIMEOUT_MS}; failures are logged. */
+  private async detectPush(): Promise<void> {
+    const dir = this.gitDir;
+    const branch = this.store.state.session.branch;
+    const { recovered } = this.store;
+    const created = recovered.branchCreated;
+    if (dir === null || branch === undefined || created === null || this.halted) return;
+    const signal = AbortSignal.any([
+      this.attachAbort.signal,
+      AbortSignal.timeout(PUSH_DETECTION_TIMEOUT_MS),
+    ]);
+    try {
+      const head = await remoteBranchHead(dir, branch, signal);
+      const previousCommit = recovered.lastPushedHead;
+      if (head === null || head === previousCommit) return;
+      const push = await describePush(
+        dir,
+        branch,
+        head,
+        { previousCommit, baseCommit: created.baseCommit },
+        signal,
+      );
+      if (this.stopped()) return;
+      await this.emit({ type: 'branch.pushed', payload: parseEventPayload('branch.pushed', push) });
+    } catch (error) {
+      if (!this.stopped()) {
+        this.deps.log.warn('Push detection failed', { error: secrets.redact(errorMessage(error)) });
+      }
+    }
+  }
+
+  /**
+   * Answers one call of git's credential helper for this session.
+   *
+   * @param action - `get`, `store` or `erase`.
+   * @param input - What git wrote to the helper.
+   * @returns What the helper prints; nothing once the session stopped.
+   */
+  async gitCredential(action: GitCredentialAction, input: string): Promise<ToolResponse> {
+    const none: ToolResponse = { exitCode: 0, stdout: '', stderr: '' };
+    if (this.credentials === null || this.halted || this.store.state.detached) return none;
+    return { ...none, stdout: await this.credentials.answer(action, input) };
+  }
+
+  /**
+   * The agent's pull request tool: checks the request, reports a push the
+   * runner has not seen yet, writes `pull_request.requested` and waits for
+   * the server's answer (a `session.link_pull_request` or
+   * `session.fail_pull_request` command), at most
+   * `PULL_REQUEST_REQUEST_TIMEOUT_MS`. A later answer is still written.
+   *
+   * @param request - Title, description and draft flag, as the agent gave them.
+   * @returns What the tool prints, and its exit code.
+   */
+  async requestPullRequest(request: {
+    title: string;
+    body: string;
+    draft: boolean;
+  }): Promise<ToolResponse> {
+    const fail = (exitCode: number, message: string): ToolResponse => ({
+      exitCode,
+      stdout: '',
+      stderr: `${message}\n`,
+    });
+    const { state } = this.store;
+    if (this.halted || state.detached) return fail(1, 'The session is not running.');
+    if (state.session.branch === undefined) {
+      return fail(
+        1,
+        'This session has no branch of its own: only a worker session of a project asks for a pull request.',
+      );
+    }
+    const title = request.title.trim();
+    if (title === '' || title.length > MAX_PULL_REQUEST_TITLE_LENGTH) {
+      return fail(
+        TOOL_EXIT_USAGE,
+        `The title must have 1 to ${String(MAX_PULL_REQUEST_TITLE_LENGTH)} characters.`,
+      );
+    }
+    if (request.body.length > MAX_PULL_REQUEST_BODY_LENGTH) {
+      return fail(
+        TOOL_EXIT_USAGE,
+        `The description must have at most ${String(MAX_PULL_REQUEST_BODY_LENGTH)} characters.`,
+      );
+    }
+    // The server opens the pull request from what was pushed: report a push first.
+    await this.checkPush();
+    if (this.stopped()) return fail(1, 'The session is not running.');
+    const requestId = randomUUID();
+    const answer = new Promise<PullRequestOutcome>((resolve) => {
+      this.pendingPullRequests.set(requestId, resolve);
+    });
+    const written = await this.emit({
+      type: 'pull_request.requested',
+      payload: parseEventPayload('pull_request.requested', {
+        requestId,
+        turnId: this.turn?.turnId ?? null,
+        toolCallId: null,
+        title,
+        body: request.body,
+        draft: request.draft,
+      }),
+    });
+    if (!written) {
+      this.pendingPullRequests.delete(requestId);
+      return fail(1, 'The request could not be recorded.');
+    }
+    const timeoutMs = this.deps.git?.pullRequestTimeoutMs ?? PULL_REQUEST_REQUEST_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const outcome = await Promise.race([
+      answer,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs, null);
+      }),
+    ]);
+    clearTimeout(timer);
+    this.pendingPullRequests.delete(requestId);
+    if (outcome === null) {
+      return fail(
+        TOOL_EXIT_PENDING,
+        `No answer from the server within ${String(Math.round(timeoutMs / 1000))} s. ` +
+          'The request stays open: its outcome will appear in the session.',
+      );
+    }
+    switch (outcome.kind) {
+      case 'stopped':
+        return fail(1, 'The session stopped before the server answered.');
+      case 'failed':
+        return fail(
+          1,
+          `The pull request was not opened (${outcome.payload.code}): ${outcome.payload.message}`,
+        );
+      case 'linked': {
+        const { number, draft, origin, headRef, baseRef } = outcome.payload;
+        const what = origin === 'detected' ? 'was already open and is linked' : 'is open';
+        return {
+          exitCode: 0,
+          stdout:
+            `Pull request #${String(number)}${draft ? ' (draft)' : ''} ${what}: ` +
+            `${outcome.payload.title}\n${headRef} → ${baseRef}\n`,
+          stderr: '',
+        };
+      }
+    }
+  }
+
+  /**
+   * Gives every pull request request still waiting its answer.
+   *
+   * @param outcome - The answer.
+   * @param requestId - Only this request; every one when undefined.
+   */
+  private settlePullRequests(outcome: PullRequestOutcome, requestId?: string | null): void {
+    for (const [id, resolve] of this.pendingPullRequests) {
+      if (requestId !== undefined && id !== requestId) continue;
+      this.pendingPullRequests.delete(id);
+      resolve(outcome);
+    }
   }
 
   /**
@@ -661,6 +1059,10 @@ export class SessionRuntime {
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
+        env:
+          this.deps.git === undefined
+            ? GIT_NO_PROMPT_ENV
+            : agentToolEnvironment(this.deps.git.tools, this.sessionId),
         settings: this.settings,
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
@@ -926,6 +1328,8 @@ export class SessionRuntime {
     if (active.fatal === true) stopReason = 'error';
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;
+    // A push of this turn is reported within it.
+    await this.checkPush();
     await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
   }
 
@@ -1028,10 +1432,18 @@ export class SessionRuntime {
             break;
         }
         const body = this.boundedDriverEvent(event, active.turnId);
-        if (body === null) return;
-        if (body.type === 'tool.call')
-          active.toolKinds.set(body.payload.toolCallId, body.payload.kind);
-        void this.emit(body);
+        if (body !== null) {
+          if (body.type === 'tool.call')
+            active.toolKinds.set(body.payload.toolCallId, body.payload.kind);
+          void this.emit(body);
+        }
+        // A command may have pushed the branch (also when its result was too large to record).
+        if (
+          event.type === 'tool.result' &&
+          active.toolKinds.get(event.payload.toolCallId) === 'execute'
+        ) {
+          void this.checkPush();
+        }
       },
       requestPermission: (request) => this.requestPermission(active, request),
     };
@@ -1235,6 +1647,8 @@ export class SessionRuntime {
     this.queue.length = 0;
     this.attachAbort.abort();
     this.turn?.controller.abort();
+    this.settlePullRequests({ kind: 'stopped' });
+    this.credentials?.clear();
     await this.ready;
     await this.loop;
     await this.closeAgent();
@@ -1332,6 +1746,8 @@ export class SessionRuntime {
     this.queue.length = 0;
     this.attachAbort.abort();
     this.turn?.controller.abort();
+    this.settlePullRequests({ kind: 'stopped' });
+    this.credentials?.clear();
     void this.closeAgent();
     this.deps.onStorageFailed?.(this.sessionId);
   }

@@ -323,6 +323,59 @@ describe('SessionStore', () => {
     await store.close();
   });
 
+  it('keeps the git recovery state when its events are compacted', async () => {
+    const store = await newStore(2, 1024);
+    const head = 'a'.repeat(40);
+    const linkId = randomUUID();
+    const linked = {
+      type: 'pull_request.linked',
+      payload: {
+        commandId: linkId,
+        requestId: null,
+        origin: 'user',
+        number: 3,
+        title: 'Title',
+        draft: false,
+        headRef: 'ws/x/root',
+        baseRef: 'main',
+      },
+    } as const;
+    try {
+      store.state.pendingComposerEvent = linked;
+      await store.append({
+        type: 'branch.created',
+        payload: { branch: 'ws/x/root', baseBranch: null, baseCommit: 'b'.repeat(40) },
+      });
+      await store.append({
+        type: 'branch.pushed',
+        payload: {
+          branch: 'ws/x/root',
+          headCommit: head,
+          previousCommit: null,
+          forced: false,
+          commitCount: 0,
+          commits: [],
+        },
+      });
+      await store.append(linked);
+      const last = store.lastSeq;
+      store.ack(last);
+      await store.append(delta('x'.repeat(650)));
+      expect(store.state.checkpoint?.throughSeq).toBe(last);
+    } finally {
+      await store.close();
+    }
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.recovered.branchCreated?.baseCommit).toBe('b'.repeat(40));
+      expect(loaded.recovered.lastPushedHead).toBe(head);
+      expect(loaded.recovered.pullRequestCommandIds.has(linkId)).toBe(true);
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('F21: compacts acknowledged lines while preserving the open turn on recovery', async () => {
     const store = await newStore(2, 1024);
     const eventFile = join(store.dir, EVENTS_FILE);

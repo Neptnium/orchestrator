@@ -1,11 +1,13 @@
 import { DEFAULT_PLAN_ID, type AgentModel, type EventPayload, type PlanEntry } from '@app/protocol';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readdir, writeFile } from 'node:fs/promises';
+import { appendFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { errorMessage } from '../log.js';
 import { withoutSecrets } from '../secrets.js';
+import { PULL_REQUEST_TOOL_NAME } from '../tools/tool-protocol.js';
 import type {
   AgentDriver,
   AgentSession,
@@ -24,6 +26,22 @@ const CHUNKS_PER_MESSAGE = 8;
 /** The command the fake agent asks permission to run. */
 const FAKE_COMMAND = ['echo', 'hello from the sandbox'] as const;
 const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline fixture';
+
+/**
+ * Text that makes the fake agent run its git flow instead of its default
+ * script, when a prompt contains it: commit a change, push the branch, ask
+ * for the pull request (`orch-pr`).
+ */
+export const FAKE_GIT_FLOW_MARKER = '[fake:git]';
+
+/** File the fake agent's git flow appends a line to and commits. */
+export const FAKE_GIT_FLOW_FILE = 'fake-agent-change.md';
+
+/** Title of the pull request the fake agent's git flow asks for. */
+export const FAKE_PULL_REQUEST_TITLE = 'Fake agent change';
+
+/** Deadline of each command of the fake agent's git flow, in milliseconds. */
+const FAKE_GIT_COMMAND_TIMEOUT_MS = 120_000;
 
 /**
  * Scripted driver for development and tests: the same script for every
@@ -62,7 +80,7 @@ export class FakeAgentDriver implements AgentDriver {
     if (this.usage !== undefined) {
       ctx.emit?.({ type: 'usage.updated', payload: { ...this.usage, driver: 'fake' } });
     }
-    return Promise.resolve(new FakeAgentSession(ctx.workdir, this.speed));
+    return Promise.resolve(new FakeAgentSession(ctx.workdir, this.speed, ctx.env ?? {}));
   }
 }
 
@@ -91,10 +109,12 @@ class FakeAgentSession implements AgentSession {
    *
    * @param workdir - Directory the fake tools run in.
    * @param speed - Delay multiplier.
+   * @param env - Variables the session's commands get (the runner's tools, no prompts).
    */
   constructor(
     private readonly workdir: string,
     private readonly speed: number,
+    private readonly env: Readonly<Record<string, string>>,
   ) {}
 
   modelCatalog(): AgentModelCatalog {
@@ -120,6 +140,7 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.text.includes(FAKE_GIT_FLOW_MARKER)) return this.runGitFlow(turn);
     const { turnId, signal } = turn;
     const wait = (ms: number): Promise<void> => sleep(ms * this.speed, undefined, { signal });
     let outputChars = 0;
@@ -234,7 +255,7 @@ class FakeAgentSession implements AgentSession {
       const { stdout } = await execFileAsync(file, args, {
         cwd: this.workdir,
         signal,
-        env: withoutSecrets(process.env),
+        env: { ...withoutSecrets(process.env), ...this.env },
       });
       if (fixturePath !== null)
         await writeFile(join(this.workdir, fixturePath), 'timeline fixture\n', {
@@ -280,10 +301,147 @@ class FakeAgentSession implements AgentSession {
     };
   }
 
+  /**
+   * The scripted git flow ({@link FAKE_GIT_FLOW_MARKER}): appends a line to
+   * {@link FAKE_GIT_FLOW_FILE} and commits it, runs `git push`, then asks
+   * for the pull request with the pull request tool (`orch-pr`), each as an `execute` tool call
+   * without a permission request. A failed step ends the flow.
+   *
+   * @param turn - Turn context.
+   * @returns `end_turn`.
+   * @throws AbortError when the turn is cancelled.
+   */
+  private async runGitFlow(turn: TurnContext): Promise<TurnResult> {
+    const { turnId, signal } = turn;
+    const wait = (ms: number): Promise<void> => sleep(ms * this.speed, undefined, { signal });
+    const say = (index: number, text: string): void => {
+      turn.emit({
+        type: 'assistant.delta',
+        payload: { turnId, messageId: `${turnId}-m${String(index)}`, text },
+      });
+    };
+    const steps: { title: string; command: string; run: () => Promise<CommandOutcome> }[] = [
+      {
+        title: `Commit ${FAKE_GIT_FLOW_FILE}`,
+        command: `git commit -m 'Fake change'`,
+        run: async () => {
+          await appendFile(join(this.workdir, FAKE_GIT_FLOW_FILE), `Change of ${turnId}\n`);
+          const added = await this.command('git', ['add', '--', FAKE_GIT_FLOW_FILE], signal);
+          if (added.exitCode !== 0) return added;
+          return this.command(
+            'git',
+            ['commit', '--quiet', '-m', `Fake change (${turnId})`],
+            signal,
+          );
+        },
+      },
+      {
+        title: 'Push the branch',
+        command: 'git push',
+        run: () => this.command('git', ['push', '--quiet'], signal),
+      },
+      {
+        title: 'Ask for the pull request',
+        command: `${PULL_REQUEST_TOOL_NAME} --title '${FAKE_PULL_REQUEST_TITLE}'`,
+        run: () =>
+          this.command(
+            PULL_REQUEST_TOOL_NAME,
+            [
+              '--title',
+              FAKE_PULL_REQUEST_TITLE,
+              '--body',
+              `Opened by the fake agent in ${turnId}.`,
+            ],
+            signal,
+          ),
+      },
+    ];
+    say(1, 'I will commit a change, push the branch and ask for its pull request.');
+    let completed = 0;
+    for (const [index, step] of steps.entries()) {
+      const toolCallId = `${turnId}-g${String(index + 1)}`;
+      await wait(100);
+      turn.emit({
+        type: 'tool.call',
+        payload: {
+          turnId,
+          toolCallId,
+          name: 'run_command',
+          title: step.title,
+          kind: 'execute',
+          input: { command: step.command },
+          command: step.command,
+        },
+      });
+      const outcome = await step.run();
+      signal.throwIfAborted();
+      turn.emit({
+        type: 'tool.result',
+        payload: {
+          turnId,
+          toolCallId,
+          status: outcome.exitCode === 0 ? 'completed' : 'failed',
+          output: outcome.output,
+          exitCode: outcome.exitCode,
+        },
+      });
+      if (outcome.exitCode !== 0) break;
+      completed += 1;
+    }
+    say(
+      2,
+      completed === steps.length
+        ? 'Done: the change is committed, pushed, and its pull request was asked for.'
+        : 'I stopped: a step failed.',
+    );
+    return { stopReason: 'end_turn', usage: { inputTokens: 300, outputTokens: 60 } };
+  }
+
+  /**
+   * Runs a command of the git flow in the workspace, with the session's
+   * environment and a deadline.
+   *
+   * @param file - Program.
+   * @param args - Arguments.
+   * @param signal - The turn's signal.
+   * @returns Exit code and combined output.
+   * @throws AbortError when the turn is cancelled.
+   */
+  private async command(
+    file: string,
+    args: string[],
+    signal: AbortSignal,
+  ): Promise<CommandOutcome> {
+    try {
+      const { stdout, stderr } = await execFileAsync(file, args, {
+        cwd: this.workdir,
+        signal,
+        timeout: FAKE_GIT_COMMAND_TIMEOUT_MS,
+        env: { ...withoutSecrets(process.env), ...this.env },
+      });
+      return { exitCode: 0, output: `${stdout}${stderr}` };
+    } catch (error) {
+      signal.throwIfAborted();
+      const failure = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+      const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+      const output = `${text(failure.stdout)}${text(failure.stderr)}`;
+      return {
+        exitCode: typeof failure.code === 'number' ? failure.code : 1,
+        output: output === '' ? errorMessage(error) : output,
+      };
+    }
+  }
+
   /** Nothing to release. */
   close(): Promise<void> {
     return Promise.resolve();
   }
+}
+
+/** Exit code and output of a command of the fake agent. */
+interface CommandOutcome {
+  exitCode: number;
+  output: string;
 }
 
 /**

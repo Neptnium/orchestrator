@@ -36,7 +36,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
  && pnpm install --frozen-lockfile --filter @app/runner...
 
 RUN pnpm --filter @app/runner bundle \
- && test -s apps/runner/dist/runner.mjs
+ && test -s apps/runner/dist/runner.mjs \
+ && test -s apps/runner/dist/tools.mjs
 
 # ---------------------------------------------------------------------------
 # runtime: Node, git, sudo and the bundle. No build tools, no agent CLIs.
@@ -78,6 +79,10 @@ RUN groupadd --gid 1001 agent \
 # avoids accidental edits). /opt/runner is created above: a directory created
 # implicitly by COPY --chmod would get 0644 and not be traversable.
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runner.mjs /opt/runner/runner.mjs
+# The runner's tools: git's credential helper and the pull request command
+# (the runner puts `orch-pr` on the agent's PATH). They talk to the runner
+# over a Unix socket; no credential is ever written to the image or the volume.
+COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/tools.mjs /opt/runner/tools.mjs
 
 # /data is where the provider mounts the sandbox volume. A fresh named volume
 # copies this directory's content and ownership on first mount, so `agent`

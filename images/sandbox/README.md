@@ -36,7 +36,9 @@ before starting sandboxes.
   for layer caching, then installs the runner's dependencies
   (`pnpm install --frozen-lockfile --filter @app/runner...`) and runs
   `pnpm --filter @app/runner bundle`, which must produce
-  `apps/runner/dist/runner.mjs` (a single self-contained ESM file).
+  `apps/runner/dist/runner.mjs` (a single self-contained ESM file) and
+  `apps/runner/dist/tools.mjs` (the runner's tools: git's credential helper
+  and the pull request command).
 - **runtime** (`node:24.24.0-bookworm-slim`): `git`, `ca-certificates`,
   `sudo` (no SSH client, no build tools, no agent CLIs); apt lists removed.
 - **agents**: installs the CLI versions in `images/sandbox/package.json` and
@@ -59,6 +61,7 @@ sandbox use the base image's live Debian repositories.
 | sudo              | passwordless for `agent` (`/etc/sudoers.d/agent`, mode 0440), so agents can install tools |
 | `/data`           | sandbox volume mount point; `/data/workspace` and `/data/runner` owned by `agent`         |
 | Runner            | `/opt/runner/runner.mjs`, owned by root, mode 0644                                        |
+| Runner tools      | `/opt/runner/tools.mjs`, owned by root, mode 0644 (git credential helper, `orch-pr`)      |
 | Working directory | `/data/workspace`                                                                         |
 | Environment       | `ORCH_DATA_DIR=/data`, `NODE_ENV=production`                                              |
 | Entrypoint        | `node /opt/runner/runner.mjs`                                                             |
@@ -73,7 +76,10 @@ volumes whenever the image runs without the provider's mount.
 
 Nothing secret is in the image or its build arguments. The runner token (and,
 from M8, agent credentials) reach the container only as environment variables
-set by the server at creation.
+set by the server at creation. Git credentials never reach the environment or
+the volume: git asks the runner through its credential helper, and the runner
+keeps the short-lived token in its process memory (see the runner's README,
+"Git").
 
 ## Known limitations
 
