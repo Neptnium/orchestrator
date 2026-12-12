@@ -507,21 +507,19 @@ describe('stop, crash and delete', () => {
     );
     await expect(runner.connect()).rejects.toThrow('HTTP 401');
     // Ingest itself still refuses late events once the session is terminal.
-    const late = await server.app
-      .get(EventLogService)
-      .ingestRunnerEvents(
-        runner.sandboxId,
-        session.id,
-        [
-          {
-            seq: 6,
-            ts: new Date().toISOString(),
-            type: 'turn.started',
-            payload: { turnId: 'late' },
-          },
-        ],
-        () => true,
-      );
+    const late = await server.app.get(EventLogService).ingestRunnerEvents(
+      runner.sandboxId,
+      session.id,
+      [
+        {
+          seq: 6,
+          ts: new Date().toISOString(),
+          type: 'turn.started',
+          payload: { turnId: 'late' },
+        },
+      ],
+      () => true,
+    );
     expect(late).toMatchObject({ closedReason: 'session is stopped', upToSeq: 5 });
     expect(
       (
