@@ -13,7 +13,7 @@
  */
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -159,6 +159,22 @@ export class GitHost {
         await this.git(work, 'add', name);
         await this.git(work, 'commit', '--quiet', '-m', `Add ${name}`);
       }
+      await this.git(work, 'push', '--quiet', 'origin', branch);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+    return this.head(repo, branch);
+  }
+
+  // Commits a symbolic link on a branch; returns the branch's new head.
+  async commitSymlink(repo: string, branch: string, name: string, target: string): Promise<string> {
+    const work = await mkdtemp(join(this.dir, 'seed-'));
+    try {
+      await this.git(work, 'clone', '--quiet', '--branch', branch, this.barePath(repo), '.');
+      await rm(join(work, name), { force: true });
+      await symlink(target, join(work, name));
+      await this.git(work, 'add', name);
+      await this.git(work, 'commit', '--quiet', '-m', `Link ${name}`);
       await this.git(work, 'push', '--quiet', 'origin', branch);
     } finally {
       await rm(work, { recursive: true, force: true });

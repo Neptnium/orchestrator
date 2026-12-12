@@ -171,7 +171,7 @@ without running the agent: no submission, so the server fails the run.
 ```
 
 `summary`, `comments` and a comment's `line` may be left out; unknown
-fields are refused. `submit_review --help` prints the format and an example.
+fields are refused. The document may take up to `MAX_REVIEW_DOCUMENT_BYTES` (about 5.4 MB, enough for the largest valid review written with the most JSON escaping); a larger one is refused, never cut. `submit_review --help` prints the format and an example.
 The command relays the document over the tool socket; the runner, not the
 caller, checks it: the protocol's schemas and limits (`reviews.ts`), an
 approval without a blocking comment, each `path` a file of `headCommit` and
@@ -187,7 +187,7 @@ never written twice.
 A reviewer session can read the repository and check out any commit; it
 cannot push (its credential is read-only) and never creates or moves a
 branch. The fake driver runs a scripted review for a `review_request`
-prompt (reads `README.md`, submits `changes_requested` with two comments),
+prompt (reads `README.md` when it is a regular file of the reviewed commit, else the first regular file, from git's objects and bounded, never through the checkout; then submits `changes_requested` with two comments),
 or ends without submitting when the prompt contains `[fake:no-submit]`.
 
 ## Agent drivers

@@ -111,8 +111,10 @@ export function parseReviewDocument(text: string): ParsedReviewDocument {
  * a file of that commit, and each line exists in it.
  *
  * @remarks
- * Reads the commit's objects (`git cat-file`), not the working tree, so a
- * checkout the agent changed meanwhile does not matter.
+ * Reads the commit's tree (`git ls-tree -z`, exact paths) and blobs
+ * (`git cat-file blob`), not the working tree, so a checkout the agent
+ * changed meanwhile does not matter. A path names a file when the commit
+ * has a blob there (a regular file or a symbolic link).
  *
  * @param dir - The clone.
  * @param commit - The reviewed commit.
@@ -129,20 +131,20 @@ export async function checkCommentLocations(
 ): Promise<string[]> {
   if (comments.length === 0) return [];
   const paths = [...new Set(comments.map((comment) => comment.path))];
-  const batch = await runGit(['cat-file', '--batch-check=%(objectname) %(objecttype)'], {
-    cwd: dir,
-    signal,
-    input: paths.map((path) => `${commit}:${path}\n`).join(''),
-  });
+  // NUL-separated records with exact, unquoted paths, matched by name: a path
+  // with a space or a newline, or one that looks like git's output, cannot
+  // be mistaken for another. Literal pathspecs: no glob or magic.
+  const listing = await runGit(
+    ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', commit, '--', ...paths],
+    { cwd: dir, signal },
+  );
   const blobs = new Map<string, string>();
-  batch.stdout
-    .split('\n')
-    .filter((line) => line !== '')
-    .forEach((line, index) => {
-      const [oid, type] = line.split(' ');
-      const path = paths[index];
-      if (path !== undefined && type === 'blob' && oid !== undefined) blobs.set(path, oid);
-    });
+  for (const record of listing.stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const [, type, oid] = record.slice(0, tab).split(' ');
+    if (type === 'blob' && oid !== undefined) blobs.set(record.slice(tab + 1), oid);
+  }
   const lineCounts = new Map<string, number>();
   const problems: string[] = [];
   const short = commit.slice(0, 12);

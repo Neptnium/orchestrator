@@ -2,11 +2,23 @@
 // with a fetch credential (against the private HTTPS git host of
 // test/git-host.ts), and `submit_review` writes `review.submitted` once, in a
 // review turn of a session without a branch only.
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PromptSource, RunnerCommand, SessionEvent } from '@app/protocol';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  inject,
+  it,
+  vi,
+} from 'vitest';
 import type { DriverFactory } from '../src/drivers/registry.js';
 import { FAKE_REVIEW_SKIP_MARKER } from '../src/reviews/fake-reviewer.js';
 import type { Runner } from '../src/runner.js';
@@ -217,6 +229,23 @@ describe('a review turn', () => {
     expect(h.storage.credentialRequests.every(({ body }) => body.operation === 'fetch')).toBe(true);
   });
 
+  it('reads the file to review from the commit, never through a symbolic link of the checkout', async () => {
+    const { repo } = await makeRepo();
+    const outside = join(host.dir, 'outside-secret.txt');
+    await writeFile(outside, 'SYMLINK-TARGET-MARKER\n');
+    const head = await host.commitSymlink(repo, PR_BRANCH, 'README.md', outside);
+    const { sessionId } = await attach(repo);
+    h.server.sendCommand(reviewPrompt(sessionId, head));
+    await h.nth(sessionId, 'turn.completed');
+    expect(JSON.stringify(h.storage.list(sessionId))).not.toContain('SYMLINK-TARGET-MARKER');
+    // It reviewed a regular file instead.
+    const submitted = h.storage.ofType(sessionId, 'review.submitted');
+    expect(submitted[0]!.payload.comments.map((comment) => comment.path)).toEqual([
+      'branch.txt',
+      'branch.txt',
+    ]);
+  });
+
   it('ends without a submission when the agent submits nothing', async () => {
     const { repo, head } = await makeRepo();
     const { sessionId } = await attach(repo);
@@ -377,6 +406,107 @@ describe('submit_review', () => {
     expect((await agentGit(workdir, 'symbolic-ref', '--short', 'HEAD')).stdout.trim()).toBe(
       'ws/worker/root',
     );
+  });
+});
+
+// Runs the real submit_review (the bundled tools) as the agent would,
+// with the document in a file or on standard input.
+function runSubmitReview(
+  sessionId: string,
+  args: string[],
+  stdin?: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [inject('toolsPath'), 'submit-review', ...args],
+      {
+        env: {
+          ...process.env,
+          ORCH_RUNNER_SOCKET: join(h.dataDir, 'runner', 'tools.sock'),
+          ORCH_SESSION_ID: sessionId,
+        },
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
+        resolve({ code, stdout, stderr });
+      },
+    );
+    // The command stops reading a document that is too large: ignore EPIPE.
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(stdin ?? '');
+  });
+}
+
+describe('submit_review sizes', () => {
+  // 90 comments of 4,000 CJK characters: within the protocol's limits, more
+  // than a megabyte of UTF-8.
+  const large = JSON.stringify({
+    verdict: 'approved',
+    summary: '要約'.repeat(5000),
+    comments: Array.from({ length: 90 }, () => ({
+      path: 'README.md',
+      line: 1,
+      severity: 'nit',
+      body: '界'.repeat(4000),
+    })),
+  });
+
+  it('takes a review as large as the protocol allows, from a file', async () => {
+    expect(Buffer.byteLength(large)).toBeGreaterThan(1024 * 1024);
+    const { repo, head } = await makeRepo();
+    const held = heldDriver();
+    const { sessionId } = await attach(repo, { driverFactory: held.factory });
+    h.server.sendCommand(reviewPrompt(sessionId, head));
+    await held.running();
+    const dir = await mkdtemp(join(tmpdir(), 'orch-review-doc-'));
+    try {
+      const file = join(dir, 'review.json');
+      await writeFile(file, large);
+      const fromFile = await runSubmitReview(sessionId, ['--file', file]);
+      expect(fromFile).toMatchObject({
+        code: 0,
+        stdout: 'Review submitted: approved, 90 comments.\n',
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    held.release();
+    await h.nth(sessionId, 'turn.completed');
+    const submitted = h.storage.ofType(sessionId, 'review.submitted');
+    expect(submitted[0]!.payload.comments).toHaveLength(90);
+    expect(submitted[0]!.payload.comments[89]!.body).toBe('界'.repeat(4000));
+  });
+
+  it('reads a large review from standard input without cutting it', async () => {
+    const { repo, head } = await makeRepo();
+    const held = heldDriver();
+    const { sessionId } = await attach(repo, { driverFactory: held.factory });
+    h.server.sendCommand(reviewPrompt(sessionId, head));
+    await held.running();
+    expect(await runSubmitReview(sessionId, ['--file', '-'], large)).toMatchObject({
+      code: 0,
+      stdout: 'Review submitted: approved, 90 comments.\n',
+    });
+    held.release();
+    await h.nth(sessionId, 'turn.completed');
+    expect(h.storage.ofType(sessionId, 'review.submitted')).toHaveLength(1);
+  });
+
+  it('refuses a document beyond the budget instead of cutting it', async () => {
+    const { repo, head } = await makeRepo();
+    const held = heldDriver();
+    const { sessionId } = await attach(repo, { driverFactory: held.factory });
+    h.server.sendCommand(reviewPrompt(sessionId, head));
+    await held.running();
+    const huge = `{"verdict": "approved", "summary": "${'x'.repeat(7 * 1024 * 1024)}"}`;
+    const answer = await runSubmitReview(sessionId, ['--file', '-'], huge);
+    expect(answer.code).toBe(2);
+    expect(answer.stderr).toMatch(/larger than/);
+    held.release();
+    await h.nth(sessionId, 'turn.completed');
+    expect(h.storage.ofType(sessionId, 'review.submitted')).toEqual([]);
   });
 });
 

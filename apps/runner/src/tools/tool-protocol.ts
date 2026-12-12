@@ -27,6 +27,30 @@ export const SUBMIT_REVIEW_TOOL_NAME = 'submit_review';
 /** Most bytes of one request line. */
 export const MAX_TOOL_REQUEST_BYTES = 1024 * 1024;
 
+/**
+ * Most bytes of a review document `submit_review` takes: the largest review
+ * the protocol allows (summary 10,000 code units; 100 comments, each a
+ * 4,000-unit body and a 4,096-unit path), every code unit written with the
+ * most JSON escaping (`\uXXXX`, 6 bytes), plus 512 KiB for the layout. A
+ * larger document cannot be a valid review: the command refuses it, never
+ * cuts it. (Literal numbers: this module has no dependency; a test checks
+ * them against the protocol's constants.)
+ */
+export const MAX_REVIEW_DOCUMENT_BYTES = 6 * (10_000 + 100 * (4_000 + 4_096)) + 512 * 1024;
+
+/**
+ * Most bytes of a `submit-review` request line: the document as a JSON
+ * string (escaping at most doubles a valid document), and the rest of the
+ * request.
+ */
+export const MAX_SUBMIT_REVIEW_REQUEST_BYTES = 2 * MAX_REVIEW_DOCUMENT_BYTES + 4096;
+
+/** Most bytes of one request line on the tool socket, whatever the tool. */
+export const MAX_TOOL_LINE_BYTES = Math.max(
+  MAX_TOOL_REQUEST_BYTES,
+  MAX_SUBMIT_REVIEW_REQUEST_BYTES,
+);
+
 /** Most bytes of git's input the credential helper forwards. */
 export const MAX_CREDENTIAL_INPUT_BYTES = 64 * 1024;
 

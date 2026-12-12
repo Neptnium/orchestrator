@@ -17,7 +17,7 @@ import { PULL_REQUEST_REQUEST_TIMEOUT_MS } from '@app/protocol';
 import { PUSH_DETECTION_TIMEOUT_MS } from '../session/session-runtime.js';
 import { ask } from './tool-client.js';
 import {
-  MAX_TOOL_REQUEST_BYTES,
+  MAX_TOOL_LINE_BYTES,
   PULL_REQUEST_ANSWER_WAIT_MS,
   PULL_REQUEST_RECORD_WAIT_MS,
   type ToolResponse,
@@ -132,7 +132,7 @@ describe('ToolServer', () => {
       expect(
         await send(path, `${JSON.stringify({ ...valid, action: 'approve' })}\n`),
       ).toMatchObject({ exitCode: 2 });
-      expect(await send(path, Buffer.alloc(MAX_TOOL_REQUEST_BYTES + 10, 'a'))).toMatchObject({
+      expect(await send(path, Buffer.alloc(MAX_TOOL_LINE_BYTES + 10, 'a'))).toMatchObject({
         exitCode: 2,
         stderr: 'Request too large\n',
       });

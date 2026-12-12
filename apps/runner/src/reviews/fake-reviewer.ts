@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -18,6 +18,9 @@ export const FAKE_REVIEW_SKIP_MARKER = '[fake:no-submit]';
 /** Most characters of the read file the fake reviewer reports. */
 const MAX_READ_OUTPUT = 2000;
 
+/** Largest file the fake reviewer reads, in bytes. */
+const MAX_READ_BYTES = 1024 * 1024;
+
 /** Where the fake reviewer works and how its commands run. */
 export interface FakeReviewerContext {
   /** The reviewer's clone. */
@@ -30,8 +33,10 @@ export interface FakeReviewerContext {
 
 /**
  * The fake driver's review turn (a prompt whose source is `review_request`),
- * for tests and the e2e: reads a file of the reviewed commit (`README.md`
- * when there is one), then submits `changes_requested` with two comments on
+ * for tests and the e2e: reads a regular file of the reviewed commit
+ * (`README.md` when it is one), from git's objects and bounded, never
+ * through the checkout (a symbolic link there could point anywhere), then
+ * submits `changes_requested` with two comments on
  * it (a blocking one on line 1, a nit on the whole file) through the real
  * `submit_review` command, each step as a tool call. With
  * {@link FAKE_REVIEW_SKIP_MARKER} in the prompt it ends after reading,
@@ -56,7 +61,9 @@ export async function runFakeReview(
   const env = { ...withoutSecrets(process.env), ...ctx.env };
   say(1, 'I will read the change, then submit my review.');
 
-  const file = await pickFile(ctx.workdir, env, signal);
+  const commit = turn.source?.kind === 'review_request' ? turn.source.headCommit : 'HEAD';
+  const picked = await pickFile(ctx.workdir, commit, env, signal);
+  const file = picked?.path ?? null;
   const readId = `${turnId}-review-read`;
   await sleep(100 * ctx.speed, undefined, { signal });
   turn.emit({
@@ -70,10 +77,7 @@ export async function runFakeReview(
       input: { path: file },
     },
   });
-  const content =
-    file === null
-      ? '(no file)'
-      : await readFile(join(ctx.workdir, file), 'utf8').catch(errorMessage);
+  const content = picked === null ? '(no file)' : await readBlob(ctx.workdir, picked, env, signal);
   turn.emit({
     type: 'tool.result',
     payload: {
@@ -158,31 +162,85 @@ export async function runFakeReview(
   return { stopReason: 'end_turn', usage: null };
 }
 
+/** A regular file of a commit, as `git ls-tree -l` lists it. */
+interface CommitFile {
+  path: string;
+  oid: string;
+  size: number;
+}
+
 /**
- * Picks the file the fake reviewer reads: `README.md` when the checkout has
- * one, else the first tracked file.
+ * Picks the file the fake reviewer reads: `README.md` when the commit has it
+ * as a regular file, else the first regular file. Symbolic links and
+ * submodules are never picked.
  *
  * @param workdir - The clone.
+ * @param commit - The reviewed commit.
  * @param env - Environment of git.
  * @param signal - Aborts git.
- * @returns A path relative to the clone, or null when nothing is tracked.
+ * @returns The file, or null when the commit has no regular file.
  */
 async function pickFile(
   workdir: string,
+  commit: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
-): Promise<string | null> {
+): Promise<CommitFile | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['ls-files', '-z'], {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['ls-tree', '-r', '-l', '-z', '--full-tree', commit],
+      {
+        cwd: workdir,
+        env,
+        signal,
+        timeout: 30_000,
+        maxBuffer: 64 * 1024 * 1024,
+      },
+    );
+    const files: CommitFile[] = [];
+    for (const record of stdout.split('\0')) {
+      const tab = record.indexOf('\t');
+      if (tab === -1) continue;
+      const [mode, type, oid, size] = record.slice(0, tab).split(/\s+/);
+      if (type !== 'blob' || (mode !== '100644' && mode !== '100755') || oid === undefined)
+        continue;
+      files.push({ path: record.slice(tab + 1), oid, size: Number(size) });
+    }
+    return files.find((entry) => entry.path === 'README.md') ?? files[0] ?? null;
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
+}
+
+/**
+ * Reads the start of a file from git's objects.
+ *
+ * @param workdir - The clone.
+ * @param file - The file.
+ * @param env - Environment of git.
+ * @param signal - Aborts git.
+ * @returns At most `MAX_READ_OUTPUT` characters, or a note when it is too large.
+ */
+async function readBlob(
+  workdir: string,
+  file: CommitFile,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!(file.size <= MAX_READ_BYTES)) return `(${file.path} is too large to show)`;
+  try {
+    const { stdout } = await execFileAsync('git', ['cat-file', 'blob', file.oid], {
       cwd: workdir,
       env,
       signal,
       timeout: 30_000,
+      maxBuffer: MAX_READ_BYTES + 1024,
     });
-    const files = stdout.split('\0').filter((name) => name !== '');
-    return files.includes('README.md') ? 'README.md' : (files[0] ?? null);
-  } catch {
+    return stdout.slice(0, MAX_READ_OUTPUT);
+  } catch (error) {
     signal.throwIfAborted();
-    return null;
+    return errorMessage(error);
   }
 }

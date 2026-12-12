@@ -2,11 +2,18 @@ import {
   MAX_REVIEW_COMMENT_LENGTH,
   MAX_REVIEW_COMMENTS,
   MAX_REVIEW_SUMMARY_LENGTH,
+  MAX_WORKSPACE_PATH_LENGTH,
   parseEventPayload,
 } from '@app/protocol';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { SUBMIT_REVIEW_USAGE } from '../tools/submit-review.js';
-import { parseReviewDocument } from './review-document.js';
+import { MAX_REVIEW_DOCUMENT_BYTES } from '../tools/tool-protocol.js';
+import { checkCommentLocations, parseReviewDocument } from './review-document.js';
 
 describe('parseReviewDocument', () => {
   it('accepts a review, filling an omitted summary, comment list and line', () => {
@@ -65,6 +72,15 @@ describe('parseReviewDocument', () => {
   });
 });
 
+describe('the submission budget', () => {
+  it('covers the largest valid review with the most JSON escaping', () => {
+    const units =
+      MAX_REVIEW_SUMMARY_LENGTH +
+      MAX_REVIEW_COMMENTS * (MAX_REVIEW_COMMENT_LENGTH + MAX_WORKSPACE_PATH_LENGTH);
+    expect(MAX_REVIEW_DOCUMENT_BYTES).toBe(6 * units + 512 * 1024);
+  });
+});
+
 describe('submit_review --help', () => {
   it('states the protocol limits and an example that parses', () => {
     expect(SUBMIT_REVIEW_USAGE).toContain(
@@ -75,5 +91,49 @@ describe('submit_review --help', () => {
     const example = /<<'EOF'\n([\s\S]*?)\n {2}EOF/.exec(SUBMIT_REVIEW_USAGE)?.[1];
     expect(example).toBeDefined();
     expect(parseReviewDocument(example ?? '').ok).toBe(true);
+  });
+});
+
+describe('checkCommentLocations', () => {
+  it('matches exact paths: names with spaces or a newline are found, a missing path that looks like git output is not', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-review-paths-'));
+    const git = (...args: string[]) =>
+      promisify(execFile)('git', args, {
+        cwd: dir,
+        env: {
+          ...process.env,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_NAME: 'T',
+          GIT_AUTHOR_EMAIL: 't@example.invalid',
+          GIT_COMMITTER_NAME: 'T',
+          GIT_COMMITTER_EMAIL: 't@example.invalid',
+        },
+      });
+    try {
+      await git('init', '--quiet');
+      await writeFile(join(dir, 'two words.txt'), 'one\ntwo\n');
+      await writeFile(join(dir, 'new\nline.txt'), 'only\n');
+      await git('add', '--all');
+      await git('commit', '--quiet', '-m', 'Files');
+      const commit = (await git('rev-parse', 'HEAD')).stdout.trim();
+      const comment = (path: string, line: number | null) =>
+        ({ path, line, severity: 'nit', body: 'x' }) as const;
+      const problems = await checkCommentLocations(dir, commit, [
+        comment('x blob y', null),
+        comment('two words.txt', 2),
+        comment('new\nline.txt', 1),
+        comment('missing', null),
+        comment('two words.txt', 3),
+      ]);
+      const short = commit.slice(0, 12);
+      expect(problems).toEqual([
+        `comments[0].path: x blob y is not a file of the reviewed commit ${short}`,
+        `comments[3].path: missing is not a file of the reviewed commit ${short}`,
+        `comments[4].line: two words.txt has 2 lines in ${short}, not 3`,
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

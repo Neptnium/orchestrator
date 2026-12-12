@@ -1,8 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { ask, readStdin } from './tool-client.js';
+import { ask } from './tool-client.js';
 import {
-  MAX_TOOL_REQUEST_BYTES,
+  MAX_REVIEW_DOCUMENT_BYTES,
   RUNNER_SOCKET_ENV,
   SESSION_ID_ENV,
   SUBMIT_REVIEW_TOOL_NAME,
@@ -94,15 +94,18 @@ export async function submitReview(args: string[]): Promise<number> {
     );
     return TOOL_EXIT_USAGE;
   }
-  let document: string;
+  let document: string | null;
   try {
-    document =
-      values.file === '-'
-        ? await readStdin(MAX_TOOL_REQUEST_BYTES)
-        : await readFile(values.file, 'utf8');
+    document = await readDocument(values.file);
   } catch (error) {
     process.stderr.write(
       `${SUBMIT_REVIEW_TOOL_NAME}: cannot read ${values.file}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return TOOL_EXIT_USAGE;
+  }
+  if (document === null) {
+    process.stderr.write(
+      `${SUBMIT_REVIEW_TOOL_NAME}: the review is larger than ${String(MAX_REVIEW_DOCUMENT_BYTES)} bytes, more than any valid review needs; it was not submitted\n`,
     );
     return TOOL_EXIT_USAGE;
   }
@@ -121,4 +124,32 @@ export async function submitReview(args: string[]): Promise<number> {
     );
     return 1;
   }
+}
+
+/**
+ * Reads the review document, whole or not at all.
+ *
+ * @param file - A path, or `-` for standard input.
+ * @returns The document, or null when it is larger than
+ *   `MAX_REVIEW_DOCUMENT_BYTES` (it is never cut).
+ * @throws Error when the file cannot be read or is not a regular file.
+ */
+async function readDocument(file: string): Promise<string | null> {
+  if (file !== '-') {
+    const info = await stat(file);
+    if (!info.isFile()) throw new Error('not a regular file');
+    if (info.size > MAX_REVIEW_DOCUMENT_BYTES) return null;
+    const text = await readFile(file, 'utf8');
+    // The file may have grown since.
+    return Buffer.byteLength(text) > MAX_REVIEW_DOCUMENT_BYTES ? null : text;
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > MAX_REVIEW_DOCUMENT_BYTES) return null;
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
