@@ -746,6 +746,34 @@ describe('decideOrchestratorTool', () => {
     });
   });
 
+  it('never allows more than the protocol limit, whatever a server asks for', () => {
+    const at = (liveWorkers: number, max: number) =>
+      decideOrchestratorTool({ ...caller, liveWorkers }, 'create_worker', null, max);
+    expect(at(MAX_ORCHESTRATOR_LIVE_WORKERS - 1, 1000)).toEqual({ allowed: true });
+    expect(at(MAX_ORCHESTRATOR_LIVE_WORKERS, 1000)).toEqual({
+      allowed: false,
+      code: 'limit_reached',
+    });
+    expect(at(MAX_ORCHESTRATOR_LIVE_WORKERS, Infinity)).toEqual({
+      allowed: false,
+      code: 'limit_reached',
+    });
+  });
+
+  it('refuses when the limit or the count is not a number, instead of allowing without limit', () => {
+    const refused = { allowed: false, code: 'limit_reached' };
+    // What a mistyped setting gives once read as a number.
+    expect(decideOrchestratorTool(caller, 'create_worker', null, Number.NaN)).toEqual(refused);
+    expect(
+      decideOrchestratorTool({ ...caller, liveWorkers: Number.NaN }, 'create_worker', null),
+    ).toEqual(refused);
+    expect(decideOrchestratorTool(caller, 'create_worker', null, -1)).toEqual(refused);
+    // The other tools do not depend on the limit.
+    expect(decideOrchestratorTool(caller, 'list_workers', null, Number.NaN)).toEqual({
+      allowed: true,
+    });
+  });
+
   it('ignores a target for the tools that name none', () => {
     const foreign = { ...target, ownerId: 'user-2' };
     expect(decideOrchestratorTool(caller, 'list_workers', foreign)).toEqual({ allowed: true });
@@ -1116,12 +1144,19 @@ describe('recentWorkerOutput', () => {
       truncated: true,
     });
     expect(recentWorkerOutput([], 0)).toEqual({ entries: [], truncated: false });
+    // A budget that is not a number returns nothing, not everything.
+    expect(recentWorkerOutput(numbered([prompt('go')]), Number.NaN)).toEqual({
+      entries: [],
+      truncated: true,
+    });
     const chunk = 'y'.repeat(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS);
     const huge = Array.from({ length: 12 }, (_item, index) => delta(`m-${index}`, chunk));
-    const result = recentWorkerOutput(numbered(huge), Number.MAX_SAFE_INTEGER);
-    const total = result.entries.reduce((sum, item) => sum + item.text.length, 0);
-    expect(total).toBeLessThanOrEqual(MAX_ORCHESTRATOR_OUTPUT_CHARS);
-    expect(result.truncated).toBe(true);
+    for (const budget of [Number.MAX_SAFE_INTEGER, Infinity]) {
+      const result = recentWorkerOutput(numbered(huge), budget);
+      const total = result.entries.reduce((sum, item) => sum + item.text.length, 0);
+      expect(total).toBe(MAX_ORCHESTRATOR_OUTPUT_CHARS);
+      expect(result.truncated).toBe(true);
+    }
   });
 
   it('asks for 12,000 characters by default', () => {

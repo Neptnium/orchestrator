@@ -512,8 +512,10 @@ export type OrchestratorToolDecision =
  *    never the asking session itself;
  * 4. a worker that is stopping or ended takes no message (`worker_closed`);
  *    stopping it again or reading its output stays allowed;
- * 5. no more than `maxLiveWorkers` workers alive per orchestrator session
- *    (`limit_reached`).
+ * 5. no more than `maxLiveWorkers` workers alive per orchestrator session,
+ *    and never more than {@link MAX_ORCHESTRATOR_LIVE_WORKERS}
+ *    (`limit_reached`). A limit or a count that is not a number refuses: a
+ *    misread setting must not mean "no limit".
  *
  * Nothing here, and no request, touches a project or its settings, another
  * session's permission requests, a pull request, an archive or a deletion:
@@ -523,7 +525,8 @@ export type OrchestratorToolDecision =
  * @param op - The tool.
  * @param target - The session the request names (`workerSessionId`); null
  *   when the request names none or when no such session exists.
- * @param maxLiveWorkers - Most workers alive the server allows the caller.
+ * @param maxLiveWorkers - Most workers alive the server allows the caller;
+ *   a number above {@link MAX_ORCHESTRATOR_LIVE_WORKERS} counts as that one.
  * @returns The decision.
  */
 export function decideOrchestratorTool(
@@ -538,9 +541,11 @@ export function decideOrchestratorTool(
   }
   if (op === 'list_workers') return { allowed: true };
   if (op === 'create_worker') {
-    return caller.liveWorkers >= maxLiveWorkers
-      ? { allowed: false, code: 'limit_reached' }
-      : { allowed: true };
+    // Written so that a count or a limit that is not a number refuses.
+    const limit = Math.min(maxLiveWorkers, MAX_ORCHESTRATOR_LIVE_WORKERS);
+    return caller.liveWorkers < limit
+      ? { allowed: true }
+      : { allowed: false, code: 'limit_reached' };
   }
   if (
     target === null ||
@@ -770,7 +775,10 @@ export function recentWorkerOutput(
   }
   const written = drafts.filter((draft) => draft.text !== '');
   const entries: OrchestratorOutputEntry[] = [];
-  let budget = Math.max(0, Math.min(Math.floor(maxChars), MAX_ORCHESTRATOR_OUTPUT_CHARS));
+  // NaN compares false with everything, so it would pass every limit below.
+  let budget = Number.isNaN(maxChars)
+    ? 0
+    : Math.max(0, Math.min(Math.floor(maxChars), MAX_ORCHESTRATOR_OUTPUT_CHARS));
   let truncated = false;
   for (let index = written.length - 1; index >= 0; index--) {
     const draft = written[index];
