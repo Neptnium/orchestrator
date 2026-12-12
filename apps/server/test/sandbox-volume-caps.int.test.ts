@@ -486,6 +486,49 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
     ]);
   });
 
+  it('drops an automatically answered alert for requests already seen, unless a newer request was folded into it', async () => {
+    const { session, runner } = await attachedSession('requests already seen');
+    let seq = 3;
+    const emit = async (...bodies: EventBody[]) => {
+      await runner.emit(session.id, seq, bodies);
+      seq += bodies.length;
+      return (await needsInput(session.id)).map((row) => ({
+        request: (JSON.parse(row.dedupe_key) as string[])[2],
+        unread: row.read_at === null,
+      }));
+    };
+    const read = async () => {
+      const ids = (await needsInput(session.id)).map((row) => row.id);
+      expect((await api.request('POST', '/api/notifications/read', { ids })).status).toBe(200);
+    };
+
+    // s waits for the user, who has read its alert. A parallel request the
+    // server could not recognise as approved for them raises a new alert, then
+    // is answered automatically: nothing new waits, so that alert goes.
+    await emit(TURN, permission('s'));
+    await read();
+    expect(await emit(permission('l'))).toEqual([
+      { request: 's', unread: false },
+      { request: 'l', unread: true },
+    ]);
+    expect(await emit(resolved('l', 'approval_mode'))).toEqual([{ request: 's', unread: false }]);
+
+    // A newer request folded into that alert still waits: the alert stays,
+    // until that request is answered.
+    expect(await emit(permission('m'), permission('n'))).toEqual([
+      { request: 's', unread: false },
+      { request: 'm', unread: true },
+    ]);
+    expect(await emit(resolved('m', 'approval_mode'))).toEqual([
+      { request: 's', unread: false },
+      { request: 'm', unread: true },
+    ]);
+    expect(await emit(resolved('n'))).toEqual([
+      { request: 's', unread: false },
+      { request: 'm', unread: false },
+    ]);
+  });
+
   it('deletes notification receipts with their session', async () => {
     const { session, runner } = await attachedSession('receipts');
     const kept = await attachedSession('kept receipts');
