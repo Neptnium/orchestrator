@@ -4,7 +4,9 @@ import type {
   AgentEffort,
   AgentModel,
   ApprovalMode,
+  GitCredentialOperation,
   ProjectSettings,
+  PullRequestLinkOrigin,
   SandboxStatus,
   SessionActivity,
   SessionAutomation,
@@ -187,6 +189,94 @@ export interface BlobDeletionsTable {
   retry_at: GeneratedTimestamp;
 }
 
+/**
+ * Table `git_credential_issuances`: one row per repository credential asked
+ * of the git host for a sandbox, written before the host is asked.
+ *
+ * @remarks
+ * The audit record and the ledger of the per-session rate limit. It never
+ * holds the token, nor anything derived from it. No foreign key: a row
+ * outlives the session and the sandbox it names.
+ */
+export interface GitCredentialIssuancesTable {
+  id: string;
+  /** Correlation id the runner chose for its request. */
+  request_id: string;
+  session_id: string;
+  /** Sandbox whose runner token made the request. */
+  sandbox_id: string;
+  /** User owning the session. */
+  owner_id: string;
+  project_id: string | null;
+  /** Name of the git host provider, for example `github`. */
+  git_host: string;
+  /** `owner/name` the credential was asked for. */
+  repository: string;
+  operation: GitCredentialOperation;
+  /** Access to the repository's content the credential carries. */
+  access: 'read' | 'write';
+  /** Whether the runner said git had rejected its previous credential. */
+  fresh: boolean;
+  /** `pending` until the host answered; a row left `pending` means the outcome is unknown. */
+  outcome: Generated<'pending' | 'issued' | 'failed'>;
+  /** `GitCredentialErrorCode` of a failed request. */
+  error_code: string | null;
+  /** When the issued token expires. */
+  token_expires_at: NullableTimestamp;
+  created_at: GeneratedTimestamp;
+  completed_at: NullableTimestamp;
+}
+
+/**
+ * Table `session_branches`: what the session's runner reported about its
+ * branch (`branch.created`, `branch.pushed`).
+ *
+ * @remarks
+ * Written by a sandbox's events: a hint for when to look at the git host,
+ * never a fact the server acts on. `sessions.branch` is the branch the
+ * server assigned.
+ */
+export interface SessionBranchesTable {
+  session_id: string;
+  /** The session's branch, as reported. */
+  branch: string;
+  /** Branch it was created from, or null for the repository's default. */
+  base_branch: string | null;
+  /** Commit it was created from. */
+  base_commit: string | null;
+  /** `ts` of `branch.created`; null when only pushes were reported. */
+  created_at: NullableTimestamp;
+  /** Commit of the last reported push. */
+  head_commit: string | null;
+  /** `ts` of the last `branch.pushed`. */
+  pushed_at: NullableTimestamp;
+  push_count: Generated<number>;
+}
+
+/**
+ * Table `session_pull_request_links`: the pull request of a session, one per
+ * session.
+ *
+ * @remarks
+ * The link only (which pull request, how it came to be linked). Its state
+ * on the git host is not stored here.
+ */
+export interface SessionPullRequestLinksTable {
+  session_id: string;
+  /** Name of the git host provider, for example `github`. */
+  git_host: string;
+  repository_owner: string;
+  repository_name: string;
+  /** Number of the pull request in its repository. */
+  number: number;
+  /** Page of the pull request, as the git host gave it. */
+  url: string;
+  head_ref: string;
+  base_ref: string;
+  origin: PullRequestLinkOrigin;
+  linked_at: GeneratedTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   users: UsersTable;
@@ -203,6 +293,9 @@ export interface Database extends NotificationTables {
   blob_deletions: BlobDeletionsTable;
   usage_reports: UsageReportsTable;
   review_runs: ReviewRunsTable;
+  git_credential_issuances: GitCredentialIssuancesTable;
+  session_branches: SessionBranchesTable;
+  session_pull_request_links: SessionPullRequestLinksTable;
 }
 
 /** A selected `sessions` row. */

@@ -14,6 +14,8 @@ import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
 import { createDatabase, DATABASE } from './db/database.js';
 import { EventLogService } from './events/event-log.service.js';
+import { GitCredentialsService } from './git-credentials/git-credentials.service.js';
+import { RunnerGitController } from './git-credentials/runner-git.controller.js';
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
@@ -94,6 +96,7 @@ export class AppModule {
         ProjectsController,
         DriversController,
         SandboxesController,
+        RunnerGitController,
         HealthController,
         UsageController,
         NotificationsController,
@@ -129,6 +132,7 @@ export class AppModule {
         PushService,
         PushTransport,
         SandboxesService,
+        GitCredentialsService,
         SessionsService,
         SessionStreamService,
         DefaultBranchResolver,
