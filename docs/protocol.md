@@ -1714,9 +1714,12 @@ Authorization: Bearer <runner token>
   `agent.error` with code `attachment_unavailable` naming the file, and the
   turn ends with `error` without running the agent.
 - **Where.** The runner keeps the bytes outside the workspace (under its
-  session directory on the volume, so they are never committed by
-  accident) and hands them to the driver: ACP `image` or `resource` content
-  blocks for Claude Code, file paths (`localImage` for images) for Codex.
+  session directory on the volume, so they are never committed by accident).
+  For Claude Code, the runner uses ACP `image` or `resource` content blocks
+  for supported files within the inline limits. Larger files and formats
+  that Claude Code cannot embed use an ACP `resource_link` to the verified
+  local file. For Codex, the prompt lists each attachment's name and local
+  file path and includes a `localImage` input for each image.
 - **Capability.** `prompt.attachments`: a runner announcing it handles
   `attachments` on `session.prompt` and downloads them this way. The server
   sends attachments only to such runners, so no new capability is needed.
