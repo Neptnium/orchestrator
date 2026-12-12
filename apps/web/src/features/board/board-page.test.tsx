@@ -2,7 +2,15 @@
 import { BOARD_STATE_INFO, type SessionSummary } from '@app/protocol';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { hasText, renderApp, settle, typeInto, waitFor, type FakeStream } from '../../../test/app';
+import {
+  hasText,
+  named,
+  renderApp,
+  settle,
+  typeInto,
+  waitFor,
+  type FakeStream,
+} from '../../../test/app';
 import { button, cleanup, click, focused, press, render } from '../../../test/dom';
 import {
   LONG_TITLE,
@@ -334,7 +342,7 @@ describe('board page', () => {
   it('tells a project that does not exist', async () => {
     const { requests } = await renderApp({ route: boardPath(fixtureId(5, 99)) });
     await waitFor(() => hasText('This project does not exist'));
-    expect(requests.some((request) => request.path.endsWith(`${fixtureId(5, 99)}/board`))).toBe(
+    expect(requests.some((request) => request.path === `/api/projects/${fixtureId(5, 99)}`)).toBe(
       true,
     );
     expect(document.querySelector('input[aria-label="Search through board"]')).toBeNull();
@@ -345,18 +353,31 @@ describe('board page', () => {
     await waitFor(() => hasText('Sessions outside a project have no board'));
   });
 
-  it('shows the REST board while the stream cannot connect', async () => {
-    const { requests } = await renderApp({ route: boardPath(project.id), projectStreams: {} });
+  it('builds the board from the polled sessions while the stream cannot connect', async () => {
+    await renderApp({ route: boardPath(project.id), projectStreams: {} });
     await waitFor(() => cards().length === 9);
-    expect(requests.some((request) => request.path === `/api/projects/${project.id}/board`)).toBe(
-      true,
-    );
+    expect(columnNames()).toEqual([
+      'Building, 4 sessions',
+      'Validating, 1 session',
+      'In review, 3 sessions',
+      'Ready, 1 session',
+    ]);
     expect(statusText()).toContain('Reconnecting…');
+  });
+
+  it('drops a card archived from the sidebar while the stream is down', async () => {
+    await renderApp({ route: boardPath(project.id), projectStreams: {} });
+    await waitFor(() => cards().length === 9);
+    const toy = workerBySlug('toy-debug-port');
+    click(await waitFor(() => named<HTMLButtonElement>('nav button', `Archive ${toy.title}`)));
+    await waitFor(() => cardOf(toy.summary.id) === null);
+    expect(columnNames()[0]).toBe('Building, 3 sessions');
+    expect(cards()).toHaveLength(8);
   });
 
   it('says when the board cannot be loaded', async () => {
     const respond = (request: MockRequest): MockResponse | undefined =>
-      request.pathname.endsWith('/board')
+      request.pathname === '/api/sessions' && request.searchParams.get('projectId') === project.id
         ? {
             status: 500,
             contentType: 'application/json',

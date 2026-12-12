@@ -2,6 +2,7 @@ import {
   APP_DISPLAY_NAME,
   BOARD_STAGES,
   NO_PROJECT,
+  buildBoard,
   type Board,
   type BoardStage,
   type Project,
@@ -16,6 +17,7 @@ import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
 import { Spinner } from '../../ui/Spinner';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
+import { projectQuery, scopeSessionsQuery } from '../projects/queries';
 import { useProjectBoard } from '../projects/use-project-stream';
 import { handleCardNavigation, useKeepCardFocus } from './board-focus';
 import { filterBoard } from './board-filter';
@@ -24,7 +26,6 @@ import { sessionCount } from './board-state';
 import { BoardColumn } from './BoardColumn';
 import { BoardSearch } from './BoardSearch';
 import { MobileBoard } from './MobileBoard';
-import { boardQuery } from './queries';
 
 /**
  * The sentence announcing the cards that changed column since the last
@@ -91,6 +92,16 @@ function BoardMessage({ title, children }: BoardMessageProps) {
   );
 }
 
+/**
+ * Tells whether a query failed because the resource does not exist.
+ *
+ * @param error - The query's error, or null.
+ * @returns True for an API 404.
+ */
+function isNotFound(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.status === 404;
+}
+
 /** Props of {@link BoardPage}. */
 export interface BoardPageProps {
   /** Project id. */
@@ -105,9 +116,11 @@ export interface BoardPageProps {
  *
  * @remarks
  * Before the stream's first snapshot the columns show placeholders. If the
- * stream fails first, the REST board stands in for it (and a 404 there
- * means the project does not exist). Cards that change column are announced
- * politely; a focused card keeps focus when it moves.
+ * stream fails first, the board is built from the project's polled session
+ * list instead: the list the sidebar polls then, which pin and archive
+ * update at once, so both agree. A 404 for the project means it does not
+ * exist. Cards that change column are announced politely; a focused card
+ * keeps focus when it moves.
  *
  * @param props - Project id.
  * @returns The page.
@@ -117,14 +130,24 @@ export function BoardPage({ projectId }: BoardPageProps) {
   const { stream, board: liveBoard } = useProjectBoard(projectId);
   const project = stream.data?.project ?? null;
   const streamDown = stream.data === null && stream.failures > 0;
-  const fallback = useQuery({ ...boardQuery(projectId), enabled: streamDown });
-  const board = liveBoard ?? (streamDown ? (fallback.data ?? null) : null);
   // The project-less sessions (`none`) are a scope, not a project: they have no board.
   const projectless = projectId === NO_PROJECT;
-  const missing =
-    projectless ||
-    (board === null && fallback.error instanceof ApiRequestError && fallback.error.status === 404);
-  const failed = board === null && streamDown && fallback.isError && !missing;
+  // Shared with the top bar's "+ Task", which reads the same query.
+  const projectCheck = useQuery({ ...projectQuery(projectId), enabled: !projectless });
+  const notFound = isNotFound(projectCheck.error);
+  // While the stream is down: the scope's polled sessions (every few seconds,
+  // and updated in place by pin and archive), built like the stream's board.
+  const polled = useQuery({
+    ...scopeSessionsQuery(projectId),
+    enabled: streamDown && !projectless && !notFound,
+  });
+  const fallbackBoard = useMemo(
+    () => (polled.data === undefined ? null : buildBoard(projectId, polled.data)),
+    [polled.data, projectId],
+  );
+  const board = liveBoard ?? (streamDown ? fallbackBoard : null);
+  const missing = projectless || (board === null && (notFound || isNotFound(polled.error)));
+  const failed = board === null && streamDown && polled.isError && !missing;
 
   const [query, setQuery] = useState('');
   const [stage, setStage] = useState<BoardStage>('building');
@@ -172,7 +195,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
     content = (
       <BoardMessage title="The board could not be loaded">
         <p role="alert" className="m-0 text-ink-3">
-          {errorMessage(fallback.error)}
+          {errorMessage(polled.error)}
         </p>
         <p className="m-0 inline-flex items-center gap-2 text-secondary text-ink-3">
           <Spinner tone="idle" size={12} />

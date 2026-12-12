@@ -46,8 +46,9 @@ src/
                             useProjectStream, useProjectBoard), the sidebar's Sessions and Projects
                             groups (rows, hover card, pin/archive), project and archived pages,
                             "New project" and "+ Task" dialogs, paths.ts (board/orchestrator paths)
-    board/                  the project board (/projects/$projectId/board): api.ts (REST fallback),
-                            columns, cards, search, phone stage tabs; pure parts unit tested
+    board/                  the project board (/projects/$projectId/board), from the project stream
+                            (the polled session list while it is down): columns, cards, search,
+                            phone stage tabs; pure parts unit tested
                             (board-state: labels, hues, glyphs; board-filter; board-moves)
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
