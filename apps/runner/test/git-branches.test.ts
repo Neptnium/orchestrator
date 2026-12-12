@@ -12,6 +12,7 @@ import {
   promptCommand,
   typesOf,
 } from './helpers.js';
+import { SessionStore } from '../src/store/session-store.js';
 import { GitHost } from './git-host.js';
 import { agentGit, issuingHandler, useGitHostEnv } from './git-support.js';
 
@@ -34,6 +35,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await h.cleanup();
 });
 
@@ -145,6 +147,33 @@ describe('the session branch', () => {
         ],
       },
     ]);
+  });
+
+  it('keeps the remote baseline when the runner stops between the checkout and saving it', async () => {
+    const repo = `acme/${randomUUID()}`;
+    await host.createRepo(repo, { branches: [BRANCH] });
+    const remoteHead = await host.head(repo, BRANCH);
+    // The first state write that carries the baseline fails: the session's
+    // runtime stops there and is reloaded from disk, like after a crash.
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+    const save = SessionStore.prototype.save;
+    let failed = false;
+    vi.spyOn(SessionStore.prototype, 'save').mockImplementation(function (this: SessionStore) {
+      if (!failed && this.state.pushBaseline !== undefined) {
+        failed = true;
+        return Promise.reject(new Error('synthetic crash'));
+      }
+      return save.call(this);
+    });
+    const sessionId = randomUUID();
+    await h.startRunner();
+    h.server.sendCommand(attachCommand(sessionId, { repoUrl: host.url(repo), branch: BRANCH }));
+    const created = await h.nth(sessionId, 'branch.created');
+    expect(failed).toBe(true);
+    expect(created.payload).toEqual({ branch: BRANCH, baseBranch: null, baseCommit: remoteHead });
+    await h.nth(sessionId, 'session.ready');
+    await runDeniedTurn(sessionId, 1);
+    expect(h.storage.ofType(sessionId, 'branch.pushed')).toEqual([]);
   });
 
   it('retries the branch set-up after a restart when it failed at attach', async () => {

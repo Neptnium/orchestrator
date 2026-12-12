@@ -804,24 +804,32 @@ export class SessionRuntime {
       return;
     }
     try {
-      const { remoteHead, ...created } = await checkoutSessionBranch(workdir, {
+      const { state } = this.store;
+      const checkedOut = await checkoutSessionBranch(workdir, {
         branch,
         baseBranch: session.baseBranch ?? null,
+        remoteBaseline: state.pushBaseline ?? null,
+        // The remote already had the branch: that head is not a push of this
+        // session. Saved before the local branch exists, so a retry after a
+        // crash in between keeps it.
+        onRemoteHead: async (head) => {
+          state.pushBaseline = head;
+          try {
+            await this.store.save();
+          } catch (error) {
+            this.failStorage(error);
+            throw error;
+          }
+        },
         signal,
       });
-      if (remoteHead !== null) {
-        // The remote already had the branch: that head is not a push of this session.
-        this.store.state.pushBaseline = remoteHead;
-        try {
-          await this.store.save();
-        } catch (error) {
-          this.failStorage(error);
-          return;
-        }
-      }
       await this.emit({
         type: 'branch.created',
-        payload: parseEventPayload('branch.created', created),
+        payload: parseEventPayload('branch.created', {
+          branch: checkedOut.branch,
+          baseBranch: checkedOut.baseBranch,
+          baseCommit: checkedOut.baseCommit,
+        }),
       });
     } catch (error) {
       if (signal.aborted) return;

@@ -154,8 +154,11 @@ export function branchFetchRefspec(branch: string): string {
  * @remarks
  * In order: a local branch of that name is checked out as it is (the runner
  * restarted during the attach, or set-up is retried after a failure), and
- * starts where it forks from the base (`origin/<baseBranch>`, or
- * `origin/HEAD`); a branch the remote already has is fetched
+ * starts at `remoteBaseline` when the remote head was recorded before an
+ * interrupted checkout, else where it forks from the base
+ * (`origin/<baseBranch>`, or `origin/HEAD`); a branch the remote already has
+ * is fetched, its head handed to `onRemoteHead` (which records it) before
+ * the local branch exists, and
  * and checked out at its head (the session was attached to a new sandbox);
  * otherwise the branch is created from `refs/remotes/origin/<baseBranch>`
  * (fetched first) or, without a base, from the cloned commit. In every case
@@ -164,15 +167,26 @@ export function branchFetchRefspec(branch: string): string {
  * ({@link branchFetchRefspec}). A clone is shallow: fetched branches are too.
  *
  * @param dir - The clone.
- * @param options - Branch, base branch (null: the cloned one) and abort signal.
+ * @param options - Branch, base branch (null: the cloned one), the remote
+ *   head recorded by an earlier attempt (`remoteBaseline`), a callback that
+ *   records the remote head before the local branch is created
+ *   (`onRemoteHead`), and abort signal.
  * @returns The branch and where it starts.
- * @throws Error when a name is not a safe branch name; GitCommandError when git fails.
+ * @throws Error when a name is not a safe branch name, or what
+ *   `onRemoteHead` throws; GitCommandError when git fails.
  */
 export async function checkoutSessionBranch(
   dir: string,
-  options: { branch: string; baseBranch: string | null; signal?: AbortSignal },
+  options: {
+    branch: string;
+    baseBranch: string | null;
+    remoteBaseline?: string | null;
+    onRemoteHead?: (head: string) => Promise<void>;
+    signal?: AbortSignal;
+  },
 ): Promise<CheckedOutBranch> {
   const { branch, baseBranch, signal } = options;
+  const remoteBaseline = options.remoteBaseline ?? null;
   if (!isSafeGitRefName(branch) || (baseBranch !== null && !isSafeGitRefName(baseBranch))) {
     throw new Error('Refusing an unsafe branch name');
   }
@@ -201,6 +215,11 @@ export async function checkoutSessionBranch(
   const local = await commitOf(dir, localRef, signal);
   if (local !== null) {
     if ((await currentBranch(dir, signal)) !== branch) await run(['checkout', '--quiet', branch]);
+    if (remoteBaseline !== null) {
+      // Taken from the remote by an attempt that stopped before reporting it.
+      await setUpstream(run, branch);
+      return { branch, baseBranch, baseCommit: remoteBaseline, remoteHead: remoteBaseline };
+    }
     const baseRef =
       baseBranch === null ? 'refs/remotes/origin/HEAD' : `refs/remotes/origin/${baseBranch}`;
     // Exit 1: no common ancestor (a shallow clone may not reach it).
@@ -230,6 +249,9 @@ export async function checkoutSessionBranch(
       );
       const head = await commitOf(dir, trackingRef, signal);
       if (head === null) throw new Error(`The fetched branch ${branch} has no commit`);
+      // Recorded before the local branch exists: a retry that finds the
+      // local branch still knows the remote head it started from.
+      await options.onRemoteHead?.(head);
       await run(['checkout', '--quiet', '--no-track', '-b', branch, head]);
       result = { branch, baseBranch, baseCommit: head, remoteHead: head };
     } else {
@@ -261,9 +283,22 @@ export async function checkoutSessionBranch(
       result = { branch, baseBranch, baseCommit: start, remoteHead: null };
     }
   }
-  await run(['config', `branch.${branch}.remote`, 'origin']);
-  await run(['config', `branch.${branch}.merge`, localRef]);
+  await setUpstream(run, branch);
   return result;
+}
+
+/**
+ * Makes `origin/<branch>` the upstream of the session's branch.
+ *
+ * @param run - Runs git in the clone.
+ * @param branch - The session's branch.
+ */
+async function setUpstream(
+  run: (args: string[]) => Promise<unknown>,
+  branch: string,
+): Promise<void> {
+  await run(['config', `branch.${branch}.remote`, 'origin']);
+  await run(['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
 }
 
 /**

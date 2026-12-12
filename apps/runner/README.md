@@ -107,7 +107,7 @@ volume (`events.jsonl`, `state.json`), an environment variable, a command
 line, an event or a log line. Git holds it for the duration of one command.
 
 **Pushes.** After every `execute` tool result, at the end of each turn,
-before a pull request request and after a restart, the runner compares `refs/remotes/origin/<branch>` with the head it reported last (from its event log), or before the first report with the remote's head at attach when the branch came from the remote (`pushBaseline` in `state.json`, so an existing branch is not reported as pushed), and writes `branch.pushed`: the commits the push added (newest
+before a pull request request and after a restart, the runner compares `refs/remotes/origin/<branch>` with the head it reported last (from its event log), or before the first report with the remote's head at attach when the branch came from the remote (`pushBaseline` in `state.json`, saved before the local branch is created, so an existing branch is not reported as pushed, even after a crash in between), and writes `branch.pushed`: the commits the push added (newest
 50, and their count) and, for a forced push, the removed commit each new one
 rewrites, paired by `git patch-id --verbatim`. Local reads only, bounded by
 30 s.

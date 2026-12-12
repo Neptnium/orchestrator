@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   branchFetchRefspec,
+  checkoutSessionBranch,
   configureRepository,
   credentialHelperConfig,
   DEFAULT_GIT_IDENTITY,
@@ -90,5 +91,35 @@ describe('configureRepository', () => {
     } finally {
       await rm(other, { recursive: true, force: true });
     }
+  });
+});
+
+describe('checkoutSessionBranch', () => {
+  it('keeps the remote baseline it was given for a local branch from an interrupted checkout', async () => {
+    await git(
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.invalid',
+      'commit',
+      '--quiet',
+      '--allow-empty',
+      '-m',
+      'Base',
+    );
+    const head = (await git('rev-parse', 'HEAD')).trim();
+    await git('branch', 'ws/x/root');
+    const result = await checkoutSessionBranch(dir, {
+      branch: 'ws/x/root',
+      baseBranch: null,
+      remoteBaseline: head,
+    });
+    expect(result).toEqual({
+      branch: 'ws/x/root',
+      baseBranch: null,
+      baseCommit: head,
+      remoteHead: head,
+    });
+    expect((await git('symbolic-ref', '--short', 'HEAD')).trim()).toBe('ws/x/root');
   });
 });
