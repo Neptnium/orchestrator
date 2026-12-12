@@ -402,16 +402,29 @@ describe('TaskStrip', () => {
   };
 
   it('draws nothing while no task runs', () => {
-    const container = show(<TaskStrip tasks={[]} />);
+    const container = show(<TaskStrip sessionId={SESSION_ID} status="running" tasks={[]} />);
     expect(container.innerHTML).toBe('');
   });
 
-  it('shows each running task with its duration and no stop button yet', () => {
+  it('shows each running task with its duration and a stop button only when stoppable', () => {
     vi.useFakeTimers({ now: Date.parse(TS) });
     try {
       show(
         <TaskStrip
-          tasks={[task, { ...task, taskId: 'b2', kind: 'shell', title: 'pnpm dev', summary: null }]}
+          sessionId={SESSION_ID}
+          status="running"
+          tasks={[
+            task,
+            {
+              ...task,
+              taskId: 'b2',
+              kind: 'shell',
+              title: 'pnpm dev',
+              summary: null,
+              canStop: false,
+              seq: 31,
+            },
+          ]}
         />,
       );
       const strip = document.querySelector('section[aria-label="Background tasks"]');
@@ -419,14 +432,20 @@ describe('TaskStrip', () => {
         'Wait until every PR #95 check reaches a final state · 3/5 checks, running for 9m',
         'pnpm dev, running for 9m',
       ]);
-      expect(document.querySelector('button')).toBeNull();
+      expect(strip?.querySelectorAll('button[aria-label="Stop task"]')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('counts the tasks beyond three', () => {
-    show(<TaskStrip tasks={['a', 'b', 'c', 'd', 'e'].map((taskId) => ({ ...task, taskId }))} />);
+    show(
+      <TaskStrip
+        sessionId={SESSION_ID}
+        status="running"
+        tasks={['a', 'b', 'c', 'd', 'e'].map((taskId, seq) => ({ ...task, taskId, seq }))}
+      />,
+    );
     expect(document.querySelectorAll('li')).toHaveLength(3);
     expect(document.body.textContent).toContain('2 more tasks running');
   });

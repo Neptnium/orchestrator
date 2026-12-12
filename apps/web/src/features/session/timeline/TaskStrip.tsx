@@ -1,7 +1,16 @@
-import type { RunningTaskView, TaskKind } from '@app/protocol';
+import {
+  isTerminalSessionStatus,
+  type RunningTaskView,
+  type SessionStatus,
+  type TaskKind,
+} from '@app/protocol';
+import { useMutation } from '@tanstack/react-query';
+import { useRef } from 'react';
 import { formatDuration } from '../../../lib/format';
+import { errorMessage } from '../../../lib/http';
 import { useNow } from '../../../lib/use-now';
 import { Icon, type IconName } from '../../../ui/Icon';
+import { stopTask } from './api';
 
 /** Icon of each kind of background task. */
 const TASK_ICONS: Record<TaskKind, IconName> = {
@@ -36,23 +45,85 @@ function Elapsed({ startedAt }: { startedAt: string }) {
 
 /** Props of {@link TaskStrip}. */
 export interface TaskStripProps {
+  /** Session that owns the tasks. */
+  sessionId: string;
+  /** Current session status, which may end before the final events arrive. */
+  status: SessionStatus;
   /** Running background tasks, oldest first. */
   tasks: readonly RunningTaskView[];
 }
 
 /**
+ * Shows one running task and keeps its stop request and error local to the row.
+ *
+ * @param props - Task, owning session and whether the stop action is available.
+ * @returns The row.
+ */
+function TaskRow({
+  sessionId,
+  task,
+  canStop,
+}: {
+  sessionId: string;
+  task: RunningTaskView;
+  canStop: boolean;
+}) {
+  const requested = useRef(false);
+  const stop = useMutation({
+    mutationFn: () => stopTask(sessionId, task.taskId),
+    onSettled: () => {
+      requested.current = false;
+    },
+  });
+  return (
+    <li className="px-3.5 py-2.5 mobile:py-0 [&+&]:border-t [&+&]:border-line">
+      <div
+        title={task.command ?? task.title}
+        className="flex min-h-5 items-center gap-2.5 mobile:min-h-10"
+      >
+        <Icon name={TASK_ICONS[task.kind]} className="flex-none text-ink-2" />
+        <span className="clip min-w-0 flex-1 text-ink">
+          {task.title}
+          {task.summary !== null && task.summary !== '' && (
+            <span className="text-ink-3"> · {task.summary}</span>
+          )}
+        </span>
+        <Elapsed startedAt={task.startedAt} />
+        {canStop && (
+          <button
+            type="button"
+            aria-label="Stop task"
+            title="Stop task"
+            disabled={stop.isPending}
+            onClick={() => {
+              if (requested.current) return;
+              requested.current = true;
+              stop.mutate();
+            }}
+            className="hov inline-flex size-6 flex-none items-center justify-center rounded-control border-0 bg-transparent text-ink-2 disabled:text-ink-4 mobile:size-10"
+          >
+            <span aria-hidden="true" className="size-3.5 rounded-[3px] bg-current" />
+          </button>
+        )}
+      </div>
+      {stop.isError && (
+        <p role="alert" className="m-0 pb-1 text-secondary break-words text-red">
+          {errorMessage(stop.error)}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/**
  * Background tasks running now, in a strip just above the composer (SPEC.md
  * "Background task strip"): kind icon, title and latest progress line,
- * duration since the task started. Nothing while no task runs.
+ * duration and a stop action when the runner reports the task can be stopped.
  *
- * @remarks
- * No "Stop task" button yet: `POST /api/sessions/:id/tasks/:taskId/stop` is
- * a planned route the server does not serve (see `api.ts`).
- *
- * @param props - The tasks.
+ * @param props - Session and its tasks.
  * @returns The strip, or nothing.
  */
-export function TaskStrip({ tasks }: TaskStripProps) {
+export function TaskStrip({ sessionId, status, tasks }: TaskStripProps) {
   if (tasks.length === 0) return null;
   const shown = tasks.slice(-MAX_STRIP_TASKS);
   const more = tasks.length - shown.length;
@@ -69,20 +140,12 @@ export function TaskStrip({ tasks }: TaskStripProps) {
       )}
       <ul className="m-0 list-none p-0">
         {shown.map((task) => (
-          <li
-            key={task.taskId}
-            title={task.command ?? task.title}
-            className="flex min-h-10 items-center gap-2.5 px-3.5 py-2.5 [&+&]:border-t [&+&]:border-line"
-          >
-            <Icon name={TASK_ICONS[task.kind]} className="flex-none text-ink-2" />
-            <span className="clip min-w-0 flex-1 text-ink">
-              {task.title}
-              {task.summary !== null && task.summary !== '' && (
-                <span className="text-ink-3"> · {task.summary}</span>
-              )}
-            </span>
-            <Elapsed startedAt={task.startedAt} />
-          </li>
+          <TaskRow
+            key={task.seq}
+            sessionId={sessionId}
+            task={task}
+            canStop={task.canStop && !isTerminalSessionStatus(status) && status !== 'stopping'}
+          />
         ))}
       </ul>
     </section>

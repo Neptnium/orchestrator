@@ -1,6 +1,13 @@
 import type { ShotGroup } from '../../../../scripts/shots';
 import { fixtureSessionPath } from '../../../../test/fixtures/v2/shared/sessions.ts';
 
+/** Stop conflicts returned by the route, shown against the same running task. */
+const STOP_CONFLICTS = [
+  ['task', 'Task is not running or cannot be stopped'],
+  ['session', 'Session is stopping'],
+  ['runner', 'The runner does not support this feature'],
+] as const;
+
 export default [
   {
     order: 40,
@@ -16,6 +23,24 @@ export default [
         fullPage: false,
         storage: { 'shell.sidePanelOpen': 'false' },
       },
+      {
+        name: 'timeline-permission',
+        mockup: 'V2Conversation.html',
+        route: fixtureSessionPath('toy-debug-port'),
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        waitFor: 'button:has-text("Allow")',
+      },
+      ...STOP_CONFLICTS.map(([kind, taskStopConflict]) => ({
+        name: `timeline-stop-${kind}-conflict`,
+        mockup: 'V2Conversation.html',
+        route: fixtureSessionPath('santa-badge'),
+        fullPage: false,
+        storage: { 'shell.sidePanelOpen': 'false' },
+        mock: { taskStopConflict },
+        clicks: ['button[aria-label="Stop task"]'],
+        waitForAfter: `[role="alert"]:has-text("${taskStopConflict}")`,
+      })),
       {
         name: 'timeline-working-expanded',
         route: fixtureSessionPath('santa-badge'),
