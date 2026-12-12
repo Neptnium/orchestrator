@@ -308,8 +308,9 @@ binary is installed; it never downloads one.
   redacted like every event text.
 - **User commands** (`navigate`, `back`, `forward`, `reload`) arrive as
   `browser.request`. The address is checked again here
-  (`isBrowserNavigateUrl`). A navigation has 10 s to commit, then the answer
-  is `navigation_failed`.
+  (`isBrowserNavigateUrl`). A user's navigate has 10 s for browser startup
+  and navigation together. Back and forward confirm the requested history
+  entry. An expired or superseded navigation returns `navigation_failed`.
 - **Frames.** The runner captures while a stream is active, keeps the latest
   frame, and acknowledges each frame to Chromium when it is sent or dropped.
   It sends when the socket has at most 256 KiB waiting and 100 ms have passed

@@ -151,10 +151,11 @@ export class BrowserManager {
     try {
       const browser = this.browserFor(sessionId);
       if (browser === null) {
+        const viewerCanRetry = request.op === 'screencast_start' && this.available && !this.closed;
         return clean({
           status: 'error',
           error: {
-            code: 'browser_unavailable',
+            code: viewerCanRetry ? 'runner_unavailable' : 'browser_unavailable',
             message:
               this.executable === null
                 ? 'No browser is installed in this sandbox'

@@ -18,6 +18,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager, type SessionBrowserHooks } from '../src/browser/browser-manager.js';
 import { FRAME_QUALITIES } from '../src/browser/frames.js';
+import type { BrowserLauncher } from '../src/browser/launcher.js';
 import type { BrowserEventBody, BrowserTimings } from '../src/browser/session-browser.js';
 import { secrets } from '../src/secrets.js';
 import { FakeCdpBrowser } from './fake-cdp.js';
@@ -44,7 +45,9 @@ let writtenAt: number[];
 let frames: Uint8Array[];
 const state = { turnId: null as string | null, attached: true, buffered: 0 };
 
-async function start(options: { idleCloseMs?: number; noSandbox?: boolean } = {}): Promise<void> {
+async function start(
+  options: { idleCloseMs?: number; noSandbox?: boolean; launcher?: BrowserLauncher } = {},
+): Promise<void> {
   manager = new BrowserManager({
     dataDir,
     config: {
@@ -60,7 +63,7 @@ async function start(options: { idleCloseMs?: number; noSandbox?: boolean } = {}
       },
     },
     log: testLog,
-    launcher: fake.launcher,
+    launcher: options.launcher ?? fake.launcher,
     executable: '/fake/chromium',
     timings: TIMINGS,
   });
@@ -142,6 +145,30 @@ it('closes the recorded browser after its runner restarts', async () => {
 });
 
 describe('user commands', () => {
+  it('expires a cold navigation without applying it after the browser starts', async () => {
+    await manager.close();
+    let releaseStartup!: () => void;
+    const startup = new Promise<void>((resolve) => {
+      releaseStartup = resolve;
+    });
+    await start({
+      launcher: async (options) => {
+        await startup;
+        return fake.launcher(options);
+      },
+    });
+    const navigation = ask({ op: 'navigate', url: 'http://localhost/late' });
+    try {
+      const bounded = await Promise.race([navigation, delay(TIMINGS.navigationTimeoutMs + 200)]);
+      expect(bounded).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
+    } finally {
+      releaseStartup();
+    }
+    await waitFor(() => types().includes('browser.opened'), 'the browser finished starting');
+    expect(await ask({ op: 'navigate', url: 'http://localhost/fresh' })).toEqual({ status: 'ok' });
+    expect(fake.sent('Page.navigate')).toEqual([{ url: 'http://localhost/fresh' }]);
+  });
+
   it("opens the browser on a user's navigate and reports the page shown", async () => {
     expect(await ask({ op: 'navigate', url: 'http://localhost:8080/scoreboard' })).toEqual({
       status: 'ok',
@@ -203,12 +230,26 @@ describe('user commands', () => {
     expect(fake.sent('Page.reload')).toHaveLength(1);
   });
 
+  it.each(['other', 'one'])(
+    'fails Back when a different history entry for %s wins',
+    async (page) => {
+      await ask({ op: 'navigate', url: 'http://localhost/one' });
+      await ask({ op: 'navigate', url: 'http://localhost/two' });
+      fake.holdHistoryCommit = true;
+      const back = ask({ op: 'back' });
+      await waitFor(() => fake.sent('Page.navigateToHistoryEntry').length === 1, 'Back requested');
+      fake.pageNavigates(`http://localhost/${page}`);
+      expect(await back).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
+      expect(fake.sent('Page.stopLoading')).toEqual([]);
+    },
+  );
+
   it('answers navigation_failed when the page does not answer in time, and stops loading it', async () => {
     const started = Date.now();
     const result = await ask({ op: 'navigate', url: 'http://slow.test/' });
     expect(result).toMatchObject({ status: 'error', error: { code: 'navigation_failed' } });
     expect(Date.now() - started).toBeGreaterThanOrEqual(TIMINGS.navigationTimeoutMs - 20);
-    expect(fake.sent('Page.stopLoading')).toHaveLength(1);
+    await waitFor(() => fake.sent('Page.stopLoading').length === 1, 'stop loading');
     // The browser itself opened: the next command needs no new one.
     expect(await ask({ op: 'navigate', url: 'http://localhost/' })).toEqual({ status: 'ok' });
     expect(fake.launches).toBe(1);
@@ -487,6 +528,22 @@ describe('frames', () => {
     await ask({ op: 'navigate', url: 'http://localhost/later' });
     await waitFor(() => frames.length >= 1, 'a frame');
     expect(metas()[0]).toMatchObject({ streamId, seq: 1 });
+  });
+
+  it('invites the viewer to retry while the session is attaching', async () => {
+    state.attached = false;
+    const streamId = randomUUID();
+    expect(await ask({ op: 'screencast_start', streamId })).toMatchObject({
+      status: 'error',
+      error: { code: 'runner_unavailable' },
+    });
+    state.attached = true;
+    expect(await ask({ op: 'screencast_start', streamId })).toEqual({ status: 'ok' });
+    await ask({ op: 'navigate', url: 'http://localhost/' });
+    await waitFor(
+      () => metas().some((meta) => meta.streamId === streamId),
+      'a frame after attaching',
+    );
   });
 
   it('replaces a stream: the new one starts at 1 with the current picture', async () => {

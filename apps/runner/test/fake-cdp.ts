@@ -54,6 +54,8 @@ export class FakeCdpBrowser {
   readonly failingHosts = new Set(['down.test']);
   /** When true, launching fails. */
   failLaunch = false;
+  /** A history command answers but its navigation has yet to commit. */
+  holdHistoryCommit = false;
   /** Commands the browser refuses a number of times, as a real one does during a navigation. */
   readonly refuse = new Map<string, number>();
 
@@ -290,7 +292,7 @@ export class FakeCdpBrowser {
         if (page === undefined) return;
         const index = page.history.findIndex((entry) => entry.id === params.entryId);
         reply();
-        if (index === -1) return;
+        if (index === -1 || this.holdHistoryCommit) return;
         page.index = index;
         const entry = page.history[index];
         this.commit(page, entry?.url ?? '', entry?.title ?? '', false);

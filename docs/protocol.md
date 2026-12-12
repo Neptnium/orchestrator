@@ -3220,27 +3220,29 @@ words (the app decides what a search is).
 The server forwards a command as one `browser.request`, which the runner
 answers with one `browser.response`, as for the workspace RPC: not stored,
 not resent, lost with its connection. So a "Back" is never applied minutes
-later. The server waits 15 s (`BROWSER_RPC_TIMEOUT_MS`); the runner gives a
-navigation 10 s to commit (`BROWSER_NAVIGATION_TIMEOUT_MS`) and then answers
-`navigation_failed`. At most 8 requests wait per runner connection.
+later. The server waits 15 s (`BROWSER_RPC_TIMEOUT_MS`). A user's `navigate`
+has 10 s for browser startup and navigation together
+(`BROWSER_NAVIGATION_TIMEOUT_MS`). The runner answers `navigation_failed`
+if that budget expires. Back and forward check that the requested history
+entry became current. At most 8 requests wait per runner connection.
 
 **Errors.** `{ status: "error", error: { code, message } }`. The REST route
 answers the usual error body plus `code` (`BrowserApiError`) with the status
 of `BROWSER_ERROR_HTTP_STATUS`; the viewer stream uses the same codes.
 
-| Code                  | From   | HTTP | Meaning                                                             |
-| --------------------- | ------ | ---- | ------------------------------------------------------------------- |
-| `invalid_request`     | runner | 400  | the runner cannot handle the request                                |
-| `no_browser`          | runner | 409  | `back`, `forward` or `reload` without an open browser               |
-| `navigation_failed`   | runner | 422  | the page did not answer in time, or the browser refused the address |
-| `browser_unavailable` | runner | 409  | the session is not attached, or its browser cannot start            |
-| `internal`            | both   | 500  | anything else                                                       |
-| `unsupported`         | server | 501  | the runner did not announce `browser`                               |
-| `runner_unavailable`  | server | 503  | no runner connection on this server instance                        |
-| `timeout`             | server | 504  | no answer within 15 s                                               |
-| `busy`                | server | 429  | already 8 requests waiting on this runner connection                |
-| `too_many_viewers`    | server | 429  | the session's browser already has 4 viewers                         |
-| `session_closed`      | server | 410  | the session ended                                                   |
+| Code                  | From   | HTTP | Meaning                                                                         |
+| --------------------- | ------ | ---- | ------------------------------------------------------------------------------- |
+| `invalid_request`     | runner | 400  | the runner cannot handle the request                                            |
+| `no_browser`          | runner | 409  | `back`, `forward` or `reload` without an open browser                           |
+| `navigation_failed`   | runner | 422  | the page did not answer in time, or the browser refused the address             |
+| `browser_unavailable` | runner | 409  | the session is not attached, or its browser cannot start                        |
+| `internal`            | both   | 500  | anything else                                                                   |
+| `unsupported`         | server | 501  | the runner did not announce `browser`                                           |
+| `runner_unavailable`  | both   | 503  | no runner connection on this instance, or a viewer's session is still attaching |
+| `timeout`             | server | 504  | no answer within 15 s                                                           |
+| `busy`                | server | 429  | already 8 requests waiting on this runner connection                            |
+| `too_many_viewers`    | server | 429  | the session's browser already has 4 viewers                                     |
+| `session_closed`      | server | 410  | the session ended                                                               |
 
 ### Frames
 

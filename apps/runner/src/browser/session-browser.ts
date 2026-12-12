@@ -346,8 +346,7 @@ export class SessionBrowser {
             'Only http and https addresses without credentials can be opened',
           );
         }
-        await this.ensureOpen();
-        outcome = await this.navigate(command.url, 'user');
+        outcome = await this.navigateFromUser(command.url);
       } else {
         if (this.live === null) return failure('no_browser', 'The session has no browser open');
         outcome =
@@ -486,20 +485,25 @@ export class SessionBrowser {
    *
    * @param url - The address; a user's is validated by the caller.
    * @param by - Who asks: decides the `source` of the `browser.navigated` that follows.
+   * @param timeoutMs - Remaining time to wait for the browser to answer.
    * @returns What happened.
    * @throws CdpError when the browser is gone.
    */
-  async navigate(url: string, by: BrowserNavigationSource): Promise<NavigationOutcome> {
+  async navigate(
+    url: string,
+    by: BrowserNavigationSource,
+    timeoutMs = this.deps.timings.navigationTimeoutMs,
+  ): Promise<NavigationOutcome> {
     const live = this.requireLive();
     const page = live.current;
-    const seconds = Math.round(this.deps.timings.navigationTimeoutMs / 1000);
+    const seconds = Math.round(timeoutMs / 1000);
     if (by === 'user') live.expectUser = true;
     try {
       const result = await live.cdp.send<{ loaderId?: string; errorText?: string }>(
         'Page.navigate',
         { url },
         page.session,
-        this.deps.timings.navigationTimeoutMs,
+        timeoutMs,
       );
       if (by === 'user') this.userNavigationStarted(live, result.loaderId);
       if (result.errorText !== undefined && result.errorText !== '') {
@@ -510,7 +514,7 @@ export class SessionBrowser {
       if (by === 'user') live.expectUser = false;
       if (!(error instanceof CdpError) || error.reason === 'closed') throw error;
       if (error.reason === 'timeout') {
-        await live.cdp.send('Page.stopLoading', {}, page.session).catch(() => undefined);
+        void live.cdp.send('Page.stopLoading', {}, page.session).catch(() => undefined);
         return { status: 'failed', message: `The page did not answer within ${seconds} s` };
       }
       return { status: 'failed', message: `The browser refused the address: ${error.message}` };
@@ -536,8 +540,12 @@ export class SessionBrowser {
     const index = history.currentIndex + delta;
     const entry = index < firstEntry(history) ? undefined : history.entries[index];
     if (entry === undefined) return { status: 'none' };
-    return this.commit(live, page, by, () =>
-      live.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id }, page.session),
+    return this.commit(
+      live,
+      page,
+      by,
+      () => live.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id }, page.session),
+      entry.id,
     );
   }
 
@@ -739,6 +747,32 @@ export class SessionBrowser {
       if (this.live !== null) return this.live;
       return this.openBrowser();
     });
+  }
+
+  /**
+   * Opens the browser and navigates before the runner's command deadline.
+   * A launch finishing late may leave a blank browser ready for the next command.
+   *
+   * @param url - The validated address.
+   * @returns What happened.
+   */
+  private async navigateFromUser(url: string): Promise<NavigationOutcome> {
+    const timeoutMs = this.deps.timings.navigationTimeoutMs;
+    const deadline = performance.now() + timeoutMs;
+    let timer: NodeJS.Timeout | undefined;
+    const expiry = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(null);
+      }, timeoutMs);
+    });
+    const live = await Promise.race([this.ensureOpen(), expiry]).finally(() => {
+      clearTimeout(timer);
+    });
+    const remaining = deadline - performance.now();
+    if (live === null || remaining <= 0) {
+      return { status: 'failed', message: 'The browser did not open in time' };
+    }
+    return this.navigate(url, 'user', remaining);
   }
 
   /**
@@ -1110,6 +1144,7 @@ export class SessionBrowser {
    * @param page - The page shown when the command arrived.
    * @param by - Who asks.
    * @param start - Sends the command.
+   * @param expectedEntryId - History entry the commit must select, if any.
    * @returns What happened.
    * @throws CdpError when the browser is gone or refuses the command.
    */
@@ -1118,23 +1153,56 @@ export class SessionBrowser {
     page: PageState,
     by: BrowserNavigationSource,
     start: () => Promise<unknown>,
+    expectedEntryId?: number,
   ): Promise<NavigationOutcome> {
     const timeoutMs = this.deps.timings.navigationTimeoutMs;
+    const deadline = performance.now() + timeoutMs;
+    let confirming = false;
     let waiter!: (committed: PageState) => void;
     let timer!: NodeJS.Timeout;
-    const done = new Promise<boolean>((resolve) => {
+    const done = new Promise<'committed' | 'superseded' | 'unconfirmed' | 'timeout'>((resolve) => {
       waiter = (committed) => {
-        if (committed === page) resolve(true);
+        if (committed !== page) return;
+        live.commitWaiters.delete(waiter);
+        if (expectedEntryId === undefined) {
+          resolve('committed');
+          return;
+        }
+        confirming = true;
+        // Addresses can repeat in history. Read the selected entry as soon
+        // as the tab commits, rather than counting any commit as success.
+        void live.cdp
+          .send<NavigationHistory>(
+            'Page.getNavigationHistory',
+            {},
+            page.session,
+            Math.max(1, deadline - performance.now()),
+          )
+          .then(
+            ({ entries, currentIndex }) => {
+              resolve(entries[currentIndex]?.id === expectedEntryId ? 'committed' : 'superseded');
+            },
+            () => {
+              resolve('unconfirmed');
+            },
+          );
       };
       timer = setTimeout(() => {
-        resolve(false);
+        resolve(confirming ? 'unconfirmed' : 'timeout');
       }, timeoutMs);
     });
     live.commitWaiters.add(waiter);
     if (by === 'user') live.expectUser = true;
     try {
       await start();
-      if (await done) return { status: 'ok' };
+      const result = await done;
+      if (result === 'committed') return { status: 'ok' };
+      if (result === 'superseded') {
+        return { status: 'failed', message: 'Another navigation superseded the history command' };
+      }
+      if (result === 'unconfirmed') {
+        return { status: 'failed', message: 'Could not confirm the requested history entry' };
+      }
       await live.cdp.send('Page.stopLoading', {}, page.session).catch(() => undefined);
       return {
         status: 'failed',

@@ -570,8 +570,8 @@ session and eight requests waiting per runner connection.
   a viewer an `error` message with that code, then its socket closes; both
   can retry. With several instances a viewer has to reach the right one
   (routing, or a direct relay between instances): future work, and never
-  over the EventBus. A viewer that attaches before its session is attached
-  gets `browser_unavailable` and retries the same way.
+  over the EventBus. A viewer whose session is still attaching also gets
+  `runner_unavailable` and can retry.
 - The sandbox's browser has the sandbox's reach, no less. Nothing blocks:
   other sandboxes on the sandbox network; link-local and cloud metadata
   addresses (`169.254.169.254`) when the Docker host is a cloud machine; and
