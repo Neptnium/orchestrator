@@ -21,6 +21,7 @@ if (process.argv[2] === 'upgrade') {
     { authenticateRunner: async () => undefined },
     null,
     null,
+    { runnerChunks: { maxEventBytes: 4096, maxTotalBytes: 8192 } },
     logger,
   );
   gateway.attach(server);

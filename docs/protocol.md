@@ -235,8 +235,10 @@ it existed have none: prompts then started in `user.message` order.
 
 `tool.call` / `tool.result`: `kind` is one of `read`, `edit`, `delete`,
 `move`, `search`, `execute`, `fetch`, `think`, `other` (the ACP tool kinds).
-Long outputs are truncated in the event (`truncated: true`); the full output is
-in the blob store under `blobKey`.
+Long outputs are truncated in the event (`truncated: true`). When offloaded,
+the full ingested output streams from the blob referenced by `blobKey`. When
+a blob quota prevents offloading, the server stores and acknowledges the
+event with its inline preview, `truncated: true` and `blobKey: null`.
 
 ```json
 { "turnId": "t-1", "toolCallId": "c-1", "name": "read_file", "title": "Read package.json", "kind": "read", "input": { "path": "package.json" } }
@@ -608,10 +610,10 @@ plan frames by encoded size (about 1 MiB, see `planEventFrames`); the server
 refuses frames over 8 MiB. Before an event is written, the runner shortens
 every string of a driver event above 16 Mi characters (marked
 `[truncated by the runner]`, and `truncated: true` where the payload has that
-flag), and more if the serialised event would still exceed what chunks can
-carry (about 128 MiB of UTF-8). Cuts never split a surrogate pair. A `tool.result` must not carry a `blobKey`: only the
-server creates blob references (a runner-supplied one closes the connection
-with `protocol_error`).
+flag), and more if the serialised event would exceed the configured chunk
+budget (32 MiB of UTF-8 by default). Cuts never split a surrogate pair. Only
+the server creates blob references. A `tool.result` from a runner with a
+`blobKey` closes the connection with `protocol_error`.
 
 ```json
 {
@@ -631,7 +633,10 @@ with `protocol_error`).
 `event.chunk`: one part of a single event too large for one frame. Parts
 `index` 0 to `count - 1` of the event's JSON text are sent in order, with no
 other frame of that session in between; the server joins them and ingests the
-event like any other. A part out of order closes the connection.
+event like any other. The server closes the connection for an out-of-order
+part or a breach of the per-event or server-wide chunk assembly budget (64
+MiB across unfinished events by default). These budgets count the UTF-8 bytes
+of the event JSON text carried in `data`.
 
 ```json
 {

@@ -12,6 +12,7 @@ import {
   Query,
   Req,
   Res,
+  StreamableFile,
 } from '@nestjs/common';
 import {
   type CommandAccepted,
@@ -142,16 +143,17 @@ export class SessionsController {
    */
   @Get(':id/events/:seq/output')
   @Header('Content-Type', 'text/plain; charset=utf-8')
-  toolOutput(
+  async toolOutput(
     @CurrentUser() user: Me,
     @Param('id') id: string,
     @Param('seq') seq: string,
-  ): Promise<string> {
-    return this.sessions.toolOutput(
+  ): Promise<string | StreamableFile> {
+    const output = await this.sessions.toolOutput(
       user,
       parseInput(IdSchema, id),
       parseInput(SeqParamSchema, seq),
     );
+    return typeof output === 'string' ? output : new StreamableFile(output);
   }
 
   /**

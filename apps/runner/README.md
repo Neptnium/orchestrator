@@ -88,18 +88,20 @@ ends a device-code login wait immediately. See [Real agents](../../docs/real-age
 
 ## Configuration
 
-| Variable                        | Default  | Meaning                                                                                    |
-| ------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `ORCH_SERVER_URL`               | required | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)                 |
-| `ORCH_SANDBOX_ID`               | required | Sandbox id (UUID)                                                                          |
-| `ORCH_RUNNER_TOKEN`             | required | Bearer token of the sandbox. Never logged; removed from the environment of child processes |
-| `ORCH_DATA_DIR`                 | `/data`  | Persistent volume (absolute path)                                                          |
-| `ORCH_FAKE_SPEED`               | `1`      | Multiplier of every fake driver delay (`0.02` in tests)                                    |
-| `ORCH_LOG_LEVEL`                | `info`   | `debug`, `info`, `warn`, `error` or `silent`                                               |
-| `ORCH_AGENT_STARTUP_TIMEOUT_MS` | `30000`  | Time to start the driver and open the agent session after workspace preparation.           |
-| `ORCH_AGENT_CANCEL_GRACE_MS`    | `15000`  | Time for a cancelled turn to finish while the session stays attached.                      |
-| `ORCH_AGENT_DETACH_GRACE_MS`    | `2000`   | Time for an active turn to finish when detaching or halting.                               |
-| `ORCH_AGENT_STOP_GRACE_MS`      | `3000`   | Time between SIGTERM and SIGKILL when closing an agent process.                            |
+| Variable                          | Default     | Meaning                                                                                    |
+| --------------------------------- | ----------- | ------------------------------------------------------------------------------------------ |
+| `ORCH_SERVER_URL`                 | required    | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)                 |
+| `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                          |
+| `ORCH_RUNNER_TOKEN`               | required    | Bearer token of the sandbox. Never logged; removed from the environment of child processes |
+| `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                          |
+| `ORCH_FAKE_SPEED`                 | `1`         | Multiplier of every fake driver delay (`0.02` in tests)                                    |
+| `ORCH_LOG_LEVEL`                  | `info`      | `debug`, `info`, `warn`, `error` or `silent`                                               |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS`   | `30000`     | Time to start the driver and open the agent session after workspace preparation.           |
+| `ORCH_AGENT_CANCEL_GRACE_MS`      | `15000`     | Time for a cancelled turn to finish while the session stays attached.                      |
+| `ORCH_AGENT_DETACH_GRACE_MS`      | `2000`      | Time for an active turn to finish when detaching or halting.                               |
+| `ORCH_AGENT_STOP_GRACE_MS`        | `3000`      | Time between SIGTERM and SIGKILL when closing an agent process.                            |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` | Per-session JSONL buffer budget (256 MiB)                                                  |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`     | `33554432`  | UTF-8 byte budget for events sent in chunks (32 MiB)                                       |
 
 With Compose, set the deadlines in `deploy/compose/.env` and recreate the
 server. It passes those values to newly created sandbox runners. For a
@@ -114,7 +116,8 @@ cleanup signals the direct child.
 
 A missing or invalid variable makes the process exit with code 1 and one JSON
 log line listing every problem (names only, never values). Logs are JSON
-lines on stdout. SIGTERM and SIGINT stop gracefully (state persisted, socket
+lines on stdout. The Docker provider rotates them at 10 MiB and retains up to
+three files per sandbox. SIGTERM and SIGINT stop gracefully (state persisted, socket
 closed, exit code 0); a turn interrupted that way is closed as described in
 "Restart recovery" by the next process.
 
@@ -125,10 +128,10 @@ ${ORCH_DATA_DIR}/
   workspace/                     agent working directory (shared by the sandbox's sessions)
     <repo name>/                 shallow clone of repoUrl, if any
   runner/sessions/<sessionId>/
-    events.jsonl                 every event, one JSON object per line, appended and flushed before sending
+    events.jsonl                 event buffer, one JSON object per line, flushed before sending
     state.json                   nextSeq, ackedSeq, metadata (name, driver, repoUrl, workdir),
                                  attached / detached, the last 1000 processed command ids,
-                                 accepted prompts whose turn has not started
+                                 pending prompts and recovery checkpoint, when present
 ```
 
 `state.json` is replaced atomically (temporary file, fsync, rename). On load,
@@ -142,6 +145,25 @@ acknowledged seq. It remembers the last confirmed page boundary and a
 bounded set of sent boundaries so replay skips the prefix covered by the
 checkpoint. If the server's watermark predates the usable checkpoints,
 replay scans the log from the start.
+
+When an append would exceed the event log budget, the runner checkpoints the
+acknowledged prefix and replaces the file with the remaining events once it
+can reclaim a quarter of the budget. It can clear a fully acknowledged file
+immediately. The checkpoint preserves open turns, pending permissions, detach
+state and the markers needed to recover queued prompts and pending Composer
+commands. It keeps the latest model report and the last 1,000 accepted prompt
+IDs alongside queued prompt IDs. The retained bytes keep the same
+replay positions while the runner is open. Compaction may temporarily hold
+both files on disk. A backlog that fills the budget causes the session's
+storage recovery to kick in. New writes can resume once the server acknowledges
+enough of the backlog. A single event must fit within the configured budget.
+For existing logs above the budget, the quarter is based on the current file
+size. The runner still saves acknowledgements while it waits to compact.
+
+The runner can replay retained events if the server restores a database backup.
+If the restored watermark predates the checkpoint, it halts the affected session
+and logs the checkpoint and server sequences. Recovery then requires a database
+backup that includes the compacted prefix.
 
 ## Build and run
 

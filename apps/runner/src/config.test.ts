@@ -23,6 +23,8 @@ describe('loadConfigFromEnv', () => {
       agentCancelGraceMs: 15_000,
       agentDetachGraceMs: 2000,
       agentStopGraceMs: 3000,
+      eventLogMaxBytes: 256 * 1024 ** 2,
+      chunkMaxBytes: 32 * 1024 ** 2,
     });
   });
 

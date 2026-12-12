@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import {
   BadRequestException,
   ConflictException,
@@ -39,6 +40,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -102,6 +104,7 @@ export class SessionsService {
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
   ) {}
 
   /**
@@ -425,10 +428,10 @@ export class SessionsService {
    * @param actor - Owner.
    * @param sessionId - Session id.
    * @param seq - Seq of the `tool.result` event.
-   * @returns The full output.
+   * @returns Inline text or a stream of the full output.
    * @throws NotFoundException when the event or its blob does not exist.
    */
-  async toolOutput(actor: Actor, sessionId: string, seq: number): Promise<string> {
+  async toolOutput(actor: Actor, sessionId: string, seq: number): Promise<string | Readable> {
     await this.requireOwned(actor, sessionId);
     const event = await this.eventLog.getEvent(sessionId, seq);
     if (event?.type !== 'tool.result') throw new NotFoundException('No tool result at this seq');
@@ -438,9 +441,9 @@ export class SessionsService {
     if (!event.payload.blobKey.startsWith(`sessions/${sessionId}/events/`)) {
       throw new NotFoundException('Tool output blob is missing');
     }
-    const blob = await this.blobs.get(event.payload.blobKey);
+    const blob = await this.blobs.open(event.payload.blobKey);
     if (blob === null) throw new NotFoundException('Tool output blob is missing');
-    return blob.toString('utf8');
+    return blob;
   }
 
   /**
@@ -653,8 +656,8 @@ export class SessionsService {
   }
 
   /**
-   * Deletes a terminal session, its history, its blobs, and its sandbox's
-   * container and volume when no other session uses the sandbox.
+   * Deletes a terminal session and its history, schedules blob deletion, and removes
+   * its sandbox's container and volume when no other session uses the sandbox.
    *
    * @param actor - Owner.
    * @param sessionId - Session id.
@@ -679,13 +682,13 @@ export class SessionsService {
     }
     await this.db.transaction().execute(async (tx) => {
       await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
+      await this.blobCleanup.enqueue(tx, `sessions/${sessionId}`);
       if (sandboxId !== null && lastUser) {
         await tx.deleteFrom('sandboxes').where('id', '=', sandboxId).execute();
       }
     });
     this.bus.publish('session.changed', { sessionId });
     this.bus.publish('project.changed', { projectId: session.project_id });
-    await this.blobs.deletePrefix(`sessions/${sessionId}`);
   }
 
   /**

@@ -20,6 +20,7 @@ import {
 import { type WebSocket, WebSocketServer } from 'ws';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -51,6 +52,10 @@ interface Connection {
   queue: Promise<void>;
   /** Reassembles events sent as `event.chunk` parts. */
   chunks: EventChunkAssembler;
+  /** UTF-8 bytes reserved by the current unfinished event. */
+  chunkBytes: number;
+  /** Last UTF-16 code unit, for a surrogate pair split across chunk boundaries. */
+  lastChunkCodeUnit: number;
 }
 
 /**
@@ -70,6 +75,7 @@ export class RunnerGateway {
    * (one replaced, closed or still current): `hello` waits for them (F10).
    */
   private readonly writes = new Map<string, Set<Promise<unknown>>>();
+  private chunkBytes = 0;
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -80,6 +86,7 @@ export class RunnerGateway {
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('runner-gateway');
@@ -152,6 +159,7 @@ export class RunnerGateway {
     this.unsubscribe?.();
     for (const connection of this.connections.values()) {
       connection.workspace.close();
+      this.resetChunks(connection);
       connection.socket.close(1001, 'server shutting down');
     }
     this.connections.clear();
@@ -198,6 +206,7 @@ export class RunnerGateway {
       // Fence the old writer first: its queued messages are dropped (F10).
       previous.superseded = true;
       previous.workspace.close();
+      this.resetChunks(previous);
       previous.socket.close(4000, 'replaced by a newer connection');
     }
     const connection: Connection = {
@@ -212,6 +221,8 @@ export class RunnerGateway {
       superseded: false,
       queue: Promise.resolve(),
       chunks: new EventChunkAssembler(),
+      chunkBytes: 0,
+      lastChunkCodeUnit: 0,
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
@@ -237,6 +248,7 @@ export class RunnerGateway {
     socket.on('close', () => {
       connection.workspace.close();
       clearTimeout(helloTimer);
+      this.resetChunks(connection);
       if (this.connections.get(sandboxId) === connection) {
         this.connections.delete(sandboxId);
         void this.sandboxes.runnerDisconnected(sandboxId).catch((error: unknown) => {
@@ -252,7 +264,7 @@ export class RunnerGateway {
 
   private async handleMessage(connection: Connection, raw: string): Promise<void> {
     if (!this.isCurrent(connection)) {
-      this.logger.debug('dropping a message from a superseded runner connection', {
+      this.logger.debug('dropping a message from an inactive runner connection', {
         sandboxId: connection.sandboxId,
       });
       return;
@@ -279,6 +291,25 @@ export class RunnerGateway {
       case 'event.chunk': {
         let event: SessionEvent | null;
         try {
+          if (message.index === 0 && connection.chunkBytes > 0) this.resetChunks(connection);
+          const first = message.data.charCodeAt(0);
+          const previous = connection.lastChunkCodeUnit;
+          // A split surrogate uses six encoded bytes separately and four when joined.
+          const splitPair =
+            previous >= 0xd800 && previous <= 0xdbff && first >= 0xdc00 && first <= 0xdfff;
+          const bytes = Buffer.byteLength(message.data, 'utf8') - (splitPair ? 2 : 0);
+          const { maxEventBytes, maxTotalBytes } = this.config.runnerChunks;
+          if (connection.chunkBytes + bytes > maxEventBytes) {
+            throw new Error('Chunked event exceeds the byte limit');
+          }
+          if (this.chunkBytes + bytes > maxTotalBytes) {
+            throw new Error('Server chunk reassembly exceeds the total byte limit');
+          }
+          this.chunkBytes += bytes;
+          connection.chunkBytes += bytes;
+          if (message.data.length > 0) {
+            connection.lastChunkCodeUnit = message.data.charCodeAt(message.data.length - 1);
+          }
           event = connection.chunks.add(message);
         } catch (error) {
           this.closeWithError(
@@ -288,7 +319,10 @@ export class RunnerGateway {
           );
           return;
         }
-        if (event !== null) await this.ingest(connection, message.sessionId, [event]);
+        if (event !== null) {
+          this.resetChunks(connection);
+          await this.ingest(connection, message.sessionId, [event]);
+        }
         return;
       }
       case 'workspace.response':
@@ -507,6 +541,8 @@ export class RunnerGateway {
         error: String(error),
       });
       // The runner resends unacked events and commands after reconnecting.
+      connection.superseded = true;
+      this.resetChunks(connection);
       connection.socket.close(1011, 'internal error');
     });
   }
@@ -518,6 +554,8 @@ export class RunnerGateway {
   }
 
   private closeWithError(connection: Connection, code: string, message: string): void {
+    connection.superseded = true;
+    this.resetChunks(connection);
     this.logger.warn('closing runner connection', {
       sandboxId: connection.sandboxId,
       code,
@@ -525,6 +563,13 @@ export class RunnerGateway {
     });
     this.send(connection, { type: 'error', code, message });
     connection.socket.close(4001, code);
+  }
+
+  private resetChunks(connection: Connection): void {
+    this.chunkBytes -= connection.chunkBytes;
+    connection.chunkBytes = 0;
+    connection.lastChunkCodeUnit = 0;
+    connection.chunks = new EventChunkAssembler();
   }
 
   private touch(connection: Connection): void {

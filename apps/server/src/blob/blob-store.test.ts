@@ -1,9 +1,12 @@
 import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdir, opendir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { assertBlobKey } from './blob-store.js';
 import { LocalDiskBlobStore } from './local-disk-blob-store.js';
+
+vi.mock('node:fs/promises', { spy: true });
 
 describe('blob store', () => {
   it('validates keys', () => {
@@ -35,5 +38,78 @@ describe('blob store', () => {
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
     expect(values).toContain((await store.get('sessions/s/out.txt'))?.toString());
     expect(readdirSync(join(root, 'sessions', 's'))).toEqual(['out.txt']);
+  });
+
+  it('F21: counts legacy and pending files without rescanning the store for each write', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orch-blob-usage-'));
+    const rollback = 'sessions/s1/events/rollback';
+    const limits = { maxObjectBytes: 10, maxSessionBytes: 10, maxStoreBytes: 16 };
+    const store = new LocalDiskBlobStore(root, limits);
+    const directories = vi.mocked(opendir);
+    try {
+      await mkdir(join(root, rollback), { recursive: true });
+      await mkdir(join(root, 'sessions/s2'), { recursive: true });
+      await writeFile(join(root, rollback, 'output.txt'), Buffer.alloc(4));
+      await writeFile(join(root, 'sessions/s2/pending.tmp'), Buffer.alloc(3));
+      await writeFile(join(root, 'other.txt'), Buffer.alloc(2));
+
+      await store.put('sessions/s1/current.txt', Buffer.alloc(3));
+      expect(directories).toHaveBeenCalledWith(root);
+      directories.mockClear();
+      await store.put('sessions/s1/current.txt', Buffer.alloc(2));
+      await expect(store.put('sessions/s1/overflow', Buffer.alloc(5))).rejects.toThrow(
+        /Session blob byte limit/,
+      );
+      await store.put('sessions/s3/current.txt', Buffer.alloc(5));
+      await expect(store.put('sessions/s4/overflow', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      expect(directories).not.toHaveBeenCalled();
+
+      await store.deletePrefix(rollback);
+      await store.deletePrefix(rollback);
+      expect(directories.mock.calls).toEqual([[join(root, rollback)]]);
+      await store.put('sessions/s4/current.txt', Buffer.alloc(4));
+      const restarted = new LocalDiskBlobStore(root, limits);
+      await expect(restarted.put('sessions/s4/overflow', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+
+      directories.mockClear();
+      await store.deletePrefix('sessions/s2');
+      await store.put('sessions/s4/after-delete.txt', Buffer.alloc(3));
+      await expect(store.put('sessions/s4/overflow', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+      expect(directories).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it('F21: recounts the remaining bytes after a partially failed prefix deletion', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'orch-blob-partial-delete-'));
+    const store = new LocalDiskBlobStore(root, {
+      maxObjectBytes: 10,
+      maxSessionBytes: 10,
+      maxStoreBytes: 10,
+    });
+    const files = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    try {
+      await store.put('sessions/s1/rollback/a', Buffer.alloc(2));
+      await store.put('sessions/s1/rollback/b', Buffer.alloc(4));
+      await store.put('sessions/s2/keep', Buffer.alloc(4));
+      vi.mocked(rm).mockImplementationOnce(async () => {
+        await files.rm(join(root, 'sessions/s1/rollback/a'));
+        throw new Error('partial deletion');
+      });
+      await expect(store.deletePrefix('sessions/s1/rollback')).rejects.toThrow('partial deletion');
+      await store.put('sessions/s2/new', Buffer.alloc(2));
+      await expect(store.put('sessions/s2/overflow', Buffer.alloc(1))).rejects.toThrow(
+        /Blob store byte limit/,
+      );
+    } finally {
+      await files.rm(root, { force: true, recursive: true });
+    }
   });
 });

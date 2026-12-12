@@ -15,6 +15,7 @@ import { EventLogService } from './events/event-log.service.js';
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
+import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
@@ -80,7 +81,10 @@ export class AppModule {
           useFactory: () => createDatabase(config.databaseUrl, 10, logger.child('database')),
         },
         { provide: EVENT_BUS, useFactory: () => new InMemoryEventBus(logger.child('bus')) },
-        { provide: BLOB_STORE, useFactory: () => new LocalDiskBlobStore(config.blob.dir) },
+        {
+          provide: BLOB_STORE,
+          useFactory: () => new LocalDiskBlobStore(config.blob.dir, config.blob),
+        },
         { provide: SANDBOX_PROVIDER, useValue: sandboxProvider },
         {
           provide: GIT_HOST_PROVIDER,
@@ -91,6 +95,7 @@ export class AppModule {
         EventLogService,
         CommandsService,
         JobsService,
+        BlobCleanupService,
         SandboxesService,
         SessionsService,
         SessionStreamService,

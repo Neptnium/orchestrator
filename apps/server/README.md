@@ -93,6 +93,39 @@ project and get their activity from their history.
   snapshot. Each refresh reads its data in one repeatable-read
   transaction. Keep-alive comment every 15 s.
 
+## Runner and blob budgets
+
+The server accepts these limits in bytes. Compose exposes the same settings in
+its `.env`. The event log and per-event chunk settings are passed to new runner
+containers. The runner's chunk budget is capped at the server-wide budget.
+
+| Variable                          |               Default | Scope                                                             |
+| --------------------------------- | --------------------: | ----------------------------------------------------------------- |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`     |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`  |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`      |   `33554432` (32 MiB) | One stored blob                                                   |
+| `ORCH_BLOB_MAX_SESSION_BYTES`     | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
+| `ORCH_BLOB_MAX_STORE_BYTES`       |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
+
+A chunk quota breach closes the runner connection with a protocol error and
+leaves the event unacknowledged. When a blob quota prevents offloading, the server
+keeps and acknowledges the inline tool output preview. It records a private
+digest to recognise an identical resend. The local store inventories existing
+files at its first quota check, including legacy blobs and files awaiting
+cleanup. The server maintains byte totals as it writes and deletes files.
+Cleanup of a nested prefix measures only that subtree. After a failed disk
+mutation, the next quota check rebuilds the totals from disk. One server owns
+the directory. Full tool outputs that fit the blob quotas stream from disk.
+Pending events written under larger limits retain their original size on resend.
+
+Migration `0006-blob-deletions` adds a durable queue and the preview digest column. Ingest records a cleanup
+intent for its unique blob prefix before creating files and cancels it in the
+transaction that commits the events. Deleting a session commits its blob cleanup
+intent with the database deletion. The server processes both kinds of intent in
+the background and retries failures across restarts. Files orphaned before this
+migration require manual cleanup.
+
 ## Commands
 
 ```bash

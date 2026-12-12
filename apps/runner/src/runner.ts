@@ -11,7 +11,7 @@ import {
   type WorkspaceRequestMessage,
 } from '@app/protocol';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { RunnerConfig } from './config.js';
+import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
 import {
   DEFAULT_CONNECTION_TIMINGS,
   ServerConnection,
@@ -20,7 +20,8 @@ import {
 import { createDriver, type DriverFactory } from './drivers/registry.js';
 import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime } from './session/session-runtime.js';
-import { SessionStore, sessionsRoot } from './store/session-store.js';
+import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
+import { CompactedHistoryError, SessionStore, sessionsRoot } from './store/session-store.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
 import { workspaceRpc } from './workspace/rpc.js';
@@ -130,7 +131,7 @@ export class Runner {
    */
   async start(): Promise<void> {
     const { config } = this.options;
-    const stores = await SessionStore.loadAll(this.root, this.log);
+    const stores = await SessionStore.loadAll(this.root, this.log, config.eventLogMaxBytes);
     for (const store of stores) {
       this.sessions.set(store.sessionId, this.createRuntime(store));
     }
@@ -199,6 +200,11 @@ export class Runner {
   private createRuntime(store: SessionStore): SessionRuntime {
     return new SessionRuntime({
       store,
+      // Leave space for the seq, type and timestamp of the serialised event.
+      eventPayloadBytes: Math.min(
+        (this.options.config.chunkMaxBytes ?? DEFAULT_CHUNK_MAX_BYTES) - 512,
+        MAX_EVENT_PAYLOAD_CHARS,
+      ),
       dataDir: this.options.config.dataDir,
       driverFactory: this.driverFactory,
       driverOptions: {
@@ -294,12 +300,18 @@ export class Runner {
     // Not saved: after a failure the in-memory state may disagree with the
     // event log; the last state saved successfully is the consistent one.
     await old.store.close({ save: false });
-    const store = await SessionStore.load(old.store.dir, this.log);
+    const store = await SessionStore.load(
+      old.store.dir,
+      this.log,
+      this.options.config.eventLogMaxBytes,
+    );
     if (!this.isCurrent(sessionId, old)) {
       // Closed (and being deleted) meanwhile: write nothing into it.
       await store.close({ save: false });
       return;
     }
+    // A halted store can still receive a valid ack even when it cannot save state.
+    store.ack(old.store.state.ackedSeq);
     const runtime = this.createRuntime(store);
     this.sessions.set(sessionId, runtime);
     const cursor = this.cursors.get(sessionId);
@@ -429,6 +441,21 @@ export class Runner {
         try {
           await store.rewindAck(serverSeq);
         } catch (error) {
+          if (error instanceof CompactedHistoryError) {
+            this.log.error('Session halted: database restore predates its runner checkpoint', {
+              sessionId: store.sessionId,
+              serverSeq,
+              error: error.message,
+            });
+            void runtime.halt().catch((cause: unknown) => {
+              this.log.error('Could not halt session', {
+                sessionId: store.sessionId,
+                error: errorMessage(cause),
+              });
+            });
+            if (epoch !== this.epoch) return;
+            continue;
+          }
           // One session must not stop the others. Treated as a storage
           // failure of that session: it is reloaded from disk, then resent
           // on a new connection.
@@ -646,6 +673,8 @@ export class Runner {
           approvalMode: command.approvalMode,
         },
         commandId,
+        maxLogBytes: this.options.config.eventLogMaxBytes,
+        log: this.log,
       });
       const created = this.createRuntime(store);
       this.sessions.set(sessionId, created);

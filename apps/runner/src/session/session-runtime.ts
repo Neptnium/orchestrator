@@ -34,7 +34,7 @@ import { DriverUnavailableError } from '../drivers/agent-process.js';
 import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
-import type { QueuedPrompt, SessionStore } from '../store/session-store.js';
+import { turnIdFor, type QueuedPrompt, type SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
 import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
@@ -49,6 +49,8 @@ const MAX_ERROR_MESSAGE_LENGTH = 2000;
 export interface SessionRuntimeDeps {
   /** The session's on-disk buffer. */
   store: SessionStore;
+  /** Serialized size budget for driver event payloads, in UTF-8 bytes. */
+  eventPayloadBytes?: number;
   /** Runner data directory (the workspace lives under it). */
   dataDir: string;
   /** Builds the session's driver. */
@@ -95,20 +97,6 @@ interface ActiveTurn {
   finished: boolean;
   /** Set when a fatal driver error stopped this turn: reported with stop reason `error`. */
   fatal?: boolean;
-}
-
-/**
- * Derives the turn id of a prompt from its command id.
- *
- * @remarks
- * Deterministic so that, after a runner restart, a queued prompt whose
- * `turn.started` is already in the log is recognized and not run twice.
- *
- * @param commandId - Prompt command id.
- * @returns The turn id.
- */
-export function turnIdFor(commandId: string): string {
-  return `turn-${commandId}`;
 }
 
 /**
@@ -902,7 +890,10 @@ export class SessionRuntime {
         let payload: typeof parsed;
         try {
           // Redacted before any cut: a cut secret would not be recognised.
-          payload = boundEventPayload(secrets.redactEventPayload(event.type, parsed));
+          payload = boundEventPayload(
+            secrets.redactEventPayload(event.type, parsed),
+            this.deps.eventPayloadBytes,
+          );
         } catch (error) {
           if (!(error instanceof EventTooLargeError)) throw error;
           this.reportOversized(active.turnId, event.type, error);
@@ -950,6 +941,7 @@ export class SessionRuntime {
             options: request.options,
           }),
         ),
+        this.deps.eventPayloadBytes,
       );
     } catch (error) {
       if (!(error instanceof EventTooLargeError)) throw error;
