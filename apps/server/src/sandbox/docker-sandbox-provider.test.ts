@@ -164,6 +164,7 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     expect(body.Labels).toEqual(ownLabels);
     expect(body.HostConfig).toEqual({
       NetworkMode: 'orch-sandboxes',
+      CapDrop: ['NET_RAW'],
       Mounts: [{ Type: 'volume', Source: VOLUME, Target: '/data' }],
       Memory: 512 * 1024 * 1024,
       MemorySwap: 512 * 1024 * 1024,
