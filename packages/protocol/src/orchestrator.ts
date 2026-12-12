@@ -885,9 +885,11 @@ export function spawnGroups(events: readonly SessionEvent[]): SpawnGroupView[] {
  * How the web app keeps the rows live: it looks each `workerSessionId` up
  * in the sessions of the project stream, which the server already keeps
  * current (at most one frame per session per second), and calls this with
- * what it finds. A worker that is not in the stream's list is archived or
- * deleted: the app asks `GET /api/sessions/:id` once, and passes the
- * session, or null after a 404. No other stream and no event is needed.
+ * what it finds. A worker that is not in the stream's list is archived,
+ * deleted, or older than the sessions the stream lists (it is bounded): the
+ * app asks `GET /api/sessions/:id` once, and passes the session, or null
+ * after a 404. Such a row shows the state of that moment and is no longer
+ * live. No other stream and no event is needed.
  *
  * @param session - The worker's session as the app knows it now, or null
  *   when it no longer exists.
