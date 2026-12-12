@@ -37,6 +37,8 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'prompt.source',
     'reviews',
     'orchestrator.prompts',
+    'automation.prompts',
+    'artifacts',
     'orchestrator.tools',
   ]);
   const sessionId = randomUUID();
