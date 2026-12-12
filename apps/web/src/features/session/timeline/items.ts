@@ -37,7 +37,7 @@ export interface NoteItem extends ItemBase {
   detail: string | null;
 }
 
-/** A prompt the runner accepted. */
+/** A prompt whose turn started, with metadata from its acceptance event. */
 export interface UserMessageItem extends ItemBase {
   kind: 'user-message';
   text: string;
@@ -199,7 +199,7 @@ export interface TerminalItem extends ItemBase {
   oomKilled: boolean;
 }
 
-/** One entry of the session timeline, in event order. */
+/** One entry of the session timeline. */
 export type TimelineItem =
   | NoteItem
   | UserMessageItem
@@ -216,7 +216,7 @@ export type TimelineItem =
 
 /** Result of the fold: what the chat draws. */
 export interface Timeline {
-  /** Items in the order their first event happened. */
+  /** Items in display order. Prompts appear at the start of their turn. */
   items: readonly TimelineItem[];
   /** Session status recomputed from the events (see `nextSessionStatus`). */
   status: SessionStatus;

@@ -17,6 +17,7 @@ import type {
   ToolCallItem,
   ToolGroupItem,
   TurnItem,
+  UserMessageItem,
 } from './items';
 
 /*
@@ -72,6 +73,8 @@ interface FoldState {
   rich: boolean;
   /** The items; copied by the first change of a step, so a published array never changes. */
   items: TimelineItem[];
+  /** Accepted prompts awaiting a turn, in acceptance order. */
+  prompts: Map<string, UserMessageItem>;
   /** Whether `items` is the current step's own copy (see {@link writableItems}). */
   itemsOwned: boolean;
   /** Objects created by the current step: the only ones it may change in place. */
@@ -140,6 +143,7 @@ function emptyState(rich: boolean): FoldState {
   return {
     rich,
     items: [],
+    prompts: new Map(),
     itemsOwned: false,
     fresh: new WeakSet(),
     texts: new Map(),
@@ -458,6 +462,7 @@ function pushTerminal(state: FoldState, item: TerminalItem): void {
   if (state.terminal !== null) return;
   state.terminal = item;
   setActiveTurn(state, null);
+  state.prompts.clear();
   clearTasks(state);
   push(state, item);
 }
@@ -692,12 +697,26 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       return;
     }
     case 'user.message':
-      push(state, { ...base, kind: 'user-message', ...event.payload });
+      state.prompts.set(event.payload.commandId, {
+        ...base,
+        kind: 'user-message',
+        ...event.payload,
+      });
+      return;
+    case 'prompt.cancelled':
+      state.prompts.delete(event.payload.commandId);
       return;
     case 'turn.started': {
       const { turnId } = event.payload;
       setActiveTurn(state, turnId);
       state.turnStarts.set(turnId, event.ts);
+      // Older runners omitted commandId and started prompts in acceptance order.
+      const commandId = event.payload.commandId ?? state.prompts.keys().next().value;
+      const prompt = commandId === undefined ? undefined : state.prompts.get(commandId);
+      if (prompt !== undefined) {
+        state.prompts.delete(prompt.commandId);
+        push(state, prompt);
+      }
       if (state.rich && !state.turns.has(turnId)) {
         const head: TurnItem = {
           ...base,
@@ -820,6 +839,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       return;
     }
     case 'session.detached':
+      state.prompts.clear();
       clearTasks(state);
       push(state, {
         ...base,
@@ -864,7 +884,6 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       return;
     case 'session.configured':
     case 'agent.models':
-    case 'prompt.cancelled':
     case 'usage.updated':
       return;
   }

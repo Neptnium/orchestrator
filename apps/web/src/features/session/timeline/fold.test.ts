@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeEvent } from '../../../../test/fixtures';
-import { buildTimeline } from './fold';
+import { buildTimeline, foldTimeline } from './fold';
 import type { TextItem, TimelineItem } from './items';
 
 const SANDBOX_ID = '3b4f6a1d-0000-4000-8000-000000000001';
@@ -339,25 +339,48 @@ describe('buildTimeline', () => {
     expect(timeline.items.at(-2)).toMatchObject({ kind: 'permission', state: 'abandoned' });
   });
 
-  it('handles several turns', () => {
+  it.each([COMMAND_ID_2, undefined])(
+    'places a queued prompt at the start of its turn (%s)',
+    (commandId) => {
+      const queued = [
+        ...preamble,
+        makeEvent(7, 'user.message', { commandId: COMMAND_ID_2, text: 'Again' }),
+        makeEvent(8, 'assistant.delta', { turnId: 't-1', messageId: 'm-1', text: 'First' }),
+        makeEvent(9, 'turn.completed', { turnId: 't-1', stopReason: 'end_turn' }),
+      ];
+      const events = [
+        ...queued,
+        makeEvent(10, 'turn.started', { turnId: 't-2', commandId }),
+        makeEvent(11, 'assistant.delta', { turnId: 't-2', messageId: 'm-1', text: 'Second' }),
+      ];
+      const waiting = foldTimeline(null, queued);
+      const { timeline } = foldTimeline(waiting, events);
+      expect(timeline).toEqual(buildTimeline(events));
+      expect(kinds(timeline.items).slice(5)).toEqual([
+        'assistant-message',
+        'turn-end',
+        'user-message',
+        'assistant-message',
+      ]);
+      expect(timeline.items[5]).toMatchObject({ text: 'First', streaming: false });
+      expect(timeline.items[8]).toMatchObject({ text: 'Second', streaming: true, turnId: 't-2' });
+      expect(timeline.activeTurnId).toBe('t-2');
+      expect(timeline.status).toBe('running');
+      expect(kinds(waiting.timeline.items).slice(5)).toEqual(['assistant-message', 'turn-end']);
+    },
+  );
+
+  it('discards a cancelled prompt before pairing the next legacy turn', () => {
     const timeline = buildTimeline([
       ...preamble,
-      makeEvent(7, 'assistant.delta', { turnId: 't-1', messageId: 'm-1', text: 'First' }),
-      makeEvent(8, 'turn.completed', { turnId: 't-1', stopReason: 'end_turn' }),
-      makeEvent(9, 'user.message', { commandId: COMMAND_ID_2, text: 'Again' }),
+      makeEvent(7, 'user.message', { commandId: COMMAND_ID_2, text: 'Skip this' }),
+      makeEvent(8, 'prompt.cancelled', { commandId: COMMAND_ID_2, reason: 'user' }),
+      makeEvent(9, 'turn.completed', { turnId: 't-1', stopReason: 'end_turn' }),
       makeEvent(10, 'turn.started', { turnId: 't-2' }),
-      makeEvent(11, 'assistant.delta', { turnId: 't-2', messageId: 'm-1', text: 'Second' }),
     ]);
-    expect(kinds(timeline.items).slice(5)).toEqual([
-      'assistant-message',
-      'turn-end',
-      'user-message',
-      'assistant-message',
+    expect(timeline.items.filter((item) => item.kind === 'user-message')).toMatchObject([
+      { commandId: COMMAND_ID },
     ]);
-    expect(timeline.items[5]).toMatchObject({ text: 'First', streaming: false });
-    expect(timeline.items[8]).toMatchObject({ text: 'Second', streaming: true, turnId: 't-2' });
-    expect(timeline.activeTurnId).toBe('t-2');
-    expect(timeline.status).toBe('running');
   });
 
   it('shows agent errors', () => {
