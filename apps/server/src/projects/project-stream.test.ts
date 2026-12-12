@@ -3,6 +3,7 @@ import {
   ProjectSessionFrameSchema,
   ProjectSessionRemovedFrameSchema,
   ProjectSnapshotSchema,
+  SESSION_AUTOMATION_OFF,
   type SessionSummary,
 } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -67,6 +68,7 @@ function session(overrides: Partial<SessionSummary> = {}): SessionSummary {
     activity: 'idle',
     lastActivityAt: '2026-12-10T22:00:00.000Z',
     pullRequest: null,
+    automation: { ...SESSION_AUTOMATION_OFF },
     ...overrides,
   };
 }
