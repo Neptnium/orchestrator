@@ -60,12 +60,15 @@ async function makeRepo(): Promise<{ repo: string; main: string; head: string }>
 // Attaches a session (a reviewer: no branch, unless `branch` is given).
 async function attach(
   repo: string,
-  options: { driverFactory?: DriverFactory; branch?: string } = {},
+  options: { driverFactory?: DriverFactory; branch?: string; chunkMaxBytes?: number } = {},
 ): Promise<{ sessionId: string; workdir: string; runner: Runner }> {
   const sessionId = randomUUID();
-  const runner = await h.startRunner(
-    options.driverFactory ? { driverFactory: options.driverFactory } : {},
-  );
+  const runner = await h.startRunner({
+    ...(options.driverFactory ? { driverFactory: options.driverFactory } : {}),
+    ...(options.chunkMaxBytes === undefined
+      ? {}
+      : { config: { chunkMaxBytes: options.chunkMaxBytes } }),
+  });
   h.server.sendCommand(
     attachCommand(sessionId, {
       repoUrl: host.url(repo),
@@ -492,6 +495,28 @@ describe('submit_review sizes', () => {
     held.release();
     await h.nth(sessionId, 'turn.completed');
     expect(h.storage.ofType(sessionId, 'review.submitted')).toHaveLength(1);
+  });
+
+  it('refuses a review whose event would not fit the delivery budget, so it can be shortened', async () => {
+    const { repo, head } = await makeRepo();
+    const held = heldDriver();
+    const { sessionId } = await attach(repo, {
+      driverFactory: held.factory,
+      chunkMaxBytes: 1024 * 1024,
+    });
+    h.server.sendCommand(reviewPrompt(sessionId, head));
+    await held.running();
+    const answer = await runSubmitReview(sessionId, ['--file', '-'], large);
+    expect(answer.code).toBe(2);
+    expect(answer.stderr).toMatch(/too large to record[\s\S]*shorten/i);
+    // A shorter review then goes through.
+    const short = JSON.stringify({ ...JSON.parse(large), comments: [] });
+    expect(await runSubmitReview(sessionId, ['--file', '-'], short)).toMatchObject({ code: 0 });
+    held.release();
+    await h.nth(sessionId, 'turn.completed');
+    const submitted = h.storage.ofType(sessionId, 'review.submitted');
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]!.payload.comments).toEqual([]);
   });
 
   it('refuses a document beyond the budget instead of cutting it', async () => {

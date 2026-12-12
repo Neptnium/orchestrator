@@ -1,5 +1,6 @@
 import { parseEventPayload, type EventBody, type PromptSource } from '@app/protocol';
 import { errorMessage, type Logger } from '../log.js';
+import { secrets } from '../secrets.js';
 import { TOOL_EXIT_USAGE, type ToolResponse } from '../tools/tool-protocol.js';
 import { checkoutReviewCommit } from './review-checkout.js';
 import { checkCommentLocations, parseReviewDocument } from './review-document.js';
@@ -23,6 +24,11 @@ export interface ReviewTurnsDeps {
   hasBranch: () => boolean;
   /** Turns whose `review.submitted` is in the session's log (kept current by the store). */
   submittedTurnIds: ReadonlySet<string>;
+  /**
+   * Largest serialized event payload the runner can deliver, in UTF-8 bytes
+   * (the session's event budget, below the server's chunk limit).
+   */
+  payloadBudget: number;
   /** Logger bound to the session. */
   log: Logger;
 }
@@ -151,14 +157,23 @@ export class ReviewTurns {
       if (problems.length > 0) return refuse(TOOL_EXIT_USAGE, invalid(problems));
       if (this.active !== active)
         return refuse(1, 'The review turn ended before the review was submitted.');
-      const written = await this.deps.emit({
-        type: 'review.submitted',
-        payload: parseEventPayload('review.submitted', {
-          reviewId: active.reviewId,
-          turnId: active.turnId,
-          ...parsed.review,
-        }),
+      const payload = parseEventPayload('review.submitted', {
+        reviewId: active.reviewId,
+        turnId: active.turnId,
+        ...parsed.review,
       });
+      // Measured as it is delivered (redacted): an event the server cannot
+      // take would be resent forever, never acknowledged.
+      const size = Buffer.byteLength(
+        JSON.stringify(secrets.redactEventPayload('review.submitted', payload)),
+      );
+      if (size > this.deps.payloadBudget) {
+        return refuse(
+          TOOL_EXIT_USAGE,
+          `The review is too large to record: ${String(size)} bytes once encoded, and the limit is ${String(this.deps.payloadBudget)}. Shorten the summary or the comments, or send fewer comments, and run submit_review again.`,
+        );
+      }
+      const written = await this.deps.emit({ type: 'review.submitted', payload });
       if (!written) return refuse(1, 'The review could not be recorded.');
       submitted = true;
       const { verdict, comments } = parsed.review;

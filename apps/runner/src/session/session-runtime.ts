@@ -52,7 +52,12 @@ import {
 import { agentToolEnvironment, credentialHelperCommand, type ToolPaths } from '../tools/install.js';
 import { ReviewTurns } from '../reviews/review-turns.js';
 import { TOOL_EXIT_PENDING, TOOL_EXIT_USAGE, type ToolResponse } from '../tools/tool-protocol.js';
-import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
+import {
+  boundEventPayload,
+  EventTooLargeError,
+  MAX_EVENT_PAYLOAD_CHARS,
+  sliceText,
+} from './event-bounds.js';
 import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
 
@@ -218,6 +223,7 @@ export class SessionRuntime {
       gitDir: () => this.gitDir,
       hasBranch: () => session.branch !== undefined,
       submittedTurnIds: deps.store.recovered.reviewSubmittedTurnIds,
+      payloadBudget: deps.eventPayloadBytes ?? MAX_EVENT_PAYLOAD_CHARS,
       log: deps.log,
     });
     this.credentials =
