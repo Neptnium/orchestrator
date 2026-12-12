@@ -125,6 +125,12 @@ export interface TurnResult {
   usage: TokenUsage | null;
 }
 
+/** A verified prompt attachment available as a local file in the sandbox. */
+export interface DriverAttachment extends AttachmentRef {
+  /** Absolute path outside the workspace. */
+  readonly path: string;
+}
+
 /** Everything a driver gets for one turn. */
 export interface TurnContext {
   /** Runner-chosen turn id; put it in the `turnId` of every emitted payload. */
@@ -136,8 +142,8 @@ export interface TurnContext {
    * request, review comments, an automatic fix); absent: the user typed it.
    */
   readonly source?: PromptSource;
-  /** Attachment metadata from the prompt command. Byte delivery needs the download capability. */
-  readonly attachments?: readonly AttachmentRef[];
+  /** Verified files from the prompt command, in prompt order. */
+  readonly attachments?: readonly DriverAttachment[];
   /**
    * Aborted when the user cancels the turn, the session is detached or the
    * runner stops. Pending {@link TurnContext.requestPermission} calls resolve

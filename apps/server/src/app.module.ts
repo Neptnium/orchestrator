@@ -8,6 +8,7 @@ import { SetupService } from './auth/setup.service.js';
 import { AttachmentsController } from './blob/attachments.controller.js';
 import { BLOB_STORE } from './blob/blob-store.js';
 import { LocalDiskBlobStore } from './blob/local-disk-blob-store.js';
+import { RunnerAttachmentsController } from './blob/runner-attachments.controller.js';
 import { BrowserRelay } from './browser/browser-relay.service.js';
 import { BrowserController } from './browser/browser.controller.js';
 import { EVENT_BUS } from './bus/event-bus.js';
@@ -106,6 +107,7 @@ export class AppModule {
         AuthController,
         SetupController,
         AttachmentsController,
+        RunnerAttachmentsController,
         SessionsController,
         WorkspaceController,
         ProjectsController,

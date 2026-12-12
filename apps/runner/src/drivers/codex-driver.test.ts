@@ -10,6 +10,7 @@ import { readBufferedEvents, waitFor } from '../../test/helpers.js';
 import { runtimeHarness } from '../../test/runtime-harness.js';
 import { createLogger } from '../log.js';
 import type {
+  DriverAttachment,
   DriverEvent,
   DriverSessionContext,
   PermissionDecision,
@@ -269,6 +270,7 @@ async function runTurn(
     onFatal?: DriverSessionContext['onFatal'];
     emit?: DriverSessionContext['emit'];
     browserInstructions?: string;
+    attachments?: readonly DriverAttachment[];
   } = {},
 ) {
   const driver = new CodexDriver(dataDir, {
@@ -291,6 +293,7 @@ async function runTurn(
   const result = session.runTurn({
     turnId: 't-1',
     text: 'create hello.txt containing hello',
+    attachments: options.attachments,
     signal: controller.signal,
     emit: (event) => events.push(event),
     requestPermission: (request) => {
@@ -302,6 +305,47 @@ async function runTurn(
 }
 
 describe('CodexDriver (app-server, scripted)', () => {
+  it('provides local image inputs and named file paths to Codex', async () => {
+    const server = new FakeAppServer();
+    const attachments = [
+      {
+        id: randomUUID(),
+        path: '/session/attachments/0',
+        name: 'chart.png',
+        mediaType: 'image/png',
+        size: 5,
+      },
+      {
+        id: randomUUID(),
+        path: '/session/attachments/1',
+        name: 'trace.csv',
+        mediaType: 'text/csv',
+        size: 10,
+      },
+    ];
+    const run = await runTurn(
+      server,
+      () => Promise.resolve({ decision: 'deny', optionId: null }),
+      undefined,
+      { attachments },
+    );
+    try {
+      await run.result;
+      expect(server.received.find(({ method }) => method === 'turn/start')?.params).toEqual({
+        threadId: 'thr-1',
+        input: [
+          {
+            type: 'text',
+            text: 'create hello.txt containing hello\n\nAttached files:\n"chart.png" (image/png): "/session/attachments/0"\n"trace.csv" (text/csv): "/session/attachments/1"',
+          },
+          { type: 'localImage', path: '/session/attachments/0' },
+        ],
+      });
+    } finally {
+      await run.session.close();
+    }
+  });
+
   it('times out a stalled terminal stop without losing the connection or other terminals', async () => {
     const server = new FakeAppServer();
     server.terminals = [

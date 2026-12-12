@@ -1,4 +1,6 @@
 import { addAbortListener } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import * as acp from '@agentclientprotocol/sdk/unstable';
@@ -71,6 +73,45 @@ export const CLAUDE_PERMISSION_MODE = 'default';
  * actions run without approval.
  */
 const ACCEPTED_MODES: ReadonlySet<string> = new Set([CLAUDE_PERMISSION_MODE, 'plan']);
+
+const CLAUDE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const CLAUDE_RESOURCE_TYPES = new Set([
+  'application/pdf',
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+  'application/x-yaml',
+  'application/yaml',
+  'application/toml',
+  'application/x-sh',
+  'application/sql',
+  'application/graphql',
+]);
+
+async function promptBlocks(turn: TurnContext): Promise<acp.ContentBlock[]> {
+  const prompt: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
+  for (const { path, name, size, mediaType } of turn.attachments ?? []) {
+    const uri = pathToFileURL(path).href;
+    const mimeType = mediaType === 'image/jpg' ? 'image/jpeg' : mediaType;
+    prompt.push({ type: 'text', text: `Attached file ${JSON.stringify(name)}` });
+    if (CLAUDE_IMAGE_TYPES.has(mimeType)) {
+      const data = await readFile(path, { encoding: 'base64', signal: turn.signal });
+      prompt.push({ type: 'image', data, mimeType, uri });
+    } else if (
+      CLAUDE_RESOURCE_TYPES.has(mimeType) ||
+      mimeType.startsWith('text/') ||
+      /\+(json|xml)$/.test(mimeType)
+    ) {
+      const blob = await readFile(path, { encoding: 'base64', signal: turn.signal });
+      prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
+    } else {
+      // The ACP adapter skips embedded blobs it cannot convert for Claude.
+      prompt.push({ type: 'resource_link', name, size, mimeType, uri });
+    }
+  }
+  return prompt;
+}
 
 /** Where the ACP connection of a session comes from. */
 export type AcpTarget = acp.Stream | acp.AgentApp;
@@ -614,9 +655,11 @@ class ClaudeCodeSession implements AgentSession {
     };
     turn.signal.addEventListener('abort', onAbort, { once: true });
     try {
+      const prompt = await promptBlocks(turn);
+      turn.signal.throwIfAborted();
       const response = await connection.agent.request(acp.methods.agent.session.prompt, {
         sessionId,
-        prompt: [{ type: 'text', text: turn.text }],
+        prompt,
       });
       this.throwIfFatal();
       const stopReason = mapStopReason(response.stopReason, turn.signal);
