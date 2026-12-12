@@ -6,7 +6,7 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { errorMessage } from '../../lib/http';
 import { SESSION_STATUS_LABELS, SESSION_STATUS_TONES } from '../../lib/status';
 import type { StreamState } from '../../lib/use-session-stream';
@@ -21,7 +21,8 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
-import { Composer } from './chat/Composer';
+import { unstartedPrompts } from './composer/queue';
+import { SessionComposer } from './composer/SessionComposer';
 import { NewTaskButton } from './NewTaskButton';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
@@ -156,6 +157,9 @@ function PhoneHeader({
   );
 }
 
+/** Prompts waiting for a turn are listed above the composer, not in the conversation. */
+const NOT_IN_CONVERSATION: readonly QueuedPrompt[] = [];
+
 /** Props of {@link SessionPage}. */
 export interface SessionPageProps {
   /** Session to show; mount with `key={sessionId}`. */
@@ -171,25 +175,29 @@ export interface SessionPageProps {
  * @returns The page.
  */
 export function SessionPage({ sessionId }: SessionPageProps) {
-  const { session, error, timeline, status, activity, streamState } = useLiveSession(sessionId);
+  const { session, error, events, timeline, status, activity, streamState } =
+    useLiveSession(sessionId);
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
-  const [sent, setSent] = useState<QueuedPrompt[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
-  const onSent = useCallback((commandId: string, text: string) => {
-    setSent((current) => [...current, { commandId, text }]);
-  }, []);
+  // A queued prompt shows above the composer until its turn starts; one that
+  // never ran (cancelled, dropped by a crash) stays out of the conversation.
+  const shown = useMemo(() => {
+    const hidden = unstartedPrompts(events);
+    if (hidden.size === 0) return timeline;
+    const items = timeline.items.filter(
+      (item) => item.kind !== 'user-message' || !hidden.has(item.commandId),
+    );
+    return { ...timeline, items };
+  }, [events, timeline]);
 
-  const echoed = new Set(
-    timeline.items.flatMap((item) => (item.kind === 'user-message' ? [item.commandId] : [])),
-  );
-  const queued = sent.filter((prompt) => !echoed.has(prompt.commandId));
   const title = session === undefined ? 'Session' : sessionDisplayTitle(session);
   // What the conversation draws: the items (kept as is by events that change
-  // none, such as task progress), the thinking row, the queued prompts.
+  // none, such as task progress) and the thinking row. Queued prompts are in
+  // the composer's strip, outside the scroll area.
   const conversation = useMemo(
-    () => [timeline.items, timeline.activeTurnId, queued.length] as const,
-    [timeline.items, timeline.activeTurnId, queued.length],
+    () => [shown.items, timeline.activeTurnId] as const,
+    [shown.items, timeline.activeTurnId],
   );
   const { unseen, jumpToLatest } = useStickToBottom(scrollRef, conversation, timeline.tasks.length);
   const onReview = useReviewTarget();
@@ -255,8 +263,8 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             <div className="mx-auto flex min-h-full w-full max-w-chat flex-col justify-end pt-5 pb-3.5 mobile:pt-3">
               <ChatTimeline
                 sessionId={sessionId}
-                timeline={timeline}
-                queued={queued}
+                timeline={shown}
+                queued={NOT_IN_CONVERSATION}
                 status={status}
                 onReview={onReview}
               />
@@ -266,7 +274,12 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             <div className="relative mx-auto w-full max-w-chat">
               {unseen && <JumpToLatest onJump={jumpToLatest} />}
               <TaskStrip tasks={timeline.tasks} />
-              <Composer sessionId={sessionId} status={status} onSent={onSent} />
+              <SessionComposer
+                sessionId={sessionId}
+                session={session}
+                status={status}
+                events={events}
+              />
             </div>
           </div>
         </div>

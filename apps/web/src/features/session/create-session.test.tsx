@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { onlineManager } from '@tanstack/react-query';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused, press } from '../../../test/dom';
@@ -23,6 +24,18 @@ function topBarTask(): HTMLButtonElement {
     ?.querySelector<HTMLButtonElement>('button[aria-label="New task"]');
   if (found === null || found === undefined) throw new Error('No "+ Task" in the top bar');
   return found;
+}
+
+/**
+ * The model row named `label` of the open picker.
+ *
+ * @param label - Model label.
+ * @returns The option, or undefined.
+ */
+function option(label: string): HTMLElement | undefined {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+    (candidate) => candidate.textContent.trim() === label,
+  );
 }
 
 /**
@@ -58,17 +71,29 @@ describe('new task dialog', () => {
       requests.some((request) => request.method === 'POST' && request.path === '/api/sessions'),
     ).toBe(false);
 
-    // Pick Codex in the agent menu.
-    const agent = dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
-    expect(agent.textContent).toContain('Fake agent');
-    click(agent);
-    const codex = await waitFor(() =>
-      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')).find(
-        (item) => item.textContent.includes('Codex'),
+    // Pick Codex and one of its models in the agent and model picker.
+    const picker = dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    expect(picker.textContent).toContain('Fake agent');
+    click(picker);
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Codex')));
+    expect(picker.textContent).toContain('Codex · GPT-6.2-Astra');
+    click(await waitFor(() => option('GPT-6.2-Sol')));
+    expect(picker.textContent).toContain('Codex · GPT-6.2-Sol');
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    // And the "Auto" approval mode.
+    const approval = dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    expect(approval.textContent).toContain('Approve for me');
+    click(approval);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')).find(
+          (item) => item.textContent.startsWith('Auto') && !item.textContent.includes('approve'),
+        ),
       ),
     );
-    click(codex);
-    expect(agent.textContent).toContain('Codex');
+    expect(approval.textContent).toContain('Auto');
+    expect(hasText('Runs safe tools, asks for the rest', dialog())).toBe(true);
 
     typeInto(
       field<HTMLInputElement>('Git repository (optional)')!,
@@ -83,6 +108,9 @@ describe('new task dialog', () => {
       name: 'Carte des pistes du traîneau',
       repoUrl: 'https://git.example.com/you/cctf-2.git',
       driver: 'codex',
+      model: 'gpt-6.2-sol',
+      effort: null,
+      approvalMode: 'auto',
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
@@ -179,7 +207,7 @@ describe('new task dialog', () => {
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
   });
 
-  it('shows drivers this server cannot use as disabled, with the reason', async () => {
+  it('shows agents this server cannot use as disabled, with the reason', async () => {
     await renderApp({
       route: '/',
       respond: (request) =>
@@ -197,14 +225,22 @@ describe('new task dialog', () => {
     });
     click(topBarTask());
     await waitFor(() => dialog());
-    click(dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!);
-    const claude = await waitFor(() =>
-      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')).find(
-        (item) => item.textContent.includes('Claude Code'),
-      ),
-    );
+    const picker = dialog().querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    click(picker);
+    const claude = await waitFor(() => named<HTMLButtonElement>('button', 'Claude Code'));
     expect(claude.getAttribute('aria-disabled')).toBe('true');
-    expect(claude.textContent).toContain('Not configured: no token configured');
+    act(() => {
+      claude.focus();
+    });
+    const tooltip = await waitFor(() => document.querySelector('[role="tooltip"]'));
+    expect(tooltip.textContent).toBe(
+      'Claude Code: Not configured on this server: no token configured',
+    );
+    expect(claude.getAttribute('aria-describedby')).toBe(tooltip.id);
+    click(claude);
+    expect(picker.textContent).toContain('Fake agent');
+    // The static lists are empty: the picker says the list is not known yet.
+    expect(hasText('The model list is not known yet.')).toBe(true);
   });
 
   it('closes on Escape and gives focus back to the button that opened it', async () => {

@@ -1,6 +1,7 @@
 import { AccountFooter } from '../features/auth/AccountFooter';
 import { loginRoute } from '../features/auth/login-route';
 import { InfoTab } from '../features/session/info/InfoTab';
+import { devComposerRoute } from '../features/session/composer/dev-route';
 import { NewTaskAction } from '../features/session/NewTaskButton';
 import { homeRoute, sessionRoute } from '../features/session/routes';
 import { SessionsSection } from '../features/session/SessionsSection';
@@ -14,7 +15,7 @@ import type { ShellExtensions } from '../shell/extensions';
  */
 
 /** Pages outside the shell (no login needed): children of the root route. */
-export const publicRoutes = [loginRoute] as const;
+export const publicRoutes = [loginRoute, devComposerRoute] as const;
 
 /** Signed-in pages, rendered inside the shell: children of `shellRoute`. */
 export const shellRoutes = [homeRoute, sessionRoute] as const;

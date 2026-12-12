@@ -1,0 +1,328 @@
+import {
+  DriverInfoSchema,
+  MAX_ATTACHMENT_BYTES,
+  type AgentModel,
+  type DriverInfo,
+  type SessionEvent,
+} from '@app/protocol';
+import { describe, expect, it } from 'vitest';
+import { makeEvent } from '../../../../test/fixtures';
+import {
+  composerSessionBySlug,
+  drivers,
+  fixtureId,
+  queuedAttachment,
+} from '../../../../test/fixtures/v2';
+import {
+  admitFiles,
+  draftsReady,
+  draftsReducer,
+  formatBytes,
+  type AttachmentDraft,
+} from './attachments';
+import { besidePosition } from './beside-position';
+import {
+  agentChoices,
+  effortFor,
+  effortLabel,
+  latestModelReport,
+  LOCKED_DRIVER_REASON,
+  modelListFor,
+  resolveModel,
+  searchModels,
+} from './catalog';
+import { promptQueue, unstartedPrompts } from './queue';
+import {
+  appliedConfigureCommands,
+  applySettingsChange,
+  DEFAULT_SETTINGS,
+  foldSettings,
+} from './settings';
+
+/** A loaded catalog (the fixtures' drivers). */
+const loaded = { drivers, failed: false };
+
+describe('model catalog', () => {
+  it('prefers the models the session reported, then the catalog, else unknown', () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    const report = latestModelReport(events, 'claude-code');
+    expect(report?.currentModelId).toBe('opus-5.5');
+    const fromSession = modelListFor('claude-code', loaded, report);
+    expect(fromSession).toMatchObject({ state: 'known', origin: 'session' });
+    // Sonnet reports fewer efforts than the catalog says: the report wins.
+    expect(
+      fromSession.state === 'known' &&
+        fromSession.models.find((m) => m.id === 'sonnet-5.5')?.supportedEfforts,
+    ).toEqual(['low', 'medium', 'high']);
+
+    expect(modelListFor('codex', loaded, null)).toMatchObject({ origin: 'reported' });
+    expect(modelListFor('claude-code', loaded, null)).toMatchObject({ origin: 'static' });
+    const empty: DriverInfo[] = DriverInfoSchema.array().parse([
+      { id: 'codex', available: true, reason: null },
+    ]);
+    expect(modelListFor('codex', { drivers: empty, failed: false }, null)).toEqual({
+      state: 'unknown',
+    });
+    expect(modelListFor('codex', { drivers: undefined, failed: false }, null)).toEqual({
+      state: 'loading',
+    });
+    expect(modelListFor('codex', { drivers: undefined, failed: true }, null)).toEqual({
+      state: 'error',
+    });
+  });
+
+  it('ignores reports of another driver and empty reports', () => {
+    const report = makeEvent(9, 'agent.models', {
+      driver: 'codex',
+      models: [],
+      currentModelId: null,
+    });
+    expect(latestModelReport([report], 'codex')).toBeNull();
+    expect(latestModelReport([report], 'claude-code')).toBeNull();
+  });
+
+  it('locks a running session to its driver, and disables drivers the server cannot use', () => {
+    const locked = agentChoices({ catalog: loaded, lockedDriver: 'codex' });
+    expect(locked.map((agent) => [agent.id, agent.disabledReason])).toEqual([
+      ['fake', LOCKED_DRIVER_REASON],
+      ['claude-code', LOCKED_DRIVER_REASON],
+      ['codex', null],
+    ]);
+    const catalog = DriverInfoSchema.array().parse([
+      { id: 'fake', available: true, reason: null },
+      { id: 'claude-code', available: false, reason: 'no token configured' },
+    ]);
+    const free = agentChoices({ catalog: { drivers: catalog, failed: false } });
+    expect(free[1]?.disabledReason).toBe('Not configured on this server: no token configured');
+    // While loading, the current choice is still listed.
+    expect(
+      agentChoices({ catalog: { drivers: undefined, failed: false }, include: 'codex' }).map(
+        (agent) => agent.id,
+      ),
+    ).toEqual(['codex']);
+  });
+
+  it('resolves a null model to the default, an unknown id to itself', () => {
+    const list = modelListFor('claude-code', loaded, null);
+    expect(resolveModel(list, null).label).toBe('Opus 5.5');
+    expect(resolveModel(list, 'sonnet-5.5').label).toBe('Sonnet 5.5');
+    expect(resolveModel(list, 'retired-model')).toEqual({
+      model: undefined,
+      label: 'retired-model',
+    });
+    expect(resolveModel({ state: 'unknown' }, null).label).toBe('Default model');
+  });
+
+  it('keeps an effort only when the new model accepts it', () => {
+    const model: AgentModel = {
+      id: 'm',
+      label: 'M',
+      isDefault: false,
+      supportedEfforts: ['low', 'medium'],
+    };
+    expect(effortFor('low', model)).toBe('low');
+    expect(effortFor('xhigh', model)).toBeNull();
+    expect(effortFor('low', undefined)).toBeNull();
+    expect(effortLabel(null)).toBe('Default');
+    expect(effortLabel('xhigh')).toBe('Xhigh');
+  });
+
+  it('searches the models of every agent that can be chosen', () => {
+    const agents = agentChoices({ catalog: loaded });
+    const labels = (query: string, selected = 'claude-code' as const) =>
+      searchModels(agents, selected, query).map((row) => `${row.agent.id}:${row.model.label}`);
+    expect(labels('')).toEqual([
+      'claude-code:Fable 5.2',
+      'claude-code:Opus 5.5',
+      'claude-code:Opus 5.5 (1M context)',
+      'claude-code:Sonnet 5.5',
+    ]);
+    expect(labels('sol')).toEqual(['codex:GPT-6.2-Sol', 'codex:GPT-6.1-Sol']);
+    expect(labels('  CODEX ')).toHaveLength(4);
+    expect(labels('nothing like it')).toEqual([]);
+    // A locked session only searches its own driver.
+    const locked = agentChoices({ catalog: loaded, lockedDriver: 'claude-code' });
+    expect(searchModels(locked, 'claude-code', 'sol')).toEqual([]);
+  });
+});
+
+describe('settings', () => {
+  it('folds session.created then session.configured over the snapshot', () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    const base = { model: 'stale', effort: null, approvalMode: 'auto_approve' } as const;
+    expect(foldSettings(events.slice(0, 1), base)).toEqual({
+      model: 'opus-5.5',
+      effort: 'high',
+      approvalMode: 'approve_for_me',
+    });
+    expect(foldSettings(events, base)).toEqual({
+      model: 'opus-5.5',
+      effort: 'xhigh',
+      approvalMode: 'auto',
+    });
+    expect(appliedConfigureCommands(events)).toEqual(new Set([fixtureId(4, 2010)]));
+  });
+
+  it('keeps the snapshot when session.created predates the settings', () => {
+    const created = makeEvent(1, 'session.created', {
+      name: 'x',
+      repoUrl: null,
+      driver: 'fake',
+      sandboxId: fixtureId(3, 1),
+    });
+    const base = { model: 'm', effort: 'low', approvalMode: 'auto' } as const;
+    expect(foldSettings([created], base)).toEqual(base);
+  });
+
+  it('applies a change field by field, null resetting to the default', () => {
+    const settings = { model: 'm', effort: 'low', approvalMode: 'auto' } as const;
+    expect(applySettingsChange(settings, { effort: null })).toEqual({
+      ...settings,
+      effort: null,
+    });
+    expect(applySettingsChange(settings, { approvalMode: 'auto_approve' }).model).toBe('m');
+    expect(applySettingsChange(DEFAULT_SETTINGS, {})).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('prompt queue', () => {
+  it('lists the queued prompts from the events, then sent ones not echoed yet', () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    const sent = [
+      { commandId: fixtureId(4, 2012), text: 'echoed already', attachments: [] },
+      { commandId: fixtureId(4, 3000), text: 'Nouveau message', attachments: [] },
+    ];
+    const queue = promptQueue(events, sent);
+    expect(queue.map((entry) => [entry.state, entry.text.slice(0, 13)])).toEqual([
+      ['queued', 'Ajoute aussi '],
+      ['queued', 'Puis vérifie '],
+      ['sent', 'Nouveau messa'],
+    ]);
+    expect(queue[1]?.attachments).toEqual([queuedAttachment]);
+  });
+
+  it('drops a prompt once its turn starts or it is cancelled', () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    const last = events.at(-1)!.seq;
+    const later: SessionEvent[] = [
+      ...events,
+      makeEvent(last + 1, 'prompt.cancelled', { commandId: fixtureId(4, 2012), reason: 'user' }),
+      makeEvent(last + 2, 'turn.started', { turnId: 'turn-2', commandId: fixtureId(4, 2013) }),
+      makeEvent(last + 3, 'prompt.cancelled', { commandId: fixtureId(4, 3000), reason: 'user' }),
+    ];
+    const sent = [{ commandId: fixtureId(4, 3000), text: 'never echoed', attachments: [] }];
+    expect(promptQueue(later, sent)).toEqual([]);
+  });
+});
+
+describe('prompts that never ran', () => {
+  it('are the queued, cancelled and dropped ones, never those whose turn started', () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    expect(unstartedPrompts(events)).toEqual(new Set([fixtureId(4, 2012), fixtureId(4, 2013)]));
+    const last = events.at(-1)!.seq;
+    const cancelled = [
+      ...events,
+      makeEvent(last + 1, 'prompt.cancelled', { commandId: fixtureId(4, 2012), reason: 'user' }),
+      makeEvent(last + 2, 'turn.started', { turnId: 'turn-2', commandId: fixtureId(4, 2013) }),
+    ];
+    expect(unstartedPrompts(cancelled)).toEqual(new Set([fixtureId(4, 2012)]));
+    // A crash drops what was queued without a prompt.cancelled.
+    const crashed = [
+      ...events,
+      makeEvent(last + 1, 'session.crashed', {
+        reason: 'oom_killed',
+        exitCode: 137,
+        oomKilled: true,
+        message: 'Mémoire épuisée.',
+      }),
+    ];
+    expect(unstartedPrompts(crashed)).toEqual(new Set([fixtureId(4, 2012), fixtureId(4, 2013)]));
+    const detached = [...events, makeEvent(last + 1, 'session.detached', { reason: 'stop' })];
+    expect(unstartedPrompts(detached).size).toBe(2);
+  });
+
+  it('starts the oldest queued prompt on a turn.started without commandId (older logs)', () => {
+    const one = makeEvent(1, 'user.message', { commandId: fixtureId(4, 1), text: 'un' });
+    const two = makeEvent(2, 'user.message', { commandId: fixtureId(4, 2), text: 'deux' });
+    const started = makeEvent(3, 'turn.started', { turnId: 'turn-1' });
+    expect(unstartedPrompts([one, two, started])).toEqual(new Set([fixtureId(4, 2)]));
+  });
+});
+
+describe('attachments', () => {
+  it('formats sizes in binary units', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(1536)).toBe('1.5 KiB');
+    expect(formatBytes(48_213)).toBe('47 KiB');
+    expect(formatBytes(MAX_ATTACHMENT_BYTES)).toBe('25 MiB');
+  });
+
+  it('refuses files over 25 MiB and beyond 10 per message', () => {
+    const big = { name: 'video.mov', size: MAX_ATTACHMENT_BYTES + 1 };
+    const small = (n: number) => ({ name: `f${n}.txt`, size: 10 });
+    expect(admitFiles(0, [small(1), big, small(2)])).toEqual({
+      accepted: [0, 2],
+      errors: ['video.mov is larger than 25 MiB.'],
+    });
+    expect(admitFiles(8, [small(1), small(2), small(3), small(4)])).toEqual({
+      accepted: [0, 1],
+      errors: ['A message can carry 10 files at most: 2 files were not added.'],
+    });
+    expect(admitFiles(10, [small(1)]).errors).toEqual([
+      'A message can carry 10 files at most: 1 file was not added.',
+    ]);
+    expect(admitFiles(0, [{ name: 'exact.bin', size: MAX_ATTACHMENT_BYTES }]).accepted).toEqual([
+      0,
+    ]);
+  });
+
+  it('follows an upload through progress, failure, retry and success', () => {
+    const draft: AttachmentDraft = {
+      key: 'a',
+      name: 'a.txt',
+      size: 10,
+      status: 'uploading',
+      progress: 0,
+      ref: null,
+      error: null,
+    };
+    let drafts = draftsReducer([], { type: 'add', drafts: [draft] });
+    drafts = draftsReducer(drafts, { type: 'progress', key: 'a', progress: 1.4 });
+    expect(drafts[0]?.progress).toBe(1);
+    drafts = draftsReducer(drafts, { type: 'failed', key: 'a', error: 'boom' });
+    expect(draftsReady(drafts)).toBe(false);
+    drafts = draftsReducer(drafts, { type: 'retry', key: 'a' });
+    expect(drafts[0]).toMatchObject({ status: 'uploading', progress: 0, error: null });
+    drafts = draftsReducer(drafts, { type: 'uploaded', key: 'a', ref: queuedAttachment });
+    expect(draftsReady(drafts)).toBe(true);
+    expect(draftsReducer(drafts, { type: 'remove', key: 'a' })).toEqual([]);
+    expect(draftsReducer(drafts, { type: 'release', keys: ['a'] })).toEqual([]);
+    expect(draftsReducer(drafts, { type: 'release', keys: ['other'] })).toEqual(drafts);
+  });
+});
+
+describe('effort submenu position', () => {
+  const panel = { top: 400, bottom: 700, left: 100, right: 420 };
+  const row = { top: 650, bottom: 690, left: 108, right: 412 };
+  const size = { width: 140, height: 200 };
+
+  it('goes right of the picker, bottom-aligned', () => {
+    expect(besidePosition(panel, row, size, { width: 1440, height: 940 })).toEqual({
+      top: 504,
+      left: 426,
+    });
+  });
+
+  it('goes left when there is no room on the right, over the picker on a phone', () => {
+    const right = { ...panel, left: 500, right: 820 };
+    expect(besidePosition(right, row, size, { width: 900, height: 940 }).left).toBe(354);
+    expect(
+      besidePosition(
+        { top: 400, bottom: 700, left: 35, right: 355 },
+        { top: 650, bottom: 690, left: 43, right: 347 },
+        size,
+        { width: 390, height: 844 },
+      ),
+    ).toEqual({ top: 444, left: 207 });
+  });
+});

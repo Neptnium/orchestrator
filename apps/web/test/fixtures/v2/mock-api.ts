@@ -1,6 +1,8 @@
 import {
+  AttachmentRefSchema,
   DriverInfoSchema,
   SessionDetailSchema,
+  queuedPrompts,
   type AgentDriverId,
   type AgentEffort,
   type ApiError,
@@ -11,6 +13,7 @@ import {
   type SessionEvent,
 } from '@app/protocol';
 import { account } from './account.ts';
+import { composerSessions } from './composer.ts';
 import { FIXTURE_NOW, fixtureId } from './ids.ts';
 import { project, projectRecord } from './project.ts';
 import { board, sessionDetail, sessionEvents, workers } from './sessions.ts';
@@ -114,6 +117,18 @@ function error(status: number, reason: string, message: string): MockResponse {
   return json(status, body);
 }
 
+/**
+ * What `POST /api/attachments` answers, whatever the bytes: the mock keeps no
+ * state and does not read the upload.
+ */
+export const uploadedAttachment = AttachmentRefSchema.parse({
+  id: fixtureId(6, 2),
+  name: 'capture-uart.txt',
+  mediaType: 'text/plain',
+  size: 2_048,
+  sha256: '5f2b9c0e1d3a4b6c8e7f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d',
+});
+
 /** Id given to the session `POST /api/sessions` creates. */
 export const CREATED_SESSION_ID = fixtureId(2, 100);
 
@@ -168,7 +183,10 @@ function findSession(
   sessionId: string,
 ): { detail: SessionDetail; events: SessionEvent[] } | undefined {
   const fixture = workers.find((candidate) => candidate.summary.id === sessionId);
-  if (fixture === undefined) return undefined;
+  if (fixture === undefined) {
+    const composer = composerSessions.find((candidate) => candidate.detail.id === sessionId);
+    return composer === undefined ? undefined : { ...composer, events: [...composer.events] };
+  }
   return { detail: sessionDetail(fixture), events: sessionEvents(fixture) };
 }
 
@@ -176,8 +194,8 @@ function findSession(
  * Answers a REST request from the fixtures, like `@app/server` would.
  *
  * @remarks
- * Mutations (create, prompts, permissions, cancel, stop, delete) are
- * accepted and change nothing: screenshots show a fixed state. The session streams are not
+ * Mutations (create, prompts, permissions, cancel, stop, delete, config,
+ * cancelling a queued prompt, uploads) are accepted and change nothing: screenshots show a fixed state. The session streams are not
  * served here (see {@link sessionStreams}), nor is the project stream yet.
  *
  * @param request - Method, path and query.
@@ -194,6 +212,7 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
 
   if (method === 'GET' && pathname === '/api/auth/me') return json(200, account);
   if (method === 'GET' && pathname === '/api/drivers') return json(200, drivers);
+  if (method === 'POST' && pathname === '/api/attachments') return json(201, uploadedAttachment);
   if (method === 'GET' && pathname === '/api/projects') return json(200, [projectRecord()]);
   if (method === 'GET' && pathname === `/api/projects/${project.id}`) {
     return json(200, projectRecord());
@@ -236,6 +255,19 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
     const accepted: CommandAccepted = { commandId: fixtureId(4, 99) };
     return json(202, accepted);
   }
+  if (method === 'POST' && suffix === '/config') {
+    const accepted: CommandAccepted = { commandId: fixtureId(4, 97) };
+    return json(202, accepted);
+  }
+  if (method === 'DELETE' && suffix.startsWith('/prompts/')) {
+    // Like the server: 409 when the event log shows the prompt is not queued.
+    const commandId = decodeURIComponent(suffix.slice('/prompts/'.length));
+    if (!queuedPrompts(session.events).some((prompt) => prompt.commandId === commandId)) {
+      return error(409, 'Conflict', 'Prompt is not queued');
+    }
+    const accepted: CommandAccepted = { commandId: fixtureId(4, 96) };
+    return json(202, accepted);
+  }
   if (method === 'POST' && suffix.startsWith('/permissions/')) {
     const accepted: CommandAccepted = { commandId: fixtureId(4, 98) };
     return json(202, accepted);
@@ -262,17 +294,23 @@ export interface SessionStreamFixture {
 }
 
 /**
- * Streams of every fixture session, keyed by session id, for the harness's
+ * Streams of every fixture session (SPEC's workers and the composer's
+ * sessions), keyed by session id, for the harness's
  * `EventSource` stand-in (Playwright can fulfil a request but cannot keep a
  * response open, so a real SSE stream would end and reconnect).
  *
  * @returns The streams.
  */
 export function sessionStreams(): Record<string, SessionStreamFixture> {
-  return Object.fromEntries(
-    workers.map((fixture) => [
+  const entries: [string, SessionStreamFixture][] = [
+    ...workers.map((fixture): [string, SessionStreamFixture] => [
       fixture.summary.id,
       { status: sessionDetail(fixture), events: sessionEvents(fixture) },
     ]),
-  );
+    ...composerSessions.map((fixture): [string, SessionStreamFixture] => [
+      fixture.detail.id,
+      { status: fixture.detail, events: [...fixture.events] },
+    ]),
+  ];
+  return Object.fromEntries(entries);
 }

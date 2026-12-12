@@ -2,6 +2,7 @@ import {
   foldSessionActivity,
   type SessionActivity,
   type SessionDetail,
+  type SessionEvent,
   type SessionStatus,
   type SessionSummary,
 } from '@app/protocol';
@@ -20,6 +21,8 @@ export interface LiveSession {
   session: SessionDetail | undefined;
   /** Error of the snapshot query, or null. */
   error: unknown;
+  /** The events received so far, in seq order. */
+  events: readonly SessionEvent[];
   /** The folded events. */
   timeline: Timeline;
   /** Status to show: the snapshot's, or the one recomputed from events while loading. */
@@ -54,7 +57,7 @@ function patchList(
  * browser gave up on re-checks the login with a request of its own.
  *
  * @param sessionId - Session to follow; mount the caller with `key={sessionId}`.
- * @returns Snapshot, timeline, status, activity and stream state.
+ * @returns Snapshot, events, timeline, status, activity and stream state.
  */
 export function useLiveSession(sessionId: string): LiveSession {
   const queryClient = useQueryClient();
@@ -84,6 +87,7 @@ export function useLiveSession(sessionId: string): LiveSession {
   return {
     session,
     error,
+    events: stream.events,
     timeline,
     status: session?.status ?? timeline.status,
     activity: session?.activity ?? folded,
