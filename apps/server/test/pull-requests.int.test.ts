@@ -1,1309 +1,2148 @@
-// Branches and pull requests of worker sessions, in the real server against
-// the fake GitHub and a scripted runner: the branch a runner is told, what
-// it reports back, and the pull request the server opens for the agent
-// (`pull_request.requested`) or the user (`POST /api/sessions/:id/pull-request`).
-import { randomUUID } from 'node:crypto';
+// The pull request of a working session, end to end inside the real server:
+// discovery on the session's branch, the copy kept in Postgres and its
+// mapping onto the protocol's enums, conditional reads, backoff, the three
+// session toggles, the webhook, ownership, and a server without a git host.
+// Real Postgres, the fake GitHub, a scripted runner; no network.
+import { createHmac, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  type EventBody,
-  EventsPageSchema,
-  GitCredentialResponseSchema,
+  type ActivityEntry,
+  type Board,
+  type BoardCard,
+  BoardSchema,
+  DEFAULT_WORKER_AUTOMATION,
   type Project,
-  PullRequestApiErrorSchema,
+  type ProjectSessionFrame,
+  PromptSourceSchema,
+  type PullRequestDetail,
   PullRequestDetailSchema,
   type RunnerCommand,
-  runnerGitCredentialPath,
+  type SessionAutomation,
   type SessionDetail,
+  SessionDetailSchema,
+  toSessionPullRequest,
 } from '@app/protocol';
-import pg from 'pg';
-import type { JobWithMetadata } from 'pg-boss';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { JobsService } from '../src/jobs/jobs.service.js';
 import {
-  PULL_REQUEST_REQUEST_LIMIT,
-  PULL_REQUEST_REQUEST_WINDOW_MS,
-  PullRequestsService,
-} from '../src/pull-requests/pull-requests.service.js';
+  PullRequestSyncService,
+  SYNC_LEASE_MS,
+} from '../src/pull-requests/pull-request-sync.service.js';
+import type { PullRequestRow } from '../src/pull-requests/pull-request-tables.js';
+import { PullRequestsService } from '../src/pull-requests/pull-requests.service.js';
+import {
+  ACCESS_BACKOFF_MS,
+  ERROR_BACKOFF_BASE_MS,
+  SYNC_PERIODS_MS,
+} from '../src/pull-requests/pull-request-schedule.js';
+import { GIT_HOST_PROVIDER, type GitHostProvider } from '../src/git-host/git-host-provider.js';
 import type { RunningServer } from '../src/server.js';
-import { CommandsService } from '../src/sessions/commands.service.js';
-import { FakeGitHub, type FakeInstallation, type FakeRepository } from './fake-github.js';
+import {
+  FakeGitHub,
+  type FakePullRequest,
+  type FakeRepository,
+  type FakeRequest,
+} from './fake-github.js';
 import {
   ApiClient,
   createTestDatabase,
   FakeRunner,
+  ProjectSseReader,
+  SseReader,
   StubSandboxProvider,
   startTestServer,
   testConfig,
   waitFor,
+  waitForSandboxStart,
 } from './harness.js';
 
-const WIDGETS_URL = 'https://github.example/acme/widgets.git';
-/** What a runner of this change announces. */
-const GIT_CAPABILITIES = ['git.credentials', 'git.branches', 'pull_requests'];
-const SHA = (digit: string): string => digit.repeat(40);
+const WEB = 'https://github.example';
+const REPO_URL = `${WEB}/acme/widgets`;
+const WEBHOOK_SECRET = 'synthetic-webhook-secret-sync';
+const RUNNER = ['prompt.source', 'pull_requests'];
+
+/** A server on the test database, with the handles the tests drive it through. */
+interface Stack {
+  server: RunningServer;
+  api: ApiClient;
+  db: Db;
+  jobs: JobsService;
+  sync: PullRequestSyncService;
+  pullRequests: PullRequestsService;
+}
+
+/** A worker session with its scripted runner. */
+interface Worker {
+  id: string;
+  branch: string;
+  sandboxId: string;
+  runner: FakeRunner;
+  /** Next seq the runner writes. */
+  seq: number;
+}
+
+let fake: FakeGitHub;
+let widgets: FakeRepository;
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let config: ReturnType<typeof testConfig>;
+let sandboxes: StubSandboxProvider;
+let stack: Stack;
+let project: Project;
+const written: string[] = [];
 
 /**
- * Waits for a session's sandbox to start, like the harness's
- * `waitForSandboxStart`, with three times its patience: this file starts
- * some twenty sandboxes on one server, and on a loaded machine the last of
- * them have taken longer than ten seconds.
+ * Starts a server. With `driven`, its dispatcher timer and bus subscription
+ * are stopped: the test runs each pass itself, so nothing happens between
+ * two steps of a test.
  */
-async function sandboxStarted(api: ApiClient, sessionId: string): Promise<void> {
+async function boot(driven = true): Promise<Stack> {
+  const server = await startTestServer(config, sandboxes);
+  const api = new ApiClient(server.url);
+  expect((await api.login()).status).toBe(200);
+  const sync = server.app.get(PullRequestSyncService);
+  if (driven) sync.stop();
+  return {
+    server,
+    api,
+    sync,
+    db: server.app.get<Db>(DATABASE),
+    jobs: server.app.get(JobsService),
+    pullRequests: server.app.get(PullRequestsService),
+  };
+}
+
+/** Stops the server and starts another one on the same database: a restart. */
+async function restart(): Promise<void> {
+  await stack.server.close();
+  stack = await boot();
+}
+
+function rowOf(sessionId: string): Promise<PullRequestRow | undefined> {
+  return stack.db
+    .selectFrom('pull_requests')
+    .selectAll()
+    .where('session_id', '=', sessionId)
+    .executeTakeFirst();
+}
+
+async function existingRow(sessionId: string): Promise<PullRequestRow> {
+  const row = await rowOf(sessionId);
+  if (row === undefined) throw new Error(`no pull request row for ${sessionId}`);
+  return row;
+}
+
+/** Waits until no sync job of the session is queued or running. */
+async function settle(sessionId: string): Promise<void> {
   await waitFor(
-    async () => {
-      const session = await api.json<SessionDetail>('GET', `/api/sessions/${sessionId}`);
-      const status = session.sandbox?.status;
-      return status === 'starting' || status === 'running' ? true : undefined;
-    },
-    'committed sandbox start',
-    30_000,
+    async () =>
+      (await stack.jobs.hasPending(stack.db, 'pull_request.sync', sessionId)) ? undefined : true,
+    'the sync job to end',
   );
 }
 
-/** A session with its scripted runner, which numbers the events it writes. */
-class Attached {
-  /** Next seq the runner writes: the server wrote `session.created`. */
-  private seq = 2;
-
-  constructor(
-    readonly session: SessionDetail,
-    readonly runner: FakeRunner,
-    readonly attach: Extract<RunnerCommand, { kind: 'session.attach' }>,
-  ) {}
-
-  get id(): string {
-    return this.session.id;
-  }
-
-  /** The session's branch; fails for a session without one. */
-  get branch(): string {
-    if (this.session.branch === null) throw new Error('this session has no branch');
-    return this.session.branch;
-  }
-
-  /** Writes events as the runner, with the seqs it assigns. */
-  async emit(...bodies: EventBody[]): Promise<number[]> {
-    const events = await this.runner.emit(this.id, this.seq, bodies);
-    this.seq += bodies.length;
-    return events.map((event) => event.seq);
-  }
-
-  /** The agent asks for a pull request through the runner's tool. */
-  request(requestId: string, title = 'feat: the task', draft = false): Promise<number[]> {
-    return this.emit({
-      type: 'pull_request.requested',
-      payload: {
-        requestId,
-        turnId: null,
-        toolCallId: null,
-        title,
-        body: 'Done by a worker.',
-        draft,
-      },
-    });
-  }
+/**
+ * Runs one sync of a session's pull request through the real path
+ * (dispatcher pass, pg-boss job) and returns the row it left.
+ */
+async function syncNow(sessionId: string): Promise<PullRequestRow> {
+  await settle(sessionId);
+  const before = await rowOf(sessionId);
+  if (before !== undefined) await stack.pullRequests.requestSync(stack.db, [sessionId]);
+  await stack.sync.tick();
+  await waitFor(async () => {
+    const row = await rowOf(sessionId);
+    if (row === undefined) return undefined;
+    const reference = before?.updated_at ?? row.created_at;
+    return row.updated_at.getTime() === reference.getTime() ? undefined : row;
+  }, 'the sync to store its result');
+  await settle(sessionId);
+  return existingRow(sessionId);
 }
 
-/** Runs one statement on the test database. */
-async function query<R extends pg.QueryResultRow>(
-  url: string,
-  text: string,
-  values: unknown[] = [],
-): Promise<R[]> {
-  const client = new pg.Client({ connectionString: url });
-  await client.connect();
-  try {
-    return (await client.query<R>(text, values)).rows;
-  } finally {
-    await client.end();
-  }
+/** Runs a dispatcher pass and waits for whatever it started. */
+async function pass(sessionId: string): Promise<void> {
+  await stack.sync.tick();
+  await settle(sessionId);
 }
 
-/** A claimed job attempt, for calling the handler as pg-boss would. */
-function attempt(retryCount: number, retryLimit = 3): JobWithMetadata<unknown> {
-  return { retryCount, retryLimit } as JobWithMetadata<unknown>;
+/**
+ * Sets a session's automation toggles the way the session API stores them
+ * (`sessions.automation`), keeping those not named. The API route for it
+ * belongs to another change; the sync only reads the column.
+ */
+async function setAutomation(
+  sessionId: string,
+  toggles: Partial<SessionAutomation>,
+): Promise<void> {
+  await sql`
+    update sessions set automation = automation || ${JSON.stringify(toggles)}::jsonb
+    where id = ${sessionId}
+  `.execute(stack.db);
 }
 
-describe('pull requests on a server without a git host', () => {
-  let database: Awaited<ReturnType<typeof createTestDatabase>>;
-  let server: RunningServer;
-  let sandboxes: StubSandboxProvider;
-  let config: ReturnType<typeof testConfig>;
-  let api: ApiClient;
-
-  beforeAll(async () => {
-    database = await createTestDatabase();
-    config = testConfig(database.url);
-    sandboxes = new StubSandboxProvider();
-    server = await startTestServer(config, sandboxes);
-    api = new ApiClient(server.url);
-    await api.login();
+/**
+ * Creates a session in the project. A worker gets the toggles a new worker
+ * starts with, written out so the tests do not depend on who sets them.
+ */
+async function createSession(
+  name: string,
+  body: Record<string, unknown> = {},
+): Promise<SessionDetail> {
+  const session = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+    name,
+    projectId: project.id,
+    ...body,
   });
+  if (session.role === 'worker') await setAutomation(session.id, DEFAULT_WORKER_AUTOMATION);
+  return session;
+}
 
-  afterAll(async () => {
-    await server.close();
-    await database.drop();
-    await rm(config.blob.dir, { recursive: true, force: true });
-  });
+/** Creates a worker in the project and brings it to `ready` with a scripted runner. */
+async function startWorker(name: string, capabilities: string[] = RUNNER): Promise<Worker> {
+  const session = await createSession(name);
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(stack.api, session.id);
+  const runner = new FakeRunner(stack.server.url, sandboxId, sandboxes.tokenOf(sandboxId));
+  await runner.connect([], capabilities);
+  await runner.nextCommand('session.attach');
+  await runner.emit(session.id, 2, [
+    { type: 'session.ready', payload: { workdir: '/w', runnerVersion: 'test', driver: 'fake' } },
+  ]);
+  return { id: session.id, branch: session.branch ?? '', sandboxId, runner, seq: 3 };
+}
 
-  it('answers "not configured" to the user and to the agent', async () => {
-    const project = await api.json<Project>('POST', '/api/projects', {
-      name: 'Widgets',
-      repoUrl: WIDGETS_URL,
-      defaultBranch: 'main',
-    });
-    const session = await api.json<SessionDetail>('POST', '/api/sessions', {
-      name: 'no git host',
-      projectId: project.id,
-    });
-    const sandboxId = session.sandboxId ?? '';
-    await sandboxStarted(api, session.id);
-    const runner = new FakeRunner(server.url, sandboxId, sandboxes.tokenOf(sandboxId));
-    await runner.connect([], GIT_CAPABILITIES);
-    // The worker still gets its branch: it works on it, and pushes if it can.
-    const attach = await runner.nextCommand('session.attach');
-    expect(attach).toMatchObject({ branch: session.branch, baseBranch: 'main' });
+/** Connects a new scripted runner for a worker, as after a restart of either side. */
+async function reconnect(worker: Worker, capabilities: string[] = RUNNER): Promise<void> {
+  await worker.runner.close();
+  worker.runner = new FakeRunner(
+    stack.server.url,
+    worker.sandboxId,
+    sandboxes.tokenOf(worker.sandboxId),
+  );
+  await worker.runner.connect([{ sessionId: worker.id, lastSeq: worker.seq - 1 }], capabilities);
+}
 
-    const response = await api.request('POST', `/api/sessions/${session.id}/pull-request`, {
-      title: 'feat: the task',
-    });
-    expect(response.status).toBe(501);
-    expect(PullRequestApiErrorSchema.parse(await response.json())).toMatchObject({
-      statusCode: 501,
-      code: 'not_configured',
-      message: 'This server has no git host configured: it cannot open pull requests',
-    });
+async function emit(worker: Worker, bodies: Parameters<FakeRunner['emit']>[2]): Promise<void> {
+  await worker.runner.emit(worker.id, worker.seq, bodies);
+  worker.seq += bodies.length;
+}
 
-    await runner.emit(session.id, 2, [
-      {
-        type: 'pull_request.requested',
-        payload: {
-          requestId: 'pr-1',
-          turnId: null,
-          toolCallId: null,
-          title: 'feat: the task',
-          body: '',
-          draft: false,
-        },
-      },
+/** Opens a pull request on the fake host for a branch, as someone outside the product would. */
+function openPull(
+  branch: string,
+  input: Partial<Parameters<FakeGitHub['addPullRequest']>[1]> = {},
+): FakePullRequest {
+  fake.addBranch(widgets, branch);
+  return fake.addPullRequest(widgets, { head: branch, ...input });
+}
+
+/** Moves the head of a pull request to a new commit, as a push does. */
+function push(pull: FakePullRequest): string {
+  pull.head.sha = fake.addBranch(widgets, pull.head.ref);
+  fake.addCommit(pull, { message: `commit ${pull.head.sha.slice(0, 7)}`, sha: pull.head.sha });
+  return pull.head.sha;
+}
+
+function commandsOf<K extends RunnerCommand['kind']>(
+  sessionId: string,
+  kind: K,
+): Promise<Extract<RunnerCommand, { kind: K }>[]> {
+  return stack.db
+    .selectFrom('runner_commands')
+    .select('command')
+    .where('session_id', '=', sessionId)
+    .where('kind', '=', kind)
+    .orderBy('position')
+    .execute()
+    .then((rows) => rows.map((row) => row.command as Extract<RunnerCommand, { kind: K }>));
+}
+
+function actionsOf(sessionId: string): Promise<{ kind: string; key: string }[]> {
+  return stack.db
+    .selectFrom('pull_request_actions')
+    .select(['kind', 'key'])
+    .where('session_id', '=', sessionId)
+    .orderBy('created_at')
+    .execute();
+}
+
+function sessionOf(sessionId: string): Promise<SessionDetail> {
+  return stack.api
+    .json<unknown>('GET', `/api/sessions/${sessionId}`)
+    .then((body) => SessionDetailSchema.parse(body));
+}
+
+function detailOf(sessionId: string): Promise<PullRequestDetail> {
+  return stack.api
+    .json<unknown>('GET', `/api/sessions/${sessionId}/pull-request`)
+    .then((body) => PullRequestDetailSchema.parse(body));
+}
+
+async function cardOf(sessionId: string): Promise<BoardCard | undefined> {
+  const board = BoardSchema.parse(
+    await stack.api.json<Board>('GET', `/api/projects/${project.id}/board`),
+  );
+  return board.columns
+    .flatMap((column) => column.cards)
+    .find((card) => card.sessionId === sessionId);
+}
+
+/**
+ * Plays the runner's part of an automatic fix: takes the prompt, writes its
+ * `user.message` and the turn, and lets the server project each step.
+ */
+async function runFix(
+  worker: Worker,
+  complete = true,
+): Promise<Extract<RunnerCommand, { kind: 'session.prompt' }>> {
+  const prompt = await worker.runner.nextCommand('session.prompt');
+  const turnId = `turn-${String(worker.seq)}`;
+  await emit(worker, [
+    {
+      type: 'user.message',
+      payload: { commandId: prompt.commandId, text: prompt.text, source: prompt.source },
+    },
+    { type: 'turn.started', payload: { turnId, commandId: prompt.commandId } },
+  ]);
+  if (complete) {
+    await emit(worker, [
+      { type: 'turn.completed', payload: { turnId, stopReason: 'end_turn', usage: null } },
     ]);
-    const failed = await runner.nextCommand('session.fail_pull_request');
-    expect(failed).toMatchObject({
-      sessionId: session.id,
-      requestId: 'pr-1',
-      code: 'not_configured',
-    });
-    await runner.close();
-    expect(await query(database.url, 'select session_id from session_pull_request_links')).toEqual(
-      [],
-    );
+  }
+  await pass(worker.id);
+  return prompt;
+}
+
+/** Requests the server made about one pull request: it, its lists, the checks of its head. */
+function callsAbout(pull: FakePullRequest): FakeRequest[] {
+  const prefix = `/repos/acme/widgets/pulls/${String(pull.number)}`;
+  return fake.requests.filter(
+    (request) =>
+      request.path === prefix ||
+      request.path.startsWith(`${prefix}/`) ||
+      request.path.includes(`/commits/${pull.head.sha}/`),
+  );
+}
+
+/** Merges a pull request on the fake host. */
+function merge(pull: FakePullRequest): void {
+  pull.state = 'closed';
+  pull.merged = true;
+  pull.closedAt = new Date(fake.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  pull.mergedAt = pull.closedAt;
+}
+
+function signed(body: string, secret = WEBHOOK_SECRET): string {
+  return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
+}
+
+function deliver(
+  event: string,
+  payload: unknown,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  // Spacing a JSON parser would not reproduce: the signature covers these bytes.
+  const body = JSON.stringify(payload, null, 3);
+  return fetch(`${stack.server.url}/api/webhooks/github`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-github-event': event,
+      'x-github-delivery': randomUUID(),
+      'x-hub-signature-256': signed(body),
+      ...headers,
+    },
+    body,
+  });
+}
+
+beforeAll(async () => {
+  fake = await FakeGitHub.start({ webOrigin: WEB });
+  fake.addInstallation({ account: 'acme' });
+  widgets = fake.addRepository({ owner: 'acme', name: 'widgets' });
+  // Everything the server logs, at the most verbose level, for the last test.
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk));
+    return true;
+  });
+  database = await createTestDatabase();
+  config = testConfig(database.url, {
+    ORCH_LOG_LEVEL: 'debug',
+    ORCH_GITHUB_APP_ID: fake.appId,
+    ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
+    ORCH_GITHUB_API_URL: fake.url,
+    ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+  });
+  sandboxes = new StubSandboxProvider();
+  stack = await boot();
+  project = await stack.api.json<Project>('POST', '/api/projects', {
+    name: 'widgets',
+    repoUrl: REPO_URL,
   });
 });
 
-describe('branches and pull requests on a server with a GitHub App', () => {
-  let fake: FakeGitHub;
-  let widgets: FakeRepository;
-  let readOnly: FakeInstallation;
-  let database: Awaited<ReturnType<typeof createTestDatabase>>;
-  let server: RunningServer;
-  let sandboxes: StubSandboxProvider;
-  let config: ReturnType<typeof testConfig>;
-  let api: ApiClient;
-  let project: Project;
-  const runners: FakeRunner[] = [];
+beforeEach(async () => {
+  // The pull requests of earlier tests are left alone: a dispatcher pass only
+  // syncs what the running test made due.
+  await stack.db.updateTable('pull_requests').set({ next_sync_at: null }).execute();
+});
 
-  /** Creates a session, connects its runner and takes its attach command. */
-  async function attached(
-    body: Record<string, unknown>,
-    capabilities: string[] = GIT_CAPABILITIES,
-  ): Promise<Attached> {
-    const session = await api.json<SessionDetail>('POST', '/api/sessions', body);
-    const sandboxId = session.sandboxId ?? '';
-    await sandboxStarted(api, session.id);
-    const runner = new FakeRunner(server.url, sandboxId, sandboxes.tokenOf(sandboxId));
-    runners.push(runner);
-    await runner.connect([], capabilities);
-    return new Attached(session, runner, await runner.nextCommand('session.attach'));
-  }
+afterAll(async () => {
+  await stack.server.close();
+  vi.restoreAllMocks();
+  await database.drop();
+  await rm(config.blob.dir, { recursive: true, force: true });
+  await fake.close();
+});
 
-  /** A worker of the project, with a runner that knows git. */
-  function worker(name: string, capabilities?: string[]): Promise<Attached> {
-    return attached({ name, projectId: project.id }, capabilities);
-  }
-
-  /** The worker pushed its branch (scripted on the host). */
-  function push(from: Attached): string {
-    return fake.addBranch(widgets, from.branch);
-  }
-
-  function open(sessionId: string, body: Record<string, unknown>): Promise<Response> {
-    return api.request('POST', `/api/sessions/${sessionId}/pull-request`, body);
-  }
-
-  /** The commands about pull requests stored for a session, oldest first. */
-  async function answers(sessionId: string): Promise<{ status: string; command: RunnerCommand }[]> {
-    return query(
-      database.url,
-      `select status, command from runner_commands
-       where session_id = $1
-         and kind in ('session.link_pull_request', 'session.fail_pull_request')
-       order by position`,
-      [sessionId],
+describe('discovery and the stored copy', () => {
+  it('finds the open pull request of a session branch, links it and tells the runner once', async () => {
+    const worker = await startWorker('speed trap');
+    expect(worker.branch).toBe('orch/speed-trap/root');
+    const stream = new SseReader();
+    await stream.open(
+      `${stack.server.url}/api/sessions/${worker.id}/stream`,
+      stack.api.cookieHeader,
     );
-  }
-
-  /** The code of each answer stored for a session's requests, oldest first (`linked` for a link). */
-  async function codes(sessionId: string): Promise<string[]> {
-    return (await answers(sessionId)).map(({ command }) =>
-      'code' in command ? command.code : 'linked',
+    const projectStream = new ProjectSseReader();
+    await projectStream.open(
+      `${stack.server.url}/api/projects/${project.id}/stream`,
+      stack.api.cookieHeader,
     );
-  }
+    try {
+      // Nothing on the host yet: the session is followed, and has no pull request.
+      const empty = await syncNow(worker.id);
+      expect(empty).toMatchObject({
+        host: 'github',
+        repo_owner: 'acme',
+        repo_name: 'widgets',
+        number: null,
+        sync_error: null,
+      });
+      expect(empty.repository_checked_at).not.toBeNull();
+      expect(empty.next_sync_at).not.toBeNull();
+      expect((await sessionOf(worker.id)).pullRequest).toBeNull();
+      expect(
+        (await stack.api.request('GET', `/api/sessions/${worker.id}/pull-request`)).status,
+      ).toBe(404);
+      expect(await cardOf(worker.id)).toMatchObject({ stage: 'building', state: 'idle' });
+      await waitFor(() => (stream.pullRequests.length > 0 ? true : undefined), 'the first frame');
+      expect(stream.pullRequests).toEqual([null]);
 
-  /**
-   * Stores an agent's request as its event would be, without the job the
-   * ingest enqueues for it: the test runs the handler itself.
-   */
-  async function storeRequest(sessionId: string, seq: number, requestId: string): Promise<void> {
-    await query(
-      database.url,
-      `insert into session_events (session_id, seq, type, payload, created_at)
-       values ($1, $2, 'pull_request.requested', $3, now())`,
-      [
-        sessionId,
-        seq,
-        JSON.stringify({
-          requestId,
-          turnId: null,
-          toolCallId: null,
-          title: 'feat: the task',
-          body: '',
-          draft: false,
-        }),
-      ],
-    );
-  }
+      // Someone opens a pull request for the branch, outside the product.
+      const pull = openPull(worker.branch, { title: 'feat: speed trap', user: 'cctf-maintainer' });
+      const sha = pull.head.sha;
+      fake.addCommit(pull, { message: 'feat: add the challenge\n\nDetails.', sha });
+      fake.addCheckRun(widgets, sha, { name: 'build', status: 'in_progress' });
+      fake.addStatus(widgets, sha, { context: 'ci/legacy', state: 'success' });
+      fake.addReview(pull, { user: 'octocat', state: 'COMMENTED', body: 'Looks promising.' });
 
-  /** Makes what the quota of a session counts older, as if that time had passed. */
-  async function age(sessionId: string, seconds: number): Promise<void> {
-    await query(
-      database.url,
-      `update session_pull_request_admissions
-       set admitted_at = admitted_at - make_interval(secs => $2) where session_id = $1`,
-      [sessionId, seconds],
-    );
-  }
+      const row = await syncNow(worker.id);
+      expect(row).toMatchObject({
+        number: pull.number,
+        link_origin: 'detected',
+        host_state: 'open',
+      });
+      const detail = await detailOf(worker.id);
+      expect(detail).toMatchObject({
+        host: 'github',
+        repository: { owner: 'acme', name: 'widgets' },
+        number: pull.number,
+        url: `${WEB}/acme/widgets/pull/${String(pull.number)}`,
+        title: 'feat: speed trap',
+        state: 'open',
+        draft: false,
+        author: 'cctf-maintainer',
+        head: { ref: worker.branch, sha },
+        base: { ref: 'main' },
+        changedFiles: 1,
+        additions: 10,
+        deletions: 2,
+        commitCount: 1,
+        commits: [
+          {
+            sha,
+            subject: 'feat: add the challenge',
+            authorName: 'Mona Lisa',
+            url: `${WEB}/acme/widgets/commit/${sha}`,
+          },
+        ],
+        checks: {
+          state: 'pending',
+          items: [
+            { name: 'build', state: 'pending' },
+            { name: 'ci/legacy', state: 'passing', url: null },
+          ],
+        },
+        reviews: {
+          state: 'required',
+          items: [
+            { source: 'host', author: 'octocat', state: 'commented', summary: 'Looks promising.' },
+          ],
+        },
+        mergeability: { state: 'mergeable', hostState: 'clean' },
+        autoFixInProgress: false,
+        closedAt: null,
+        mergedAt: null,
+      });
+      // The card and the panel come from the same reading.
+      const session = await sessionOf(worker.id);
+      expect(session.pullRequest).toEqual(toSessionPullRequest(detail));
+      expect(await cardOf(worker.id)).toMatchObject({
+        stage: 'in_review',
+        state: 'checks_running',
+        pullRequest: { number: pull.number },
+      });
 
-  function link(sessionId: string): Promise<Record<string, unknown>[]> {
-    return query(database.url, 'select * from session_pull_request_links where session_id = $1', [
-      sessionId,
-    ]);
-  }
+      // Both streams learn it without being asked.
+      await waitFor(
+        () => (stream.pullRequests.some((frame) => frame !== null) ? true : undefined),
+        'the pull-request frame',
+      );
+      expect(PullRequestDetailSchema.parse(stream.pullRequests.at(-1))).toMatchObject({
+        number: pull.number,
+      });
+      await waitFor(
+        () =>
+          projectStream
+            .of<ProjectSessionFrame>('session')
+            .some((frame) => frame.session.pullRequest?.number === pull.number)
+            ? true
+            : undefined,
+        'the session frame of the project stream',
+      );
+
+      // The runner is told once, so the timeline shows "Linked PR".
+      expect(await worker.runner.nextCommand('session.link_pull_request')).toMatchObject({
+        requestId: null,
+        origin: 'detected',
+        number: pull.number,
+        title: 'feat: speed trap',
+        draft: false,
+        headRef: worker.branch,
+        baseRef: 'main',
+      });
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.link_pull_request')).toHaveLength(1);
+      expect(await actionsOf(worker.id)).toEqual([{ kind: 'link', key: String(pull.number) }]);
+    } finally {
+      await stream.close();
+      await projectStream.close();
+      await worker.runner.close();
+    }
+  });
+
+  it('links nothing for another branch, a closed pull request or a fork', async () => {
+    const session = await createSession('lonely');
+    const branch = session.branch ?? '';
+    openPull('orch/someone-else/root');
+    openPull(branch, { state: 'closed' });
+    const fork = openPull(branch);
+    fork.head.owner = 'stranger';
+    const row = await syncNow(session.id);
+    expect(row.number).toBeNull();
+    expect((await sessionOf(session.id)).pullRequest).toBeNull();
+    // The newest open pull request of the branch is the one that counts.
+    openPull(branch, { title: 'first' });
+    const latest = openPull(branch, { title: 'second' });
+    expect((await syncNow(session.id)).number).toBe(latest.number);
+  });
+
+  it('tells a runner without the capability nothing, and a later one once', async () => {
+    const worker = await startWorker('old runner', []);
+    try {
+      const pull = openPull(worker.branch);
+      expect((await syncNow(worker.id)).number).toBe(pull.number);
+      expect(await commandsOf(worker.id, 'session.link_pull_request')).toEqual([]);
+      expect(await actionsOf(worker.id)).toEqual([]);
+      // The link lives in the rows all the same.
+      expect((await sessionOf(worker.id)).pullRequest?.number).toBe(pull.number);
+
+      await reconnect(worker, RUNNER);
+      await syncNow(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.link_pull_request')).toHaveLength(1);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('shows a pull request another request linked at once, and does not announce it twice', async () => {
+    const worker = await startWorker('linked by request');
+    const announce = vi.spyOn(stack.pullRequests, 'announce');
+    try {
+      await syncNow(worker.id);
+      const pull = openPull(worker.branch, { title: 'opened by the server' });
+      const provider = stack.server.app.get<GitHostProvider>(GIT_HOST_PROVIDER);
+      const opened = await provider.getPullRequest({ owner: 'acme', name: 'widgets' }, pull.number);
+      const commandId = randomUUID();
+      const published = await stack.db.transaction().execute(async (tx) => {
+        // What the route that opens a pull request does: its own command, then the link.
+        await tx
+          .insertInto('runner_commands')
+          .values({
+            id: commandId,
+            sandbox_id: worker.sandboxId,
+            session_id: worker.id,
+            kind: 'session.link_pull_request',
+            command: JSON.stringify({
+              commandId,
+              sessionId: worker.id,
+              kind: 'session.link_pull_request',
+              requestId: null,
+              origin: 'user',
+              number: pull.number,
+              title: opened.title,
+              draft: false,
+              headRef: worker.branch,
+              baseRef: 'main',
+            }),
+            error: null,
+            acked_at: null,
+          })
+          .execute();
+        return stack.pullRequests.link(tx, {
+          sessionId: worker.id,
+          repository: { owner: 'acme', name: 'widgets' },
+          origin: 'user',
+          pull: opened,
+          commandId,
+        });
+      });
+      // Before any sync: the summary and the detail are there.
+      expect((await sessionOf(worker.id)).pullRequest).toMatchObject({
+        number: pull.number,
+        state: 'open',
+        checks: 'none',
+        review: 'required',
+      });
+      expect(await detailOf(worker.id)).toMatchObject({
+        title: 'opened by the server',
+        commits: [],
+      });
+      // The link is announced like one the sync finds, and published after the commit.
+      expect(announce.mock.calls).toEqual([[worker.id, pull.number, ['linked']]]);
+      const stream = new SseReader();
+      await stream.open(
+        `${stack.server.url}/api/sessions/${worker.id}/stream`,
+        stack.api.cookieHeader,
+      );
+      try {
+        await waitFor(() => (stream.pullRequests.length > 0 ? true : undefined), 'the frame');
+        const frames = stream.pullRequests.length;
+        published();
+        // Same detail as on connect: the signal re-reads, the frame is not repeated.
+        await waitFor(() => (stream.statuses.length > 1 ? true : undefined), 'the status frame');
+        expect(stream.pullRequests).toHaveLength(frames);
+      } finally {
+        await stream.close();
+      }
+
+      fake.addCommit(pull, { message: 'one', sha: pull.head.sha });
+      const row = await syncNow(worker.id);
+      expect(row).toMatchObject({ number: pull.number, link_origin: 'user' });
+      expect((await detailOf(worker.id)).commits).toHaveLength(1);
+      const links = await commandsOf(worker.id, 'session.link_pull_request');
+      expect(links.map((command) => command.origin)).toEqual(['user']);
+    } finally {
+      announce.mockRestore();
+      await worker.runner.close();
+    }
+  });
+
+  it('announces what happens to the pull request, once each, and reads it back from the copy', async () => {
+    const session = await createSession('changes');
+    const seen: string[][] = [];
+    const announce = vi
+      .spyOn(stack.pullRequests, 'announce')
+      .mockImplementation((sessionId, _number, changes) => {
+        if (sessionId === session.id && changes.length > 0) seen.push([...changes]);
+        return [];
+      });
+    try {
+      await syncNow(session.id);
+      expect(await stack.pullRequests.find(stack.db, session.id)).toBeNull();
+      const pull = openPull(session.branch ?? '', { draft: true, title: 'wip: changes' });
+      await syncNow(session.id);
+      expect(seen).toEqual([['linked']]);
+      expect(await stack.pullRequests.find(stack.db, session.id)).toEqual({
+        number: pull.number,
+        title: 'wip: changes',
+        state: 'draft',
+        draft: true,
+        headCommit: pull.head.sha,
+      });
+      // Nothing happened: nothing is announced.
+      await syncNow(session.id);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build' });
+      await syncNow(session.id);
+      expect(seen).toHaveLength(1);
+
+      pull.draft = false;
+      await syncNow(session.id);
+      const head = push(pull);
+      await syncNow(session.id);
+      expect(await stack.pullRequests.find(stack.db, session.id)).toMatchObject({
+        state: 'open',
+        draft: false,
+        headCommit: head,
+      });
+      // Marked ready and pushed to between two readings: both are told.
+      pull.draft = true;
+      await syncNow(session.id);
+      pull.draft = false;
+      push(pull);
+      await syncNow(session.id);
+      pull.state = 'closed';
+      await syncNow(session.id);
+      expect(seen).toEqual([
+        ['linked'],
+        ['ready'],
+        ['head_changed'],
+        ['ready', 'head_changed'],
+        ['closed'],
+      ]);
+
+      // Another pull request of the branch, merged before it is read a second time.
+      const second = openPull(session.branch ?? '');
+      await syncNow(session.id);
+      merge(second);
+      await syncNow(session.id);
+      await syncNow(session.id);
+      expect(seen.slice(5)).toEqual([['linked'], ['merged']]);
+      expect(await stack.pullRequests.find(stack.db, session.id)).toMatchObject({
+        number: second.number,
+        state: 'merged',
+      });
+    } finally {
+      announce.mockRestore();
+    }
+  });
+
+  it('serves the Activity section from the session log', async () => {
+    const worker = await startWorker('activity');
+    try {
+      const entries = (): Promise<ActivityEntry[]> =>
+        stack.api.json<ActivityEntry[]>('GET', `/api/sessions/${worker.id}/activity`);
+      expect(await entries()).toMatchObject([{ kind: 'state', verb: 'Idle', current: true }]);
+
+      const sha = 'c'.repeat(40);
+      await emit(worker, [
+        { type: 'workspace.ready', payload: { path: '/w', repoUrl: REPO_URL, commit: null } },
+        {
+          type: 'branch.created',
+          payload: { branch: worker.branch, baseBranch: 'main', baseCommit: null },
+        },
+        {
+          type: 'branch.pushed',
+          payload: {
+            branch: worker.branch,
+            headCommit: sha,
+            previousCommit: null,
+            forced: false,
+            commitCount: 1,
+            commits: [{ sha, subject: 'feat: the first commit', authoredAt: null, replaces: null }],
+          },
+        },
+        // A prompt the user typed is not an activity row.
+        { type: 'user.message', payload: { commandId: randomUUID(), text: 'keep going' } },
+      ]);
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+      await syncNow(worker.id);
+      // The runner writes what the server's commands tell it.
+      const link = await worker.runner.nextCommand('session.link_pull_request');
+      await emit(worker, [
+        {
+          type: 'pull_request.linked',
+          payload: {
+            commandId: link.commandId,
+            requestId: link.requestId,
+            origin: link.origin,
+            number: link.number,
+            title: link.title,
+            draft: link.draft,
+            headRef: link.headRef,
+            baseRef: link.baseRef,
+          },
+        },
+      ]);
+      await runFix(worker);
+
+      const rows = await entries();
+      expect(rows.map((row) => [row.kind, row.verb, row.detail])).toEqual([
+        ['state', 'Idle', null],
+        ['auto_fix', 'Fixing CI failures', 'build'],
+        ['pull_request_linked', `Linked PR #${String(pull.number)}`, null],
+        ['committed', 'Committed', 'feat: the first commit'],
+        ['branch_created', 'Created branch', worker.branch],
+        ['workspace_created', 'Created workspace', null],
+      ]);
+      expect(rows[0]?.current).toBe(true);
+      expect(
+        await stack.api.json<ActivityEntry[]>('GET', `/api/sessions/${worker.id}/activity?limit=2`),
+      ).toHaveLength(2);
+      for (const limit of ['0', '51', 'many']) {
+        expect(
+          (await stack.api.request('GET', `/api/sessions/${worker.id}/activity?limit=${limit}`))
+            .status,
+          limit,
+        ).toBe(400);
+      }
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('follows no session without a branch, and reads nothing for a repository elsewhere', async () => {
+    const reviewer = await createSession('a reviewer', { role: 'reviewer' });
+    const chat = await stack.api.json<SessionDetail>('POST', '/api/sessions', { name: 'chat' });
+    const elsewhere = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'elsewhere',
+      repoUrl: 'https://git.example.org/acme/widgets',
+    });
+    const nested = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'nested',
+      repoUrl: 'https://github.example/group/subgroup/project',
+    });
+    const other = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'other host',
+      projectId: elsewhere.id,
+    });
+    const deep = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'nested path',
+      projectId: nested.id,
+    });
+    // The same owner, name and branch exist on the configured host.
+    openPull(other.branch ?? '');
+
+    const row = await syncNow(other.id);
+    expect(row).toMatchObject({
+      number: null,
+      next_sync_at: null,
+      sync_error_kind: 'unsupported',
+      sync_error: 'The repository is not on the configured git host',
+    });
+    expect((await sessionOf(other.id)).pullRequest).toBeNull();
+    expect(await rowOf(reviewer.id)).toBeUndefined();
+    expect(await rowOf(chat.id)).toBeUndefined();
+    expect(await rowOf(deep.id)).toMatchObject({
+      repo_owner: null,
+      next_sync_at: null,
+      sync_error_kind: 'unsupported',
+    });
+  });
+});
+
+describe('state mapping onto the protocol enums', () => {
+  let sessionId: string;
+  let pull: FakePullRequest;
+  let worker: Worker;
 
   beforeAll(async () => {
-    fake = await FakeGitHub.start({ webOrigin: 'https://github.example' });
-    fake.addInstallation({ account: 'acme' });
-    widgets = fake.addRepository({ owner: 'acme', name: 'widgets' });
-    // An installation that may read pull requests and never write them.
-    readOnly = fake.addInstallation({
-      account: 'readers',
-      permissions: { metadata: 'read', contents: 'write', pull_requests: 'read' },
-    });
-    fake.addRepository({ owner: 'readers', name: 'notes' });
-    fake.addRepository({ owner: 'elsewhere', name: 'things' });
-
-    database = await createTestDatabase();
-    config = testConfig(database.url, {
-      ORCH_GITHUB_APP_ID: fake.appId,
-      ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
-      ORCH_GITHUB_API_URL: fake.url,
-      ORCH_GITHUB_HOST: 'github.example',
-    });
-    sandboxes = new StubSandboxProvider();
-    server = await startTestServer(config, sandboxes);
-    api = new ApiClient(server.url);
-    await api.login();
-    project = await api.json<Project>('POST', '/api/projects', {
-      name: 'Widgets',
-      repoUrl: WIDGETS_URL,
-      defaultBranch: 'main',
-    });
+    // A started worker, so its card shows the state of its pull request; its
+    // runner takes no prompt, so nothing is fixed behind the test's back.
+    worker = await startWorker('mapping', []);
+    sessionId = worker.id;
+    pull = openPull(worker.branch);
+    await syncNow(sessionId);
   });
 
   afterAll(async () => {
-    await Promise.all(runners.map((runner) => runner.close()));
-    await server.close();
-    await database.drop();
-    await rm(config.blob.dir, { recursive: true, force: true });
-    await fake.close();
+    await worker.runner.close();
   });
 
-  it("tells a worker's runner its branch and its base, when the runner knows branches", async () => {
-    const knows = await worker('fix login');
-    expect(knows.session.branch).toBe(`${project.branchPrefix}/fix-login/root`);
-    expect(knows.attach).toMatchObject({
-      sessionId: knows.id,
-      repoUrl: WIDGETS_URL,
-      branch: knows.session.branch,
-      baseBranch: 'main',
-    });
+  /** Syncs and checks that the card, the summary and the detail agree. */
+  async function read(): Promise<PullRequestDetail> {
+    await syncNow(sessionId);
+    const detail = await detailOf(sessionId);
+    expect((await sessionOf(sessionId)).pullRequest).toEqual(toSessionPullRequest(detail));
+    return detail;
+  }
 
-    // An older runner gets the command it understands.
-    const older = await worker('older runner', ['session.configure']);
-    expect(older.session.branch).not.toBeNull();
-    expect(older.attach).not.toHaveProperty('branch');
-    expect(older.attach).not.toHaveProperty('baseBranch');
-
-    // Only a worker of a project has a branch.
-    const reviewer = await attached({ name: 'review', projectId: project.id, role: 'reviewer' });
-    expect(reviewer.attach).not.toHaveProperty('branch');
-    const loose = await attached({ name: 'no project', repoUrl: WIDGETS_URL });
-    expect(loose.attach).not.toHaveProperty('branch');
-
-    // A base the runner's parser would refuse is left out, not sent.
-    await query(database.url, `update projects set default_branch = '-rf' where id = $1`, [
-      project.id,
-    ]);
-    try {
-      const odd = await worker('odd base');
-      expect(odd.attach).toMatchObject({ branch: odd.session.branch });
-      expect(odd.attach).not.toHaveProperty('baseBranch');
-    } finally {
-      await query(database.url, `update projects set default_branch = 'main' where id = $1`, [
-        project.id,
-      ]);
+  it('maps check runs and commit statuses, and combines them', async () => {
+    expect((await read()).checks).toEqual({ state: 'none', items: [] });
+    const sha = pull.head.sha;
+    const run = fake.addCheckRun(widgets, sha, { name: 'build', status: 'queued' });
+    const cases: [status: string, conclusion: string | null, item: string, combined: string][] = [
+      ['queued', null, 'pending', 'pending'],
+      ['in_progress', null, 'pending', 'pending'],
+      ['completed', 'success', 'passing', 'passing'],
+      ['completed', 'skipped', 'skipped', 'passing'],
+      ['completed', 'neutral', 'skipped', 'passing'],
+      ['completed', 'failure', 'failing', 'failing'],
+      ['completed', 'cancelled', 'failing', 'failing'],
+      ['completed', 'timed_out', 'failing', 'failing'],
+      ['completed', 'action_required', 'failing', 'failing'],
+      ['completed', 'stale', 'failing', 'failing'],
+      ['completed', 'something_new', 'failing', 'failing'],
+    ];
+    for (const [status, conclusion, item, combined] of cases) {
+      run.status = status;
+      run.conclusion = conclusion;
+      const { checks } = await read();
+      expect(checks, `${status}/${String(conclusion)}`).toEqual({
+        state: combined,
+        items: [{ name: 'build', state: item, url: `${WEB}/acme/widgets/runs/${String(run.id)}` }],
+      });
     }
-  });
-
-  it('records the branch and the pushes its runner reports, with the seqs the runner assigns', async () => {
-    const from = await worker('report pushes');
-    const pushed = (headCommit: string, previousCommit: string | null): EventBody => ({
-      type: 'branch.pushed',
-      payload: {
-        branch: from.branch,
-        headCommit,
-        previousCommit,
-        forced: false,
-        commitCount: 1,
-        commits: [{ sha: headCommit, subject: 'fix: it', authoredAt: null, replaces: null }],
-      },
-    });
-    const seqs = await from.emit(
-      {
-        type: 'branch.created',
-        payload: { branch: from.branch, baseBranch: 'main', baseCommit: SHA('a') },
-      },
-      pushed(SHA('b'), null),
-      pushed(SHA('c'), SHA('b')),
-    );
-    // The runner numbers them: the server wrote nothing in between.
-    expect(seqs).toEqual([2, 3, 4]);
-    const page = EventsPageSchema.parse(await api.json('GET', `/api/sessions/${from.id}/events`));
-    expect(page.events.map((event) => [event.seq, event.type])).toEqual([
-      [1, 'session.created'],
-      [2, 'branch.created'],
-      [3, 'branch.pushed'],
-      [4, 'branch.pushed'],
-    ]);
-
-    const rows = (): Promise<Record<string, unknown>[]> =>
-      query(database.url, 'select * from session_branches where session_id = $1', [from.id]);
-    const [row] = await rows();
-    expect(row).toMatchObject({
-      branch: from.branch,
-      base_branch: 'main',
-      base_commit: SHA('a'),
-      head_commit: SHA('c'),
-      push_count: 2,
-    });
-    expect((row?.created_at as Date).toISOString()).toBe(page.events[1]?.ts);
-    expect((row?.pushed_at as Date).toISOString()).toBe(page.events[3]?.ts);
-
-    // A resend of a stored event (the very same event) changes nothing: the
-    // next event is handled after it, on the same connection.
-    const resent = page.events[2];
-    if (resent === undefined) throw new Error('missing event');
-    from.runner.send({ type: 'events', sessionId: from.id, events: [resent] });
-    // A report about a branch that is not the session's is an event, and no more.
-    await from.emit({
-      type: 'branch.pushed',
-      payload: {
-        branch: 'main',
-        headCommit: SHA('d'),
-        previousCommit: null,
-        forced: false,
-        commitCount: 0,
-        commits: [],
-      },
-    });
-    expect(await rows()).toMatchObject([{ head_commit: SHA('c'), push_count: 2 }]);
-    expect((await api.json<SessionDetail>('GET', `/api/sessions/${from.id}`)).lastSeq).toBe(5);
-
-    // A session without a branch has nothing to record.
-    const reviewer = await attached({ name: 'reports', projectId: project.id, role: 'reviewer' });
-    await reviewer.emit({
-      type: 'branch.created',
-      payload: { branch: from.branch, baseBranch: null, baseCommit: null },
-    });
-    expect(
-      await query(database.url, 'select * from session_branches where session_id = $1', [
-        reviewer.id,
-      ]),
-    ).toEqual([]);
-  });
-
-  it('opens the pull request an agent asks for, and answers each request once', async () => {
-    const from = await worker('agent asks');
-    const head = push(from);
-    await from.request('pr-1');
-    const linked = await from.runner.nextCommand('session.link_pull_request');
-    expect(linked).toMatchObject({
-      sessionId: from.id,
-      requestId: 'pr-1',
-      origin: 'agent',
-      number: 1,
-      title: 'feat: the task',
-      draft: false,
-      headRef: from.branch,
-      baseRef: 'main',
-    });
-    // On the host: from the session's branch to the project's default branch.
-    expect(widgets.pulls).toHaveLength(1);
-    expect(widgets.pulls[0]).toMatchObject({
-      title: 'feat: the task',
-      body: 'Done by a worker.',
-      draft: false,
-      state: 'open',
-      head: { ref: from.branch, sha: head },
-      base: { ref: 'main' },
-    });
-    // Opened with a token that writes pull requests and nothing else.
-    const post = fake.requestsTo('POST', /\/pulls$/).at(-1);
-    expect(fake.tokens.find((token) => token.token === post?.token)?.permissions).toEqual({
-      metadata: 'read',
-      pull_requests: 'write',
-    });
-    expect(await link(from.id)).toMatchObject([
-      {
-        git_host: 'github',
-        repository_owner: 'acme',
-        repository_name: 'widgets',
-        number: 1,
-        url: 'https://github.example/acme/widgets/pull/1',
-        head_ref: from.branch,
-        base_ref: 'main',
-        origin: 'agent',
-      },
-    ]);
-
-    // The runner writes the event of the timeline, with its own seq.
-    const [seq] = await from.emit({
-      type: 'pull_request.linked',
-      payload: {
-        commandId: linked.commandId,
-        requestId: 'pr-1',
-        origin: 'agent',
-        number: 1,
-        title: linked.title,
-        draft: false,
-        headRef: linked.headRef,
-        baseRef: linked.baseRef,
-      },
-    });
-    expect(seq).toBe(3);
-
-    // Asked again: the open pull request is linked, not duplicated.
-    await from.request('pr-2', 'feat: the task, again');
-    expect(await from.runner.nextCommand('session.link_pull_request')).toMatchObject({
-      requestId: 'pr-2',
-      origin: 'detected',
-      number: 1,
-      title: 'feat: the task',
-    });
-    expect(widgets.pulls).toHaveLength(1);
-    expect(fake.requestsTo('POST', /\/pulls$/)).toHaveLength(1);
-    // The link keeps how the pull request first came to the session.
-    expect(await link(from.id)).toMatchObject([{ number: 1, origin: 'agent' }]);
-
-    // The job of a request running again, and a request id used twice: no second answer.
-    const pullRequests = server.app.get(PullRequestsService);
-    await pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(1));
-    await from.request('pr-1', 'another title');
-    await from.request('pr-3');
-    expect(await from.runner.nextCommand('session.link_pull_request')).toMatchObject({
-      requestId: 'pr-3',
-    });
-    expect(
-      (await answers(from.id)).map(({ command }) => 'requestId' in command && command.requestId),
-    ).toEqual(['pr-1', 'pr-2', 'pr-3']);
-    expect(widgets.pulls).toHaveLength(1);
-  });
-
-  it('tells the agent why a pull request could not be opened', async () => {
-    const from = await worker('agent is refused');
-    // Nothing was pushed yet.
-    await from.request('no-push');
-    const noPush = await from.runner.nextCommand('session.fail_pull_request');
-    expect(noPush).toMatchObject({
-      sessionId: from.id,
-      requestId: 'no-push',
-      code: 'no_branch',
-      message: `Branch ${from.branch} is not on the git host yet: push it, then ask again`,
-    });
-    // The host was not asked to open anything.
-    const creations = fake.requestsTo('POST', /\/pulls$/).length;
-    expect(widgets.pulls.filter((pull) => pull.head.ref === from.branch)).toEqual([]);
-
-    // The host refuses it: nothing to merge.
-    push(from);
-    fake.failNext({
-      method: 'POST',
-      path: /\/pulls$/,
-      status: 422,
-      body: {
-        message: 'Validation Failed',
-        errors: [
-          {
-            resource: 'PullRequest',
-            code: 'custom',
-            message: `No commits between main and ${from.branch}`,
-          },
-        ],
-      },
-    });
-    await from.request('no-commit');
-    expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'no-commit',
-      code: 'rejected',
-      message: `The git host refused the pull request: Validation Failed; No commits between main and ${from.branch}`,
-    });
-
-    expect(fake.requestsTo('POST', /\/pulls$/)).toHaveLength(creations + 1);
-
-    // A title that is only spaces is refused before the host is asked to open anything.
-    await from.request('no-title', '   ');
-    expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'no-title',
-      code: 'rejected',
-    });
-    expect(fake.requestsTo('POST', /\/pulls$/)).toHaveLength(creations + 1);
-    expect(await link(from.id)).toEqual([]);
-
-    // The runner writes what the agent's tool is told.
-    await from.emit({
-      type: 'pull_request.failed',
-      payload: {
-        commandId: noPush.commandId,
-        requestId: 'no-push',
-        code: noPush.code,
-        message: noPush.message,
-      },
-    });
-
-    // Only a worker opens a pull request.
-    const reviewer = await attached({ name: 'asks too', projectId: project.id, role: 'reviewer' });
-    await reviewer.request('as-reviewer');
-    expect(await reviewer.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'as-reviewer',
-      code: 'forbidden',
-      message: 'Only a worker session opens a pull request',
-    });
-    // And only for a session that has a branch.
-    const loose = await attached({ name: 'no project asks', repoUrl: WIDGETS_URL });
-    await loose.request('no-branch');
-    expect(await loose.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'no-branch',
-      code: 'no_branch',
-    });
-  });
-
-  it('reports a git host that lacks the permission, or cannot see the repository', async () => {
-    // The App may not write pull requests on this installation.
-    const notes = await api.json<Project>('POST', '/api/projects', {
-      name: 'Notes',
-      repoUrl: 'https://github.example/readers/notes.git',
-      defaultBranch: 'main',
-    });
-    const from = await attached({ name: 'no permission', projectId: notes.id });
-    const repository = fake.repositories.find((candidate) => candidate.name === 'notes');
-    if (repository === undefined) throw new Error('missing repository');
-    fake.addBranch(repository, from.branch);
-    await from.request('no-permission');
-    expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'no-permission',
-      code: 'forbidden',
-      message:
-        'The git host refused: The GitHub App installation on readers/notes lacks the permission pull_requests: write',
-    });
-    const refused = await open(from.id, { title: 'feat: notes' });
-    expect(PullRequestApiErrorSchema.parse(await refused.json())).toMatchObject({
-      statusCode: 403,
-      code: 'forbidden',
-    });
-    expect(repository.pulls).toHaveLength(0);
-    expect(readOnly.permissions.pull_requests).toBe('read');
-
-    // The App is not installed on this repository.
-    const things = await api.json<Project>('POST', '/api/projects', {
-      name: 'Things',
-      repoUrl: 'https://github.example/elsewhere/things.git',
-      defaultBranch: 'main',
-    });
-    const unseen = await attached({ name: 'not installed', projectId: things.id });
-    const unavailable = await open(unseen.id, { title: 'feat: things' });
-    expect(PullRequestApiErrorSchema.parse(await unavailable.json())).toMatchObject({
-      statusCode: 422,
-      code: 'repository_unavailable',
-      message: "The server's identity on the git host cannot see elsewhere/things",
-    });
-
-    // A project on another host: the server's git host does not serve it.
-    const gitlab = await api.json<Project>('POST', '/api/projects', {
-      name: 'Elsewhere',
-      repoUrl: 'https://gitlab.example/acme/widgets.git',
-      defaultBranch: 'main',
-    });
-    const other = await attached({ name: 'another host', projectId: gitlab.id });
-    const requestsBefore = fake.requests.length;
-    const notServed = await open(other.id, { title: 'feat: elsewhere' });
-    expect(PullRequestApiErrorSchema.parse(await notServed.json())).toMatchObject({
-      statusCode: 501,
-      code: 'not_configured',
-    });
-    expect(fake.requests).toHaveLength(requestsBefore);
-  });
-
-  it('retries while the git host fails, then answers the failure', async () => {
-    const from = await worker('host is down');
-    push(from);
-    // The first attempt meets a failing host (the client's own retries included).
-    fake.failNext({ method: 'GET', path: /\/pulls$/, status: 503, times: 4 });
-    await from.request('flaky');
-    const linked = await from.runner.nextCommand('session.link_pull_request', 30_000);
-    expect(linked).toMatchObject({ requestId: 'flaky', origin: 'agent' });
-    expect(fake.requestsTo('GET', /\/pulls$/).filter((r) => r.status === 503)).toHaveLength(4);
-
-    // The last attempt answers what it met.
-    const down = await worker('host stays down');
-    push(down);
-    const [seq] = await down.emit({
-      type: 'turn.started',
-      payload: { turnId: 't1' },
-    });
-    expect(seq).toBe(2);
-    fake.failNext({ method: 'GET', path: /\/pulls$/, status: 503, times: 100 });
-    try {
-      const pullRequests = server.app.get(PullRequestsService);
-      // Not the event of a request: nothing to answer.
-      await pullRequests.answerRequest({ sessionId: down.id, seq: 2 }, attempt(3));
-      expect(await answers(down.id)).toEqual([]);
-      await query(
-        database.url,
-        `insert into session_events (session_id, seq, type, payload, created_at)
-         values ($1, 3, 'pull_request.requested', $2, now())`,
-        [
-          down.id,
-          JSON.stringify({
-            requestId: 'down',
-            turnId: null,
-            toolCallId: null,
-            title: 'feat: down',
-            body: '',
-            draft: false,
-          }),
-        ],
-      );
-      // An attempt that may be retried fails the job and answers nothing yet.
-      await expect(
-        pullRequests.answerRequest({ sessionId: down.id, seq: 3 }, attempt(0)),
-      ).rejects.toMatchObject({ code: 'host_unavailable' });
-      expect(await answers(down.id)).toEqual([]);
-      await pullRequests.answerRequest({ sessionId: down.id, seq: 3 }, attempt(3));
-    } finally {
-      fake.clearFaults();
+    run.conclusion = 'success';
+    const statuses: [state: string, item: string, combined: string][] = [
+      ['pending', 'pending', 'pending'],
+      ['success', 'passing', 'passing'],
+      ['failure', 'failing', 'failing'],
+      ['error', 'failing', 'failing'],
+    ];
+    for (const [state, item, combined] of statuses) {
+      fake.addStatus(widgets, sha, {
+        context: 'ci/legacy',
+        state,
+        targetUrl: 'https://ci.example/1',
+      });
+      const { checks } = await read();
+      expect(checks.state, state).toBe(combined);
+      expect(checks.items[1], state).toEqual({
+        name: 'ci/legacy',
+        state: item,
+        url: 'https://ci.example/1',
+      });
     }
-    expect(await down.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'down',
-      code: 'host_unavailable',
-      message: 'The git host failed or did not answer; try again',
-    });
+    // One check still runs while another failed: failing wins.
+    fake.addCheckRun(widgets, sha, { name: 'lint', status: 'in_progress' });
+    expect((await read()).checks.state).toBe('failing');
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'validating', state: 'checks_failed' });
   });
 
-  it('opens a pull request for the user, and links instead of duplicating', async () => {
-    const from = await worker('user asks');
-    const before = widgets.pulls.length;
-    // Not pushed yet: a clear refusal, and nothing opened.
-    const early = await open(from.id, { title: 'feat: for the user' });
-    expect(early.status).toBe(409);
-    expect(PullRequestApiErrorSchema.parse(await early.json())).toMatchObject({
-      statusCode: 409,
-      code: 'no_branch',
-      message: `Branch ${from.branch} is not on the git host yet: push it, then ask again`,
-    });
+  it('maps reviews to the review state', async () => {
+    // A new head commit without checks, so the review decides the card.
+    push(pull);
+    expect((await read()).reviews).toEqual({ state: 'required', items: [] });
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'in_review', state: 'awaiting_review' });
 
-    const head = push(from);
-    const response = await open(from.id, {
-      title: '  feat: for the user  ',
-      body: 'Why and how.',
-      draft: true,
-      // Not the caller's to choose.
-      head: 'main',
-      base: 'production',
-    });
-    expect(response.status).toBe(201);
-    const detail = PullRequestDetailSchema.parse(await response.json());
-    const number = before + 1;
-    expect(detail).toMatchObject({
-      host: 'github',
-      repository: { owner: 'acme', name: 'widgets' },
-      number,
-      url: `https://github.example/acme/widgets/pull/${number.toString()}`,
-      title: 'feat: for the user',
-      state: 'draft',
-      draft: true,
-      head: { ref: from.branch, sha: head },
-      base: { ref: 'main' },
-      commits: [],
-      checks: { state: 'none', items: [] },
-      reviews: { state: 'required', items: [] },
-      mergeability: { state: 'unknown', hostState: 'unknown' },
-      autoFixInProgress: false,
-      closedAt: null,
-      mergedAt: null,
-    });
-    expect(widgets.pulls.at(-1)).toMatchObject({
-      title: 'feat: for the user',
-      body: 'Why and how.',
-      draft: true,
-      head: { ref: from.branch },
-      base: { ref: 'main' },
-    });
-    // The timeline is told through the runner.
-    expect(await from.runner.nextCommand('session.link_pull_request')).toMatchObject({
-      requestId: null,
-      origin: 'user',
-      number,
-      draft: true,
-      headRef: from.branch,
-      baseRef: 'main',
-    });
-    expect(await link(from.id)).toMatchObject([{ number, origin: 'user' }]);
-
-    // Asked again: 200, the same pull request, no second one, no second line in the timeline.
-    const again = await open(from.id, { title: 'another title' });
-    expect(again.status).toBe(200);
-    expect(PullRequestDetailSchema.parse(await again.json())).toMatchObject({
-      number,
-      title: 'feat: for the user',
-    });
-    expect(widgets.pulls).toHaveLength(number);
-    expect(await answers(from.id)).toHaveLength(1);
-
-    // Two requests at the same moment: one pull request.
-    const twice = await worker('user asks twice');
-    push(twice);
-    const both = await Promise.all([
-      open(twice.id, { title: 'feat: at once' }),
-      open(twice.id, { title: 'feat: at once' }),
+    fake.addReview(pull, { user: 'alice', state: 'COMMENTED', body: 'A remark.' });
+    fake.addReview(pull, { user: 'bob', state: 'PENDING' });
+    let { reviews } = await read();
+    expect(reviews.state).toBe('required');
+    expect(
+      reviews.items.map((review) => [review.author, review.state, review.submittedAt === null]),
+    ).toEqual([
+      ['alice', 'commented', false],
+      ['bob', 'pending', true],
     ]);
-    expect(both.map((answer) => answer.status).sort()).toEqual([200, 201]);
-    const numbers = await Promise.all(
-      both.map(async (answer) => PullRequestDetailSchema.parse(await answer.json()).number),
-    );
-    expect(new Set(numbers).size).toBe(1);
-    expect(widgets.pulls.filter((pull) => pull.head.ref === twice.branch)).toHaveLength(1);
 
-    // Once it is closed, the next request opens a new one and the link follows.
-    const closed = widgets.pulls.find((pull) => pull.number === number);
-    if (closed === undefined) throw new Error('missing pull request');
-    closed.state = 'closed';
-    const reopened = await open(from.id, { title: 'feat: second try' });
-    expect(reopened.status).toBe(201);
-    const second = PullRequestDetailSchema.parse(await reopened.json());
-    expect(second.number).toBeGreaterThan(number);
-    expect(second).toMatchObject({ state: 'open', draft: false });
-    expect(await link(from.id)).toMatchObject([{ number: second.number, origin: 'user' }]);
-    expect(await from.runner.nextCommand('session.link_pull_request')).toMatchObject({
+    const changes = fake.addReview(pull, { user: 'alice', state: 'CHANGES_REQUESTED' });
+    ({ reviews } = await read());
+    expect(reviews.state).toBe('changes_requested');
+    expect(reviews.items.at(-1)).toMatchObject({
+      id: String(changes.id),
+      source: 'host',
+      author: 'alice',
+      state: 'changes_requested',
+      commitSha: pull.head.sha,
+      url: `${WEB}/acme/widgets/pull/${String(pull.number)}#pullrequestreview-${String(changes.id)}`,
+    });
+    expect(await cardOf(sessionId)).toMatchObject({
+      stage: 'in_review',
+      state: 'changes_requested',
+    });
+
+    // The host's clock moves on: a later review is the reviewer's latest decision.
+    fake.advance(60_000);
+    fake.addReview(pull, { user: 'alice', state: 'APPROVED' });
+    expect((await read()).reviews.state).toBe('approved');
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'ready', state: 'approved' });
+
+    fake.advance(60_000);
+    fake.addReview(pull, { user: 'carol', state: 'CHANGES_REQUESTED' });
+    expect((await read()).reviews.state).toBe('changes_requested');
+
+    // A dismissed review withdraws its author's decision.
+    fake.advance(60_000);
+    fake.addReview(pull, { user: 'carol', state: 'DISMISSED' });
+    expect((await read()).reviews.state).toBe('approved');
+    fake.advance(60_000);
+    fake.addReview(pull, { user: 'alice', state: 'DISMISSED' });
+    ({ reviews } = await read());
+    expect(reviews.state).toBe('required');
+    expect(reviews.items.map((review) => review.state)).toEqual([
+      'commented',
+      'pending',
+      'changes_requested',
+      'approved',
+      'changes_requested',
+      'dismissed',
+      'dismissed',
+    ]);
+  });
+
+  it('maps mergeability with the host’s reason', async () => {
+    const cases: [mergeable: boolean, hostState: string, state: string, reason: string][] = [
+      [true, 'clean', 'mergeable', 'clean'],
+      [true, 'has_hooks', 'mergeable', 'clean'],
+      [true, 'unstable', 'mergeable', 'unstable'],
+      [true, 'blocked', 'mergeable', 'blocked'],
+      [true, 'behind', 'mergeable', 'behind'],
+      [true, 'draft', 'mergeable', 'draft'],
+      [true, 'brand_new_state', 'mergeable', 'unknown'],
+      [false, 'dirty', 'conflicting', 'conflicting'],
+    ];
+    for (const [mergeable, hostState, state, reason] of cases) {
+      pull.mergeable = mergeable;
+      pull.mergeableState = hostState;
+      expect((await read()).mergeability, hostState).toEqual({ state, hostState: reason });
+    }
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'validating', state: 'not_mergeable' });
+    // The host has not computed it yet.
+    pull.mergeabilityComputed = false;
+    pull.updatedAt = new Date(fake.now()).toISOString();
+    expect((await read()).mergeability).toEqual({ state: 'unknown', hostState: 'unknown' });
+    pull.mergeable = true;
+    pull.mergeableState = 'clean';
+    expect((await read()).mergeability).toEqual({ state: 'mergeable', hostState: 'clean' });
+  });
+
+  it('maps the pull request state, the draft flag and the end of the sync', async () => {
+    pull.draft = true;
+    let detail = await read();
+    expect(detail).toMatchObject({ state: 'draft', draft: true });
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'building' });
+    pull.draft = false;
+    expect(await read()).toMatchObject({ state: 'open', draft: false });
+    expect((await existingRow(sessionId)).next_sync_at).not.toBeNull();
+
+    pull.state = 'closed';
+    pull.closedAt = new Date(fake.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    detail = await read();
+    expect(detail).toMatchObject({ state: 'closed', mergedAt: null });
+    expect(detail.closedAt).not.toBeNull();
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'building', state: 'closed' });
+    // Closed: the sync stops.
+    expect((await existingRow(sessionId)).next_sync_at).toBeNull();
+
+    // A closed draft keeps its flag; the state says closed.
+    pull.draft = true;
+    expect(await read()).toMatchObject({ state: 'closed', draft: true });
+    pull.draft = false;
+
+    pull.merged = true;
+    pull.mergedAt = pull.closedAt;
+    detail = await read();
+    expect(detail).toMatchObject({ state: 'merged' });
+    expect(detail.mergedAt).not.toBeNull();
+    expect(await cardOf(sessionId)).toMatchObject({ stage: 'ready', state: 'merged' });
+    expect((await existingRow(sessionId)).next_sync_at).toBeNull();
+    // Nothing reads it again until something asks.
+    const requests = callsAbout(pull).length;
+    await pass(sessionId);
+    expect(callsAbout(pull)).toHaveLength(requests);
+  });
+
+  it('follows a new pull request of the branch once the linked one was closed', async () => {
+    const session = await createSession('second try');
+    const first = openPull(session.branch ?? '');
+    expect((await syncNow(session.id)).number).toBe(first.number);
+    first.state = 'closed';
+    expect(await syncNow(session.id)).toMatchObject({ number: first.number, host_state: 'closed' });
+    const second = openPull(session.branch ?? '', { title: 'second try' });
+    expect(await syncNow(session.id)).toMatchObject({
       number: second.number,
-      origin: 'user',
+      host_state: 'open',
+      link_origin: 'detected',
     });
+    expect((await detailOf(session.id)).title).toBe('second try');
+  });
+});
+
+describe('cost and failures', () => {
+  it('revalidates with ETags: an unchanged pull request costs no quota and no write', async () => {
+    const session = await createSession('etag');
+    const pull = openPull(session.branch ?? '');
+    fake.addCommit(pull, { message: 'one', sha: pull.head.sha });
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build' });
+    const first = await syncNow(session.id);
+    expect(Object.keys(first.etags.parts ?? {}).sort()).toEqual([
+      'checkRuns',
+      'comments',
+      'commits',
+      'pullRequest',
+      'reviews',
+      'statuses',
+    ]);
+    for (const etag of Object.values(first.etags.parts ?? {})) expect(etag).toMatch(/^W\/"/);
+
+    // A mark in the stored copy shows whether a sync writes it again.
+    const mark = (): Promise<unknown> =>
+      stack.db
+        .updateTable('pull_requests')
+        .set({ title: 'stored copy' })
+        .where('session_id', '=', session.id)
+        .execute();
+    await mark();
+    const quota = fake.rateLimit.remaining;
+    const requests = callsAbout(pull).length;
+    const second = await syncNow(session.id);
+    const polled = callsAbout(pull).slice(requests);
+    // The pull request, its commits, check runs, statuses, reviews and comments.
+    expect(polled.map((request) => request.status)).toEqual([304, 304, 304, 304, 304, 304]);
+    for (const request of polled) expect(request.headers['if-none-match']).toMatch(/^W\/"/);
+    expect(fake.rateLimit.remaining).toBe(quota);
+    expect(second.etags).toEqual(first.etags);
+    expect(second.changed_at).toEqual(first.changed_at);
+    expect(second.synced_at?.getTime()).toBeGreaterThan(first.synced_at?.getTime() ?? 0);
+    // Same ETags as stored: the copy was left as it is.
+    expect(second.title).toBe('stored copy');
+
+    // Only what changed is downloaded and stored again.
+    const run = fake.addCheckRun(widgets, pull.head.sha, { name: 'lint', conclusion: 'failure' });
+    const before = callsAbout(pull).length;
+    const third = await syncNow(session.id);
+    expect(
+      callsAbout(pull)
+        .slice(before)
+        .map((request) => request.status),
+    ).toEqual([304, 304, 200, 304, 304, 304]);
+    expect(third.etags.parts?.checkRuns).not.toBe(first.etags.parts?.checkRuns);
+    expect(third.etags.parts?.commits).toBe(first.etags.parts?.commits);
+    expect(third.changed_at?.getTime()).toBeGreaterThan(first.changed_at?.getTime() ?? 0);
+    expect(third.checks_state).toBe('failing');
+    expect(third.title).toBe(pull.title);
+    expect(run.name).toBe('lint');
+
+    // After a restart the client has no cached answer: it downloads once,
+    // and the stored ETags say that nothing has to be written.
+    await restart();
+    await mark();
+    const afterRestart = callsAbout(pull).length;
+    const fourth = await syncNow(session.id);
+    const fresh = callsAbout(pull).slice(afterRestart);
+    expect(fresh.map((request) => request.status)).toEqual([200, 200, 200, 200, 200, 200]);
+    for (const request of fresh) expect(request.headers['if-none-match']).toBeUndefined();
+    expect(fourth.etags).toEqual(third.etags);
+    expect(fourth.changed_at).toEqual(third.changed_at);
+    expect(fourth.updated_at.getTime()).toBeGreaterThan(third.updated_at.getTime());
+    expect(fourth.title).toBe('stored copy');
+
+    // A copy in an older format is written again, whatever the ETags say.
+    await stack.db
+      .updateTable('pull_requests')
+      .set({ etags: JSON.stringify({ ...fourth.etags, version: 0 }) })
+      .where('session_id', '=', session.id)
+      .execute();
+    const fifth = await syncNow(session.id);
+    expect(fifth.title).toBe(pull.title);
+    expect(fifth.etags).toEqual(third.etags);
   });
 
-  it('links a pull request that was opened outside, as detected', async () => {
-    const from = await worker('opened by hand');
-    push(from);
-    // Opened on the host by someone, to another base first, then to the default branch.
-    fake.addBranch(widgets, 'release');
-    fake.addPullRequest(widgets, { head: from.branch, base: 'release', title: 'To the release' });
-    const byHand = fake.addPullRequest(widgets, { head: from.branch, title: 'By hand' });
-    const creations = fake.requestsTo('POST', /\/pulls$/).length;
+  it('adapts its period: often while checks run, less when quiet, never once merged', async () => {
+    const session = await createSession('periods');
+    const pull = openPull(session.branch ?? '');
+    const run = fake.addCheckRun(widgets, pull.head.sha, { name: 'build', status: 'in_progress' });
+    const delay = (row: PullRequestRow): number =>
+      (row.next_sync_at?.getTime() ?? 0) - row.updated_at.getTime();
 
-    const response = await open(from.id, { title: 'feat: mine' });
-    expect(response.status).toBe(200);
-    expect(PullRequestDetailSchema.parse(await response.json())).toMatchObject({
-      number: byHand.number,
-      title: 'By hand',
-      author: 'octocat',
-      base: { ref: 'main' },
-      mergeability: { state: 'mergeable', hostState: 'clean' },
-    });
-    expect(fake.requestsTo('POST', /\/pulls$/)).toHaveLength(creations);
-    expect(await link(from.id)).toMatchObject([{ number: byHand.number, origin: 'detected' }]);
-    expect(await from.runner.nextCommand('session.link_pull_request')).toMatchObject({
-      requestId: null,
-      origin: 'detected',
-      number: byHand.number,
-      title: 'By hand',
-    });
-  });
+    const running = await syncNow(session.id);
+    expect(delay(running)).toBe(SYNC_PERIODS_MS.fast);
+    run.status = 'completed';
+    run.conclusion = 'success';
+    // Just changed: still often.
+    expect(delay(await syncNow(session.id))).toBe(SYNC_PERIODS_MS.fast);
+    // An hour without a change, and a session that has been idle as long.
+    await stack.db
+      .updateTable('pull_requests')
+      .set({ changed_at: new Date(Date.now() - 3_600_000) })
+      .where('session_id', '=', session.id)
+      .execute();
+    await stack.db
+      .updateTable('sessions')
+      .set({ last_activity_at: new Date(Date.now() - 3_600_000) })
+      .where('id', '=', session.id)
+      .execute();
+    expect(delay(await syncNow(session.id))).toBe(SYNC_PERIODS_MS.quiet);
+    // The session works again: a push may come.
+    await stack.db
+      .updateTable('sessions')
+      .set({ last_activity_at: new Date() })
+      .where('id', '=', session.id)
+      .execute();
+    expect(delay(await syncNow(session.id))).toBe(SYNC_PERIODS_MS.fast);
 
-  it('opens and reuses a pull request from the session repository despite a same-owner fork', async () => {
-    const from = await worker('same branch name in a fork');
-    push(from);
-    const fork = fake.addRepository({ owner: widgets.owner, name: 'widgets-fork' });
-    const foreign = fake.addPullRequest(widgets, { head: from.branch, headRepository: fork });
-
-    const response = await open(from.id, { title: 'feat: from the session repository' });
-    expect(response.status).toBe(201);
-    const created = PullRequestDetailSchema.parse(await response.json());
-    expect(created.number).not.toBe(foreign.number);
-    expect(await link(from.id)).toMatchObject([{ number: created.number, origin: 'user' }]);
-
-    const again = await open(from.id, { title: 'feat: same session again' });
-    expect(again.status).toBe(200);
-    expect(PullRequestDetailSchema.parse(await again.json()).number).toBe(created.number);
-  });
-
-  it('refuses what is not a worker with a branch, and what is not a request', async () => {
-    const reviewer = await attached({ name: 'reviews', projectId: project.id, role: 'reviewer' });
-    const forbidden = await open(reviewer.id, { title: 'feat: no' });
-    expect(PullRequestApiErrorSchema.parse(await forbidden.json())).toMatchObject({
-      statusCode: 403,
-      code: 'forbidden',
-      message: 'Only a worker session opens a pull request',
-    });
-    const loose = await attached({ name: 'without project', repoUrl: WIDGETS_URL });
-    const noBranch = await open(loose.id, { title: 'feat: no' });
-    expect(PullRequestApiErrorSchema.parse(await noBranch.json())).toMatchObject({
-      statusCode: 409,
-      code: 'no_branch',
-    });
-
-    const from = await worker('bad requests');
-    for (const body of [{}, { title: '' }, { title: '   ' }, { title: 'x'.repeat(257) }]) {
-      expect((await open(from.id, body)).status).toBe(400);
+    // A dispatched row is out of reach until its job ends or its lease runs out.
+    await stack.pullRequests.requestSync(stack.db, [session.id]);
+    const worker = vi.spyOn(JobsService.prototype, 'hasPending').mockResolvedValue(true);
+    try {
+      await stack.sync.tick();
+    } finally {
+      worker.mockRestore();
     }
-    expect((await open(randomUUID(), { title: 'feat: nobody' })).status).toBe(404);
-    expect((await open('not-an-id', { title: 'feat: nobody' })).status).toBe(400);
-    // Only the owner's login opens it: not a runner token, not an anonymous call.
-    const anonymous = await fetch(`${server.url}/api/sessions/${from.id}/pull-request`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${sandboxes.tokenOf(from.session.sandboxId ?? '')}`,
-      },
-      body: JSON.stringify({ title: 'feat: as a runner' }),
-    });
-    expect(anonymous.status).toBe(401);
-    expect(widgets.pulls.filter((pull) => pull.head.ref === from.branch)).toHaveLength(0);
+    const leased = await existingRow(session.id);
+    expect((leased.next_sync_at?.getTime() ?? 0) - Date.now()).toBeGreaterThan(
+      SYNC_LEASE_MS - 30_000,
+    );
+
+    merge(pull);
+    expect((await syncNow(session.id)).next_sync_at).toBeNull();
   });
 
-  it('links without a command when no runner can write the event', async () => {
-    // A runner that does not know pull requests.
-    const older = await worker('older runner asks', ['git.branches']);
-    push(older);
-    const first = await open(older.id, { title: 'feat: older' });
-    expect(first.status).toBe(201);
-    expect(await link(older.id)).toHaveLength(1);
-    expect(await answers(older.id)).toEqual([]);
+  it('looks for a pull request while the session lives, and stops when it ended without one', async () => {
+    const worker = await startWorker('no pull request');
+    const delay = (row: PullRequestRow): number =>
+      (row.next_sync_at?.getTime() ?? 0) - row.updated_at.getTime();
+    expect(delay(await syncNow(worker.id))).toBe(SYNC_PERIODS_MS.discoveryActive);
+    await stack.db
+      .updateTable('sessions')
+      .set({ last_activity_at: new Date(Date.now() - 3_600_000) })
+      .where('id', '=', worker.id)
+      .execute();
+    expect(delay(await syncNow(worker.id))).toBe(SYNC_PERIODS_MS.discoveryIdle);
 
-    // A session that ended: its branch is still on the host.
-    const ended = await worker('ended');
-    push(ended);
-    await query(database.url, `update sessions set status = 'stopped' where id = $1`, [ended.id]);
-    const after = await open(ended.id, { title: 'feat: after the end' });
-    expect(after.status).toBe(201);
-    expect(await link(ended.id)).toMatchObject([{ origin: 'user' }]);
-    expect(await answers(ended.id)).toEqual([]);
-
-    // A command stored for a runner that knew, met by one that does not: settled, not resent.
-    const from = await worker('runner replaced');
-    push(from);
-    expect((await open(from.id, { title: 'feat: replaced' })).status).toBe(201);
+    await stack.api.json('POST', `/api/sessions/${worker.id}/stop`);
+    await worker.runner.nextCommand('session.detach');
+    await emit(worker, [{ type: 'session.detached', payload: { reason: 'stop_requested' } }]);
     await waitFor(
-      () => from.runner.received.find((m) => m.type === 'command') ?? undefined,
-      'the link command to reach the runner',
+      async () => ((await sessionOf(worker.id)).status === 'stopped' ? true : undefined),
+      'the session to stop',
     );
-    await from.runner.close();
-    const replacement = new FakeRunner(
-      server.url,
-      from.session.sandboxId ?? '',
-      sandboxes.tokenOf(from.session.sandboxId ?? ''),
-    );
-    runners.push(replacement);
-    await replacement.connect([{ sessionId: from.id, lastSeq: 1 }], ['git.branches']);
-    await waitFor(async () => {
-      const [stored] = await answers(from.id);
-      return stored?.status === 'rejected' ? true : undefined;
-    }, 'the command to be settled');
-    await sleep(200);
-    expect(replacement.received.filter((m) => m.type === 'command')).toEqual([]);
+    await worker.runner.close();
+    expect((await syncNow(worker.id)).next_sync_at).toBeNull();
   });
 
-  it('never puts a known secret in the pull request it opens', async () => {
-    const from = await worker('prints a token');
-    push(from);
-    // The session holds a git credential, and its agent quotes it in the title.
-    const answer = await fetch(`${server.url}${runnerGitCredentialPath(from.id)}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${sandboxes.tokenOf(from.session.sandboxId ?? '')}`,
-      },
-      body: JSON.stringify({ requestId: randomUUID(), operation: 'push', repoUrl: WIDGETS_URL }),
+  it('backs off until the rate limit ends, keeps the copy, and recovers', async () => {
+    const session = await createSession('rate limited');
+    const pull = openPull(session.branch ?? '');
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build' });
+    const good = await syncNow(session.id);
+    expect(good.checks_state).toBe('passing');
+
+    // The quota is spent for the next ten minutes.
+    const resetAt = Math.floor(fake.now() / 1000) + 600;
+    fake.rateLimit.remaining = 0;
+    fake.rateLimit.resetAt = resetAt;
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'lint', conclusion: 'failure' });
+    const requests = callsAbout(pull).length;
+    const limited = await syncNow(session.id);
+    expect(limited).toMatchObject({
+      sync_error_kind: 'rate_limited',
+      sync_failures: 1,
+      // What was known stays.
+      checks_state: 'passing',
+      number: pull.number,
     });
-    const { token } = GitCredentialResponseSchema.parse(await answer.json());
-    await from.request('leaky', `fix: use ${token}`);
-    const linked = await from.runner.nextCommand('session.link_pull_request');
-    expect(linked).toMatchObject({ requestId: 'leaky', title: 'fix: use [redacted]' });
-    const pull = widgets.pulls.find((candidate) => candidate.head.ref === from.branch);
-    expect(pull?.title).toBe('fix: use [redacted]');
-    expect(JSON.stringify(widgets.pulls)).not.toContain(token);
-  });
+    expect(limited.sync_error).toContain('rate limited by GitHub until');
+    expect(limited.synced_at).toEqual(good.synced_at);
+    const wait = (limited.next_sync_at?.getTime() ?? 0) - limited.updated_at.getTime();
+    expect(wait).toBeGreaterThan(590_000);
+    expect(wait).toBeLessThan(615_000);
+    // One refused request told the client; it does not ask again before the end.
+    expect(
+      callsAbout(pull)
+        .slice(requests)
+        .map((request) => request.status),
+    ).toEqual([403]);
+    expect((await sessionOf(session.id)).pullRequest?.checks).toBe('passing');
 
-  it('never forwards a token of the host to a pull request, even one it does not remember', async () => {
-    // Tokens that are valid and that this server process never saw issued:
-    // what a server that restarted faces. In both forms the host issues (the
-    // long one of today does not fit in a title).
-    const installation = fake.installations[0];
-    if (installation === undefined) throw new Error('missing installation');
-    const short = fake.issueToken(installation, [widgets], { contents: 'write' }).token;
-    fake.tokenFormat = 'stateless';
-    const long = fake.issueToken(installation, [widgets], { contents: 'write' }).token;
-    fake.tokenFormat = 'legacy';
-    expect(short).toHaveLength(40);
-    expect(long.length).toBeGreaterThan(450);
+    // Not due: passes dispatch nothing, the host is left alone.
+    await stack.db
+      .updateTable('pull_requests')
+      .set({ next_sync_at: limited.next_sync_at })
+      .where('session_id', '=', session.id)
+      .execute();
+    await pass(session.id);
+    await pass(session.id);
+    expect(callsAbout(pull)).toHaveLength(requests + 1);
+    expect((await existingRow(session.id)).updated_at).toEqual(limited.updated_at);
 
-    // Asked by the agent: the event is stored without them, and so is what is opened.
-    const agent = await worker('quotes old tokens');
-    push(agent);
-    await agent.emit({
-      type: 'pull_request.requested',
-      payload: {
-        requestId: 'old-tokens',
-        turnId: null,
-        toolCallId: null,
-        title: `fix: use ${short}`,
-        body: `It was ${long}.`,
-        draft: false,
-      },
-    });
-    expect(await agent.runner.nextCommand('session.link_pull_request')).toMatchObject({
-      requestId: 'old-tokens',
-      title: 'fix: use [redacted]',
-    });
-    expect(widgets.pulls.find((pull) => pull.head.ref === agent.branch)).toMatchObject({
-      title: 'fix: use [redacted]',
-      body: 'It was [redacted].',
-    });
-    const stored = JSON.stringify(
-      EventsPageSchema.parse(await api.json('GET', `/api/sessions/${agent.id}/events`)),
-    );
-    expect(stored).toContain('fix: use [redacted]');
-    for (const token of [short, long]) expect(stored).not.toContain(token);
+    // The backoff is a row: a restarted server still waits.
+    await restart();
+    await pass(session.id);
+    expect(callsAbout(pull)).toHaveLength(requests + 1);
 
-    // Asked by the user, who pasted them.
-    const user = await worker('pastes old tokens');
-    push(user);
-    const response = await open(user.id, { title: `feat: ${short}`, body: `It was ${long}.` });
-    expect(response.status).toBe(201);
-    expect(PullRequestDetailSchema.parse(await response.json()).title).toBe('feat: [redacted]');
-    expect(widgets.pulls.find((pull) => pull.head.ref === user.branch)).toMatchObject({
-      title: 'feat: [redacted]',
-      body: 'It was [redacted].',
-    });
-    for (const token of [short, long]) expect(JSON.stringify(widgets.pulls)).not.toContain(token);
-  });
-
-  it('drops an agent request from a runner that never announced pull requests', async () => {
-    // A sandbox can write the event without announcing anything.
-    const silent = await worker('silent runner', ['git.branches']);
-    push(silent);
-    await silent.request('uninvited');
-    // Requests are handled in order: once the next one is answered, this one was handled.
-    const witness = await worker('witness');
-    await witness.request('after');
-    expect(await witness.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'after',
-      code: 'no_branch',
-    });
-
-    // The git host was not asked about it, and nothing was opened or stored.
-    const about = fake.requests.filter(
-      (request) =>
-        request.path.includes(silent.branch) || (request.query.head ?? '').includes(silent.branch),
-    );
-    expect(about).toEqual([]);
-    expect(widgets.pulls.filter((pull) => pull.head.ref === silent.branch)).toEqual([]);
-    expect(await link(silent.id)).toEqual([]);
-    expect(await answers(silent.id)).toEqual([]);
-
-    // The user's route still opens the pull request of such a session.
-    expect((await open(silent.id, { title: 'feat: by the user' })).status).toBe(201);
-  });
-
-  it("bounds how many pull requests a session's agent can make the server ask for", async () => {
-    const from = await worker('asks in a loop');
-    // Nothing is pushed: each request costs the host two calls and is refused.
-    const loop = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT }, (_, index) => `loop-${index}`);
-    for (const requestId of loop) await from.request(requestId);
-    for (const requestId of loop) {
-      expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-        requestId,
-        code: 'no_branch',
-      });
-    }
-    // The oldest request that was let through.
-    const [{ oldest } = { oldest: new Date(Number.NaN) }] = await query<{ oldest: Date }>(
-      database.url,
-      'select min(admitted_at) as oldest from session_pull_request_admissions where session_id = $1',
-      [from.id],
-    );
-
-    // The next one is answered without asking the host.
-    const asked = fake.requests.length;
-    await from.request('one-too-many');
-    const limited = await from.runner.nextCommand('session.fail_pull_request');
-    expect(limited).toMatchObject({ requestId: 'one-too-many', code: 'rate_limited' });
-    // It says when the oldest request that was let through leaves the window.
-    expect(limited.message).toBe(
-      `Too many pull requests asked for this session; ask again after ${new Date(
-        oldest.getTime() + PULL_REQUEST_REQUEST_WINDOW_MS,
-      ).toISOString()}`,
-    );
-    expect(fake.requests).toHaveLength(asked);
-
-    // The limit is the session's: another one is answered, and so is the user.
-    const other = await worker('asks once');
-    await other.request('mine');
-    expect(await other.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'mine',
-      code: 'no_branch',
-    });
-    expect((await open(from.id, { title: 'feat: by the user' })).status).toBe(409);
-    expect(fake.requests.length).toBeGreaterThan(asked);
-
-    // Once the window has passed (its requests are ten minutes older), it is handled again.
-    await age(from.id, PULL_REQUEST_REQUEST_WINDOW_MS / 1000 + 1);
-    await from.request('later');
-    expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
-      requestId: 'later',
-      code: 'no_branch',
+    // The limit ends.
+    fake.rateLimit.remaining = fake.rateLimit.limit;
+    const recovered = await syncNow(session.id);
+    expect(recovered).toMatchObject({
+      sync_error: null,
+      sync_error_kind: null,
+      sync_failures: 0,
+      checks_state: 'failing',
     });
   });
 
-  it('reserves a place in the quota before the git host is asked, and keeps it over retries', async () => {
-    const from = await worker('host fails in a loop');
-    const pullRequests = server.app.get(PullRequestsService);
-    const all = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT + 1 }, (_, index) => index);
-    for (const index of all) await storeRequest(from.id, 2 + index, `failing-${index}`);
-    // The host refuses the server's token: an attempt fails, and the job will try again.
-    fake.failNext({ method: 'GET', path: /\/pulls$/, status: 401, times: 10_000 });
+  it('backs off exponentially while the host fails, and long when it cannot see the repository', async () => {
+    const session = await createSession('host down');
+    openPull(session.branch ?? '');
+    await syncNow(session.id);
+    const wait = (row: PullRequestRow): number =>
+      (row.next_sync_at?.getTime() ?? 0) - row.updated_at.getTime();
+
+    // Every attempt of the client fails (it retries a GET three times).
+    fake.failNext({ path: /\/pulls\/\d+$/, status: 502, times: 8 });
+    const first = await syncNow(session.id);
+    expect(first).toMatchObject({ sync_error_kind: 'server', sync_failures: 1 });
+    expect(wait(first)).toBeGreaterThanOrEqual(ERROR_BACKOFF_BASE_MS);
+    expect(wait(first)).toBeLessThan(ERROR_BACKOFF_BASE_MS + 5_000);
+    const second = await syncNow(session.id);
+    expect(second).toMatchObject({ sync_error_kind: 'server', sync_failures: 2 });
+    expect(wait(second)).toBeGreaterThanOrEqual(2 * ERROR_BACKOFF_BASE_MS);
+    expect(wait(second)).toBeLessThan(2 * ERROR_BACKOFF_BASE_MS + 5_000);
+    expect(await syncNow(session.id)).toMatchObject({ sync_error: null, sync_failures: 0 });
+
+    // A repository the App is not installed on.
+    const gadgets = fake.addRepository({ owner: 'acme', name: 'gadgets', installed: false });
+    const elsewhere = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'gadgets',
+      repoUrl: `${WEB}/acme/gadgets`,
+    });
+    const blind = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'not installed',
+      projectId: elsewhere.id,
+    });
+    const refused = await syncNow(blind.id);
+    expect(refused).toMatchObject({ sync_error_kind: 'not_found', sync_failures: 1, number: null });
+    expect(wait(refused)).toBeGreaterThanOrEqual(ACCESS_BACKOFF_MS);
+    expect(gadgets.pulls).toEqual([]);
+  });
+
+  it('keeps a part the App may not read out of the copy, and the rest working', async () => {
+    const limited = fake.addInstallation({
+      account: 'nochecks',
+      permissions: { metadata: 'read', contents: 'write', pull_requests: 'write' },
+    });
+    const repository = fake.addRepository({ owner: 'nochecks', name: 'tool' });
+    expect(limited.repositoryIds.has(repository.id)).toBe(true);
+    const tool = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'tool',
+      repoUrl: `${WEB}/nochecks/tool`,
+    });
+    const session = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'no checks permission',
+      projectId: tool.id,
+    });
+    fake.addBranch(repository, session.branch ?? '');
+    const pull = fake.addPullRequest(repository, { head: session.branch ?? '' });
+    fake.addCheckRun(repository, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    fake.addReview(pull, { user: 'alice', state: 'APPROVED' });
+
+    const row = await syncNow(session.id);
+    expect(row).toMatchObject({
+      number: pull.number,
+      sync_error: null,
+      checks_state: 'none',
+      review_state: 'approved',
+    });
+    expect(row.etags.parts).toMatchObject({ checkRuns: 'unreadable', statuses: 'unreadable' });
+    // And it is not written again at every read for that.
+    const again = await syncNow(session.id);
+    expect(again.changed_at).toEqual(row.changed_at);
+  });
+});
+
+describe('Automatically fix CI failures', () => {
+  it('prompts the worker once per failing head, shows the fix on the board, and stops after three', async () => {
+    const worker = await startWorker('ci fix');
     try {
-      for (const index of all.slice(0, PULL_REQUEST_REQUEST_LIMIT)) {
-        await expect(
-          pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0)),
-        ).rejects.toMatchObject({ code: 'host_unavailable' });
-      }
-      // None has an answer yet, and every one of them was sent to the host:
-      // the next request is refused without asking it.
-      expect(await answers(from.id)).toEqual([]);
-      const asked = fake.requests.length;
-      await pullRequests.answerRequest(
-        { sessionId: from.id, seq: 2 + PULL_REQUEST_REQUEST_LIMIT },
-        attempt(0),
+      const pull = openPull(worker.branch);
+      const first = pull.head.sha;
+      const run = fake.addCheckRun(widgets, first, { name: 'build', status: 'in_progress' });
+      const lint = fake.addCheckRun(widgets, first, { name: 'lint', status: 'in_progress' });
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+
+      // One check failed, another still runs: the prompt waits for the whole picture.
+      run.status = 'completed';
+      run.conclusion = 'failure';
+      run.title = '2 errors';
+      run.summary = 'src/a.ts(3,1): error TS2322';
+      expect((await syncNow(worker.id)).checks_state).toBe('failing');
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+
+      lint.status = 'completed';
+      lint.conclusion = 'success';
+      fake.addStatus(widgets, first, {
+        context: 'ci/legacy',
+        state: 'error',
+        description: 'Legacy pipeline crashed',
+        targetUrl: 'https://ci.example/legacy/7',
+      });
+      const stored = await syncNow(worker.id);
+      const [prompt, ...others] = await commandsOf(worker.id, 'session.prompt');
+      expect(others).toEqual([]);
+      expect(PromptSourceSchema.parse(prompt?.source)).toEqual({
+        kind: 'ci_failure',
+        pullRequestNumber: pull.number,
+        headCommit: first,
+        attempt: 1,
+        checks: ['build', 'ci/legacy'],
+      });
+      // Names, summaries and links of the failing checks.
+      expect(prompt?.text).toContain(`pull request #${String(pull.number)}`);
+      expect(prompt?.text).toContain(`1. build\n   ${WEB}/acme/widgets/runs/${String(run.id)}`);
+      expect(prompt?.text).toContain('2 errors\n   src/a.ts(3,1): error TS2322');
+      expect(prompt?.text).toContain(
+        '2. ci/legacy\n   https://ci.example/legacy/7\n   Legacy pipeline crashed',
       );
-      expect(fake.requests).toHaveLength(asked);
-      expect(await codes(from.id)).toEqual(['rate_limited']);
-
-      // A retry of an admitted request keeps its place: it reaches the host again.
-      await expect(
-        pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(1)),
-      ).rejects.toMatchObject({ code: 'host_unavailable' });
-      expect(fake.requests.length).toBeGreaterThan(asked);
-    } finally {
-      fake.clearFaults();
-    }
-    // Its last attempt, the host being back, answers it.
-    await pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(3));
-    expect(await codes(from.id)).toEqual(['rate_limited', 'no_branch']);
-  });
-
-  it('only lets the admitted event reuse a pull request reservation', async () => {
-    const from = await worker('repeats a request id while its job is waiting to retry');
-    const pullRequests = server.app.get(PullRequestsService);
-    const original = { sessionId: from.id, seq: 2 };
-    const duplicate = { sessionId: from.id, seq: 3 };
-    await storeRequest(from.id, original.seq, 'reused');
-    await storeRequest(from.id, duplicate.seq, 'reused');
-
-    fake.failNext({ method: 'GET', path: /\/pulls$/, status: 401, times: 10_000 });
-    try {
-      await expect(pullRequests.answerRequest(original, attempt(0))).rejects.toMatchObject({
-        code: 'host_unavailable',
+      expect(prompt?.text).not.toContain('lint');
+      expect(stored).toMatchObject({
+        auto_fix_command_id: prompt?.commandId,
+        auto_fix_in_progress: false,
+        ci_fix_attempts: 1,
       });
-      expect(await answers(from.id)).toEqual([]);
-      const asked = fake.requests.length;
-      await pullRequests.answerRequest(duplicate, attempt(0));
-      expect(fake.requests).toHaveLength(asked);
-      expect(await answers(from.id)).toEqual([]);
+      expect(await actionsOf(worker.id)).toContainEqual({ kind: 'ci_failure', key: first });
+      // Stored, not started: the card says what is wrong.
+      expect(await cardOf(worker.id)).toMatchObject({
+        stage: 'validating',
+        state: 'checks_failed',
+      });
+
+      // The runner takes the prompt: from its user.message on, a fix is in progress.
+      const taken = await worker.runner.nextCommand('session.prompt');
+      expect(taken.commandId).toBe(prompt?.commandId);
+      await emit(worker, [
+        {
+          type: 'user.message',
+          payload: { commandId: taken.commandId, text: taken.text, source: taken.source },
+        },
+      ]);
+      await pass(worker.id);
+      expect((await sessionOf(worker.id)).pullRequest?.autoFixInProgress).toBe(true);
+      await emit(worker, [
+        { type: 'turn.started', payload: { turnId: 't1', commandId: taken.commandId } },
+      ]);
+      await pass(worker.id);
+      expect(await cardOf(worker.id)).toMatchObject({ stage: 'validating', state: 'fixing_ci' });
+      expect((await detailOf(worker.id)).autoFixInProgress).toBe(true);
+
+      // Same head, fix in flight: nothing more is sent.
+      await syncNow(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+
+      // The turn ends without a push: the card is back to "Checks failed", and
+      // the same head is not prompted for again.
+      await emit(worker, [
+        { type: 'turn.completed', payload: { turnId: 't1', stopReason: 'end_turn', usage: null } },
+      ]);
+      await pass(worker.id);
+      expect((await sessionOf(worker.id)).pullRequest?.autoFixInProgress).toBe(false);
+      expect(await cardOf(worker.id)).toMatchObject({ state: 'checks_failed' });
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+      expect((await existingRow(worker.id)).auto_fix_command_id).toBeNull();
+
+      // Two more heads fail: attempts 2 and 3.
+      for (const attempt of [2, 3]) {
+        const sha = push(pull);
+        fake.addCheckRun(widgets, sha, { name: 'build', conclusion: 'failure' });
+        await syncNow(worker.id);
+        const prompts = await commandsOf(worker.id, 'session.prompt');
+        expect(prompts).toHaveLength(attempt);
+        expect(prompts.at(-1)?.source).toMatchObject({
+          kind: 'ci_failure',
+          headCommit: sha,
+          attempt,
+        });
+        await runFix(worker);
+      }
+      // A fourth failing head: the server stops, the card stays on "Checks failed".
+      const fourth = push(pull);
+      fake.addCheckRun(widgets, fourth, { name: 'build', conclusion: 'failure' });
+      expect(await syncNow(worker.id)).toMatchObject({
+        ci_fix_attempts: 3,
+        checks_state: 'failing',
+      });
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(3);
+      expect(await cardOf(worker.id)).toMatchObject({ state: 'checks_failed' });
+
+      // The checks pass: the count starts again.
+      const green = push(pull);
+      fake.addCheckRun(widgets, green, { name: 'build' });
+      expect(await syncNow(worker.id)).toMatchObject({
+        ci_fix_attempts: 0,
+        checks_state: 'passing',
+      });
+      const red = push(pull);
+      fake.addCheckRun(widgets, red, { name: 'build', conclusion: 'timed_out' });
+      await syncNow(worker.id);
+      const prompts = await commandsOf(worker.id, 'session.prompt');
+      expect(prompts).toHaveLength(4);
+      expect(prompts.at(-1)?.source).toMatchObject({ headCommit: red, attempt: 1 });
     } finally {
-      fake.clearFaults();
+      await worker.runner.close();
     }
-
-    await pullRequests.answerRequest(original, attempt(1));
-    expect(await codes(from.id)).toEqual(['no_branch']);
   });
 
-  it('admits exactly the quota when requests are handled at the same moment', async () => {
-    // Two server instances, or two workers of one, taking jobs together.
-    const from = await worker('asks from everywhere');
-    const pullRequests = server.app.get(PullRequestsService);
-    const all = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT + 5 }, (_, index) => index);
-    for (const index of all) await storeRequest(from.id, 2 + index, `together-${index}`);
-    await Promise.all(
-      all.map((index) =>
-        pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0)),
-      ),
-    );
-    const answered = await codes(from.id);
-    expect(answered.filter((code) => code === 'no_branch')).toHaveLength(
-      PULL_REQUEST_REQUEST_LIMIT,
-    );
-    expect(answered.filter((code) => code === 'rate_limited')).toHaveLength(5);
+  it('fires once across a restart, with the prompt still on its way', async () => {
+    const worker = await startWorker('ci restart');
+    try {
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, {
+        name: 'build',
+        conclusion: 'failure',
+        // A check that prints a secret the server knows: it never reaches the prompt.
+        summary: `deploy failed with key ${WEBHOOK_SECRET}`,
+      });
+      const stored = await syncNow(worker.id);
+      const [sent, ...more] = await commandsOf(worker.id, 'session.prompt');
+      expect(more).toEqual([]);
+      expect(sent?.text).toContain('deploy failed with key [redacted]');
+      expect(stored.auto_fix_command_id).not.toBeNull();
+
+      // The server stops before the runner took the prompt.
+      await restart();
+      const after = await syncNow(worker.id);
+      expect(after.auto_fix_command_id).toBe(stored.auto_fix_command_id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+
+      // The runner reconnects and gets the one prompt that was recorded.
+      await reconnect(worker);
+      const prompt = await runFix(worker);
+      expect(prompt.commandId).toBe(stored.auto_fix_command_id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+      expect((await actionsOf(worker.id)).filter((action) => action.kind === 'ci_failure')).toEqual(
+        [{ kind: 'ci_failure', key: pull.head.sha }],
+      );
+    } finally {
+      await worker.runner.close();
+    }
   });
 
-  it('serves the agent again at the time it was told, whatever it asked meanwhile', async () => {
-    const from = await worker('asks far too often');
-    const pullRequests = server.app.get(PullRequestsService);
-    const handle = async (index: number): Promise<void> => {
-      await storeRequest(from.id, 2 + index, `burst-${index}`);
-      await pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0));
+  it('never fires with the toggle off, for an archived session, or for one that stopped', async () => {
+    const worker = await startWorker('ci quiet');
+    try {
+      await setAutomation(worker.id, { fixCiFailures: false });
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+      expect((await syncNow(worker.id)).checks_state).toBe('failing');
+      pull.mergeable = false;
+      pull.mergeableState = 'dirty';
+      expect((await syncNow(worker.id)).mergeability).toBe('conflicting');
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+
+      // Archived, then switched on: an archived session is not even read.
+      await stack.api.json('PATCH', `/api/sessions/${worker.id}`, { archived: true });
+      await setAutomation(worker.id, { fixCiFailures: true });
+      const requests = callsAbout(pull).length;
+      await pass(worker.id);
+      await pass(worker.id);
+      expect(callsAbout(pull)).toHaveLength(requests);
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+
+      // Unarchived and stopped: read again, never prompted.
+      await stack.api.json('PATCH', `/api/sessions/${worker.id}`, { archived: false });
+      await stack.api.json('POST', `/api/sessions/${worker.id}/stop`);
+      await worker.runner.nextCommand('session.detach');
+      await emit(worker, [{ type: 'session.detached', payload: { reason: 'stop_requested' } }]);
+      await waitFor(
+        async () => ((await sessionOf(worker.id)).status === 'stopped' ? true : undefined),
+        'the session to stop',
+      );
+      const stopped = await syncNow(worker.id);
+      expect(stopped).toMatchObject({ checks_state: 'failing', sync_error: null });
+      expect(stopped.next_sync_at).not.toBeNull();
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+      expect(await actionsOf(worker.id)).toEqual([{ kind: 'link', key: String(pull.number) }]);
+      // The stopped worker keeps its card, with the state of its pull request.
+      expect(await cardOf(worker.id)).toMatchObject({
+        stage: 'validating',
+        state: 'checks_failed',
+      });
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('sends nothing to a runner that cannot mark the prompt, then once to one that can', async () => {
+    const worker = await startWorker('ci old runner', []);
+    try {
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+      await syncNow(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+      expect(await actionsOf(worker.id)).toEqual([]);
+
+      await reconnect(worker, ['prompt.source']);
+      await syncNow(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('never delivers a prompt with a source, or the link, to a runner that came back without the capability', async () => {
+    const worker = await startWorker('downgraded runner');
+    try {
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+      const stored = await syncNow(worker.id);
+      expect(stored.auto_fix_command_id).not.toBeNull();
+      // Both commands wait in the outbox when the runner is replaced by an older one.
+      await reconnect(worker, []);
+      await waitFor(async () => {
+        const rows = await stack.db
+          .selectFrom('runner_commands')
+          .select(['kind', 'status'])
+          .where('session_id', '=', worker.id)
+          .where('kind', 'in', ['session.prompt', 'session.link_pull_request'])
+          .execute();
+        return rows.length === 2 && rows.every((row) => row.status === 'rejected')
+          ? true
+          : undefined;
+      }, 'both commands to be refused');
+      expect(
+        worker.runner.received.filter(
+          (message) => message.type === 'command' && message.command.kind !== 'session.attach',
+        ),
+      ).toEqual([]);
+      // The fix is over, and that head is not prompted for again.
+      await pass(worker.id);
+      expect(await existingRow(worker.id)).toMatchObject({
+        auto_fix_command_id: null,
+        auto_fix_in_progress: false,
+      });
+      await reconnect(worker, RUNNER);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('prompts for a conflict with the base branch, once per head, when the toggle is on', async () => {
+    const worker = await startWorker('conflict');
+    try {
+      const pull = openPull(worker.branch);
+      await syncNow(worker.id);
+      pull.mergeable = false;
+      pull.mergeableState = 'dirty';
+      pull.updatedAt = new Date(fake.now() + 1000).toISOString();
+      expect(await syncNow(worker.id)).toMatchObject({
+        mergeability: 'conflicting',
+        conflict_episode: 1,
+        conflict_fix_attempts: 1,
+      });
+      const [prompt, ...others] = await commandsOf(worker.id, 'session.prompt');
+      expect(others).toEqual([]);
+      expect(PromptSourceSchema.parse(prompt?.source)).toEqual({
+        kind: 'merge_conflict',
+        pullRequestNumber: pull.number,
+        baseRef: 'main',
+        attempt: 1,
+      });
+      expect(prompt?.text).toContain('conflicts with its base branch main');
+      await runFix(worker, false);
+      expect(await cardOf(worker.id)).toMatchObject({
+        stage: 'validating',
+        state: 'fixing_conflicts',
+      });
+      await emit(worker, [
+        {
+          type: 'turn.completed',
+          payload: {
+            turnId: `turn-${String(worker.seq - 2)}`,
+            stopReason: 'end_turn',
+            usage: null,
+          },
+        },
+      ]);
+      await pass(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+
+      // Resolved, then the base moves again: another episode, counted from one.
+      pull.mergeable = true;
+      pull.mergeableState = 'clean';
+      expect(await syncNow(worker.id)).toMatchObject({
+        mergeability: 'mergeable',
+        conflict_fix_attempts: 0,
+      });
+      pull.mergeable = false;
+      pull.mergeableState = 'dirty';
+      expect(await syncNow(worker.id)).toMatchObject({
+        conflict_episode: 2,
+        conflict_fix_attempts: 1,
+      });
+      const prompts = await commandsOf(worker.id, 'session.prompt');
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]?.source).toMatchObject({ kind: 'merge_conflict', attempt: 1 });
+    } finally {
+      await worker.runner.close();
+    }
+  });
+});
+
+describe('Automatically fix review comments', () => {
+  it('sends each review comment once, the new ones only, across a restart', async () => {
+    const worker = await startWorker('review fix');
+    try {
+      const pull = openPull(worker.branch);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+
+      const review = fake.addReview(pull, {
+        user: 'reviewer',
+        state: 'CHANGES_REQUESTED',
+        body: 'Please handle the failure paths.',
+      });
+      const inline = fake.addReviewComment(pull, {
+        user: 'reviewer',
+        body: 'Handle the error.',
+        path: 'src/a.ts',
+        line: 12,
+        reviewId: review.id,
+      });
+      fake.addReviewComment(pull, {
+        user: 'bystander',
+        body: 'Rename this.',
+        path: 'src/b.ts',
+        line: null,
+      });
+      await syncNow(worker.id);
+      const [first, ...others] = await commandsOf(worker.id, 'session.prompt');
+      expect(others).toEqual([]);
+      expect(PromptSourceSchema.parse(first?.source)).toEqual({
+        kind: 'review_comments',
+        pullRequestNumber: pull.number,
+        origin: 'host',
+        reviewId: null,
+        commentCount: 3,
+      });
+      expect(first?.text).toContain('Review by reviewer (changes requested)');
+      expect(first?.text).toContain('Please handle the failure paths.');
+      expect(first?.text).toContain(
+        `src/a.ts, line 12 (by reviewer)\n   ${WEB}/acme/widgets/pull/${String(pull.number)}#discussion_r${String(inline.id)}\n   Handle the error.`,
+      );
+      expect(first?.text).toContain('src/b.ts (by bystander)');
+      expect(await cardOf(worker.id)).toMatchObject({
+        stage: 'in_review',
+        state: 'changes_requested',
+      });
+
+      // While the worker addresses them, the card says so, and nothing more is sent.
+      const taken = await runFix(worker, false);
+      expect(taken.commandId).toBe(first?.commandId);
+      expect(await cardOf(worker.id)).toMatchObject({ state: 'fixing_review' });
+      fake.addReviewComment(pull, { user: 'reviewer', body: 'One more thing.', path: 'src/c.ts' });
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+
+      // The server restarts in the middle of the fix.
+      await restart();
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+      await reconnect(worker);
+      await emit(worker, [
+        {
+          type: 'turn.completed',
+          payload: {
+            turnId: `turn-${String(worker.seq - 2)}`,
+            stopReason: 'end_turn',
+            usage: null,
+          },
+        },
+      ]);
+      await pass(worker.id);
+
+      // The fix ended: the comment that arrived meanwhile goes out, alone.
+      await syncNow(worker.id);
+      const prompts = await commandsOf(worker.id, 'session.prompt');
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]?.source).toMatchObject({ kind: 'review_comments', commentCount: 1 });
+      expect(prompts[1]?.text).toContain('One more thing.');
+      expect(prompts[1]?.text).not.toContain('Handle the error.');
+      await runFix(worker);
+
+      // An edited comment is the same comment.
+      const edited = pull.comments[0];
+      if (edited !== undefined) {
+        edited.body = 'Handle the error, please.';
+        edited.updatedAt = new Date(fake.now() + 5000).toISOString();
+      }
+      await syncNow(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(2);
+      expect(
+        (await actionsOf(worker.id)).filter((action) => action.kind === 'review_comment'),
+      ).toHaveLength(4);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('reads no comment with the toggle off, and sends what is there once it is switched on', async () => {
+    const worker = await startWorker('review toggle');
+    try {
+      await setAutomation(worker.id, { fixReviewComments: false });
+      const pull = openPull(worker.branch);
+      fake.addReviewComment(pull, { user: 'reviewer', body: 'Too slow.', path: 'src/a.ts' });
+      await syncNow(worker.id);
+      await syncNow(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+      expect(fake.requestsTo('GET', new RegExp(`/pulls/${String(pull.number)}/comments$`))).toEqual(
+        [],
+      );
+
+      // Switched on: the next dispatcher pass notices, nobody has to ask for a sync.
+      await settle(worker.id);
+      const due = (await existingRow(worker.id)).next_sync_at?.getTime() ?? 0;
+      expect(due).toBeGreaterThan(Date.now() + 5_000);
+      await setAutomation(worker.id, { fixReviewComments: true });
+      await pass(worker.id);
+      const prompts = await commandsOf(worker.id, 'session.prompt');
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]?.source).toMatchObject({ kind: 'review_comments', commentCount: 1 });
+
+      // Archived: a new comment waits.
+      await runFix(worker);
+      await stack.api.json('PATCH', `/api/sessions/${worker.id}`, { archived: true });
+      fake.addReviewComment(pull, { user: 'reviewer', body: 'And this.', path: 'src/a.ts' });
+      await pass(worker.id);
+      await pass(worker.id);
+      expect(await commandsOf(worker.id, 'session.prompt')).toHaveLength(1);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+});
+
+describe('Archive on merge', () => {
+  it('archives the session once when its pull request is merged', async () => {
+    const worker = await startWorker('archive me');
+    try {
+      await setAutomation(worker.id, { archiveOnMerge: true });
+      const pull = openPull(worker.branch);
+      await syncNow(worker.id);
+      expect((await sessionOf(worker.id)).archivedAt).toBeNull();
+
+      // Closed without merging is not a merge.
+      pull.state = 'closed';
+      await syncNow(worker.id);
+      expect((await sessionOf(worker.id)).archivedAt).toBeNull();
+
+      merge(pull);
+      const row = await syncNow(worker.id);
+      expect(row).toMatchObject({ state: 'merged', next_sync_at: null });
+      const archived = await sessionOf(worker.id);
+      expect(archived.archivedAt).not.toBeNull();
+      expect(archived.pullRequest?.state).toBe('merged');
+      // Archiving does not stop the session.
+      expect(archived.status).toBe('ready');
+      expect(await cardOf(worker.id)).toBeUndefined();
+
+      // The user takes it out of the archive: it is not archived a second time.
+      await stack.api.json('PATCH', `/api/sessions/${worker.id}`, { archived: false });
+      await pass(worker.id);
+      await syncNow(worker.id);
+      expect((await sessionOf(worker.id)).archivedAt).toBeNull();
+      expect(
+        (await actionsOf(worker.id)).filter((action) => action.kind === 'archive_on_merge'),
+      ).toEqual([{ kind: 'archive_on_merge', key: String(pull.number) }]);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('archives after a restart what was merged while the server was down, once', async () => {
+    const worker = await startWorker('archive restart');
+    try {
+      await setAutomation(worker.id, { archiveOnMerge: true });
+      const pull = openPull(worker.branch);
+      await syncNow(worker.id);
+      merge(pull);
+      await restart();
+      expect((await sessionOf(worker.id)).archivedAt).toBeNull();
+      await syncNow(worker.id);
+      const first = (await sessionOf(worker.id)).archivedAt;
+      expect(first).not.toBeNull();
+      await restart();
+      await stack.pullRequests.requestSync(stack.db, [worker.id]);
+      await pass(worker.id);
+      // Archived sessions are not read; the time of the first archive stays.
+      expect((await sessionOf(worker.id)).archivedAt).toBe(first);
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
+  it('leaves the session alone with the toggle off, and a stopped session in any case', async () => {
+    const worker = await startWorker('keep me');
+    const stopped = await startWorker('stopped before the merge');
+    try {
+      const pull = openPull(worker.branch);
+      await syncNow(worker.id);
+      merge(pull);
+      expect((await syncNow(worker.id)).state).toBe('merged');
+      expect((await sessionOf(worker.id)).archivedAt).toBeNull();
+      expect(await cardOf(worker.id)).toMatchObject({ stage: 'ready', state: 'merged' });
+      // Switched on afterwards: the merge is still a merge, and a pull request
+      // that is no longer read is read once more for it.
+      expect((await existingRow(worker.id)).next_sync_at).toBeNull();
+      await setAutomation(worker.id, { archiveOnMerge: true });
+      await pass(worker.id);
+      expect((await sessionOf(worker.id)).archivedAt).not.toBeNull();
+
+      await setAutomation(stopped.id, { archiveOnMerge: true });
+      const other = openPull(stopped.branch);
+      await syncNow(stopped.id);
+      await stack.api.json('POST', `/api/sessions/${stopped.id}/stop`);
+      await stopped.runner.nextCommand('session.detach');
+      await emit(stopped, [{ type: 'session.detached', payload: { reason: 'stop_requested' } }]);
+      await waitFor(
+        async () => ((await sessionOf(stopped.id)).status === 'stopped' ? true : undefined),
+        'the session to stop',
+      );
+      merge(other);
+      expect((await syncNow(stopped.id)).state).toBe('merged');
+      expect((await sessionOf(stopped.id)).archivedAt).toBeNull();
+      expect(await actionsOf(stopped.id)).not.toContainEqual(
+        expect.objectContaining({ kind: 'archive_on_merge' }),
+      );
+    } finally {
+      await worker.runner.close();
+      await stopped.runner.close();
+    }
+  });
+});
+
+describe('webhook', () => {
+  it('syncs at once the pull request a signed delivery is about', async () => {
+    const session = await createSession('webhook');
+    const pull = openPull(session.branch ?? '');
+    const run = fake.addCheckRun(widgets, pull.head.sha, { name: 'build', status: 'in_progress' });
+    await syncNow(session.id);
+    const far = new Date(Date.now() + 3_600_000);
+    const park = (): Promise<unknown> =>
+      stack.db
+        .updateTable('pull_requests')
+        .set({ next_sync_at: far })
+        .where('session_id', '=', session.id)
+        .execute();
+    const repository = { name: 'widgets', owner: { login: 'acme' }, full_name: 'acme/widgets' };
+
+    // Not due for an hour. The check ends; GitHub says so.
+    await park();
+    run.status = 'completed';
+    run.conclusion = 'failure';
+    const byCommit = await deliver('check_run', {
+      action: 'completed',
+      check_run: { head_sha: pull.head.sha, name: 'build', pull_requests: [] },
+      repository,
+    });
+    expect(byCommit.status).toBe(202);
+    expect(await byCommit.json()).toEqual({ accepted: true, sessions: 1 });
+    await waitFor(
+      async () => ((await existingRow(session.id)).checks_state === 'failing' ? true : undefined),
+      'the sync the delivery asked for',
+    );
+    await settle(session.id);
+
+    // By pull request number, in another letter case, as GitHub may send it.
+    await park();
+    pull.title = 'renamed on the host';
+    const byNumber = await deliver('pull_request', {
+      action: 'edited',
+      number: pull.number,
+      pull_request: { number: pull.number, head: { ref: 'whatever', sha: 'f'.repeat(40) } },
+      repository: { name: 'Widgets', owner: { login: 'ACME' } },
+    });
+    expect(await byNumber.json()).toEqual({ accepted: true, sessions: 1 });
+    await waitFor(
+      async () =>
+        (await existingRow(session.id)).title === 'renamed on the host' ? true : undefined,
+      'the sync the delivery asked for',
+    );
+    await settle(session.id);
+
+    // A merged pull request is read once more when the host speaks of it.
+    merge(pull);
+    await syncNow(session.id);
+    expect((await existingRow(session.id)).next_sync_at).toBeNull();
+    pull.title = 'renamed after the merge';
+    expect(
+      await (await deliver('pull_request', { number: pull.number, repository })).json(),
+    ).toEqual({
+      accepted: true,
+      sessions: 1,
+    });
+    await waitFor(
+      async () =>
+        (await existingRow(session.id)).title === 'renamed after the merge' ? true : undefined,
+      'the sync of a merged pull request',
+    );
+    await settle(session.id);
+    expect((await existingRow(session.id)).next_sync_at).toBeNull();
+  });
+
+  it('finds the session by its branch when no pull request is linked yet', async () => {
+    const session = await createSession('webhook discovery');
+    await syncNow(session.id);
+    await stack.db
+      .updateTable('pull_requests')
+      .set({ next_sync_at: new Date(Date.now() + 3_600_000) })
+      .where('session_id', '=', session.id)
+      .execute();
+    const pull = openPull(session.branch ?? '');
+    const response = await deliver('pull_request', {
+      action: 'opened',
+      number: pull.number,
+      pull_request: { number: pull.number, head: { ref: session.branch, sha: pull.head.sha } },
+      repository: { name: 'widgets', owner: { login: 'acme' } },
+    });
+    expect(await response.json()).toEqual({ accepted: true, sessions: 1 });
+    await waitFor(
+      async () => ((await existingRow(session.id)).number === pull.number ? true : undefined),
+      'the pull request to be linked',
+    );
+    await settle(session.id);
+  });
+
+  it('refuses what is not signed with the secret, and ignores what it has no use for', async () => {
+    const session = await createSession('webhook refused');
+    const pull = openPull(session.branch ?? '');
+    const before = await syncNow(session.id);
+    const payload = {
+      number: pull.number,
+      repository: { name: 'widgets', owner: { login: 'acme' } },
     };
-    for (let index = 0; index < PULL_REQUEST_REQUEST_LIMIT; index++) await handle(index);
-    // It keeps asking, well after the requests that were served.
-    await sleep(1500);
-    for (let index = 10; index < 30; index++) await handle(index);
-    const stored = await answers(from.id);
-    expect(await codes(from.id)).toEqual([
-      ...Array.from({ length: PULL_REQUEST_REQUEST_LIMIT }, () => 'no_branch'),
-      ...Array.from({ length: 20 }, () => 'rate_limited'),
-    ]);
-    // Every refusal names the same time: when the oldest served request leaves the window.
-    const told = new Set(
-      stored.flatMap(({ command }) =>
-        'code' in command && command.code === 'rate_limited'
-          ? [/ask again after (\S+)$/.exec(command.message)?.[1] ?? '']
-          : [],
-      ),
+    const body = JSON.stringify(payload);
+    const post = (headers: Record<string, string>, text = body): Promise<Response> =>
+      fetch(`${stack.server.url}/api/webhooks/github`, { method: 'POST', headers, body: text });
+    const json = { 'content-type': 'application/json', 'x-github-event': 'pull_request' };
+
+    expect((await post(json)).status).toBe(401);
+    expect((await post({ ...json, 'x-hub-signature-256': 'sha256=nonsense' })).status).toBe(401);
+    expect(
+      (await post({ ...json, 'x-hub-signature-256': signed(body, 'another-secret-entirely') }))
+        .status,
+    ).toBe(401);
+    // Signed for another body.
+    expect((await post({ ...json, 'x-hub-signature-256': signed(`${body} `) })).status).toBe(401);
+    // Parsed and serialised again would not verify: the bytes are what is signed.
+    const spaced = JSON.stringify(payload, null, 2);
+    expect((await post({ ...json, 'x-hub-signature-256': signed(body) }, spaced)).status).toBe(401);
+    expect(
+      (
+        await post(
+          {
+            'content-type': 'application/x-www-form-urlencoded',
+            'x-hub-signature-256': signed(body),
+          },
+          body,
+        )
+      ).status,
+    ).toBe(415);
+    const notJson = 'payload=1';
+    expect((await post({ ...json, 'x-hub-signature-256': signed(notJson) }, notJson)).status).toBe(
+      400,
     );
-    expect(told.size).toBe(1);
-    const retryAt = Date.parse([...told][0] ?? '');
-    expect(retryAt).toBeGreaterThan(Date.now() + PULL_REQUEST_REQUEST_WINDOW_MS - 60_000);
+    // Larger than a delivery the server has a use for: refused before it is checked.
+    const huge = JSON.stringify({ ...payload, padding: 'x'.repeat(5 * 1024 * 1024) });
+    expect((await post({ ...json, 'x-hub-signature-256': signed(huge) }, huge)).status).toBe(413);
+    // A browser cannot be made to post here from another site.
+    expect(
+      (await post({ ...json, 'x-hub-signature-256': signed(body), 'sec-fetch-site': 'cross-site' }))
+        .status,
+    ).toBe(403);
 
-    // That time comes (everything the session did is that much older).
-    await age(from.id, (retryAt - Date.now()) / 1000 + 1);
-    await handle(30);
-    expect((await codes(from.id)).at(-1)).toBe('no_branch');
+    // Signed, and of no use: answered, nothing read.
+    const requests = callsAbout(pull).length;
+    expect(await (await deliver('ping', { zen: 'Keep it logically awesome.' })).json()).toEqual({
+      accepted: true,
+      sessions: 0,
+    });
+    expect(await (await deliver('issues', payload)).json()).toEqual({
+      accepted: true,
+      sessions: 0,
+    });
+    expect(
+      await (
+        await deliver('pull_request', {
+          number: pull.number,
+          repository: { name: 'gadgets', owner: { login: 'acme' } },
+        })
+      ).json(),
+    ).toEqual({ accepted: true, sessions: 0 });
+    expect(
+      await (
+        await deliver('pull_request', { number: 999_999, repository: payload.repository })
+      ).json(),
+    ).toEqual({
+      accepted: true,
+      sessions: 0,
+    });
+    expect(await (await deliver('pull_request', ['not', 'an', 'object'])).json()).toEqual({
+      accepted: true,
+      sessions: 0,
+    });
+    await pass(session.id);
+    expect(callsAbout(pull)).toHaveLength(requests);
+    expect((await existingRow(session.id)).updated_at).toEqual(before.updated_at);
   });
+});
 
-  it('lets the database refuse a second answer to the same request', async () => {
-    // Two attempts of the job finishing at the same moment: whatever each
-    // decided, the runner gets one answer.
-    const from = await worker('answered twice', ['git.branches']);
-    const commands = server.app.get(CommandsService);
-    const db = server.app.get<Db>(DATABASE);
-    const sandboxId = from.session.sandboxId ?? '';
-    const linked = {
-      kind: 'session.link_pull_request',
-      sessionId: from.id,
-      origin: 'agent',
-      number: 1,
-      title: 'feat: the task',
-      draft: false,
-      headRef: from.branch,
-      baseRef: 'main',
-    } as const;
-    const failed = {
-      kind: 'session.fail_pull_request',
-      sessionId: from.id,
-      code: 'host_unavailable',
-      message: 'The git host failed or did not answer; try again',
-    } as const;
-    expect(
-      await commands.enqueueAnswer(db, sandboxId, { ...failed, requestId: 'race' }),
-    ).not.toBeNull();
-    expect(
-      await commands.enqueueAnswer(db, sandboxId, { ...linked, requestId: 'race' }),
-    ).toBeNull();
-    expect(
-      await commands.enqueueAnswer(db, sandboxId, { ...failed, requestId: 'race' }),
-    ).toBeNull();
-    // Another request of the session, and the same id in another session, have their own.
-    expect(
-      await commands.enqueueAnswer(db, sandboxId, { ...linked, requestId: 'next' }),
-    ).not.toBeNull();
-    const other = await worker('answered once', ['git.branches']);
-    expect(
-      await commands.enqueueAnswer(db, other.session.sandboxId ?? '', {
-        ...failed,
-        sessionId: other.id,
-        requestId: 'race',
-      }),
-    ).not.toBeNull();
-    // A link that answers no request (the user's, a detected one) is never held back.
-    await commands.enqueue(db, sandboxId, { ...linked, requestId: null, origin: 'user' });
-    await commands.enqueue(db, sandboxId, { ...linked, requestId: null, origin: 'detected' });
-    expect(
-      (await answers(from.id)).map(({ command }) => 'requestId' in command && command.requestId),
-    ).toEqual(['race', 'next', null, null]);
+describe('ownership', () => {
+  it('answers 404 to a user who does not own the session', async () => {
+    const session = await createSession('mine');
+    openPull(session.branch ?? '');
+    await syncNow(session.id);
+    await stack.db
+      .insertInto('users')
+      .values({
+        id: randomUUID(),
+        email: 'second@example.com',
+        password_hash: await hashPassword('second-user-password'),
+      })
+      .execute();
+    const other = new ApiClient(stack.server.url);
+    expect((await other.login('second@example.com', 'second-user-password')).status).toBe(200);
 
-    // The rule is the database's: it holds whoever writes the row.
-    await expect(
-      query(
-        database.url,
-        `insert into runner_commands (id, sandbox_id, session_id, kind, command)
-         values ($1, $2, $3, 'session.link_pull_request', $4)`,
-        [randomUUID(), sandboxId, from.id, JSON.stringify({ ...linked, requestId: 'race' })],
-      ),
-    ).rejects.toThrow(/runner_commands_pull_request_answer_idx/);
+    for (const route of ['pull-request', 'activity']) {
+      const path = `/api/sessions/${session.id}/${route}`;
+      expect((await other.request('GET', path)).status, path).toBe(404);
+      expect((await stack.api.request('GET', path)).status, path).toBe(200);
+      expect((await fetch(`${stack.server.url}${path}`)).status, path).toBe(401);
+      expect(
+        (await other.request('GET', `/api/sessions/${randomUUID()}/${route}`)).status,
+        route,
+      ).toBe(404);
+      expect(
+        (await stack.api.request('GET', `/api/sessions/not-an-id/${route}`)).status,
+        route,
+      ).toBe(400);
+    }
+    expect((await detailOf(session.id)).number).toBeGreaterThan(0);
   });
+});
 
-  it('keeps the link in a table of its own, with what a pull request table needs', async () => {
-    const columns = await query<{ column_name: string }>(
-      database.url,
-      `select column_name from information_schema.columns
-       where table_name = 'session_pull_request_links' order by column_name`,
-    );
-    expect(columns.map((column) => column.column_name)).toEqual([
-      'base_ref',
-      'git_host',
-      'head_ref',
-      'linked_at',
-      'number',
-      'origin',
-      'repository_name',
-      'repository_owner',
-      'session_id',
-      'url',
-    ]);
-    // One pull request per session, and the link goes with its session.
-    const from = await worker('deleted later');
-    push(from);
-    expect((await open(from.id, { title: 'feat: deleted later' })).status).toBe(201);
-    expect(await link(from.id)).toHaveLength(1);
-    await query(database.url, `update sessions set status = 'stopped' where id = $1`, [from.id]);
-    await api.json('DELETE', `/api/sessions/${from.id}`, undefined, [204]);
-    expect(await link(from.id)).toEqual([]);
+describe('secrets', () => {
+  it('keeps tokens and the webhook secret out of the logs, the rows and the commands', async () => {
+    const logs = written.join('');
+    // The lines that could carry them were written.
+    expect(logs).toContain('github installation token issued');
+    expect(logs).toContain('pull request sync failed');
+    expect(logs).toContain('github webhook delivery');
+    expect(logs).toContain('automatic fix prompt stored');
+    expect(fake.tokens.length).toBeGreaterThan(5);
+    const rows = await stack.db.selectFrom('pull_requests').selectAll().execute();
+    const commands = await stack.db.selectFrom('runner_commands').select('command').execute();
+    const actions = await stack.db.selectFrom('pull_request_actions').selectAll().execute();
+    const stored = JSON.stringify([rows, commands, actions]);
+    expect(rows.some((row) => row.sync_error !== null)).toBe(true);
+    for (const issued of fake.tokens) {
+      expect(logs).not.toContain(issued.token);
+      expect(stored).not.toContain(issued.token);
+    }
+    for (const secret of [WEBHOOK_SECRET, 'Bearer ', 'sha256=']) {
+      expect(logs).not.toContain(secret);
+      expect(stored).not.toContain(secret);
+    }
+    for (const line of fake.privateKeyPem.split('\n').filter((part) => part.length > 20)) {
+      expect(logs).not.toContain(line);
+    }
   });
 });

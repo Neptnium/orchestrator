@@ -36,8 +36,8 @@ import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
-import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
-import { PullRequestsService } from './pull-requests/pull-requests.service.js';
+import { PullRequestOpeningController } from './pull-requests/pull-request-opening.controller.js';
+import { PullRequestOpeningService } from './pull-requests/pull-request-opening.service.js';
 import {
   noReviewNotifications,
   noReviewPullRequests,
@@ -49,6 +49,11 @@ import { ReviewProjection } from './reviews/review-projection.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
 import { ReviewsController } from './reviews/reviews.controller.js';
 import { ReviewsService } from './reviews/reviews.service.js';
+import { GitHubWebhookController } from './pull-requests/github-webhook.controller.js';
+import { PullRequestSyncService } from './pull-requests/pull-request-sync.service.js';
+import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
+import { PullRequestsService } from './pull-requests/pull-requests.service.js';
+import { SessionActivityService } from './pull-requests/session-activity.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesController } from './sandboxes/sandboxes.controller.js';
@@ -105,12 +110,14 @@ export class AppModule {
         DriversController,
         SandboxesController,
         RunnerGitController,
-        PullRequestsController,
+        PullRequestOpeningController,
         HealthController,
         UsageController,
         NotificationsController,
         PushController,
         ReviewsController,
+        PullRequestsController,
+        GitHubWebhookController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -142,7 +149,7 @@ export class AppModule {
         PushTransport,
         SandboxesService,
         GitCredentialsService,
-        PullRequestsService,
+        PullRequestOpeningService,
         SessionsService,
         SessionStreamService,
         DefaultBranchResolver,
@@ -163,6 +170,9 @@ export class AppModule {
         OrchestratorToolsService,
         { provide: WORKER_WAIT_NOTIFICATIONS, useExisting: NotificationsService },
         WorkerWaitingService,
+        PullRequestsService,
+        SessionActivityService,
+        PullRequestSyncService,
         RunnerGateway,
       ],
     };

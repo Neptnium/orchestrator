@@ -17,10 +17,13 @@ export interface BusSignals {
   /**
    * Something in a project scope changed: the project itself, or a session
    * of it was created, removed, or had its metadata (title, pin, archive)
-   * changed. `projectId` null is the scope of project-less sessions.
+   * or its pull request changed. `projectId` null is the scope of
+   * project-less sessions.
    * Status and activity changes travel as `session.changed`.
    */
   'project.changed': { projectId: string | null };
+  /** The pull request of the session changed (`pull_requests`): its link, state, checks or reviews. */
+  'pull_request.changed': { sessionId: string };
   /** `runner_commands` has pending rows for the sandbox. */
   'sandbox.commands': { sandboxId: string };
 }

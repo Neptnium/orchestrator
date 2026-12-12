@@ -1,0 +1,1282 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  cutToLength,
+  isTerminalSessionStatus,
+  MAX_PROMPT_LENGTH,
+  MAX_PULL_REQUEST_TITLE_LENGTH,
+  type RunnerCapability,
+} from '@app/protocol';
+import { sql, type Updateable } from 'kysely';
+import type { JobWithMetadata } from 'pg-boss';
+import { z } from 'zod';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
+import { DATABASE, type Db, type Tx } from '../db/database.js';
+import type { SessionRow } from '../db/schema.js';
+import {
+  GIT_HOST_PROVIDER,
+  GitHostError,
+  type GitHostErrorKind,
+  type GitHostProvider,
+  type RepositoryRef,
+} from '../git-host/git-host-provider.js';
+import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { CommandsService } from '../sessions/commands.service.js';
+import {
+  actionId,
+  AUTO_FIX_EVENT_TYPES,
+  type AutoFixProgress,
+  autoFixProgress,
+  type AutomationAction,
+  decideAutomation,
+  reviewItemsOf,
+} from './pull-request-automation.js';
+import {
+  checksOutcome,
+  type HostSnapshot,
+  mergeValidators,
+  onSameHost,
+  type PullRequestChange,
+  pullRequestChanges,
+  type PullRequestCopy,
+  repositoryOf,
+  sameCopy,
+  sameValidators,
+  toPullRequestCopy,
+  UnusablePullRequestError,
+} from './pull-request-mapping.js';
+import { errorBackoffMs, syncPeriodMs } from './pull-request-schedule.js';
+import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
+import {
+  copyColumns,
+  databaseNow,
+  linkColumns,
+  PullRequestsService,
+  recordActions,
+} from './pull-requests.service.js';
+import { automationOf } from './session-automation.js';
+
+/** How often the dispatcher looks for pull requests that are due, in milliseconds. */
+export const SYNC_TICK_MS = 5_000;
+
+/**
+ * How long a dispatched pull request stays out of the dispatcher's reach,
+ * in milliseconds. The job sets the real next time when it ends; this only
+ * bounds how soon a job that died is dispatched again.
+ */
+export const SYNC_LEASE_MS = 3 * 60_000;
+
+/**
+ * How long a finished sync job stays in the queue's table, in seconds. Each
+ * read of a pull request is one job, several a minute while its checks run:
+ * with the queue's default of a week they would pile up by the thousand.
+ */
+export const SYNC_JOB_KEEP_SECONDS = 3600;
+
+/** Most pull requests one dispatcher pass enqueues. */
+const DISPATCH_BATCH = 50;
+
+/** Most sessions one dispatcher pass starts to follow. */
+const SEED_BATCH = 200;
+
+/** Signals of one session are coalesced over this window before its log is read. */
+const PROJECTION_DEBOUNCE_MS = 250;
+
+/**
+ * How long an acknowledged prompt may stay without its `user.message`
+ * before the server stops waiting for it, in milliseconds. A runner writes
+ * the event when it accepts the command; without it nothing would ever end
+ * the fix, and no other could start.
+ */
+export const UNSEEN_PROMPT_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * How long the sync leaves alone a part of a pull request that the server's
+ * identity may not read (check runs or commit statuses, when the App lacks
+ * the permission), in milliseconds. Asking again at every sync would spend a
+ * refused request each time.
+ */
+const UNREADABLE_PART_RETRY_MS = 30 * 60_000;
+
+/** Stored in place of an ETag for a part the server may not read. */
+const UNREADABLE = 'unreadable';
+
+/** Largest random delay added to a wait after a failure, to spread retries. */
+const BACKOFF_JITTER_MS = 5_000;
+
+/** Longest error text stored with a row, in characters. */
+const MAX_ERROR_LENGTH = 500;
+
+/** Webhook events that can change what the server stores about a pull request. */
+export const WEBHOOK_EVENTS = [
+  'pull_request',
+  'pull_request_review',
+  'pull_request_review_comment',
+  'pull_request_review_thread',
+  'check_run',
+  'check_suite',
+  'status',
+  'push',
+] as const;
+
+/** The fields of a webhook delivery the server reads; everything else is ignored. */
+const WebhookPayloadSchema = z.looseObject({
+  repository: z
+    .looseObject({ name: z.string(), owner: z.looseObject({ login: z.string() }) })
+    .optional(),
+  number: z.int().optional(),
+  pull_request: z
+    .looseObject({
+      number: z.int(),
+      head: z.looseObject({ ref: z.string(), sha: z.string() }).optional(),
+    })
+    .optional(),
+  check_run: z
+    .looseObject({
+      head_sha: z.string(),
+      check_suite: z.looseObject({ head_branch: z.string().nullish() }).nullish(),
+      pull_requests: z.array(z.looseObject({ number: z.int() })).nullish(),
+    })
+    .optional(),
+  check_suite: z
+    .looseObject({
+      head_sha: z.string(),
+      head_branch: z.string().nullish(),
+      pull_requests: z.array(z.looseObject({ number: z.int() })).nullish(),
+    })
+    .optional(),
+  /** `status` event: the commit. */
+  sha: z.string().optional(),
+  /** `status` event: branches containing the commit. */
+  branches: z.array(z.looseObject({ name: z.string() })).optional(),
+  /** `push` event: the ref that moved (`refs/heads/<branch>`). */
+  ref: z.string().optional(),
+  /** `push` event: the commit the ref points at now. */
+  after: z.string().optional(),
+});
+
+/** A session the sync follows, read before the git host is asked. */
+interface SyncTarget {
+  /** The session row. */
+  session: SessionRow;
+  /** Its `pull_requests` row. */
+  row: PullRequestRow;
+}
+
+/** What one reading of the git host found. */
+type HostRead =
+  | {
+      /** The repository is on another host than the configured git host. */
+      kind: 'unsupported';
+    }
+  | {
+      /** The session's branch has no open pull request. */
+      kind: 'none';
+      /** The repository as the git host names it, when it was just checked. */
+      repository: RepositoryRef | null;
+    }
+  | {
+      /** A pull request, read in full. */
+      kind: 'found';
+      /** The repository as the git host names it, when it was just checked. */
+      repository: RepositoryRef | null;
+      /** True when this reading found the pull request on the session's branch. */
+      discovered: boolean;
+      /** What was read. */
+      snapshot: HostSnapshot;
+    }
+  | {
+      /** The git host could not be read. */
+      kind: 'error';
+      /** Failure category. */
+      error: GitHostErrorKind | 'unusable';
+      /** Reason, free of credentials. */
+      message: string;
+      /** For a rate limit: when the host accepts calls again. */
+      retryAt: Date | null;
+    };
+
+/** What a sync committed, for the signals published afterwards. */
+interface SyncOutcome {
+  /** Project of the session, or null. */
+  projectId: string | null;
+  /** True when the summary or the detail of the pull request changed. */
+  changed: boolean;
+  /** Sandbox to tell about a stored command, or null. */
+  sandboxId: string | null;
+  /** True when a prompt was stored: an automatic fix is now in flight. */
+  autoFixStarted: boolean;
+  /** What to run once the transaction committed. */
+  afterCommit: (() => void)[];
+}
+
+/**
+ * Keeps the pull request of each working session in step with the git host,
+ * and acts on the session's automation toggles.
+ *
+ * @remarks
+ * **Scheduling.** Every row of `pull_requests` says when it is due
+ * (`next_sync_at`). A dispatcher pass, every {@link SYNC_TICK_MS}, starts to
+ * follow the sessions that qualify (a worker with a branch and a repository,
+ * not archived, not ended), claims the rows that are due by pushing their
+ * time forward ({@link SYNC_LEASE_MS}) and enqueues one `pull_request.sync`
+ * job for each, in the same transaction. Nothing is kept in memory: after a
+ * restart the rows say what is due.
+ *
+ * **One sync** reads the git host first, outside any transaction (the reads
+ * change nothing and are safe to repeat), then writes everything in one
+ * transaction with the session and the row locked: the copy, the board's
+ * inputs, the next time, the automatic actions with the commands they
+ * store, and the completion of the pg-boss job. A job whose claim was
+ * revoked or expired commits nothing (`JobsService.complete`), so two
+ * attempts can never both act.
+ *
+ * **Cost.** The git host client revalidates every read with the ETag of its
+ * last answer; a 304 costs no rate limit. The ETags of the answers a copy
+ * was built from are stored with it: when a reading reports the same ones,
+ * the copy is not written again.
+ *
+ * **Failures** are recorded on the row and the next time is pushed back
+ * (`errorBackoffMs`): until the host's rate limit ends, exponentially for a
+ * host that fails, half an hour for a repository the server cannot see.
+ *
+ * **Automatic fix in progress.** `auto_fix_in_progress` is a projection of
+ * the session's log (`autoFixProgress`), refreshed when the bus says events
+ * were appended and at every dispatcher pass.
+ *
+ * **Toggles.** The session's automation toggles are read from
+ * `sessions.automation` (`automationOf`) at each sync, with the session row
+ * locked. The session API owns that column; a dispatcher pass notices a
+ * session whose toggles differ from those its last sync was asked with and
+ * makes its pull request due, so a toggle that was just switched on acts
+ * within seconds, also on a pull request that is no longer read.
+ *
+ * Without a git host nothing here runs: no job, no timer, no subscription.
+ */
+@Injectable()
+export class PullRequestSyncService {
+  private readonly logger: JsonLogger;
+  private timer: NodeJS.Timeout | null = null;
+  private unsubscribe: (() => void) | null = null;
+  private ticks: Promise<void> = Promise.resolve();
+  private ticksWaiting = 0;
+  /**
+   * Sessions with an automatic fix in flight, re-read from Postgres at every
+   * dispatcher pass. Only a filter for bus signals, so the log of a session
+   * without a fix is never read; losing it costs nothing.
+   */
+  private inFlight = new Set<string>();
+  private readonly projections = new Map<string, NodeJS.Timeout>();
+  /**
+   * Parts of a repository's pull requests the server may not read, with the
+   * time to try again. An optimisation only: without it each sync would ask
+   * and be refused.
+   */
+  private readonly unreadable = new Map<string, number>();
+
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(GIT_HOST_PROVIDER) private readonly provider: GitHostProvider,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
+    @Inject(LOGGER) logger: JsonLogger,
+  ) {
+    this.logger = logger.child('pull-requests');
+  }
+
+  /**
+   * Registers the job handler and starts the dispatcher. Does nothing when
+   * no git host is configured.
+   */
+  async start(): Promise<void> {
+    if (!this.provider.configured) {
+      this.logger.info('pull request sync is off: no git host is configured');
+      return;
+    }
+    await this.jobs.work('pull_request.sync', (data, job) => this.sync(data, job));
+    this.unsubscribe = this.bus.subscribe('session.events', ({ sessionId }) => {
+      this.onSessionEvents(sessionId);
+    });
+    this.timer = setInterval(() => {
+      // A pass still running covers this one.
+      if (this.ticksWaiting === 0) void this.tick();
+    }, SYNC_TICK_MS);
+  }
+
+  /** Stops the dispatcher and the projection timers. Jobs stop with `JobsService`. */
+  stop(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    for (const timer of this.projections.values()) clearTimeout(timer);
+    this.projections.clear();
+  }
+
+  /**
+   * Runs one dispatcher pass: follows new sessions, notices changed toggles,
+   * refreshes the automatic fixes in flight, and enqueues a job for every
+   * pull request that is due.
+   *
+   * @remarks
+   * Passes run one after the other. Public for tests, which drive the passes
+   * themselves.
+   *
+   * @returns When the pass is done; a failure is logged, never thrown.
+   */
+  tick(): Promise<void> {
+    if (!this.provider.configured) return Promise.resolve();
+    this.ticksWaiting += 1;
+    const run = this.ticks.then(async () => {
+      try {
+        await this.follow();
+        await this.noticeToggles();
+        await this.projectInFlight();
+        await this.dispatch();
+      } catch (error) {
+        this.logger.error('pull request dispatcher pass failed', { error: String(error) });
+      } finally {
+        this.ticksWaiting -= 1;
+      }
+    });
+    this.ticks = run;
+    return run;
+  }
+
+  /**
+   * Starts to follow the sessions that can have a pull request: workers with
+   * a branch and a repository, not archived, not ended, without a row yet.
+   */
+  private async follow(): Promise<void> {
+    const sessions = await this.db
+      .selectFrom('sessions as s')
+      .leftJoin('pull_requests as pr', 'pr.session_id', 's.id')
+      .select(['s.id', 's.repo_url'])
+      .where('pr.session_id', 'is', null)
+      .where('s.role', '=', 'worker')
+      .where('s.branch', 'is not', null)
+      .where('s.repo_url', 'is not', null)
+      .where('s.archived_at', 'is', null)
+      .where('s.status', 'not in', ['stopped', 'crashed', 'failed'])
+      .orderBy('s.created_at')
+      .limit(SEED_BATCH)
+      .execute();
+    for (const session of sessions) {
+      const repository = session.repo_url === null ? null : repositoryOf(session.repo_url);
+      await this.db
+        .insertInto('pull_requests')
+        .values({
+          session_id: session.id,
+          host: this.provider.name,
+          repo_owner: repository?.owner ?? null,
+          repo_name: repository?.name ?? null,
+          // A URL that names no repository of a git host is never read.
+          next_sync_at: repository === null ? null : sql<Date>`now()`,
+          sync_error: repository === null ? 'The repository URL names no repository' : null,
+          sync_error_kind: repository === null ? 'unsupported' : null,
+        })
+        .onConflict((conflict) => conflict.doNothing())
+        .execute();
+    }
+  }
+
+  /**
+   * Makes due the pull request of every session whose toggles changed since
+   * a sync was last asked for them, and remembers the toggles it saw, so
+   * each change is noticed once. The sync itself reads the toggles again,
+   * under the session's lock.
+   */
+  private async noticeToggles(): Promise<void> {
+    await sql`
+      update pull_requests pr
+      set next_sync_at = now(),
+        sync_requested_at = clock_timestamp(),
+        automation_seen = s.automation
+      from sessions s
+      where s.id = pr.session_id
+        and pr.repo_owner is not null
+        and s.archived_at is null
+        and s.automation is distinct from pr.automation_seen
+    `.execute(this.db);
+  }
+
+  /**
+   * Claims the rows that are due and enqueues their jobs, atomically: a row
+   * is never claimed without its job, nor a job enqueued twice for a claim.
+   */
+  private async dispatch(): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      const due = await sql<{ session_id: string }>`
+        update pull_requests
+        set next_sync_at = now() + make_interval(secs => ${SYNC_LEASE_MS / 1000})
+        where session_id in (
+          select pr.session_id
+          from pull_requests pr
+          join sessions s on s.id = pr.session_id
+          where pr.next_sync_at <= now() and s.archived_at is null
+          order by pr.next_sync_at
+          limit ${DISPATCH_BATCH}
+          for update of pr skip locked
+        )
+        returning session_id
+      `.execute(tx);
+      for (const { session_id: sessionId } of due.rows) {
+        // A job still queued or running will see the latest request itself.
+        if (await this.jobs.hasPending(tx, 'pull_request.sync', sessionId)) continue;
+        await this.jobs.send(
+          'pull_request.sync',
+          { sessionId },
+          { db: tx, singletonKey: sessionId, deleteAfterSeconds: SYNC_JOB_KEEP_SECONDS },
+        );
+      }
+    });
+  }
+
+  /**
+   * Job handler: reads the pull request of one session on the git host and
+   * stores what it found, with the automatic actions it calls for.
+   *
+   * @param data - Job payload.
+   * @param job - Claimed pg-boss attempt.
+   * @throws Error when the claim is no longer active or Postgres fails: the
+   *   transaction rolls back and nothing is stored or sent.
+   */
+  async sync(data: JobPayloads['pull_request.sync'], job: JobWithMetadata<unknown>): Promise<void> {
+    const { sessionId } = data;
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    const before = await this.target(sessionId);
+    const read = before === null ? null : await this.readHost(before, signal);
+    const outcome = await this.db.transaction().execute(async (tx) => {
+      const result = await this.store(tx, sessionId, before, read);
+      await this.jobs.complete(tx, job, signal);
+      return result;
+    });
+    if (outcome === null) return;
+    if (outcome.autoFixStarted) this.inFlight.add(sessionId);
+    if (outcome.sandboxId !== null) this.commands.notify(outcome.sandboxId);
+    if (outcome.changed) this.pullRequests.notifyChanged(sessionId, outcome.projectId);
+    for (const run of outcome.afterCommit) run();
+  }
+
+  /**
+   * Reads a session and its row when the sync has something to read for it.
+   *
+   * @param sessionId - Session id.
+   * @returns The session and its row; null when either is gone, the session
+   *   is archived, or it has no branch or repository on a git host.
+   */
+  private async target(sessionId: string): Promise<SyncTarget | null> {
+    const session = await this.db
+      .selectFrom('sessions')
+      .selectAll()
+      .where('id', '=', sessionId)
+      .executeTakeFirst();
+    const row = await this.db
+      .selectFrom('pull_requests')
+      .selectAll()
+      .where('session_id', '=', sessionId)
+      .executeTakeFirst();
+    if (session === undefined || row === undefined || !isFollowed(session, row)) return null;
+    return { session, row };
+  }
+
+  /**
+   * Reads everything the server tracks about a session's pull request.
+   *
+   * @remarks
+   * In order: the repository, once, to check that the session's URL and the
+   * git host name the same place; the open pull request of the session's
+   * branch, while none is linked (or the linked one was closed); then the
+   * pull request, its commits, the check runs and statuses of its head
+   * commit, its reviews and, for "Automatically fix review comments", its
+   * review comments. One call after the other: a host asks integrations not
+   * to read in parallel.
+   *
+   * @param target - The session and its row.
+   * @param signal - Aborts the reads when the job's attempt ends.
+   * @returns What was found; a failure of the git host is a result, not an exception.
+   */
+  private async readHost(target: SyncTarget, signal: AbortSignal): Promise<HostRead> {
+    const { session, row } = target;
+    const repoUrl = session.repo_url ?? '';
+    const branch = session.branch ?? '';
+    let repository: RepositoryRef = { owner: row.repo_owner ?? '', name: row.repo_name ?? '' };
+    let checked: RepositoryRef | null = null;
+    try {
+      if (row.repository_checked_at === null) {
+        const found = await this.provider.getRepository(repository, { signal });
+        if (!onSameHost(repoUrl, found.url) && !onSameHost(repoUrl, found.cloneUrl)) {
+          return { kind: 'unsupported' };
+        }
+        checked = { owner: found.owner, name: found.name };
+        repository = checked;
+      }
+      let number = row.number;
+      let discovered = false;
+      if (number === null || row.host_state === 'closed') {
+        const open = await this.provider.findPullRequestsByHead(
+          repository,
+          { branch, state: 'open' },
+          { signal },
+        );
+        // Newest first: the one opened last is the one being worked on.
+        const latest = open[0];
+        if (latest !== undefined && latest.number !== number) {
+          number = latest.number;
+          discovered = true;
+        }
+      }
+      if (number === null) return { kind: 'none', repository: checked };
+
+      const validators: HostSnapshot['validators'] = {};
+      const reading = (part: PullRequestPart) => ({
+        signal,
+        onValidator: (validator: string | null): void => {
+          validators[part] = validator;
+        },
+      });
+      // A permission the server's identity lacks only hides that part: the
+      // host refuses the call (`forbidden`), or the token for it (`validation`
+      // on the token request, which the client's message names).
+      const optional = async <T>(
+        part: PullRequestPart,
+        read: () => Promise<T>,
+      ): Promise<T | null> => {
+        const key = `${repository.owner}/${repository.name} ${part}`.toLowerCase();
+        if ((this.unreadable.get(key) ?? 0) > Date.now()) {
+          validators[part] = UNREADABLE;
+          return null;
+        }
+        try {
+          const value = await read();
+          this.unreadable.delete(key);
+          return value;
+        } catch (error) {
+          if (!(error instanceof GitHostError) || !isPermissionRefusal(error)) throw error;
+          this.unreadable.set(key, Date.now() + UNREADABLE_PART_RETRY_MS);
+          this.logger.warn('a part of the pull request cannot be read; left out', {
+            sessionId: session.id,
+            part,
+            kind: error.kind,
+            message: error.message,
+          });
+          validators[part] = UNREADABLE;
+          return null;
+        }
+      };
+      const pull = await this.provider.getPullRequest(repository, number, reading('pullRequest'));
+      const commits = await this.provider.listPullRequestCommits(
+        repository,
+        number,
+        reading('commits'),
+      );
+      const checkRuns = await optional('checkRuns', () =>
+        this.provider.listCheckRuns(repository, pull.head.sha, reading('checkRuns')),
+      );
+      const status = await optional('statuses', () =>
+        this.provider.getCombinedStatus(repository, pull.head.sha, reading('statuses')),
+      );
+      const reviews = await this.provider.listReviews(repository, number, reading('reviews'));
+      const comments =
+        pull.state === 'open' && automationOf(session).fixReviewComments
+          ? await this.provider.listReviewComments(repository, number, reading('comments'))
+          : null;
+      return {
+        kind: 'found',
+        repository: checked,
+        discovered,
+        snapshot: { pull, commits, checkRuns, status, reviews, comments, validators },
+      };
+    } catch (error) {
+      if (!(error instanceof GitHostError)) throw error;
+      return { kind: 'error', error: error.kind, message: error.message, retryAt: error.retryAt };
+    }
+  }
+
+  /**
+   * Stores the result of a reading, with the session and its row locked.
+   *
+   * @param tx - Open transaction; the caller completes the job in it.
+   * @param sessionId - Session id.
+   * @param before - What the reading was based on; null when there was nothing to read.
+   * @param read - What the git host answered; null when it was not asked.
+   * @returns What changed, for the signals; null when nothing was written.
+   */
+  private async store(
+    tx: Tx,
+    sessionId: string,
+    before: SyncTarget | null,
+    read: HostRead | null,
+  ): Promise<SyncOutcome | null> {
+    // The session first, then its row: every writer locks in this order.
+    const session = await tx
+      .selectFrom('sessions')
+      .selectAll()
+      .where('id', '=', sessionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (session === undefined) return null;
+    const row = await tx
+      .selectFrom('pull_requests')
+      .selectAll()
+      .where('session_id', '=', sessionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (row === undefined) return null;
+
+    // One clock for every time stored and compared: the database's.
+    const now = await databaseNow(tx);
+    const after = (ms: number): Date => new Date(now.getTime() + ms);
+    const outcome: SyncOutcome = {
+      projectId: session.project_id,
+      changed: false,
+      sandboxId: null,
+      autoFixStarted: false,
+      afterCommit: [],
+    };
+    const patch: Updateable<PullRequestsTable> = {};
+    let next: Date | null;
+
+    if (!isFollowed(session, row)) {
+      // Archived: due again as soon as it is unarchived. Otherwise never.
+      next = session.archived_at !== null && row.repo_owner !== null ? now : null;
+    } else if (before === null || read === null || before.row.number !== row.number) {
+      // The session or the link changed while the git host was read: read again.
+      next = now;
+    } else if (read.kind === 'unsupported') {
+      next = null;
+      Object.assign(
+        patch,
+        failure('unsupported', 'The repository is not on the configured git host', now),
+      );
+    } else if (read.kind === 'error') {
+      const failures = row.sync_failures + 1;
+      const wait = errorBackoffMs(read.error, failures, read.retryAt, now);
+      next = after(wait + Math.floor(Math.random() * BACKOFF_JITTER_MS));
+      Object.assign(patch, failure(read.error, read.message, now), { sync_failures: failures });
+      this.logger.warn('pull request sync failed', {
+        sessionId,
+        kind: read.error,
+        failures,
+        retryInMs: wait,
+        message: read.message,
+      });
+    } else {
+      Object.assign(patch, {
+        synced_at: now,
+        sync_failures: 0,
+        sync_error: null,
+        sync_error_kind: null,
+        sync_error_at: null,
+      });
+      if (read.repository !== null) {
+        Object.assign(patch, {
+          repo_owner: read.repository.owner,
+          repo_name: read.repository.name,
+          repository_checked_at: now,
+        });
+      }
+      if (read.kind === 'none') {
+        next = this.nextTime(session, row, null, now);
+      } else {
+        let copy: PullRequestCopy | null = null;
+        let unusable = '';
+        try {
+          copy = toPullRequestCopy(read.snapshot);
+        } catch (error) {
+          if (!(error instanceof UnusablePullRequestError)) throw error;
+          unusable = error.message;
+        }
+        if (copy === null) {
+          // Kept unlinked (or as it was): the protocol could not carry it.
+          const failures = row.sync_failures + 1;
+          next = after(errorBackoffMs('unusable', failures, null, now));
+          Object.assign(patch, failure('unusable', unusable, now), { sync_failures: failures });
+          this.logger.warn('pull request cannot be represented', {
+            sessionId,
+            number: read.snapshot.pull.number,
+            message: unusable,
+          });
+        } else {
+          next = await this.storeFound(tx, session, row, read, copy, patch, outcome, now);
+        }
+      }
+    }
+    // A request that arrived while the git host was read may be about a
+    // change this reading missed: read again, even a pull request this
+    // reading found closed (it may just have been reopened).
+    if (
+      before !== null &&
+      row.sync_requested_at?.getTime() !== before.row.sync_requested_at?.getTime()
+    ) {
+      next = now;
+    }
+    await tx
+      .updateTable('pull_requests')
+      .set({ ...patch, next_sync_at: next, updated_at: now })
+      .where('session_id', '=', sessionId)
+      .execute();
+    return outcome;
+  }
+
+  /**
+   * Stores a pull request that was read: its copy when it changed, the
+   * counters of the automatic fixes, and the actions the reading calls for.
+   *
+   * @param tx - Open transaction.
+   * @param session - The locked session row.
+   * @param row - The locked `pull_requests` row.
+   * @param read - The reading.
+   * @param copy - The copy built from it.
+   * @param patch - Receives the columns to update.
+   * @param outcome - Receives what changed.
+   * @param now - The clock.
+   * @returns When the pull request is due next; null to stop.
+   */
+  private async storeFound(
+    tx: Tx,
+    session: SessionRow,
+    row: PullRequestRow,
+    read: Extract<HostRead, { kind: 'found' }>,
+    copy: PullRequestCopy,
+    patch: Updateable<PullRequestsTable>,
+    outcome: SyncOutcome,
+    now: Date,
+  ): Promise<Date | null> {
+    const { snapshot, discovered } = read;
+    const number = snapshot.pull.number;
+    const memory = discovered
+      ? { ciFixAttempts: 0, conflictFixAttempts: 0, conflictEpisode: 0, wasMergeable: true }
+      : {
+          ciFixAttempts: row.ci_fix_attempts,
+          conflictFixAttempts: row.conflict_fix_attempts,
+          conflictEpisode: row.conflict_episode,
+          wasMergeable: row.was_mergeable,
+        };
+    // Decided against the locked row: what happened since the stored copy.
+    const changes: PullRequestChange[] = pullRequestChanges(row, number, copy);
+    const stored: Updateable<PullRequestsTable> = {};
+    if (discovered) {
+      Object.assign(stored, linkColumns(number, 'detected', copy, now), {
+        etags: JSON.stringify(mergeValidators({}, snapshot.validators)),
+      });
+      outcome.changed = true;
+      this.logger.info('pull request found for the session branch', {
+        sessionId: session.id,
+        number,
+      });
+    } else if (!sameValidators(row.etags, snapshot.validators)) {
+      Object.assign(stored, copyColumns(copy), {
+        etags: JSON.stringify(mergeValidators(row.etags, snapshot.validators)),
+      });
+      if (!sameCopy(row, copy)) {
+        stored.changed_at = now;
+        outcome.changed = true;
+      }
+    }
+    if (Object.keys(stored).length > 0) {
+      // Written before anyone is told: a listener reads the copy as it is now.
+      await tx
+        .updateTable('pull_requests')
+        .set(stored)
+        .where('session_id', '=', session.id)
+        .execute();
+    }
+    outcome.afterCommit.push(...this.pullRequests.announce(session.id, number, changes));
+
+    // "Since the checks last passed", "since it last merged cleanly".
+    if (copy.checks_state === 'passing') memory.ciFixAttempts = 0;
+    if (copy.mergeability === 'mergeable') {
+      memory.conflictFixAttempts = 0;
+      memory.wasMergeable = true;
+    } else if (copy.mergeability === 'conflicting' && memory.wasMergeable) {
+      memory.conflictEpisode += 1;
+      memory.wasMergeable = false;
+    }
+
+    const capabilities = await this.capabilitiesOf(tx, session);
+    const recorded = await this.recordedActions(tx, session.id);
+    await this.tellRunner(tx, session, capabilities, recorded, number, copy, outcome);
+
+    const action = decideAutomation(
+      {
+        role: session.role,
+        status: session.status,
+        archived: session.archived_at !== null,
+        automation: automationOf(session),
+        capabilities,
+      },
+      {
+        number,
+        hostState: snapshot.pull.state,
+        headRef: copy.head_ref ?? '',
+        headSha: copy.head_sha ?? '',
+        baseRef: copy.base_ref ?? '',
+        checks: checksOutcome(snapshot.checkRuns, snapshot.status),
+        mergeability: copy.mergeability,
+      },
+      {
+        ciFixAttempts: memory.ciFixAttempts,
+        conflictFixAttempts: memory.conflictFixAttempts,
+        conflictEpisode: memory.conflictEpisode,
+        autoFixInFlight: row.auto_fix_command_id !== null,
+        recorded,
+      },
+      snapshot.comments === null ? [] : reviewItemsOf(snapshot.reviews, snapshot.comments),
+    );
+    if (action !== null) {
+      await this.act(tx, session, action, memory, patch, outcome);
+    }
+
+    Object.assign(patch, {
+      ci_fix_attempts: memory.ciFixAttempts,
+      conflict_fix_attempts: memory.conflictFixAttempts,
+      conflict_episode: memory.conflictEpisode,
+      was_mergeable: memory.wasMergeable,
+    });
+    const inFlight = row.auto_fix_command_id !== null || outcome.autoFixStarted;
+    return this.nextTime(
+      session,
+      { changed_at: outcome.changed ? now : row.changed_at },
+      { copy, inFlight },
+      now,
+    );
+  }
+
+  /**
+   * Carries out an automatic action, recorded first.
+   *
+   * @param tx - Open transaction.
+   * @param session - The locked session row.
+   * @param action - What `decideAutomation` decided.
+   * @param memory - The counters; the one of the prompt's kind is raised.
+   * @param patch - Receives the columns of the prompt in flight.
+   * @param outcome - Receives what changed.
+   */
+  private async act(
+    tx: Tx,
+    session: SessionRow,
+    action: AutomationAction,
+    memory: { ciFixAttempts: number; conflictFixAttempts: number },
+    patch: Updateable<PullRequestsTable>,
+    outcome: SyncOutcome,
+  ): Promise<void> {
+    if (action.kind === 'prompt' && session.sandbox_id === null) return;
+    // Recorded before anything is sent: the unique index refuses a second
+    // record, and with it the whole transaction.
+    await recordActions(tx, session.id, action.records, null);
+    if (action.kind === 'archive') {
+      await tx
+        .updateTable('sessions')
+        .set({ archived_at: sql<Date>`coalesce(archived_at, now())`, updated_at: sql<Date>`now()` })
+        .where('id', '=', session.id)
+        .execute();
+      outcome.changed = true;
+      this.logger.info('session archived: its pull request was merged', { sessionId: session.id });
+      return;
+    }
+    if (session.sandbox_id === null) return;
+    const command = await this.commands.enqueue(tx, session.sandbox_id, {
+      kind: 'session.prompt',
+      sessionId: session.id,
+      // Host-provided text: known secrets never enter the command or the log.
+      text: cutToLength(secrets.redact(action.text), MAX_PROMPT_LENGTH),
+      source: secrets.redactDeep(action.source),
+    });
+    await tx
+      .updateTable('pull_request_actions')
+      .set({ command_id: command.commandId })
+      .where('session_id', '=', session.id)
+      .where((eb) =>
+        eb.or(
+          action.records.map((record) =>
+            eb.and([eb('kind', '=', record.kind), eb('key', '=', record.key)]),
+          ),
+        ),
+      )
+      .execute();
+    if (action.source.kind === 'ci_failure') memory.ciFixAttempts += 1;
+    if (action.source.kind === 'merge_conflict') memory.conflictFixAttempts += 1;
+    Object.assign(patch, {
+      auto_fix_command_id: command.commandId,
+      auto_fix_since_seq: session.last_seq,
+    });
+    outcome.sandboxId = session.sandbox_id;
+    outcome.autoFixStarted = true;
+    outcome.changed = true;
+    this.logger.info('automatic fix prompt stored', {
+      sessionId: session.id,
+      kind: action.source.kind,
+      commandId: command.commandId,
+    });
+  }
+
+  /**
+   * Tells the session's runner that a pull request is linked, once, so its
+   * timeline and Activity show it (`pull_request.linked`).
+   *
+   * @remarks
+   * Only a runner that announced `pull_requests` gets the command, and only
+   * while the session has not ended: otherwise the link lives in the rows
+   * alone, as the protocol says. Tried again at each sync until it is done.
+   * A command another request already stored for this pull request counts.
+   *
+   * @param tx - Open transaction.
+   * @param session - The locked session row.
+   * @param capabilities - Capabilities the session's runner announced.
+   * @param recorded - Actions already recorded; the new one is added.
+   * @param number - Number of the linked pull request.
+   * @param copy - Its copy.
+   * @param outcome - Receives the sandbox to notify.
+   */
+  private async tellRunner(
+    tx: Tx,
+    session: SessionRow,
+    capabilities: readonly string[],
+    recorded: Set<string>,
+    number: number,
+    copy: PullRequestCopy,
+    outcome: SyncOutcome,
+  ): Promise<void> {
+    const record = { kind: 'link' as const, key: String(number) };
+    const capability: RunnerCapability = 'pull_requests';
+    if (
+      recorded.has(actionId(record)) ||
+      session.sandbox_id === null ||
+      isTerminalSessionStatus(session.status) ||
+      session.status === 'stopping' ||
+      !capabilities.includes(capability)
+    ) {
+      return;
+    }
+    const existing = await tx
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .where('kind', '=', 'session.link_pull_request')
+      .where(sql<string>`command->>'number'`, '=', String(number))
+      .executeTakeFirst();
+    await recordActions(tx, session.id, [record], existing?.id ?? null);
+    recorded.add(actionId(record));
+    if (existing !== undefined) return;
+    const command = await this.commands.enqueue(tx, session.sandbox_id, {
+      kind: 'session.link_pull_request',
+      sessionId: session.id,
+      requestId: null,
+      origin: 'detected',
+      number,
+      title: cutToLength(secrets.redact(copy.title ?? ''), MAX_PULL_REQUEST_TITLE_LENGTH),
+      draft: copy.draft ?? false,
+      headRef: copy.head_ref ?? '',
+      baseRef: copy.base_ref ?? '',
+    });
+    await tx
+      .updateTable('pull_request_actions')
+      .set({ command_id: command.commandId })
+      .where('session_id', '=', session.id)
+      .where('kind', '=', record.kind)
+      .where('key', '=', record.key)
+      .execute();
+    outcome.sandboxId = session.sandbox_id;
+  }
+
+  /**
+   * Reads the capabilities the session's runner announced.
+   *
+   * @param tx - Open transaction.
+   * @param session - The session row.
+   * @returns The capabilities; empty without a sandbox or before a runner connected.
+   */
+  private async capabilitiesOf(tx: Tx, session: SessionRow): Promise<string[]> {
+    if (session.sandbox_id === null) return [];
+    const sandbox = await tx
+      .selectFrom('sandboxes')
+      .select('runner_capabilities')
+      .where('id', '=', session.sandbox_id)
+      .executeTakeFirst();
+    return sandbox?.runner_capabilities ?? [];
+  }
+
+  /**
+   * Reads the automatic actions already recorded for a session.
+   *
+   * @param tx - Open transaction.
+   * @param sessionId - Session id.
+   * @returns The `actionId` of each.
+   */
+  private async recordedActions(tx: Tx, sessionId: string): Promise<Set<string>> {
+    const rows = await tx
+      .selectFrom('pull_request_actions')
+      .select(['kind', 'key'])
+      .where('session_id', '=', sessionId)
+      .execute();
+    return new Set(rows.map(actionId));
+  }
+
+  /**
+   * Computes when a session's pull request is due next.
+   *
+   * @param session - The session row.
+   * @param row - The time the copy last changed.
+   * @param found - The copy just read and whether a fix is in flight; null
+   *   when no pull request is linked.
+   * @param now - The clock.
+   * @returns The time, or null to stop.
+   */
+  private nextTime(
+    session: SessionRow,
+    row: Pick<PullRequestRow, 'changed_at'>,
+    found: { copy: PullRequestCopy; inFlight: boolean } | null,
+    now: Date,
+  ): Date | null {
+    const wait = syncPeriodMs({
+      hostState: found?.copy.host_state ?? null,
+      checksState: found?.copy.checks_state ?? null,
+      mergeability: found?.copy.mergeability ?? null,
+      autoFixInFlight: found?.inFlight ?? false,
+      sessionEnded: isTerminalSessionStatus(session.status),
+      sessionActiveAt: session.last_activity_at,
+      changedAt: row.changed_at,
+      now,
+    });
+    return wait === null ? null : new Date(now.getTime() + wait);
+  }
+
+  /**
+   * Reacts to a signed webhook delivery of the git host: the pull requests
+   * it is about are synced now.
+   *
+   * @remarks
+   * The delivery is a hint, never data: nothing of its content is stored.
+   * It selects rows of its repository by the pull request number, the head
+   * commit or the branch it names, and the sync reads the git host as for
+   * any other pull request. A row that was no longer scheduled (closed,
+   * merged) is read once more. An event the server has no use for selects
+   * nothing.
+   *
+   * @param event - Value of the `X-GitHub-Event` header.
+   * @param payload - Parsed body of the delivery.
+   * @returns How many sessions will be synced.
+   */
+  async handleWebhook(event: string, payload: unknown): Promise<number> {
+    if (!(WEBHOOK_EVENTS as readonly string[]).includes(event)) return 0;
+    const parsed = WebhookPayloadSchema.safeParse(payload);
+    if (!parsed.success || parsed.data.repository === undefined) return 0;
+    const body = parsed.data;
+    const repository = parsed.data.repository;
+    const numbers = [
+      body.number,
+      body.pull_request?.number,
+      ...(body.check_run?.pull_requests ?? []).map((pull) => pull.number),
+      ...(body.check_suite?.pull_requests ?? []).map((pull) => pull.number),
+    ].filter((value) => value !== undefined);
+    const commits = [
+      body.pull_request?.head?.sha,
+      body.check_run?.head_sha,
+      body.check_suite?.head_sha,
+      body.sha,
+      body.after,
+    ].filter((value) => value !== undefined);
+    const branches = [
+      body.pull_request?.head?.ref,
+      body.check_run?.check_suite?.head_branch,
+      body.check_suite?.head_branch,
+      ...(body.branches ?? []).map((branch) => branch.name),
+      body.ref?.startsWith('refs/heads/') === true ? body.ref.slice('refs/heads/'.length) : null,
+    ].filter((value) => value !== undefined && value !== null);
+    if (numbers.length === 0 && commits.length === 0 && branches.length === 0) return 0;
+
+    const matched = await this.db
+      .selectFrom('pull_requests as pr')
+      .innerJoin('sessions as s', 's.id', 'pr.session_id')
+      .select('pr.session_id')
+      .where(sql<string>`lower(pr.repo_owner)`, '=', repository.owner.login.toLowerCase())
+      .where(sql<string>`lower(pr.repo_name)`, '=', repository.name.toLowerCase())
+      .where((eb) =>
+        eb.or([
+          ...(numbers.length === 0 ? [] : [eb('pr.number', 'in', numbers)]),
+          ...(commits.length === 0 ? [] : [eb('pr.head_sha', 'in', commits)]),
+          ...(branches.length === 0 ? [] : [eb('s.branch', 'in', branches)]),
+        ]),
+      )
+      .execute();
+    const sessionIds = matched.map((row) => row.session_id);
+    await this.pullRequests.requestSync(this.db, sessionIds);
+    if (sessionIds.length > 0) void this.tick();
+    return sessionIds.length;
+  }
+
+  /**
+   * Bus handler: events were appended for a session. When an automatic fix
+   * is in flight for it, its log is read again shortly.
+   *
+   * @param sessionId - Session whose log grew.
+   */
+  private onSessionEvents(sessionId: string): void {
+    if (!this.inFlight.has(sessionId) || this.projections.has(sessionId)) return;
+    this.projections.set(
+      sessionId,
+      setTimeout(() => {
+        this.projections.delete(sessionId);
+        void this.projectAutoFix(sessionId).catch((error: unknown) => {
+          this.logger.warn('automatic fix projection failed', { sessionId, error: String(error) });
+        });
+      }, PROJECTION_DEBOUNCE_MS),
+    );
+  }
+
+  /**
+   * Refreshes the automatic fix of every session that has one in flight,
+   * from Postgres: recovers a lost signal, and a fix started by another
+   * server instance.
+   */
+  private async projectInFlight(): Promise<void> {
+    const rows = await this.db
+      .selectFrom('pull_requests')
+      .select('session_id')
+      .where('auto_fix_command_id', 'is not', null)
+      .execute();
+    this.inFlight = new Set(rows.map((row) => row.session_id));
+    for (const sessionId of this.inFlight) await this.projectAutoFix(sessionId);
+  }
+
+  /**
+   * Projects the progress of a session's automatic fix prompt from its log
+   * onto its row: `auto_fix_in_progress` while the prompt waits or runs, and
+   * the end of the fix, after which the pull request is synced at once (the
+   * next action may be due).
+   *
+   * @remarks
+   * Public for tests. Besides the log (`autoFixProgress`), a fix ends when
+   * its session ended, when its command was rejected or is gone, and when
+   * an acknowledged command stays without its `user.message` for
+   * {@link UNSEEN_PROMPT_TIMEOUT_MS}.
+   *
+   * @param sessionId - Session id.
+   */
+  async projectAutoFix(sessionId: string): Promise<void> {
+    const result = await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom('pull_requests')
+        .select(['auto_fix_command_id', 'auto_fix_since_seq', 'auto_fix_in_progress'])
+        .where('session_id', '=', sessionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (row === undefined || row.auto_fix_command_id === null) return null;
+      const commandId = row.auto_fix_command_id;
+      const session = await tx
+        .selectFrom('sessions')
+        .select(['status', 'project_id'])
+        .where('id', '=', sessionId)
+        .executeTakeFirst();
+      const command = await tx
+        .selectFrom('runner_commands')
+        .select(['status', 'acked_at'])
+        .where('id', '=', commandId)
+        .executeTakeFirst();
+      const events = await tx
+        .selectFrom('session_events')
+        .select([
+          'type',
+          sql<string | null>`payload->>'commandId'`.as('commandId'),
+          sql<string | null>`payload->>'turnId'`.as('turnId'),
+        ])
+        .where('session_id', '=', sessionId)
+        .where('seq', '>', row.auto_fix_since_seq ?? 0)
+        .where('type', 'in', [...AUTO_FIX_EVENT_TYPES])
+        .orderBy('seq')
+        .execute();
+      let progress: AutoFixProgress = autoFixProgress(commandId, events);
+      const waitedTooLong =
+        progress === 'unseen' &&
+        command?.status === 'acked' &&
+        command.acked_at !== null &&
+        Date.now() - command.acked_at.getTime() > UNSEEN_PROMPT_TIMEOUT_MS;
+      if (
+        session === undefined ||
+        isTerminalSessionStatus(session.status) ||
+        command === undefined ||
+        command.status === 'rejected' ||
+        waitedTooLong
+      ) {
+        progress = 'done';
+      }
+      const inProgress = progress === 'queued' || progress === 'running';
+      if (progress !== 'done' && inProgress === row.auto_fix_in_progress) return null;
+      await tx
+        .updateTable('pull_requests')
+        .set(
+          progress === 'done'
+            ? {
+                auto_fix_command_id: null,
+                auto_fix_since_seq: null,
+                auto_fix_in_progress: false,
+                next_sync_at: sql<Date>`now()`,
+                sync_requested_at: sql<Date>`clock_timestamp()`,
+                updated_at: sql<Date>`now()`,
+              }
+            : { auto_fix_in_progress: inProgress, updated_at: sql<Date>`now()` },
+        )
+        .where('session_id', '=', sessionId)
+        .execute();
+      return { projectId: session?.project_id ?? null, done: progress === 'done' };
+    });
+    if (result === null) return;
+    if (result.done) this.inFlight.delete(sessionId);
+    this.pullRequests.notifyChanged(sessionId, result.projectId);
+  }
+}
+
+/**
+ * Tells whether the sync reads the git host for a session.
+ *
+ * @param session - The session row.
+ * @param row - Its `pull_requests` row.
+ * @returns True for a worker with a branch and a repository on a git host,
+ *   that is not archived.
+ */
+function isFollowed(session: SessionRow, row: PullRequestRow): boolean {
+  return (
+    session.role === 'worker' &&
+    session.branch !== null &&
+    session.repo_url !== null &&
+    session.archived_at === null &&
+    row.repo_owner !== null &&
+    row.repo_name !== null
+  );
+}
+
+/**
+ * Tells whether a failure of the git host means that the server's identity
+ * lacks the permission for what it asked.
+ *
+ * @param error - The failure.
+ * @returns True when the host refused the call (`forbidden`), or refused to
+ *   issue the token for it: a `validation` failure of the token request,
+ *   which the client's message names by its path.
+ */
+function isPermissionRefusal(error: GitHostError): boolean {
+  return (
+    error.kind === 'forbidden' ||
+    (error.kind === 'validation' && error.message.includes('/access_tokens'))
+  );
+}
+
+/**
+ * Builds the columns that record a failed sync.
+ *
+ * @param kind - Failure category.
+ * @param message - Reason; the git host client keeps credentials out of it.
+ * @param now - The database's clock.
+ * @returns The columns to update.
+ */
+function failure(kind: string, message: string, now: Date): Updateable<PullRequestsTable> {
+  return {
+    sync_error: cutToLength(secrets.redact(message), MAX_ERROR_LENGTH),
+    sync_error_kind: kind,
+    sync_error_at: now,
+  };
+}

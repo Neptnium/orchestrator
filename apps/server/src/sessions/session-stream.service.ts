@@ -5,6 +5,7 @@ import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { PullRequestsService } from '../pull-requests/pull-requests.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { type Actor, SessionsService } from './sessions.service.js';
 
@@ -23,11 +24,14 @@ const DRAIN_TIMEOUT_MS = 30_000;
 
 /**
  * Server-sent event stream of one session: history replay, then live events,
- * plus status snapshots.
+ * plus status and pull request snapshots.
  *
  * @remarks
- * Events and status come from fresh Postgres reads triggered by a bus signal
- * or timer. A reconnecting client can catch up with `Last-Event-ID`.
+ * Events, status and the pull request come from fresh Postgres reads
+ * triggered by a bus signal or timer. The `pull-request` frame is sent on
+ * connect (`null` when the session has none) and whenever the stored pull
+ * request differs from the one last sent. A reconnecting client can catch
+ * up with `Last-Event-ID`.
  * One page is replayed at a time. When the response buffer fills, all writes
  * and further replay reads wait for drain, with a deadline for slow readers.
  * Postgres also revalidates the login session before data writes and once
@@ -44,6 +48,7 @@ export class SessionStreamService {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
+    @Inject(PullRequestsService) private readonly pullRequests: PullRequestsService,
   ) {
     this.logger = logger.child('sse');
   }
@@ -77,7 +82,14 @@ export class SessionStreamService {
     response.setHeader('X-Accel-Buffering', 'no');
 
     let cursor = after;
-    const state = { closed: false, eventsPending: true, statusPending: true, reviewsPending: true };
+    const state = {
+      closed: false,
+      eventsPending: true,
+      statusPending: true,
+      pullRequestPending: true,
+      reviewsPending: true,
+    };
+    let lastPullRequest: string | null = null;
     let started = false;
     let pumping = false;
     let finishDrain: (() => void) | null = null;
@@ -131,6 +143,14 @@ export class SessionStreamService {
       lastReviews = data;
     };
 
+    const sendPullRequest = async (): Promise<void> => {
+      const data = JSON.stringify(await this.pullRequests.detail(sessionId));
+      // A snapshot: sent when what it shows changed, not at every signal.
+      if (data === lastPullRequest || !(await checkAuth())) return;
+      lastPullRequest = data;
+      await write(`event: ${SSE_EVENT_NAMES.pullRequest}\ndata: ${data}\n\n`);
+    };
+
     const pump = async (keepAlive = false): Promise<void> => {
       if (pumping || isClosed()) return;
       pumping = true;
@@ -143,7 +163,7 @@ export class SessionStreamService {
         if (keepAlive) await write(': keep-alive\n\n');
         while (
           !isClosed() &&
-          (state.statusPending || state.reviewsPending || state.eventsPending)
+          (state.statusPending || state.reviewsPending || state.pullRequestPending || state.eventsPending)
         ) {
           if (state.statusPending) {
             state.statusPending = false;
@@ -152,6 +172,10 @@ export class SessionStreamService {
           if (state.reviewsPending && !isClosed()) {
             state.reviewsPending = false;
             await sendReviews();
+          }
+          if (!isClosed() && state.pullRequestPending) {
+            state.pullRequestPending = false;
+            await sendPullRequest();
           }
           if (isClosed() || !state.eventsPending) continue;
           state.eventsPending = false;
@@ -208,9 +232,16 @@ export class SessionStreamService {
         void pump();
       }, STATUS_DEBOUNCE_MS);
     });
+    const unsubscribePullRequest = this.bus.subscribe('pull_request.changed', (message) => {
+      if (message.sessionId !== sessionId || state.closed) return;
+      state.pullRequestPending = true;
+      void pump();
+    });
     const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
     const safety = setInterval(() => {
       state.reviewsPending = true;
+      // Also recovers a lost pull request signal, on servers that have pull requests.
+      if (this.pullRequests.configured) state.pullRequestPending = true;
       requestReplay();
     }, SAFETY_POLL_MS);
     let authPending = false;
@@ -234,6 +265,7 @@ export class SessionStreamService {
       unsubscribeEvents();
       unsubscribeChanged();
       unsubscribeReviews();
+      unsubscribePullRequest();
       clearInterval(heartbeat);
       clearInterval(safety);
       clearInterval(authPoll);

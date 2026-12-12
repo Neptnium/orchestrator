@@ -572,6 +572,8 @@ export class RunnerGateway {
               continue;
             }
           } else if (command.source !== undefined) {
+            // An older runner would drop the source and record the prompt as
+            // the user's. `reviews` implies `prompt.source`.
             const review = command.source.kind === 'review_request';
             const capability = review ? 'reviews' : 'prompt.source';
             if (!supports(capability) && (review || !supports('reviews'))) {
@@ -604,6 +606,16 @@ export class RunnerGateway {
             }
           }
           break;
+        case 'session.link_pull_request':
+          if (!supports('pull_requests')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support pull requests',
+            );
+            continue;
+          }
+          break;
         case 'session.attach':
           if (!supports('session.configure')) {
             delete command.model;
@@ -617,7 +629,6 @@ export class RunnerGateway {
             delete command.baseBranch;
           }
           break;
-        case 'session.link_pull_request':
         case 'session.fail_pull_request':
           // Stored for a runner that announced the capability; another one
           // (an older image after a restart) would never ack them.

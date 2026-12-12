@@ -14,6 +14,10 @@ import type {
   SessionStatus,
 } from '@app/protocol';
 import type { UsageReportsTable } from '../usage/usage-projection.js';
+import type {
+  PullRequestActionsTable,
+  PullRequestsTable,
+} from '../pull-requests/pull-request-tables.js';
 
 import type { ReviewRunsTable } from '../reviews/review-row.js';
 import type {
@@ -325,6 +329,8 @@ export interface Database extends NotificationTables {
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
+  pull_requests: PullRequestsTable;
+  pull_request_actions: PullRequestActionsTable;
 }
 
 /** A selected `sessions` row. */

@@ -18,9 +18,10 @@ import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
-import { PullRequestsService } from './pull-requests/pull-requests.service.js';
+import { PullRequestOpeningService } from './pull-requests/pull-request-opening.service.js';
 import type { ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
+import { PullRequestSyncService } from './pull-requests/pull-request-sync.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
@@ -90,8 +91,10 @@ export async function startServer(
   serveWebApp(app, config.webDist, logger);
   const parseJson = express.json();
   app.use((req: Request, res: Response, next: NextFunction) => {
-    // The authenticated upload handler reads file bytes, including JSON files.
-    if (req.method === 'POST' && /^\/api\/attachments\/?$/i.test(req.path)) next();
+    // The authenticated upload handler reads file bytes, including JSON files;
+    // the webhook route checks a signature of the bytes exactly as received.
+    if (req.method === 'POST' && /^\/api\/(?:attachments|webhooks\/github)\/?$/i.test(req.path))
+      next();
     else parseJson(req, res, next);
   });
 
@@ -106,7 +109,9 @@ export async function startServer(
   await sandboxes.start();
   const reviews = app.get(ReviewReconciler);
   await reviews.start();
-  await app.get(PullRequestsService).start();
+  await app.get(PullRequestOpeningService).start();
+  const pullRequests = app.get(PullRequestSyncService);
+  await pullRequests.start();
 
   await app.listen(config.listenPort, config.listenHost);
   const server = app.getHttpServer() as Server;
@@ -129,6 +134,7 @@ export async function startServer(
         sandboxes.stop();
         await blobCleanup.stop();
         await reviews.stop();
+        pullRequests.stop();
         await jobs.stop();
         // SSE responses never end on their own.
         server.closeAllConnections();
