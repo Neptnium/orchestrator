@@ -1,0 +1,68 @@
+import { NO_PROJECT } from '@app/protocol';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import type { ReactNode } from 'react';
+import { NAV_ITEM_ACTIVE_CLASSES, NAV_ITEM_CLASSES } from '../../shell/NavItem';
+import { SidebarGroup } from '../../shell/SidebarGroup';
+import { Icon } from '../../ui/Icon';
+import { archivedSessionsQuery } from './queries';
+import { ScopeSessionList } from './ScopeSessionList';
+import { useScopeSessions, useSidebarSelection } from './use-sidebar';
+
+/**
+ * The "Archived sessions" entry (navigation preview): a nav row to the
+ * archived list with the number of archived sessions, every project included.
+ *
+ * @returns The link.
+ */
+export function ArchivedSessionsLink() {
+  const { data } = useQuery(archivedSessionsQuery());
+  const count = data?.length ?? 0;
+  return (
+    <Link
+      to="/archived"
+      className={NAV_ITEM_CLASSES}
+      activeProps={{ className: NAV_ITEM_ACTIVE_CLASSES }}
+    >
+      <Icon name="archive" className="flex-none" />
+      <span className="clip min-w-0 flex-1">Archived sessions</span>
+      {count > 0 && (
+        <span className="num flex-none text-secondary text-ink-3">
+          {count}
+          <span className="sr-only"> archived</span>
+        </span>
+      )}
+    </Link>
+  );
+}
+
+/** Props of {@link SessionsSection}. */
+export interface SessionsSectionProps {
+  /** Control at the right of the header: the `+` starting a project-less session. */
+  action?: ReactNode;
+}
+
+/**
+ * Sidebar section: the "Sessions" group, the sessions that belong to no
+ * project (followed live over the `none` project stream), then the
+ * "Archived sessions" entry.
+ *
+ * @param props - The header's action.
+ * @returns The section.
+ */
+export function SessionsSection({ action }: SessionsSectionProps) {
+  const { sessionId } = useSidebarSelection();
+  const { sessions, error } = useScopeSessions(NO_PROJECT, true);
+  return (
+    <SidebarGroup id="sessions" title="Sessions" action={action}>
+      <ScopeSessionList
+        id={NO_PROJECT}
+        sessions={sessions}
+        error={error}
+        selectedSessionId={sessionId}
+        emptyLabel="No sessions outside projects."
+      />
+      <ArchivedSessionsLink />
+    </SidebarGroup>
+  );
+}

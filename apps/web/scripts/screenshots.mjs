@@ -349,6 +349,12 @@ async function shootApp(browser, baseUrl, options) {
         await page.locator(selector).first().click();
         await settle(page, undefined);
       }
+      if (shot.hover !== undefined) {
+        await page.locator(shot.hover).first().hover();
+        // Hover cards open after a delay (500 ms); timers run, only the date is fixed.
+        await page.waitForTimeout(800);
+        await settle(page, undefined);
+      }
       const { width } = VIEWPORTS[viewportName];
       const file = path.join(options.out, `${shot.name}-${viewportName}-${width}-app.png`);
       await page.screenshot({

@@ -39,8 +39,15 @@ export interface SidebarFooterItem {
   Component: ComponentType;
 }
 
-/** What the top bar is drawn for: a page of its own, or a session. */
-export type TopBarPage = { kind: 'page' } | { kind: 'session'; sessionId: string };
+/**
+ * What the top bar is drawn for: a page of its own, a project's page (its
+ * sessions, board or orchestrator; "+ Task" starts a worker there), or a
+ * session.
+ */
+export type TopBarPage =
+  | { kind: 'page' }
+  | { kind: 'project'; projectId: string }
+  | { kind: 'session'; sessionId: string };
 
 /** Props of a {@link TopBarAction} component. */
 export interface TopBarActionProps {

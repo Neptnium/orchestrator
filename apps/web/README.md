@@ -2,7 +2,9 @@
 
 React single-page app, installable as a PWA, in the V2 design: login, the
 screen shell (sidebar, top bar, inset panel; drawer and sheets on phones),
-the session list, the live session page and the "New task" dialog. Built with Vite, React 19, TanStack Router (code-based route
+projects and their sessions in the sidebar (live over the project stream),
+the project and archived pages, the live session page and the "New task"
+and "New project" dialogs. Built with Vite, React 19, TanStack Router (code-based route
 tree, no codegen), TanStack Query and Tailwind 4. The built output
 (`apps/web/dist`) is served by `@app/server` at `/`, with an SPA fallback to
 `index.html`.
@@ -41,7 +43,9 @@ src/
                             its own api.ts; the /dev/composer sheet)
     projects/               api.ts, queries.ts, the project stream (project-stream.ts: pure fold;
                             project-stream-hub.ts: one connection per scope; use-project-stream.ts:
-                            useProjectStream, useProjectBoard)
+                            useProjectStream, useProjectBoard), the sidebar's Sessions and Projects
+                            groups (rows, hover card, pin/archive), project and archived pages,
+                            "New project" and "+ Task" dialogs, paths.ts (board/orchestrator paths)
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
   lib/                      shared, feature-agnostic code:
@@ -133,8 +137,9 @@ write it in its feature folder, then add one line there:
 | a side panel tab (Files, Review, Browser)      | `sidePanelTabs`   | `{ id, label, icon, Component }`, gets `{ sessionId }` |
 
 The shell renders only what is registered, so nothing it shows is a dead
-link. A top-bar action receives the page it is drawn for (`{ kind: 'page' }`
-or `{ kind: 'session', sessionId }`) and returns nothing where it does not
+link. A top-bar action receives the page it is drawn for (`{ kind: 'page' }`,
+`{ kind: 'project', projectId }` on a project's pages, or
+`{ kind: 'session', sessionId }`) and returns nothing where it does not
 apply. Each side panel tab gets a switch in the desktop top bar and a tab in
 the phone sheet. `src/shell/shell.test.tsx` registers one of each.
 
@@ -142,6 +147,32 @@ Every `+` / "+ Task" opens the same "New task" dialog, mounted once by the
 signed-in layout route (`app/shell-route.tsx`), so a creation in progress
 survives a layout change that removes the button that opened it (the phone
 drawer), and no second form can be opened meanwhile.
+
+## How the sidebar follows projects
+
+- The sidebar has two groups (`features/projects`): "Sessions", the sessions
+  of no project plus the "Archived sessions" entry, and "Projects", each
+  project that is not archived with its sessions nested under it.
+- The project stream (`GET /api/projects/:scope/stream`, docs/protocol.md
+  "Project stream") is opened for `none` and for the selected project only:
+  the project of the current page, or of the open session (read once with
+  `GET /api/sessions/:id`). The other projects' lists are polled every 5 s
+  while expanded. One `ProjectStreamHub` per query client keeps one
+  `EventSource` per scope, shared by every subscriber (sidebar, project page,
+  board): it folds the frames (`project-stream.ts`), reconnects with backoff
+  (1 s doubling to 30 s, ±20%), keeps the last data meanwhile, re-checks the
+  login after an error, and closes 1 s after the last subscriber leaves.
+- A row shows the board state of a worker on the board (pink spinner while
+  fixing CI, orange circle awaiting review, green check once ready) and the
+  activity otherwise (`session-state.ts`). Pinned sessions come first, then
+  newest first; six rows and the open session show until "Show more".
+- Pin, archive and unarchive answers are applied to the stream and the polled
+  lists at once (`use-session-update.ts`); the stream's own frame follows.
+  Archived sessions are listed at `/archived`.
+- `/projects/:projectId` opens the board when a route is registered at
+  `/projects/$projectId/board` (`paths.ts`), and lists the project's
+  sessions otherwise. The orchestrator button of a project row appears once
+  `/projects/$projectId/orchestrator` exists.
 
 ## How the session page works
 
@@ -244,7 +275,8 @@ lives in `src/ui/`:
   `Textarea`, `Chip`, `Pill`, `CountBadge`, `Card`, `SectionHeader`,
   `SettingsRow`. `PopoverSurface`, `ModalSurface`, `MenuItemView` and
   `TooltipChip` are the overlays' looks without behaviour (static previews).
-  Overlays share `use-anchored-position.ts` (placement, flip, viewport clamp),
+  Overlays share `use-anchored-position.ts` (placement above or below, or
+  `right-start` beside a list row; flip, viewport clamp),
   `use-dismiss.ts` (Escape and press outside, nested overlays close top first)
   and `use-focus-return.ts`.
 
@@ -303,8 +335,9 @@ next to each other.
 `route`, the `mockup` it implements such as `V2Board.html`, and if needed
 `viewports`, `fullPage`, `authenticated: false` for a logged-out page,
 `waitFor` for a selector, `storage` for `localStorage` entries set before
-load such as `{ 'shell.sidebarOpen': 'false' }`, and `clicks`, selectors
-clicked before the shot to open a dialog, the drawer or the panel sheet).
+load such as `{ 'shell.sidebarOpen': 'false' }`, `clicks`, selectors
+clicked before the shot to open a dialog, the drawer or the panel sheet, and
+`hover`, a selector hovered last, for a row's hover state and hover card).
 If the screen needs data the fixtures do not have yet, add it to
 `test/fixtures/v2` through the protocol schemas (`parse`, so defaults apply)
 and extend `fixtures.test.ts`, which validates every fixture and mock answer

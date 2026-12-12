@@ -1,7 +1,12 @@
 import { useLayoutEffect, type RefObject } from 'react';
 
-/** Where a floating element goes relative to its anchor: side, then alignment. */
-export type Placement = 'bottom-start' | 'bottom' | 'bottom-end' | 'top-start' | 'top' | 'top-end';
+/**
+ * Where a floating element goes relative to its anchor: side, then alignment.
+ * `right-start` puts it beside the anchor, top edges aligned (hover cards of
+ * list rows), and flips to the left when the right has no room.
+ */
+export type Placement =
+  'bottom-start' | 'bottom' | 'bottom-end' | 'top-start' | 'top' | 'top-end' | 'right-start';
 
 /** Options of {@link useAnchoredPosition}. */
 export interface AnchoredPositionOptions {
@@ -40,7 +45,7 @@ export interface ComputedPosition {
   /** Distance from the viewport's left edge. */
   left: number;
   /** Side actually used after flipping. */
-  side: 'top' | 'bottom';
+  side: 'top' | 'bottom' | 'right' | 'left';
   /**
    * Room on that side, in pixels: the box's maximum height. A box taller
    * than this must scroll inside (overlays get `overflow-y: auto`).
@@ -68,6 +73,7 @@ export function computePosition(
   placement: Placement,
   offset: number,
 ): ComputedPosition {
+  if (placement === 'right-start') return besideAnchor(anchor, size, viewport, offset);
   const [preferred, align] = placement.split('-') as [
     'top' | 'bottom',
     'start' | 'end' | undefined,
@@ -90,6 +96,38 @@ export function computePosition(
   left = Math.max(VIEWPORT_MARGIN, Math.min(left, maxLeft));
 
   const top = side === 'bottom' ? anchor.bottom + offset : anchor.top - offset - height;
+  return { top, left, side, maxHeight };
+}
+
+/**
+ * Places a box beside an anchor, top edges aligned: on the right when it
+ * fits, else on the left when that fits, else on the roomier side; moved up
+ * as needed to stay inside the viewport vertically.
+ *
+ * @param anchor - Anchor rectangle (viewport coordinates).
+ * @param size - Floating element width and height, in pixels.
+ * @param viewport - Viewport width and height, in pixels.
+ * @param offset - Gap between anchor and box.
+ * @returns Top-left corner, the side used and the room for the box's height.
+ */
+function besideAnchor(
+  anchor: Pick<DOMRect, 'top' | 'left' | 'right'>,
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+  offset: number,
+): ComputedPosition {
+  const roomRight = viewport.width - VIEWPORT_MARGIN - (anchor.right + offset);
+  const roomLeft = anchor.left - offset - VIEWPORT_MARGIN;
+  const side =
+    size.width <= roomRight || (size.width > roomLeft && roomRight >= roomLeft) ? 'right' : 'left';
+  const rawLeft = side === 'right' ? anchor.right + offset : anchor.left - offset - size.width;
+  const left = Math.max(VIEWPORT_MARGIN, rawLeft);
+  const maxHeight = Math.max(0, viewport.height - 2 * VIEWPORT_MARGIN);
+  const height = Math.min(size.height, maxHeight);
+  const top = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(anchor.top, viewport.height - VIEWPORT_MARGIN - height),
+  );
   return { top, left, side, maxHeight };
 }
 

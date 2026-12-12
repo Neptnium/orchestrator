@@ -77,8 +77,10 @@ export interface RenderedApp {
   router: AppRouter;
   /** Every API request sent, in order. */
   requests: RecordedRequest[];
-  /** Every stream opened, in order. */
+  /** Every session stream (`/api/sessions/:id/stream`) opened, in order. */
   streams: FakeStream[];
+  /** Every project stream (`/api/projects/:scope/stream`) opened, in order. */
+  projectStreams: FakeStream[];
   /** Changes the window width the `matchMedia` stub answers with, and notifies its listeners. */
   resize: (width: number) => void;
 }
@@ -88,12 +90,14 @@ export interface RenderedApp {
  *
  * @param fixtures - Status and events per session id.
  * @param snapshots - First frame of each project stream, by scope.
- * @param opened - Receives each opened stream.
+ * @param opened - Receives each opened session stream.
+ * @param openedProjects - Receives each opened project stream.
  */
 function installEventSource(
   fixtures: Record<string, SessionStreamFixture>,
   snapshots: Record<string, ProjectSnapshot>,
   opened: FakeStream[],
+  openedProjects: FakeStream[],
 ): void {
   class FakeEventSource extends EventTarget {
     static readonly CONNECTING = 0;
@@ -111,7 +115,7 @@ function installEventSource(
       const scope = /^\/api\/projects\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
       const snapshot = scope === undefined ? undefined : snapshots[decodeURIComponent(scope)];
       const after = Number(parsed.searchParams.get('after') ?? '0');
-      opened.push({
+      (scope === undefined ? opened : openedProjects).push({
         url,
         emit: (event) => {
           this.dispatchEvent(
@@ -195,6 +199,7 @@ function matchesWidth(query: string, width: number): boolean {
 export async function renderApp(options: RenderAppOptions): Promise<RenderedApp> {
   const requests: RecordedRequest[] = [];
   const streams: FakeStream[] = [];
+  const openedProjects: FakeStream[] = [];
   let authenticated = options.authenticated ?? true;
 
   vi.stubGlobal(
@@ -248,6 +253,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
     options.streams ?? sessionStreams(),
     options.projectStreams ?? projectStreams(),
     streams,
+    openedProjects,
   );
   // jsdom has no layout: the router's scroll reset would only log "not implemented".
   vi.stubGlobal('scrollTo', () => undefined);
@@ -266,7 +272,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   );
   await waitFor(() => router.state.status === 'idle' && !router.state.isLoading);
   await settle();
-  return { router, requests, streams, resize };
+  return { router, requests, streams, projectStreams: openedProjects, resize };
 }
 
 /** Lets pending timers, fetches and renders run. */
