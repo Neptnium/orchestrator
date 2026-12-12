@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +23,13 @@ type Message = {
   error?: unknown;
 };
 
+const DEVICE_CODE = {
+  type: 'chatgptDeviceCode',
+  loginId: 'login-1',
+  verificationUrl: 'https://example.test/device',
+  userCode: 'ABCD-1234',
+};
+
 /**
  * Scripted `codex app-server` speaking the v2 protocol over in-memory
  * streams (no `jsonrpc` field, like the real one).
@@ -33,6 +41,7 @@ class FakeAppServer {
   loggedIn = true;
   approvalDecision: unknown = null;
   accountResponse: unknown;
+  loginScript?: (reply: (result: unknown) => void) => void;
   turnScript?: (reply: (result: unknown) => void) => void;
   private nextServerId = 100;
   private readonly waiting = new Map<number, (result: unknown) => void>();
@@ -85,12 +94,11 @@ class FakeAppServer {
         );
         return;
       case 'account/login/start':
-        reply({
-          type: 'chatgptDeviceCode',
-          loginId: 'login-1',
-          verificationUrl: 'https://example.test/device',
-          userCode: 'ABCD-1234',
-        });
+        if (this.loginScript !== undefined) {
+          this.loginScript(reply);
+          return;
+        }
+        reply(DEVICE_CODE);
         setTimeout(() => {
           this.loggedIn = true;
           this.notify('account/login/completed', {
@@ -99,6 +107,9 @@ class FakeAppServer {
             error: null,
           });
         }, 20);
+        return;
+      case 'account/login/cancel':
+        reply({ status: 'canceled' });
         return;
       case 'thread/start':
         reply({ thread: { id: 'thr-1' }, model: 'test-default', reasoningEffort: 'medium' });
@@ -401,6 +412,69 @@ describe('CodexDriver (app-server, scripted)', () => {
     expect(first?.type).toBe('assistant.delta');
     expect(first?.type === 'assistant.delta' && first.payload.text).toContain('ABCD-1234');
     await run.session.close();
+  });
+
+  it('F23: aborts while login/start is pending and cancels the device code when its ID arrives', async () => {
+    const server = new FakeAppServer();
+    server.loggedIn = false;
+    const started = new Promise<(value: unknown) => void>((resolve) => {
+      server.loginScript = resolve;
+    });
+    const controller = new AbortController();
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')), controller);
+    const failure = vi.fn<(error: unknown) => void>();
+    const settled = run.result.catch(failure);
+    try {
+      const reply = await started;
+      controller.abort();
+      await expect
+        .poll(() => failure.mock.calls)
+        .toEqual([[expect.objectContaining({ message: 'Codex login failed: turn cancelled' })]]);
+      reply(DEVICE_CODE);
+      await expect
+        .poll(() => server.received.find((m) => m.method === 'account/login/cancel'))
+        .toMatchObject({ params: { loginId: DEVICE_CODE.loginId } });
+      expect(run.events).toEqual([]);
+      expect(server.received.some((m) => m.method === 'turn/start')).toBe(false);
+    } finally {
+      await run.session.close();
+      await settled;
+    }
+  });
+
+  it('F23: a disconnect during device-code login clears the deadline and rejects the turn', async () => {
+    const server = new FakeAppServer();
+    server.loggedIn = false;
+    server.loginScript = (reply) => {
+      reply(DEVICE_CODE);
+    };
+    const controller = new AbortController();
+    const onFatal = vi.fn();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const run = await runTurn(server, () => Promise.reject(new Error('unused')), controller, {
+      onFatal,
+    });
+    const failure = vi.fn<(error: unknown) => void>();
+    const settled = run.result.catch(failure);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(run.events[0]?.type).toBe('assistant.delta');
+      expect(vi.getTimerCount()).toBe(1);
+      server.toClient.end();
+      // The fake app-server closes the stream without advancing the login deadline.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+      expect(failure).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: 'FatalDriverError', code: 'codex_connection_lost' }),
+      );
+      expect(onFatal).toHaveBeenCalledWith(failure.mock.calls[0]?.[0]);
+    } finally {
+      controller.abort();
+      await run.session.close();
+      await settled;
+      vi.useRealTimers();
+    }
   });
 
   it('F20: rejects a malformed account/read response before opening a thread', async () => {
