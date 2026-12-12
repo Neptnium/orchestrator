@@ -46,7 +46,7 @@ function Chat({ content }: { content: number }) {
   const { unseen, jumpToLatest } = useStickToBottom(ref, content);
   return (
     <div>
-      <div ref={ref} data-scroller="">
+      <div ref={ref} tabIndex={-1} data-scroller="">
         content {content}
       </div>
       <div className="relative">{unseen && <JumpToLatest onJump={jumpToLatest} />}</div>
@@ -91,6 +91,8 @@ describe('jump to latest', () => {
 
     click(button('Jump to latest'));
     expect(layout.scrollTop).toBe(1400);
+    // The button goes away: focus moves to the chat, not to the page.
+    expect(document.activeElement).toBe(document.querySelector('[data-scroller]'));
     scrollTo(1400);
     expect(jumpShown()).toBe(false);
 

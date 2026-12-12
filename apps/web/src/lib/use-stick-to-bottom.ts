@@ -17,7 +17,11 @@ function isNearBottom(element: HTMLElement): boolean {
 export interface StickToBottom {
   /** New content arrived while the user was reading above it (show "Jump to latest"). */
   unseen: boolean;
-  /** Scrolls to the bottom (smoothly unless motion is reduced) and follows again. */
+  /**
+   * Scrolls to the bottom (smoothly unless motion is reduced), follows again,
+   * and moves focus to the container (give it `tabIndex={-1}`), since the
+   * button that called it disappears.
+   */
   jumpToLatest: () => void;
 }
 
@@ -73,6 +77,7 @@ export function useStickToBottom(
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) element.scrollTop = element.scrollHeight;
     else element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
+    element.focus({ preventScroll: true });
   }, [containerRef]);
 
   return { unseen: away !== null && !Object.is(away.content, content), jumpToLatest };

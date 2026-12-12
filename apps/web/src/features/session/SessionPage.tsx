@@ -245,7 +245,11 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             Session status: {SESSION_STATUS_LABELS[status]}
           </p>
           <StreamIndicator state={streamState} />
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-7 mobile:px-4">
+          <div
+            ref={scrollRef}
+            tabIndex={-1}
+            className="min-h-0 flex-1 overflow-y-auto px-7 outline-none mobile:px-4"
+          >
             <div className="mx-auto flex min-h-full w-full max-w-chat flex-col justify-end pt-5 pb-3.5 mobile:pt-3">
               <ChatTimeline
                 sessionId={sessionId}
