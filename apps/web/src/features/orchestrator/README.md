@@ -11,7 +11,11 @@ V2MobileSession.html).
   session's normal session page (its tab is titled after the role and
   carries the orchestrator badge). The page holds the project stream, which
   the sidebar shares. A 404 (a server without the orchestrator, or an
-  unknown project) gets a message and a link; other errors a Retry.
+  unknown project) gets a message and a link; other errors a Retry. Once
+  loaded, the home survives refreshes: a failed one keeps it, and one that
+  finds a session while the home holds an unsent draft keeps it until that
+  draft is sent. When the project stream shows the orchestrator ended or
+  gone (archived, deleted), the home is read again and comes back.
 - **Home** (`OrchestratorHome`): "What do you want to work on?", the
   suggestions of the home DTO (a suggestion fills the composer, it never
   sends), and the composer with the agent, model, effort, approval mode and
@@ -22,7 +26,8 @@ V2MobileSession.html).
   files first waits for the session's runner (`waitForRunner`): the server
   takes attachments only once the runner announced `prompt.attachments`. If
   the prompt fails, the home keeps the text and the files, and sending again
-  reaches the same session.
+  reaches the same session. While a send is on its way, the draft (text,
+  files, suggestions, settings) is locked.
 - **Entry points**: the sidebar's project row draws its button once this
   route exists (features/projects). The top-bar action (`OrchestratorAction`)
   is the "Orchestrator" text button on the project's pages and its

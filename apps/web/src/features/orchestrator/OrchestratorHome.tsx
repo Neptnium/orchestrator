@@ -109,6 +109,11 @@ export interface OrchestratorHomeProps {
   home: OrchestratorHomeData;
   /** Called once the first prompt was accepted, with the orchestrator session. */
   onStarted: (session: SessionSummary) => void;
+  /**
+   * Told whether the home holds something the user has not sent yet (text,
+   * files, or a send on its way), so the page keeps the home up while it does.
+   */
+  onDraftChange?: (held: boolean) => void;
 }
 
 /**
@@ -124,12 +129,20 @@ export interface OrchestratorHomeProps {
  * session's runner first: the server takes attachments only once the runner
  * announced it handles them. When the prompt fails after the session was
  * created, the home stays with the text and the files: sending again finds
- * that session and posts the prompt once more.
+ * that session and posts the prompt once more. While a send is on its way
+ * the draft is locked (text, files, suggestions, settings): what the
+ * request does not carry could not be kept.
  *
- * @param props - Project, home and the callback for the started session.
+ * @param props - Project, home, the callback for the started session and
+ *   the draft's report.
  * @returns The home.
  */
-export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHomeProps) {
+export function OrchestratorHome({
+  projectId,
+  home,
+  onStarted,
+  onDraftChange,
+}: OrchestratorHomeProps) {
   const queryClient = useQueryClient();
   const drivers = useQuery(driversQuery());
   const drafts = useAttachmentDrafts();
@@ -183,9 +196,19 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
     },
   });
 
+  const sending = start.isPending;
+  const held = sending || text.trim() !== '' || drafts.drafts.length > 0;
+  useEffect(() => {
+    onDraftChange?.(held);
+  }, [held, onDraftChange]);
+  // A failed send gives the draft back: focus returns to the box.
+  useEffect(() => {
+    if (start.isError) composerRef.current?.querySelector('textarea')?.focus();
+  }, [start.isError]);
+
   const parsed = PromptRequestSchema.safeParse({ text });
   const filesReady = draftsReady(drafts.drafts);
-  const canSubmit = parsed.success && filesReady && !start.isPending;
+  const canSubmit = parsed.success && filesReady && !sending;
   const errors = [
     ...drafts.notices,
     ...drafts.drafts.flatMap((draft) =>
@@ -222,10 +245,11 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
               <button
                 type="button"
                 title={suggestion.prompt}
+                disabled={sending}
                 onClick={() => {
                   choose(suggestion);
                 }}
-                className="hov inline-flex h-9 max-w-full items-center gap-2 rounded-control border-0 bg-transparent px-3 text-chat whitespace-nowrap text-ink-2 mobile:h-10"
+                className="hov inline-flex h-9 max-w-full items-center gap-2 rounded-control border-0 bg-transparent px-3 text-chat whitespace-nowrap text-ink-2 disabled:text-ink-4 mobile:h-10"
               >
                 <Icon
                   name={SUGGESTION_ICONS[suggestion.id] ?? 'sparkle'}
@@ -243,9 +267,10 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
           onTextChange={setText}
           placeholder={HOME_PLACEHOLDER}
           action="send"
+          disabled={sending}
           canSubmit={canSubmit}
           submitHint={filesReady ? undefined : 'Wait for the files to finish uploading'}
-          busy={start.isPending}
+          busy={sending}
           onSubmit={() => {
             if (!parsed.success) return;
             const sent = drafts.drafts.filter((draft) => draft.ref !== null);
@@ -258,11 +283,14 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
           onStop={() => undefined}
           onFiles={drafts.add}
           attachments={
-            <AttachmentChips
-              drafts={drafts.drafts}
-              onRemove={drafts.remove}
-              onRetry={drafts.retry}
-            />
+            // Locked with the rest of the draft while it is sent.
+            <fieldset disabled={sending} className="contents">
+              <AttachmentChips
+                drafts={drafts.drafts}
+                onRemove={drafts.remove}
+                onRetry={drafts.retry}
+              />
+            </fieldset>
           }
           modelControl={
             <ModelPicker
@@ -272,7 +300,7 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
               })}
               value={selection}
               onChange={setChosen}
-              disabled={start.isPending}
+              disabled={sending}
               unknownHint={UNKNOWN_MODELS_HINT}
               onRetry={() => {
                 void drivers.refetch();
@@ -280,11 +308,7 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
             />
           }
           approvalControl={
-            <ApprovalMenu
-              value={approvalMode}
-              onChange={setApprovalMode}
-              disabled={start.isPending}
-            />
+            <ApprovalMenu value={approvalMode} onChange={setApprovalMode} disabled={sending} />
           }
           errors={errors}
           onDismissErrors={() => {

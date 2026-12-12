@@ -1,5 +1,5 @@
-import { APP_DISPLAY_NAME, SESSION_ROLE_LABELS } from '@app/protocol';
-import { useQuery } from '@tanstack/react-query';
+import { APP_DISPLAY_NAME, SESSION_ROLE_LABELS, isTerminalSessionStatus } from '@app/protocol';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../lib/http';
@@ -15,7 +15,7 @@ import { useProjectStream } from '../projects/use-project-stream';
 import { SessionPage } from '../session/SessionPage';
 import { isNotFound } from './api';
 import { OrchestratorHome } from './OrchestratorHome';
-import { orchestratorHomeQuery } from './queries';
+import { orchestratorHomeQuery, orchestratorKeys } from './queries';
 
 /** The orchestrator's name, as tabs and chat authors show it (a role, not the product). */
 const ORCHESTRATOR_LABEL = SESSION_ROLE_LABELS.orchestrator;
@@ -89,31 +89,49 @@ export interface OrchestratorPageProps {
  * @remarks
  * The page holds the project's stream (`useProjectStream`), which the
  * sidebar shares: the rows of "Spawned N agents" and the violet dot read
- * the project's sessions from it. A server without the orchestrator routes
- * (404) gets a message and a link to the project; its other pages work as
- * before.
+ * the project's sessions from it. When that stream says the orchestrator
+ * ended or left the project's sessions (archived, deleted), the home is
+ * read again, which brings back the home. A server without the orchestrator
+ * routes (404) gets a message and a link to the project; its other pages
+ * work as before. Once the home loaded, a refresh that fails keeps it, and
+ * so does a refresh that finds a session while the home holds an unsent
+ * draft (a first prompt that failed after creating the session).
  *
  * @param props - Project id.
  * @returns The page.
  */
 export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
-  useProjectStream(projectId);
+  const queryClient = useQueryClient();
+  const stream = useProjectStream(projectId);
   const home = useQuery(orchestratorHomeQuery(projectId));
   const project = useQuery(projectQuery(projectId));
   const [started, setStarted] = useState(false);
+  const [draftHeld, setDraftHeld] = useState(false);
   const projectName = project.data?.name;
   const sessionId = home.data?.session?.id ?? null;
+  const showChat = sessionId !== null && !draftHeld;
+
+  // The orchestrator ended, or left the project's sessions: read the home again.
+  const sessions = stream?.data?.sessions;
+  const current = sessions?.find((session) => session.id === sessionId);
+  const ended =
+    sessionId !== null &&
+    sessions !== undefined &&
+    (current === undefined || isTerminalSessionStatus(current.status));
+  useEffect(() => {
+    if (ended) void queryClient.invalidateQueries({ queryKey: orchestratorKeys.home(projectId) });
+  }, [ended, projectId, queryClient]);
 
   useEffect(() => {
-    if (sessionId !== null) return;
+    if (showChat) return;
     document.title = [ORCHESTRATOR_LABEL, projectName, APP_DISPLAY_NAME]
       .filter(Boolean)
       .join(' · ');
-  }, [projectName, sessionId]);
+  }, [projectName, showChat]);
 
   // Sent from the home: the chat replaces it, and focus goes to its composer.
   useEffect(() => {
-    if (!started || sessionId === null) return;
+    if (!started || !showChat) return;
     const frame = requestAnimationFrame(() => {
       const main = document.getElementById(MAIN_CONTENT_ID);
       const box = main?.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)');
@@ -122,19 +140,32 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
     return () => {
       cancelAnimationFrame(frame);
     };
-  }, [started, sessionId]);
+  }, [started, showChat]);
 
-  if (sessionId !== null) return <SessionPage key={sessionId} sessionId={sessionId} />;
+  if (showChat) return <SessionPage key={sessionId} sessionId={sessionId} />;
 
   let content: ReactNode;
-  if (home.isPending) {
+  if (home.data !== undefined) {
+    // Kept through refreshes, failed or not: the draft lives in it.
+    content = (
+      <OrchestratorHome
+        projectId={projectId}
+        home={home.data}
+        onStarted={() => {
+          setDraftHeld(false);
+          setStarted(true);
+        }}
+        onDraftChange={setDraftHeld}
+      />
+    );
+  } else if (home.isPending) {
     content = (
       <div role="status" className="m-auto inline-flex items-center gap-2 text-ui text-ink-3">
         <Spinner tone="idle" size={14} />
         Loading the orchestrator…
       </div>
     );
-  } else if (home.isError && isNotFound(home.error) && isNotFound(project.error)) {
+  } else if (isNotFound(home.error) && isNotFound(project.error)) {
     content = (
       <PanelMessage title="This project does not exist">
         <p className="m-0 text-ink-3">It may have been deleted, or the link is wrong.</p>
@@ -143,7 +174,8 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
         </Link>
       </PanelMessage>
     );
-  } else if (home.isError) {
+  } else {
+    // Not loaded, not loading: the first read failed.
     content = isNotFound(home.error) ? (
       <PanelMessage title={`No ${ORCHESTRATOR_LABEL.toLowerCase()} on this server`}>
         <p className="m-0 text-ink-3">
@@ -168,16 +200,6 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
           {home.isFetching ? 'Retrying…' : 'Retry'}
         </Button>
       </PanelMessage>
-    );
-  } else {
-    content = (
-      <OrchestratorHome
-        projectId={projectId}
-        home={home.data}
-        onStarted={() => {
-          setStarted(true);
-        }}
-      />
     );
   }
 
