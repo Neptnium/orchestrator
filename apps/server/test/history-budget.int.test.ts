@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import type { EventsPage, SessionDetail, SessionEvent } from '@app/protocol';
 import { sql } from 'kysely';
 import { expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
@@ -139,15 +140,6 @@ it.each([false, true])('enforces the history limit with a live sibling: %s', asy
     expect(rows[0]?.history_bytes).toBe(rows[0]?.event_bytes);
     expect(Number(rows[0]?.history_bytes)).toBeGreaterThan(0);
 
-    sender.received.length = 0;
-    sender.send({ type: 'events', sessionId: session.id, events: [{ ...accepted, seq: 5 }] });
-    await waitFor(() => (sender.isClosed(session.id) ? true : undefined), 'closed session reply');
-    expect(await api.json<EventsPage>('GET', `${path}/events?after=4`)).toEqual({
-      events: [],
-      nextAfter: 4,
-      hasMore: false,
-    });
-
     const sandboxes = server.app.get(SandboxesService);
     if (siblingId === null) {
       await waitFor(
@@ -163,6 +155,11 @@ it.each([false, true])('enforces the history limit with a live sibling: %s', asy
       expect(provider.removed.slice(provisioningRemovals)).toEqual([
         { sandboxId, removeVolume: false },
       ]);
+      await waitFor(
+        () => (sender.socket?.readyState === WebSocket.CLOSED ? true : undefined),
+        'unused sandbox runner socket close',
+        5000,
+      );
     } else {
       const jobs = server.app.get(JobsService);
       await waitFor(
@@ -174,8 +171,16 @@ it.each([false, true])('enforces the history limit with a live sibling: %s', asy
       );
       expect(await sandboxes.countActive()).toBe(1);
       expect((await provider.inspect(sandboxId)).status).toBe('running');
+      sender.received.length = 0;
+      sender.send({ type: 'events', sessionId: session.id, events: [{ ...accepted, seq: 5 }] });
+      await waitFor(() => (sender.isClosed(session.id) ? true : undefined), 'closed session reply');
       await sender.emit(siblingId, 1, [body]);
     }
+    expect(await api.json<EventsPage>('GET', `${path}/events?after=4`)).toEqual({
+      events: [],
+      nextAfter: 4,
+      hasMore: false,
+    });
   } finally {
     await runner?.close();
     await server.close();
