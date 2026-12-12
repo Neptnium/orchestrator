@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { expect, it, vi } from 'vitest';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import {
   ApiClient,
@@ -120,6 +121,21 @@ it('charges history once across batches and ends the session at its byte limit',
       nextAfter: 4,
       hasMore: false,
     });
+
+    const sandboxes = server.app.get(SandboxesService);
+    await waitFor(
+      async () => ((await sandboxes.countActive()) === 0 ? true : undefined),
+      'sandbox slot release',
+      5000,
+    );
+    await waitFor(
+      () =>
+        provider.removed.some((removal) => removal.sandboxId === sandboxId && !removal.removeVolume)
+          ? true
+          : undefined,
+      'sandbox container removal with its volume retained',
+      5000,
+    );
   } finally {
     await runner?.close();
     await server.close();
