@@ -32,13 +32,17 @@ V2MobileSession.html).
   - "Spawned N agents" (`SpawnedAgents`): the protocol's `spawnGroups`, one
     row per worker with `spawnedWorkerStatus` of its session in the project
     stream (live), or of `GET /api/sessions/:id` asked once when the stream
-    does not list it ("Archived", "Removed" after a 404, not live). Starts
-    expanded; stays in sight when its turn folds.
+    does not list it ("Archived", "Removed" after a 404, not live). A
+    worker whose start failed (its runner refused the first prompt,
+    docs/protocol.md "Worker start") is a failed session: "Failed" in red.
+    Starts expanded; stays in sight when its turn folds.
   - A prompt whose source is `orchestrator` (in a worker's chat): the
     orchestrator badge, its name linking to its chat, the message, the
     time; folded with "Show more" when long; stacked on phones.
   - A prompt whose source is `worker_waiting` (in the orchestrator's chat):
-    a line with `promptSourceLabel` linking to the worker.
+    a line with `promptSourceLabel` linking to the worker ("… needs your
+    input", "… is waiting for instructions", "… failed", a failed start
+    included).
   - Tool calls of the orchestrator's tools (`tool-labels.ts`): recognised
     by their title (`mcp__<server>__create_worker`, `<server>: …`) and
     labelled "Listed workers", "Created worker …", "Messaged …".
