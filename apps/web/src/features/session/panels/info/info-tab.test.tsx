@@ -1,0 +1,460 @@
+// @vitest-environment jsdom
+import { parseSessionEvent, type SessionDetail } from '@app/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { shellExtensions } from '../../../../app/registry';
+import { hasText, named, renderApp, settle, waitFor } from '../../../../../test/app';
+import { cleanup, click } from '../../../../../test/dom';
+import {
+  FIXTURE_NOW,
+  fixtureTime,
+  workerBySlug,
+  type MockResponse,
+} from '../../../../../test/fixtures/v2';
+import { error, json } from '../../../../../test/fixtures/v2/responses.ts';
+import {
+  INFO_SESSION_ID,
+  infoSession,
+  pullRequestVariants,
+  speedTrapPullRequest,
+} from '../../../../../test/fixtures/v2/session/panels/info/data.ts';
+
+/** Page of the Info panel's speed-trap session (V2WorkerInfo.html). */
+const INFO_ROUTE = `/sessions/${INFO_SESSION_ID}`;
+
+beforeEach(() => {
+  // The fixtures' "now", moving on with real time (the meters and ages depend on it).
+  vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+  vi.setSystemTime(Date.parse(FIXTURE_NOW));
+  localStorage.setItem('shell.sidePanelTab', '"info"');
+  localStorage.setItem('shell.sidePanelOpen', 'true');
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/**
+ * Route of a shared fixture session.
+ *
+ * @param slug - Fixture slug.
+ * @returns The path.
+ */
+function routeOf(slug: string): string {
+  return `/sessions/${workerBySlug(slug).summary.id}`;
+}
+
+/**
+ * The side panel, once the Info tab has drawn its session.
+ *
+ * @returns The `aside`.
+ */
+async function infoPanel(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const aside = document.querySelector<HTMLElement>('aside[aria-label="Info"]');
+    return aside !== null && hasText('Session controls', aside) ? aside : null;
+  });
+}
+
+/**
+ * A section of the panel, by its accessible name.
+ *
+ * @param panel - The panel.
+ * @param name - Section name ("Pull request").
+ * @returns The section.
+ */
+function section(panel: HTMLElement, name: string): HTMLElement {
+  const found = panel.querySelector<HTMLElement>(`section[aria-label="${name}"]`);
+  if (found === null) throw new Error(`No "${name}" section`);
+  return found;
+}
+
+/**
+ * A toggle of the session controls.
+ *
+ * @param label - Its label.
+ * @returns The switch.
+ */
+function toggle(label: string): HTMLButtonElement {
+  const found = named<HTMLButtonElement>('button[role="switch"]', label);
+  if (found === null) throw new Error(`No "${label}" switch`);
+  return found;
+}
+
+/**
+ * The Info session with some toggles changed, as the server would answer.
+ *
+ * @param automation - Toggles to change.
+ * @returns The session.
+ */
+function withAutomation(automation: Partial<SessionDetail['automation']>): SessionDetail {
+  return { ...infoSession, automation: { ...infoSession.automation, ...automation } };
+}
+
+describe('Info tab', () => {
+  it('draws V2WorkerInfo.html: pull request, commits, controls, activity and usage', async () => {
+    const { requests } = await renderApp({ route: INFO_ROUTE });
+    const panel = await infoPanel();
+    const pr = section(panel, 'Pull request');
+    await waitFor(() => hasText(speedTrapPullRequest.title, pr));
+    expect(hasText('ao/speed-trap/root → main', pr)).toBe(true);
+    expect(named<HTMLAnchorElement>('a', 'PR #95')?.href).toBe(speedTrapPullRequest.url);
+    expect(hasText('open', pr)).toBe(true);
+    expect(hasText('cctf-maintainer', pr)).toBe(true);
+    expect(hasText('50 files · +862', pr)).toBe(true);
+    expect(hasText('Checks running', pr)).toBe(true);
+    expect(hasText('6 of 9 checks passed · build, e2e and lint running', pr)).toBe(true);
+    expect(hasText('Awaiting review', pr)).toBe(true);
+    expect(hasText('Required review not submitted.', pr)).toBe(true);
+    expect(hasText('Checking merge readiness', pr)).toBe(true);
+    // No Review tab is registered: the link to it is not drawn.
+    expect(hasText('View review details', panel)).toBe(false);
+
+    const commits = Array.from(panel.querySelectorAll('button')).find((button) =>
+      button.textContent.startsWith('3 commits'),
+    );
+    expect(commits?.textContent).toContain('+862 −0');
+
+    expect(toggle('Automatically fix CI failures').getAttribute('aria-checked')).toBe('true');
+    expect(toggle('Automatically fix review comments').getAttribute('aria-checked')).toBe('true');
+    expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('false');
+    expect(named('button', 'About Archive on merge')).not.toBeNull();
+
+    // Current state first, then newest first.
+    const rows = Array.from(panel.querySelectorAll('ol[aria-label="Activity"] li'));
+    expect(rows.map((row) => row.querySelector('.clip')?.textContent)).toEqual([
+      'Idle',
+      'Committed fix(osint_multi_speed-trap_qr): limit the speed flag to 3 attempts',
+      'Committed docs(osint_multi_speed-trap_qr): link the background watcher in the write-up',
+      'Opened PR #95',
+      'Committed feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge',
+      'Created branch ao/speed-trap/root',
+      'Created workspace',
+    ]);
+    expect(rows.map((row) => row.querySelector('time')?.textContent)).toEqual([
+      '4m ago',
+      '9m ago',
+      '57m ago',
+      '1h ago',
+      '1h ago',
+      '1h ago',
+      '1h ago',
+    ]);
+    expect(named<HTMLAnchorElement>('ol[aria-label="Activity"] a', 'PR #95')?.href).toBe(
+      speedTrapPullRequest.url,
+    );
+
+    const account = section(panel, 'Account');
+    await waitFor(() => hasText('you@example.com', account));
+    expect(
+      Array.from(account.querySelectorAll('[role="img"]')).map((meter) =>
+        meter.getAttribute('aria-label'),
+      ),
+    ).toEqual(['Weekly: 10% used, now day 6 of 7', 'Weekly, Fable: 5% used, now day 6 of 7']);
+    expect(hasText('Now: day 6 of 7', account)).toBe(true);
+    // Read once each; the stream keeps them current, nothing polls.
+    await settle();
+    expect(requests.filter((request) => request.path === '/api/usage')).toHaveLength(1);
+    expect(requests.filter((request) => request.path.endsWith('/pull-request'))).toHaveLength(1);
+  });
+
+  it('saves a toggle at once and keeps the value the server answers', async () => {
+    let release: (response: MockResponse) => void = () => undefined;
+    const { requests } = await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.method === 'PATCH'
+          ? new Promise<MockResponse>((resolve) => {
+              release = resolve;
+            })
+          : undefined,
+    });
+    await infoPanel();
+    const archive = toggle('Archive on merge');
+    click(archive);
+    // Optimistic: on while the request runs, still focusable.
+    await waitFor(() => archive.getAttribute('aria-checked') === 'true');
+    expect(archive.getAttribute('aria-busy')).toBe('true');
+    expect(archive.disabled).toBe(false);
+    expect(requests.find((request) => request.method === 'PATCH')?.body).toEqual({
+      automation: { archiveOnMerge: true },
+    });
+    release(json(200, withAutomation({ archiveOnMerge: true })));
+    await waitFor(() => archive.getAttribute('aria-busy') === null);
+    expect(archive.getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelector('aside [role="alert"]')).toBeNull();
+  });
+
+  it('rolls a toggle back and says why when saving fails', async () => {
+    await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.method === 'PATCH'
+          ? error(500, 'Internal Server Error', 'Database down')
+          : undefined,
+    });
+    await infoPanel();
+    const fixCi = toggle('Automatically fix CI failures');
+    click(fixCi);
+    const alert = await waitFor(() => document.querySelector('aside [role="alert"]'));
+    expect(alert.textContent).toBe('Not saved: Database down');
+    expect(fixCi.getAttribute('aria-checked')).toBe('true');
+    expect(fixCi.getAttribute('aria-describedby')).toContain(alert.id);
+  });
+
+  it('says so when the server kept the previous value (automation not applied)', async () => {
+    // The fixtures' PATCH, like a server of this version, ignores `automation`.
+    await renderApp({ route: INFO_ROUTE });
+    await infoPanel();
+    const archive = toggle('Archive on merge');
+    click(archive);
+    const alert = await waitFor(() => document.querySelector('aside [role="alert"]'));
+    expect(alert.textContent).toBe('Not saved: the server kept the previous setting.');
+    expect(archive.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('disables the toggles of an archived session, with the reason', async () => {
+    const { requests } = await renderApp({ route: routeOf('gift-wrap') });
+    const panel = await infoPanel();
+    expect(hasText('Unavailable while the session is archived.', panel)).toBe(true);
+    for (const label of ['Automatically fix CI failures', 'Archive on merge']) {
+      expect(toggle(label).disabled).toBe(true);
+    }
+    click(toggle('Archive on merge'));
+    await settle();
+    expect(requests.some((request) => request.method === 'PATCH')).toBe(false);
+  });
+
+  it('explains a server without git host and disables the toggles', async () => {
+    await renderApp({ route: INFO_ROUTE, mock: { infoPullRequest: 'not-configured' } });
+    const panel = await infoPanel();
+    await waitFor(() =>
+      hasText(
+        'No git host is configured for this repository, so its pull requests are not followed.',
+        panel,
+      ),
+    );
+    expect(hasText('Unavailable: no git host is configured for this repository.', panel)).toBe(
+      true,
+    );
+    expect(toggle('Automatically fix CI failures').disabled).toBe(true);
+    // The commits its pushes listed are still there.
+    expect(hasText('3 commits', panel)).toBe(true);
+  });
+
+  it('degrades quietly when the routes answer 404, and follows live usage events', async () => {
+    const elf = workerBySlug('elf-run');
+    const { streams } = await renderApp({
+      route: routeOf('elf-run'),
+      mock: { infoPullRequest: 'none', infoUsage: 'missing' },
+    });
+    const panel = await infoPanel();
+    await waitFor(() => hasText('No pull request yet.', panel));
+    const account = section(panel, 'Account');
+    await waitFor(() => hasText('The agent has not reported its usage yet.', account));
+    expect(hasText('unknown', account)).toBe(true);
+    expect(panel.querySelector('[role="alert"]')).toBeNull();
+
+    streams[0]?.emit(
+      parseSessionEvent({
+        seq: elf.summary.lastSeq + 1,
+        ts: fixtureTime(119),
+        type: 'usage.updated',
+        payload: {
+          driver: elf.summary.driver,
+          accountLabel: 'you@example.com',
+          planLabel: null,
+          meters: [
+            {
+              meterId: 'seven_day',
+              label: null,
+              model: null,
+              windowSeconds: 7 * 24 * 3600,
+              usedPercent: 33,
+              resetsAt: fixtureTime(120 + 42 * 60),
+              status: 'ok',
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(() => account.querySelector('[role="img"]'));
+    expect(account.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(
+      'Weekly: 33% used, now day 6 of 7',
+    );
+    expect(hasText('you@example.com', account)).toBe(true);
+  });
+
+  it('shows what the session summary knows when the server has no pull request route', async () => {
+    await renderApp({ route: routeOf('speed-trap'), mock: { infoPullRequest: 'none' } });
+    const pr = section(await infoPanel(), 'Pull request');
+    await waitFor(() => hasText('PR #95', pr));
+    expect(pr.querySelector('h3')).toBeNull();
+    expect(hasText('Checks running', pr)).toBe(true);
+    expect(hasText('Checking merge readiness', pr)).toBe(true);
+  });
+
+  it('follows the pull-request frames of the session stream', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { streams } = await renderApp({ route: routeOf('elf-run') });
+    const pr = section(await infoPanel(), 'Pull request');
+    await waitFor(() => hasText('No pull request yet.', pr));
+
+    streams[0]?.send('pull-request', pullRequestVariants.approved);
+    await waitFor(() => hasText('Ready to merge', pr));
+    expect(hasText('Approved by Opus 5.5 (1M context), 1h ago.', pr)).toBe(true);
+
+    streams[0]?.send('pull-request', { number: 'not a pull request' });
+    await settle();
+    expect(hasText('Ready to merge', pr)).toBe(true);
+    expect(warn).toHaveBeenCalled();
+
+    streams[0]?.send('pull-request', null);
+    await waitFor(() => hasText('No pull request yet.', pr));
+  });
+
+  it('shows an error when the pull request cannot be read, and tries again', async () => {
+    let failing = true;
+    await renderApp({
+      route: routeOf('elf-run'),
+      respond: (request) =>
+        request.pathname.endsWith('/pull-request')
+          ? failing
+            ? error(502, 'Bad Gateway', 'The git host did not answer.')
+            : json(200, pullRequestVariants.merged)
+          : undefined,
+    });
+    const pr = section(await infoPanel(), 'Pull request');
+    const alert = await waitFor(() => pr.querySelector('[role="alert"]'), 5000);
+    expect(alert.textContent).toBe('Could not load the pull request: The git host did not answer.');
+    failing = false;
+    click(named<HTMLButtonElement>('button', 'Try again')!);
+    await waitFor(() => hasText('This pull request was merged.', pr));
+  });
+
+  it('opens the Review tab from "View review details" when that tab exists', async () => {
+    await renderApp({
+      route: INFO_ROUTE,
+      extensions: {
+        ...shellExtensions,
+        sidePanelTabs: [
+          ...shellExtensions.sidePanelTabs,
+          {
+            id: 'review',
+            label: 'Review',
+            icon: 'review',
+            Component: () => <p>Review tab</p>,
+          },
+        ],
+      },
+    });
+    const panel = await infoPanel();
+    const link = await waitFor(() => named<HTMLButtonElement>('button', 'View review details ↗'));
+    expect(hasText('Required review not submitted.', panel)).toBe(true);
+    click(link);
+    await waitFor(() => document.querySelector('aside[aria-label="Review"]'));
+    expect(localStorage.getItem('shell.sidePanelTab')).toBe('"review"');
+    // Focus goes to the Review switch, not to the page.
+    await waitFor(() => document.activeElement?.getAttribute('aria-label') === 'Review');
+  });
+
+  it('opens the list of commits from the commits row', async () => {
+    await renderApp({ route: INFO_ROUTE });
+    const panel = await infoPanel();
+    const row = await waitFor(() =>
+      Array.from(panel.querySelectorAll('button')).find((button) =>
+        button.textContent.startsWith('3 commits'),
+      ),
+    );
+    const list = panel.querySelector<HTMLElement>('ol[aria-label="Commits"]')!;
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(list.hidden).toBe(true);
+    click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(list.hidden).toBe(false);
+    const items = Array.from(list.querySelectorAll('li'));
+    expect(items.map((item) => item.querySelector('a')?.textContent)).toEqual([
+      '065ae1e',
+      '5be70a4',
+      '3c1b9d2',
+    ]);
+    expect(items[0]?.textContent).toContain('fix(osint_multi_speed-trap_qr)');
+  });
+
+  it('ticks the activity times', async () => {
+    await renderApp({ route: INFO_ROUTE });
+    const panel = await infoPanel();
+    const times = () =>
+      Array.from(panel.querySelectorAll('ol[aria-label="Activity"] time')).map(
+        (time) => time.textContent,
+      );
+    expect(times().slice(0, 2)).toEqual(['4m ago', '9m ago']);
+    vi.setSystemTime(Date.parse(FIXTURE_NOW) + 2 * 60_000);
+    await waitFor(() => times()[1] === '11m ago');
+    expect(times()[0]).toBe('6m ago');
+  });
+
+  it.each([
+    ['critical', ['bg-red', 'bg-orange'], 'Weekly: big prompts may be cut off until'],
+    ['ahead-of-pace', ['bg-orange', 'bg-blue'], 'Weekly: at this pace you hit the limit tomorrow'],
+    ['under-pace', ['bg-blue', 'bg-blue'], null],
+  ] as const)('colours the %s meters', async (scenario, fills, note) => {
+    await renderApp({ route: INFO_ROUTE, mock: { infoUsage: scenario } });
+    const account = section(await infoPanel(), 'Account');
+    await waitFor(() => account.querySelector('[role="img"]'));
+    expect(
+      Array.from(account.querySelectorAll('[role="img"]')).map((meter) =>
+        meter.querySelector('[style*="width"]')?.className.split(' ').at(-1),
+      ),
+    ).toEqual(fills);
+    if (note !== null) expect(hasText(note, account)).toBe(true);
+    else expect(hasText('At this pace', account) || hasText('cut off', account)).toBe(false);
+  });
+
+  it('says "unknown" for meters without a reading and hides expired ones', async () => {
+    await renderApp({ route: INFO_ROUTE, mock: { infoUsage: 'unknown' } });
+    let account = section(await infoPanel(), 'Account');
+    await waitFor(() => account.querySelector('[role="img"]'));
+    expect(
+      Array.from(account.querySelectorAll('[role="img"]')).map((meter) =>
+        meter.getAttribute('aria-label'),
+      ),
+    ).toEqual(['Weekly: usage unknown', 'Burst limit: usage unknown']);
+    expect(account.querySelector('[style*="width"]')).toBeNull();
+    cleanup();
+
+    await renderApp({ route: INFO_ROUTE, mock: { infoUsage: 'expired' } });
+    account = section(await infoPanel(), 'Account');
+    await waitFor(() => account.querySelector('[role="img"]'));
+    expect(
+      Array.from(account.querySelectorAll('[role="img"]')).map((meter) =>
+        meter.getAttribute('aria-label'),
+      ),
+    ).toEqual(['5-hour: 40% used, now hour 4 of 5']);
+  });
+
+  it('shows the usage error with a retry', async () => {
+    await renderApp({ route: INFO_ROUTE, mock: { infoUsage: 'error' } });
+    const account = section(await infoPanel(), 'Account');
+    const alert = await waitFor(() => account.querySelector('[role="alert"]'), 5000);
+    expect(alert.textContent).toBe('Could not load usage: The usage reports could not be read.');
+    expect(named('button', 'Try again')).not.toBeNull();
+  });
+
+  it('puts the usage in a section of the phone sheet', async () => {
+    await renderApp({ route: INFO_ROUTE, mobile: true });
+    click(named<HTMLButtonElement>('button', 'Show the session panel')!);
+    const sheet = await waitFor(() =>
+      document.querySelector<HTMLElement>('[role="dialog"][aria-label="Session panel"]'),
+    );
+    const usage = await waitFor(() =>
+      sheet.querySelector<HTMLElement>('section[aria-label="Usage"]'),
+    );
+    await waitFor(() => hasText('Now: day 6 of 7 · both reset', usage));
+    expect(sheet.querySelector('section[aria-label="Account"]')).toBeNull();
+    // The sheet has no branch line above the card: head → base is in the card.
+    expect(hasText('ao/speed-trap/root → main', section(sheet, 'Pull request'))).toBe(true);
+  });
+});

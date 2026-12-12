@@ -8,6 +8,7 @@ import {
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef } from 'react';
 import { errorMessage } from '../../lib/http';
+import { SessionEventsContext } from '../../lib/session-events-context';
 import { SESSION_STATUS_LABELS, SESSION_STATUS_TONES } from '../../lib/status';
 import type { StreamState } from '../../lib/use-session-stream';
 import { useStickToBottom } from '../../lib/use-stick-to-bottom';
@@ -203,6 +204,8 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   );
   const { unseen, jumpToLatest } = useStickToBottom(scrollRef, conversation, timeline.tasks.length);
   const onReview = useReviewTarget();
+  // The side panel reads the events the stream already received (Activity).
+  const sessionEvents = useMemo(() => ({ sessionId, events }), [sessionId, events]);
 
   useEffect(() => {
     document.title = `${title} · ${APP_DISPLAY_NAME}`;
@@ -248,7 +251,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   }
 
   return (
-    <>
+    <SessionEventsContext value={sessionEvents}>
       {topBar}
       <ContentPanel>
         <div className="relative flex min-w-0 flex-1 flex-col">
@@ -291,6 +294,6 @@ export function SessionPage({ sessionId }: SessionPageProps) {
         sessionId={sessionId}
         returnFocusRef={isMobile ? panelButtonRef : undefined}
       />
-    </>
+    </SessionEventsContext>
   );
 }

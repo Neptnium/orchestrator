@@ -1,0 +1,52 @@
+# Info tab
+
+The first tab of the session side panel (`docs/design/v2/preview/V2WorkerInfo.html`,
+`V2Panels.html`, `V2MobilePanel.html`). Registered by `register.ts` with
+`fill: true`: the tab scrolls by itself so the account stays pinned at the
+bottom of the inline panel.
+
+| Section          | Data                                                                                          | Live through                                        |
+| ---------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Pull request     | `GET /api/sessions/:id/pull-request` (`PullRequestDetail`), else `SessionSummary.pullRequest` | the stream's `pull-request` frames                  |
+| Commits row      | the DTO's commits and line counts, else the `branch.pushed` events                            | frames, events                                      |
+| Session controls | `SessionSummary.automation`, changed with `PATCH /api/sessions/:id` `{ automation }`          | `status` frames                                     |
+| Activity         | `sessionActivityEntries(events, session)`                                                     | the page's events (`lib/session-events-context.ts`) |
+| Account, usage   | `GET /api/usage` and the session's last `usage.updated`, whichever is newer                   | `usage.updated` events                              |
+| Session          | the session's facts, Stop and Delete                                                          | `status` frames                                     |
+
+Labels, colour families and percentages come from the protocol:
+`BOARD_STATE_INFO`, `deriveBoardPlacement` (which problem an automatic fix
+addresses), `mergeReadiness`, `decidingReviews`, `SESSION_AUTOMATION_INFO`,
+`sessionActivityEntries`, `usageMeterView` and `usageWindowLabel`. The pure
+parts are `pull-request-view.ts` (status rows) and `usage-view.ts` (meter
+rows, the pace sentence, the shared tick line).
+
+- **Pull request.** Open: checks (hidden without checks), review (hidden when
+  no review is needed), merge row. Draft: checks and merge. Merged or closed:
+  the merge row. A running automatic fix shows on the row it addresses
+  ("Fixing CI failures", "Resolving conflicts", "Addressing review").
+  "View review details" switches to the side panel tab `review` when one is
+  registered, and is not drawn otherwise. 404 reads as "no pull request"
+  (also from a server without the route); a `not_configured` error says that
+  no git host follows the repository and disables the toggles.
+- **Toggles.** Optimistic: the switch shows the new value while saving and
+  stays focusable; an error, or an answer that kept the old value (a server
+  that ignores `automation`), puts the server's value back with the reason.
+  Disabled with a reason for archived sessions, without git host, and for
+  sessions that are not a project's workers.
+- **Usage.** One meter per reported window and model; "unknown" without a
+  percentage; expired readings hidden. The tick's label is written once under
+  the meters when they share it, with the reset time on phones. One sentence
+  at most: limit reached, red ("Big prompts may be cut off until …"), else
+  the earliest limit before the reset at the current pace.
+- **Layouts.** Inline (`useShellLayout().panelInline`): branch line above the
+  card, author line, account pinned at the bottom. Sheet: head → base in the
+  card, no author line, a "Usage" section after the controls.
+- **Nothing polls.** The pull request and usage are read when the tab opens
+  (and on window focus once stale); the stream's frames and events keep them
+  current.
+
+Fixtures: `test/fixtures/v2/session/panels/info/` (an own copy of speed-trap
+with its git history and toggles, the sample pull requests, and the
+`infoPullRequest` / `infoUsage` scenarios of `MockApiOptions`). Screenshots:
+`shots.ts`.
