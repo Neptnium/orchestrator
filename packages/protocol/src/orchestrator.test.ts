@@ -28,7 +28,9 @@ import {
   MAX_PROMPT_LENGTH,
   MAX_SESSION_NAME_LENGTH,
   MAX_SESSION_TITLE_LENGTH,
+  isMutatingOrchestratorTool,
   ORCHESTRATOR_ERROR_CODES,
+  ORCHESTRATOR_MUTATING_TOOL_OPS,
   ORCHESTRATOR_OUTPUT_KINDS,
   ORCHESTRATOR_REQUEST_REPLAY_MS,
   ORCHESTRATOR_REQUEST_TIMEOUT_MS,
@@ -663,11 +665,58 @@ describe('decideOrchestratorTool', () => {
     },
   );
 
-  it('still serves an orchestrator that is stopping or waits for a permission', () => {
-    for (const status of ['stopping', 'waiting_permission', 'ready', 'provisioning'] as const) {
-      expect(decideOrchestratorTool({ ...caller, status }, 'list_workers', null)).toEqual({
-        allowed: true,
+  it('serves an orchestrator in any state that still runs', () => {
+    for (const status of ['waiting_permission', 'ready', 'running', 'provisioning'] as const) {
+      for (const op of ORCHESTRATOR_TOOL_OPS) {
+        expect(decideOrchestratorTool({ ...caller, status }, op, target)).toEqual({
+          allowed: true,
+        });
+      }
+    }
+  });
+
+  it('changes nothing for an orchestrator that is stopping (review of #37)', () => {
+    // "Stop" was asked: the runner is still attached until it detaches.
+    const stopping = { ...caller, status: 'stopping' as const };
+    for (const op of ORCHESTRATOR_MUTATING_TOOL_OPS) {
+      expect(decideOrchestratorTool(stopping, op, target)).toEqual({
+        allowed: false,
+        code: 'session_closed',
       });
+    }
+    // Not even a worker it has room for, nor one that is not found.
+    expect(decideOrchestratorTool({ ...stopping, liveWorkers: 0 }, 'create_worker', null)).toEqual({
+      allowed: false,
+      code: 'session_closed',
+    });
+    expect(decideOrchestratorTool(stopping, 'stop_worker', null)).toEqual({
+      allowed: false,
+      code: 'session_closed',
+    });
+  });
+
+  it('still lets an orchestrator that is stopping read', () => {
+    const stopping = { ...caller, status: 'stopping' as const };
+    expect(decideOrchestratorTool(stopping, 'list_workers', null)).toEqual({ allowed: true });
+    expect(decideOrchestratorTool(stopping, 'read_worker_output', target)).toEqual({
+      allowed: true,
+    });
+    expect(decideOrchestratorTool(stopping, 'read_worker_output', null)).toEqual({
+      allowed: false,
+      code: 'not_found',
+    });
+  });
+
+  it('names the tools that change something', () => {
+    expect(ORCHESTRATOR_MUTATING_TOOL_OPS).toEqual([
+      'create_worker',
+      'message_worker',
+      'stop_worker',
+    ]);
+    for (const op of ORCHESTRATOR_TOOL_OPS) {
+      expect(isMutatingOrchestratorTool(op)).toBe(
+        op !== 'list_workers' && op !== 'read_worker_output',
+      );
     }
   });
 
@@ -1362,7 +1411,7 @@ describe('recentWorkerOutput', () => {
           { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
           { seq: 502, ts: TS, kind: 'assistant', text: 'ok', truncated: false },
         ],
-        truncated: false,
+        truncated: true,
       });
     });
 
@@ -1396,7 +1445,8 @@ describe('recentWorkerOutput', () => {
       expect(result.truncated).toBe(true);
     });
 
-    it('loses nothing when the window holds no text', () => {
+    it('says that older output was left out, even when everything it was given fits (review of #37)', () => {
+      // The server passes the last events only: what came before seq 500 is not here.
       expect(
         recentWorkerOutput(from(500, [prompt('go'), toolCall('c-1', 'Run')]), secrets()),
       ).toEqual({
@@ -1404,8 +1454,102 @@ describe('recentWorkerOutput', () => {
           { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
           { seq: 501, ts: TS, kind: 'tool', text: 'Run', truncated: false },
         ],
-        truncated: false,
+        truncated: true,
       });
+      expect(recentWorkerOutput(from(2, [prompt('go')]), secrets()).truncated).toBe(true);
+      // A whole log, from its first event, left nothing out.
+      expect(recentWorkerOutput(from(1, [prompt('go')]), secrets()).truncated).toBe(false);
+      expect(recentWorkerOutput([], secrets()).truncated).toBe(false);
+    });
+  });
+
+  describe('given events with some missing in between', () => {
+    const at = (seq: number, body: EventBody): SessionEvent => ({ ...body, seq, ts: TS });
+    const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
+
+    it('says that output was left out', () => {
+      const result = recentWorkerOutput([at(1, prompt('un')), at(3, prompt('trois'))], secrets());
+      expect(result.entries.map((item) => item.text)).toEqual(['un', 'trois']);
+      expect(result.truncated).toBe(true);
+    });
+
+    it('does not join text across the hole, and doubts the run after it', () => {
+      const result = recentWorkerOutput(
+        [
+          at(1, turnStart),
+          at(2, delta('m-1', `Token ${SECRET.slice(0, 8)}`)),
+          // seq 3, the middle of the token, is missing.
+          at(4, delta('m-1', `${SECRET.slice(16)} done.`)),
+          at(5, delta('m-2', 'Suite.')),
+        ],
+        secrets(),
+      );
+      // The run before the hole loses its end (the start of the token), the run after it is left out.
+      expect(result.entries.map((item) => [item.seq, item.text])).toEqual([
+        [2, `Token ${REDACTED}`],
+        [5, 'Suite.'],
+      ]);
+      expect(result.truncated).toBe(true);
+    });
+
+    it('trusts a run after the hole when its turn starts after the hole', () => {
+      const result = recentWorkerOutput(
+        [at(1, prompt('un')), at(7, turnStart), at(8, delta('m-1', 'ok'))],
+        secrets(),
+      );
+      expect(result.entries.map((item) => item.text)).toEqual(['un', 'ok']);
+    });
+
+    it('forgets the turns that started before the hole', () => {
+      const result = recentWorkerOutput(
+        [at(1, turnStart), at(2, prompt('un')), at(9, delta('m-1', `${SECRET.slice(14)} fin.`))],
+        secrets(),
+      );
+      expect(result.entries.map((item) => item.text)).toEqual(['un']);
+    });
+  });
+
+  describe('while the worker is still writing', () => {
+    const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
+    const head = `The token is ${SECRET.slice(0, 20)}`;
+
+    it('hides the start of a secret at the end of the text: the rest may come next', () => {
+      // All but the last four characters of the token are stored; the next chunk is not yet.
+      const result = recentWorkerOutput(numbered([turnStart, delta('m-1', head)]), secrets());
+      expect(result.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}`]);
+      expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 8));
+    });
+
+    it('leaves the text as it is once its turn completed: nothing more can follow', () => {
+      expect(output([turnStart, delta('m-1', head), turnEnd], undefined, secrets())).toEqual([
+        ['assistant', head],
+      ]);
+      const detached: EventBody = { type: 'session.detached', payload: { reason: 'stop' } };
+      expect(output([turnStart, delta('m-1', head), detached], undefined, secrets())).toEqual([
+        ['assistant', head],
+      ]);
+    });
+
+    it('only doubts the end of the last run: earlier messages are complete', () => {
+      expect(
+        output(
+          [turnStart, delta('m-1', head), delta('m-2', 'Suite '), delta('m-2', head)],
+          undefined,
+          secrets(),
+        ),
+      ).toEqual([
+        ['assistant', head],
+        ['assistant', `Suite The token is ${REDACTED}`],
+      ]);
+    });
+
+    it('hides it too when another entry follows the text', () => {
+      expect(
+        output([turnStart, delta('m-1', head), prompt('et ensuite ?')], undefined, secrets()),
+      ).toEqual([
+        ['assistant', `The token is ${REDACTED}`],
+        ['user_prompt', 'et ensuite ?'],
+      ]);
     });
   });
 
