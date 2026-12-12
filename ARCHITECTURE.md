@@ -328,7 +328,10 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   holds its value only in the redaction registry (in memory, see below). A
   session gets at most 10 in 10 minutes, and each request is recorded before
   the git host is asked (`git_credential_issuances`: who, when, which
-  repository and operation, never the token). What a compromised sandbox
+  repository and operation, never the token). Its agent's pull request
+  requests are bounded the same way (10 answered in 10 minutes), so a
+  sandbox cannot make the server call the git host in a loop. What a
+  compromised sandbox
   still has: read or write access to its own repository's content for up to
   an hour after its last request, on any branch the git host lets the App
   push to (a token is bound to a repository, not to a branch: protect the

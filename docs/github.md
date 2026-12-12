@@ -240,21 +240,30 @@ Code: `apps/server/src/pull-requests/`.
   allows one answer per session and request id, so a job that runs twice
   answers once. While GitHub fails the job is retried (three times, a few
   seconds apart), then answers `host_unavailable`.
+- **Bounded.** A sandbox writes `pull_request.requested` events, and each
+  one makes the server ask GitHub. So a request is handled only for a live
+  session whose runner announced `pull_requests` (any other is dropped
+  before GitHub is asked), and at most 10 requests of a session are answered
+  in any 10 minutes (`PULL_REQUEST_REQUEST_LIMIT`): the next ones are
+  answered `rate_limited`, with the time to ask again, without a call to
+  GitHub. The count is of the answers stored, dated by the database, not of
+  what events say. The user's route has no such limit, and still opens the
+  pull request of a session that ended or whose runner is older.
 - **The link only.** `session_pull_request_links` says which pull request
   belongs to a session (one per session), and how it came to be linked. The
   state of the pull request is not stored: that is the pull request sync's.
   The answer of the route is what GitHub said when the pull request was
   opened or found; it lists no commit, check or review.
 
-| What happened                                                            | Code                             |
-| ------------------------------------------------------------------------ | -------------------------------- |
-| No GitHub App configured, or the repository is not on `ORCH_GITHUB_HOST` | `not_configured`                 |
-| The session is not a worker; the App may not write pull requests         | `forbidden`                      |
-| The session has no branch; nothing was pushed to it yet                  | `no_branch`                      |
-| The App is not installed on the repository                               | `repository_unavailable`         |
-| GitHub refused it (nothing to merge, an invalid title)                   | `rejected`, with GitHub's reason |
-| GitHub's rate limit                                                      | `rate_limited`                   |
-| GitHub failed or did not answer                                          | `host_unavailable`               |
+| What happened                                                                 | Code                             |
+| ----------------------------------------------------------------------------- | -------------------------------- |
+| No GitHub App configured, or the repository is not on `ORCH_GITHUB_HOST`      | `not_configured`                 |
+| The session is not a worker; the App may not write pull requests              | `forbidden`                      |
+| The session has no branch; nothing was pushed to it yet                       | `no_branch`                      |
+| The App is not installed on the repository                                    | `repository_unavailable`         |
+| GitHub refused it (nothing to merge, an invalid title)                        | `rejected`, with GitHub's reason |
+| GitHub's rate limit; more than 10 requests of a session's agent in 10 minutes | `rate_limited`                   |
+| GitHub failed or did not answer                                               | `host_unavailable`               |
 
 ## Client behaviour
 

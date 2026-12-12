@@ -76,7 +76,10 @@ rules and their reasons are in `docs/github.md`; in short:
   `pull_request.requested` event. The answer to an agent is a command, stored
   with `CommandsService.enqueueAnswer`: the unique index allows one per
   session and request id. A command is checked against `RunnerCommandSchema`
-  before it is stored, since a runner refuses a frame it cannot parse.
+  before it is stored, since a runner refuses a frame it cannot parse. The
+  job handles a request only for a live session whose runner announced
+  `pull_requests`, and answers at most 10 per session in 10 minutes
+  (`PullRequestsService.admit`): those stored answers are the count.
 - **Adopting the link.** `session_pull_request_links` is written in one
   place (`PullRequestsService.link`). A table that stores the state of pull
   requests can reference it by `session_id`, or copy its rows and replace

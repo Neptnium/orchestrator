@@ -1854,6 +1854,12 @@ yet). The `session.link_pull_request` command is stored when the link is
 new: asking again for the same pull request writes no second
 `pull_request.linked`.
 
+An agent's `pull_request.requested` is handled only for a live session
+whose runner announced `pull_requests`, and at most 10 of a session are
+answered in any 10 minutes: the next ones get `session.fail_pull_request`
+with `rate_limited` and, in the message, the time to ask again. A sandbox
+writes these events, and each one makes the server ask the git host.
+
 Errors are `PullRequestApiError` bodies (the API error plus `code`); the
 same codes are the `code` of `session.fail_pull_request` and
 `pull_request.failed`:
