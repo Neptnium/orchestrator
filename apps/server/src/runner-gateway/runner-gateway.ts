@@ -222,7 +222,9 @@ export class RunnerGateway {
     const sandbox =
       token === ''
         ? undefined
-        : await this.sandboxes.authenticateRunner(token).catch(() => undefined);
+        : await this.sandboxes
+            .authenticateRunner(token, request.socket.remoteAddress)
+            .catch(() => undefined);
     if (sandbox === undefined) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;

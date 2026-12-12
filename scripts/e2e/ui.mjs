@@ -99,6 +99,19 @@ async function desktop() {
   await expect(button(main, 'New task')).toBeVisible();
   await expect(emptySessions).toBeVisible();
 
+  step('register and activate the production push worker');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/push-worker.js', { type: 'module', scope: '/' });
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration('/');
+        return registration?.active?.scriptURL;
+      }),
+    )
+    .toBe(new URL('/push-worker.js', baseUrl).href);
+
   step('create a fake task and see startup and readiness');
   await createTask(page, main, desktopTask);
   const sessionUrl = page.url();

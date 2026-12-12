@@ -1,3 +1,4 @@
+import { BlockList, isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -9,7 +10,7 @@ import {
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
-import { hashToken, randomToken } from '../common/crypto.js';
+import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -116,7 +117,7 @@ export class SandboxesService {
       const sandbox = await this.lock(tx, sandboxId);
       if (sandbox?.status !== 'provisioning') return;
       const signal = await this.jobs.attemptSignal(tx, job);
-      const token = randomToken();
+      const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
       const runnerEnv: Record<string, string> = {
         ...this.config.sandbox.runnerEnv,
         ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
@@ -511,18 +512,35 @@ export class SandboxesService {
   }
 
   /**
-   * Finds the sandbox a runner token belongs to.
+   * Authenticates a runner using its bearer token and direct socket peer.
    *
    * @param token - Bearer token presented by the runner.
-   * @returns The sandbox row, or undefined when the token is unknown or the sandbox ended.
+   * @param remoteAddress - TCP peer observed by Node, never a forwarding header.
+   * @returns The sandbox row when the token and its live address match, otherwise undefined.
+   * @throws Error if the database or provider lookup fails.
    */
-  async authenticateRunner(token: string): Promise<SandboxRow | undefined> {
-    return this.db
+  async authenticateRunner(
+    token: string,
+    remoteAddress: string | undefined,
+  ): Promise<SandboxRow | undefined> {
+    if (remoteAddress === undefined) return undefined;
+    const remoteFamily = isIP(remoteAddress);
+    if (remoteFamily === 0) return undefined;
+    const sandbox = await this.db
       .selectFrom('sandboxes')
       .selectAll()
       .where('runner_token_hash', '=', hashToken(token))
       .where('status', 'in', RUNNER_STATUSES)
       .executeTakeFirst();
+    if (sandbox === undefined) return undefined;
+    const addresses = await this.provider.runnerAddresses(sandbox.id, token);
+    // Node's IP matcher also handles IPv4-mapped IPv6 peers on dual-stack listeners.
+    const peers = new BlockList();
+    for (const address of addresses) {
+      const family = isIP(address);
+      if (family !== 0) peers.addAddress(address, family === 4 ? 'ipv4' : 'ipv6');
+    }
+    return peers.check(remoteAddress, remoteFamily === 4 ? 'ipv4' : 'ipv6') ? sandbox : undefined;
   }
 
   /**

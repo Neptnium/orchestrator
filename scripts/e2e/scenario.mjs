@@ -117,6 +117,20 @@ function checkSandbox(container) {
       `${PROJECT}-sandbox:local`,
     'sandbox uses the e2e image',
   );
+  const rawCapability = docker(
+    'exec',
+    container,
+    'sudo',
+    '-n',
+    'node',
+    '-e',
+    String.raw`const status = require('node:fs').readFileSync('/proc/self/status', 'utf8');
+     const netRaw = 1n << 13n;
+     const effective = BigInt('0x' + status.match(/^CapEff:\s+([0-9a-f]+)$/m)[1]);
+     const bounding = BigInt('0x' + status.match(/^CapBnd:\s+([0-9a-f]+)$/m)[1]);
+     console.log(String((effective | bounding) & netRaw));`,
+  );
+  assert(rawCapability === '0', 'sandbox root lacks NET_RAW in effective and bounding sets');
 }
 
 class Client {

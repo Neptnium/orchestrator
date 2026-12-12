@@ -337,16 +337,35 @@ Logout, cancel, stop and delete also accept
 an empty request without a content type. A body sent to any mutation must use
 `application/json` or the server responds with 415.
 
-Login admits up to five attempts per case-insensitive email in fixed 60-second
-windows. Postgres shares the quota across server instances and restarts.
-Every admitted attempt counts, including successful logins and unknown
-emails. Requests over the quota receive `429 Too Many Requests` with
-`Retry-After: 60`. Each server also allows four password checks in flight.
-Busy servers return `429` with `Retry-After: 1` before charging the email quota.
+Login admits up to ten attempts per IPv4 address or IPv6 `/64` and five per
+case-insensitive email within that address or prefix, each in a fixed
+60-second window. IPv4-mapped IPv6 addresses use their corresponding IPv4
+quota. Postgres shares the quotas across server instances and restarts and
+removes expired buckets as new attempts are admitted. The server charges
+the address or prefix quota first. Successful logins and unknown emails
+count. Requests over either quota receive `429 Too Many Requests` with
+`Retry-After: 60`. Each server allows one password check in flight per
+IPv4 address or IPv6 `/64` and four in total. Requests over these concurrency
+limits receive `429` with `Retry-After: 1` before either quota is charged.
 
-First-run setup (`POST /api/setup`) uses the same mechanism with one quota
-for every caller instead of one per email: the secret is the token, so the
-quota caps guesses globally. A request whose password breaks the rules
+The client address defaults to the socket address. Set `ORCH_TRUSTED_PROXIES`
+to a comma-separated list of trusted proxy IP addresses or CIDR ranges,
+such as `192.0.2.10,2001:db8:20::/64`. Each listed proxy must overwrite
+`X-Real-IP` with a single client IP. In Compose, use the proxy's socket
+address as seen by the server container. Keep the sandbox network and
+any gateways shared with untrusted clients outside these ranges.
+The default empty list trusts no peers. Requests from other peers or with
+a missing or invalid header use the socket address. This setting applies
+only to login limits.
+
+HTTP responses include `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, and `Referrer-Policy: same-origin`. The Content
+Security Policy disallows framing and loads resources, including the push
+service worker, from the server's own origin.
+
+First-run setup (`POST /api/setup`) uses one shared quota of five attempts
+per 60 seconds for every caller. The secret is the token, so the quota caps
+guesses globally. A request whose password breaks the rules
 (400) or that comes once an account exists (409) is answered before the
 quota is charged; a wrong or expired token is answered (403) before the
 password is hashed.
@@ -380,6 +399,11 @@ resume from its last received event id.
 
 ## Running outside Docker
 
+Run the server on the Docker Engine's Linux host for this recipe. Runner
+authentication requires the server to see the sandbox's original Docker
+network IP. Use the Compose stack with Docker Desktop, where routing from a
+sandbox to the host can rewrite its source IP.
+
 Leave out the two `ORCH_ADMIN_*` variables to try the first-run setup page
 instead (the token is printed at start).
 
@@ -389,7 +413,8 @@ pnpm build
 ORCH_DATABASE_URL=postgres://postgres:orch@127.0.0.1:5432/postgres \
 ORCH_ADMIN_EMAIL=admin@example.com ORCH_ADMIN_PASSWORD=change-me-now \
 ORCH_DOCKER_HOST=unix:///var/run/docker.sock ORCH_SANDBOX_NETWORK=bridge \
-ORCH_RUNNER_SERVER_URL=ws://host.docker.internal:3000 ORCH_BLOB_DIR=.data/blobs \
+ORCH_RUNNER_SERVER_URL="ws://$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'):3000" \
+ORCH_BLOB_DIR=.data/blobs \
 node apps/server/dist/main.js
 ```
 

@@ -110,6 +110,12 @@ export interface SandboxProvider {
   inspect(sandboxId: string): Promise<SandboxState>;
 
   /**
+   * Returns addresses of the running sandbox provisioned with the given token.
+   * Returns no addresses when the provider cannot verify that identity.
+   */
+  runnerAddresses(sandboxId: string, token: string): Promise<string[]>;
+
+  /**
    * Removes the compute unit (forcefully) and, when `removeVolume` is true, the
    * storage. No-op for parts that do not exist.
    */

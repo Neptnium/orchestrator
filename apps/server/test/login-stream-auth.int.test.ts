@@ -1,12 +1,16 @@
 import { rm } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthService } from '../src/auth/auth.service.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ADMIN_EMAIL,
+  ADMIN_PASSWORD,
   ApiClient,
   createTestDatabase,
   FakeRunner,
@@ -39,7 +43,7 @@ const cleanups: (() => Promise<void>)[] = [];
 beforeEach(async () => {
   const database = await createTestDatabase();
   cleanups.push(database.drop);
-  config = testConfig(database.url);
+  config = testConfig(database.url, { ORCH_TRUSTED_PROXIES: '127.0.0.1' });
   cleanups.push(() => rm(config.blob.dir, { recursive: true, force: true }));
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
@@ -56,6 +60,15 @@ async function startPeer(): Promise<RunningServer> {
   return peer;
 }
 
+function loginFrom(server: RunningServer, address: string, email: string, password: string) {
+  return new ApiClient(server.url).request(
+    'POST',
+    '/api/auth/login',
+    { email, password },
+    { 'x-real-ip': address },
+  );
+}
+
 async function streamSession() {
   const api = new ApiClient(server.url);
   expect((await api.login()).status).toBe(200);
@@ -69,45 +82,132 @@ async function streamSession() {
 }
 
 describe('F17: login throttling', () => {
-  it('shares an atomic per-email limit across servers and email casing', async () => {
+  it('shares an atomic limit per IPv6 /64 and case-insensitive email across servers', async () => {
     const peer = await startPeer();
-    const attempts = await Promise.all(
-      Array.from({ length: 8 }, (_, index) => {
-        const firstServer = index % 2 === 0;
-        const api = new ApiClient(firstServer ? server.url : peer.url);
-        const email = firstServer ? ADMIN_EMAIL.toUpperCase() : ADMIN_EMAIL;
-        return api.login(email, 'wrong-password');
-      }),
-    );
-    expect(attempts.map(({ status }) => status).sort()).toEqual([
-      401, 401, 401, 401, 401, 429, 429, 429,
+    const address = '2001:db8::1';
+    for (let index = 0; index < 4; index++) {
+      expect((await loginFrom(server, address, ADMIN_EMAIL, 'wrong-password')).status).toBe(401);
+    }
+    const attempts = await Promise.all([
+      loginFrom(server, address, ADMIN_EMAIL.toUpperCase(), 'wrong-password'),
+      loginFrom(peer, '2001:0DB8:0:0:0:12:34:2', ADMIN_EMAIL, 'wrong-password'),
     ]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([401, 429]);
 
-    const api = new ApiClient(peer.url);
-    const denied = await api.login();
+    const denied = await loginFrom(peer, '2001:db8::f00', ADMIN_EMAIL, ADMIN_PASSWORD);
     expect(denied.status).toBe(429);
     expect(denied.headers.get('retry-after')).toBe('60');
     expect(denied.headers.has('set-cookie')).toBe(false);
-    expect((await api.login('unknown@example.com', 'wrong-password')).status).toBe(401);
+    expect((await loginFrom(peer, address, 'unknown@example.com', 'wrong-password')).status).toBe(
+      401,
+    );
+    const owner = await loginFrom(peer, '2001:db8:0:1::1', ADMIN_EMAIL, ADMIN_PASSWORD);
+    expect(owner.status).toBe(200);
+    expect(owner.headers.has('set-cookie')).toBe(true);
 
     const db = server.app.get<Db>(DATABASE);
     await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(db);
-    expect((await api.login()).status).toBe(200);
+    expect((await loginFrom(peer, address, ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
   });
 
-  it('keeps the admin able to log in after completed attempts for other emails', async () => {
-    const api = new ApiClient(server.url);
-    const statuses: number[] = [];
-    for (let index = 0; index < 31; index++) {
-      const email = `unknown-${index.toString()}@example.com`;
-      statuses.push((await api.login(email, 'wrong-password')).status);
+  it.each([
+    { address: '192.0.2.1', equivalent: '::ffff:c000:201', separate: '192.0.2.2' },
+    {
+      address: '2001:db8:22:23::1',
+      equivalent: '2001:db8:22:23:abcd::1',
+      separate: '2001:db8:22:24::1',
+    },
+  ])(
+    'limits total attempts for $address, including attempts for unknown emails',
+    async ({ address, equivalent, separate }) => {
+      const peer = await startPeer();
+      for (let index = 0; index < 10; index++) {
+        const email = `unknown-${index.toString()}@example.com`;
+        expect((await loginFrom(server, address, email, 'wrong-password')).status).toBe(401);
+      }
+      const denied = await loginFrom(peer, equivalent, ADMIN_EMAIL, ADMIN_PASSWORD);
+      expect(denied.status).toBe(429);
+      expect(denied.headers.get('retry-after')).toBe('60');
+      const db = server.app.get<Db>(DATABASE);
+      expect(await db.selectFrom('login_attempts').select('bucket').execute()).toHaveLength(11);
+      expect((await loginFrom(peer, separate, ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      await sql`update login_attempts set expires_at = now() - interval '1 second'`.execute(db);
+      expect((await loginFrom(server, address, ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      expect(await db.selectFrom('login_attempts').select('bucket').execute()).toHaveLength(2);
+    },
+  );
+
+  it('uses the socket address for missing, malformed or untrusted address headers', async () => {
+    const directConfig = testConfig(config.databaseUrl);
+    cleanups.push(() => rm(directConfig.blob.dir, { recursive: true, force: true }));
+    const direct = await startTestServer(directConfig, provider);
+    cleanups.push(() => direct.close());
+
+    const directApi = new ApiClient(direct.url);
+    expect((await directApi.login(ADMIN_EMAIL, 'wrong-password')).status).toBe(401);
+    expect((await loginFrom(direct, '192.0.2.1', ADMIN_EMAIL, 'wrong-password')).status).toBe(401);
+    for (const header of ['unknown', '192.0.2.1, 192.0.2.2', '192.0.2.1:8080']) {
+      expect((await loginFrom(server, header, ADMIN_EMAIL, 'wrong-password')).status).toBe(401);
     }
 
-    expect((await api.login()).status).toBe(200);
-    expect(statuses).toEqual(Array<number>(31).fill(401));
+    const denied = await loginFrom(direct, '192.0.2.2', ADMIN_EMAIL, ADMIN_PASSWORD);
+    expect(denied.status).toBe(429);
+    expect(denied.headers.get('retry-after')).toBe('60');
+    expect((await loginFrom(server, '192.0.2.1', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
   });
 
-  it('refuses excess password work only while all verification slots are in use', async () => {
+  it('uses the proxy header only for the configured peer on a dual-stack listener', async () => {
+    const proxyConfig = testConfig(config.databaseUrl, {
+      ORCH_LISTEN_HOST: '::',
+      ORCH_TRUSTED_PROXIES: '192.0.2.10, 127.0.0.0/24',
+    });
+    cleanups.push(() => rm(proxyConfig.blob.dir, { recursive: true, force: true }));
+    const dualStack = await startTestServer(proxyConfig, provider);
+    cleanups.push(() => dualStack.close());
+    const { port } = (dualStack.app.getHttpServer() as Server).address() as AddressInfo;
+    const trusted = { ...dualStack, url: `http://127.0.0.1:${port.toString()}` };
+    const direct = { ...dualStack, url: `http://[::1]:${port.toString()}` };
+    const login = vi.spyOn(dualStack.app.get(AuthService), 'login');
+    try {
+      expect((await loginFrom(trusted, '192.0.2.1', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      expect((await loginFrom(direct, '192.0.2.1', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+      expect(login).toHaveBeenNthCalledWith(1, ADMIN_EMAIL, ADMIN_PASSWORD, '192.0.2.1');
+      expect(login).toHaveBeenNthCalledWith(2, ADMIN_EMAIL, ADMIN_PASSWORD, '::1');
+    } finally {
+      login.mockRestore();
+    }
+  });
+
+  it('gives each IPv6 /64 at most one local verification slot', async () => {
+    let active = false;
+    let resume: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    verificationGate.pause = () => {
+      active = true;
+      return held;
+    };
+
+    const address = '2001:db8::1';
+    const attempt = loginFrom(server, address, 'unknown@example.com', 'paused-password');
+    try {
+      await waitFor(() => active || undefined, 'active verification');
+      const owner = await loginFrom(server, '2001:db8:0:1::1', ADMIN_EMAIL, ADMIN_PASSWORD);
+      expect(owner.status).toBe(200);
+      const concurrent = await loginFrom(server, '2001:db8::2', ADMIN_EMAIL, ADMIN_PASSWORD);
+      expect(concurrent.status).toBe(429);
+      expect(concurrent.headers.get('retry-after')).toBe('1');
+    } finally {
+      verificationGate.pause = null;
+      resume();
+      await attempt;
+    }
+    expect((await attempt).status).toBe(401);
+    expect((await loginFrom(server, address, ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
+  });
+
+  it('caps concurrent password work across different addresses', async () => {
     let active = 0;
     let resume: () => void = () => undefined;
     const held = new Promise<void>((resolve) => {
@@ -118,19 +218,16 @@ describe('F17: login throttling', () => {
       return held;
     };
 
-    const api = new ApiClient(server.url);
     const heldAttempts = Promise.all(
-      [ADMIN_EMAIL, 'unknown-a@example.com', 'unknown-b@example.com', 'unknown-c@example.com'].map(
-        (email) => api.login(email, 'paused-password'),
+      ['192.0.2.1', '192.0.2.2', '192.0.2.3', '192.0.2.4'].map((address) =>
+        loginFrom(server, address, ADMIN_EMAIL, 'paused-password'),
       ),
     );
     try {
       await waitFor(() => active === 4 || undefined, 'four active verifications');
-      const busy = await Promise.all(Array.from({ length: 5 }, () => api.login()));
-      for (const response of busy) {
-        expect(response.status).toBe(429);
-        expect(response.headers.get('retry-after')).toBe('1');
-      }
+      const busy = await loginFrom(server, '192.0.2.5', ADMIN_EMAIL, ADMIN_PASSWORD);
+      expect(busy.status).toBe(429);
+      expect(busy.headers.get('retry-after')).toBe('1');
     } finally {
       verificationGate.pause = null;
       resume();
@@ -138,7 +235,7 @@ describe('F17: login throttling', () => {
     }
 
     expect((await heldAttempts).map(({ status }) => status)).toEqual([401, 401, 401, 401]);
-    expect((await api.login()).status).toBe(200);
+    expect((await loginFrom(server, '192.0.2.5', ADMIN_EMAIL, ADMIN_PASSWORD)).status).toBe(200);
   });
 });
 

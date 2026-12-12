@@ -1,3 +1,4 @@
+import { type BlockList, isIP } from 'node:net';
 import {
   Body,
   Controller,
@@ -10,7 +11,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { LoginRequestSchema, type Me } from '@app/protocol';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
@@ -20,6 +21,18 @@ import {
   LoginThrottledException,
   SESSION_COOKIE,
 } from './auth.service.js';
+
+function loginAddress(request: Request, trustedProxies: BlockList): string {
+  const peer = request.socket.remoteAddress;
+  const type = peer !== undefined && isIP(peer) === 6 ? 'ipv6' : 'ipv4';
+  const forwarded =
+    peer !== undefined && trustedProxies.check(peer, type)
+      ? request.headers['x-real-ip']
+      : undefined;
+  return typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
+    ? forwarded
+    : (peer ?? 'unknown');
+}
 
 /**
  * Sets the HTTP-only session cookie of a new login session.
@@ -50,6 +63,7 @@ export class AuthController {
    * Logs in and sets the HTTP-only session cookie.
    *
    * @param body - `{ email, password }`.
+   * @param request - Express request, to resolve the client address.
    * @param response - Express response, to set the cookie.
    * @returns The user.
    * @throws UnauthorizedException for wrong credentials.
@@ -58,11 +72,19 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
-  async login(@Body() body: unknown, @Res({ passthrough: true }) response: Response): Promise<Me> {
+  async login(
+    @Body() body: unknown,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<Me> {
     const { email, password } = parseInput(LoginRequestSchema, body);
     let result;
     try {
-      result = await this.auth.login(email, password);
+      result = await this.auth.login(
+        email,
+        password,
+        loginAddress(request, this.config.trustedProxies),
+      );
     } catch (error) {
       if (error instanceof LoginThrottledException) {
         response.setHeader('Retry-After', error.retryAfterSeconds);

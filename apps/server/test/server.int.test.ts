@@ -1,4 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   type CommandAccepted,
   type EventBody,
@@ -36,7 +39,10 @@ const cleanups: (() => Promise<void>)[] = [];
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  config = testConfig(database.url);
+  const webDist = await mkdtemp(join(tmpdir(), 'orch-web-'));
+  await writeFile(join(webDist, 'index.html'), '<!doctype html><title>Test app</title>');
+  await writeFile(join(webDist, 'push-worker.js'), 'export {};');
+  config = testConfig(database.url, { ORCH_WEB_DIST: webDist });
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
   api = new ApiClient(server.url);
@@ -50,6 +56,29 @@ afterEach(async () => {
 afterAll(async () => {
   await server.close();
   await database.drop();
+  await rm(config.webDist, { recursive: true, force: true });
+});
+
+function expectSecurityHeaders(response: Response) {
+  expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  expect(response.headers.get('x-frame-options')).toBe('DENY');
+  expect(response.headers.get('referrer-policy')).toBe('same-origin');
+}
+
+describe('HTTP security headers', () => {
+  it.each([
+    ['/', 200, 'text/html'],
+    ['/push-worker.js', 200, 'text/javascript'],
+    ['/api/auth/me', 200, 'application/json'],
+    ['/api/health', 200, 'application/json'],
+    ['/api/missing', 404, 'application/json'],
+  ] as const)('sets the policy on %s', async (path, status, contentType) => {
+    const response = await api.request('GET', path);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('content-type')).toContain(contentType);
+    expectSecurityHeaders(response);
+  });
 });
 
 /** Creates a session and returns it with a connected fake runner that consumed the attach command. */
@@ -471,6 +500,9 @@ describe('sessions, event log and runner protocol', () => {
     expect(page.events[0]?.payload.truncated).toBe(true);
     expect(page.events[0]?.payload.output?.length).toBe(1024);
     const full = await api.request('GET', `/api/sessions/${session.id}/events/5/output`);
+    expect(full.status).toBe(200);
+    expect(full.headers.get('content-type')).toContain('text/plain');
+    expectSecurityHeaders(full);
     expect(await full.text()).toBe(output);
   });
 });

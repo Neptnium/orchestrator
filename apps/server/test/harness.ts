@@ -95,6 +95,7 @@ export class StubSandboxProvider implements SandboxProvider {
   readonly states = new Map<string, SandboxState>();
   readonly removed: { sandboxId: string; removeVolume: boolean }[] = [];
   failCreateWith: Error | null = null;
+  runnerAddress = '127.0.0.1';
 
   create(spec: SandboxSpec): Promise<SandboxHandle> {
     if (this.failCreateWith !== null) return Promise.reject(this.failCreateWith);
@@ -119,6 +120,13 @@ export class StubSandboxProvider implements SandboxProvider {
 
   inspect(sandboxId: string): Promise<SandboxState> {
     return Promise.resolve(this.states.get(sandboxId) ?? state('missing'));
+  }
+
+  /** Mimics the address of the running sandbox provisioned with the token. */
+  runnerAddresses(sandboxId: string, token: string): Promise<string[]> {
+    const running = this.states.get(sandboxId)?.status === 'running';
+    const expectedToken = this.specs.get(sandboxId)?.env.ORCH_RUNNER_TOKEN;
+    return Promise.resolve(running && expectedToken === token ? [this.runnerAddress] : []);
   }
 
   remove(sandboxId: string, options: { removeVolume: boolean }): Promise<void> {

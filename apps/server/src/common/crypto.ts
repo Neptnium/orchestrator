@@ -1,5 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 
+/** Prefix of newly issued runner tokens, used by server-side redaction. */
+export const RUNNER_TOKEN_PREFIX = 'runner_';
+
 /**
  * Generates an opaque random token (256 bits, base64url).
  *
