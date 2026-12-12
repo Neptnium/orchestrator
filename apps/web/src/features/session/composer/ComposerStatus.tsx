@@ -1,7 +1,7 @@
 import type { SessionEvent } from '@app/protocol';
 import { useEffect, useRef } from 'react';
 import type { AttachmentDraft } from './attachments';
-import { promptStarted, type QueueEntry } from './queue';
+import { promptQueue, promptStarted, type QueueEntry } from './queue';
 
 /** Props of {@link ComposerStatus}. */
 interface ComposerStatusProps {
@@ -9,6 +9,8 @@ interface ComposerStatusProps {
   queue: readonly QueueEntry[];
   /** Session events confirming when messages were cancelled or started. */
   events: readonly SessionEvent[];
+  /** Last sequence included in the initial stream snapshot, once received. */
+  replayThrough: number | null;
   /** Queued prompts whose cancellation is in flight. */
   cancelling: ReadonlySet<string>;
   /** Whether a new message is being submitted. */
@@ -27,35 +29,43 @@ interface ComposerStatusProps {
 export function ComposerStatus({
   queue,
   events,
+  replayThrough,
   cancelling,
   sending,
   drafts,
 }: ComposerStatusProps) {
   const region = useRef<HTMLDivElement>(null);
-  const previous = useRef({ queue, cancelling, sending, drafts });
+  const previous = useRef({ queue, cancelling, sending, drafts, replayComplete: false });
 
   useEffect(() => {
     const before = previous.current;
-    previous.current = { queue, cancelling, sending, drafts };
+    const replayComplete = replayThrough !== null && (events.at(-1)?.seq ?? 0) >= replayThrough;
+    previous.current = { queue, cancelling, sending, drafts, replayComplete };
     const messages: string[] = [];
 
     if (sending && !before.sending) messages.push('Sending message…');
-    if (queue !== before.queue || cancelling !== before.cancelling) {
-      const previousQueue = new Map(before.queue.map((entry) => [entry.commandId, entry.state]));
+    if (
+      queue.some(({ commandId }) => cancelling.has(commandId) && !before.cancelling.has(commandId))
+    )
+      messages.push('Cancelling queued message…');
+
+    if (replayComplete && (!before.replayComplete || queue !== before.queue)) {
+      // The final replay batch can also contain live events. Compare its
+      // queue to the snapshot boundary rather than to a partial replay.
+      const baseline = before.replayComplete
+        ? before.queue
+        : promptQueue(
+            events.filter((event) => event.seq <= replayThrough),
+            [],
+          );
+      const previousQueue = new Map(baseline.map((entry) => [entry.commandId, entry.state]));
       const nowQueued = new Set(queue.map((entry) => entry.commandId));
       const queued = queue.filter(
         ({ commandId, state }) => state === 'queued' && previousQueue.get(commandId) !== 'queued',
       ).length;
       if (queued > 0)
         messages.push(queued === 1 ? 'Message queued.' : `${queued} messages queued.`);
-      if (
-        queue.some(
-          ({ commandId }) => cancelling.has(commandId) && !before.cancelling.has(commandId),
-        )
-      )
-        messages.push('Cancelling queued message…');
-
-      const departed = before.queue.filter(({ commandId }) => !nowQueued.has(commandId));
+      const departed = baseline.filter(({ commandId }) => !nowQueued.has(commandId));
       const cancelled = departed.filter(({ commandId }) =>
         events.some(
           (event) => event.type === 'prompt.cancelled' && event.payload.commandId === commandId,
@@ -100,7 +110,7 @@ export function ComposerStatus({
     // Replace the text node so two consecutive identical announcements
     // still update the live region. Leave it untouched on progress ticks.
     if (messages.length > 0) region.current?.replaceChildren(messages.join(' '));
-  }, [queue, events, cancelling, sending, drafts]);
+  }, [queue, events, replayThrough, cancelling, sending, drafts]);
 
   return <div ref={region} role="status" aria-label="Composer" className="sr-only" />;
 }

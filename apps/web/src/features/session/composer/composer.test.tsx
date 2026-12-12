@@ -176,6 +176,7 @@ function renderComposer(
         session={{ ...detail, status }}
         status={status}
         events={events}
+        replayThrough={detail.lastSeq}
         upload={upload}
       />
     </QueryClientProvider>,
@@ -395,6 +396,41 @@ function queueStrip(): HTMLElement | null {
 }
 
 describe('composer on a session page', () => {
+  it('keeps queue replay quiet even when the last replay batch includes a live turn', async () => {
+    const { detail, events } = composerSessionBySlug('composer-queued');
+    const firstQueued = fixtureId(4, 2012);
+    const secondQueued = fixtureId(4, 2013);
+    const historicalCancellation = makeEvent(events.length + 1, 'prompt.cancelled', {
+      commandId: firstQueued,
+      reason: 'user',
+    });
+    const { streams } = await renderApp({
+      route: routeOf('composer-queued'),
+      streams: {
+        [detail.id]: {
+          status: { ...detail, lastSeq: historicalCancellation.seq },
+          events: events.slice(0, -2),
+        },
+      },
+    });
+    const status = composerStatus();
+    expect(status?.textContent).toBe('');
+
+    for (const event of events.slice(-2)) streams[0]!.emit(event);
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '2 queued messages');
+    expect(status?.textContent).toBe('');
+
+    streams[0]!.emit(historicalCancellation);
+    streams[0]!.emit(
+      makeEvent(historicalCancellation.seq + 1, 'turn.started', {
+        turnId: 'live-turn',
+        commandId: secondQueued,
+      }),
+    );
+    await waitFor(() => queueStrip() === null);
+    expect(status?.textContent).toBe('Queued message started.');
+  });
+
   it('lists the queued prompts in order above the composer, not in the conversation, and cancels one', async () => {
     const { detail, events } = composerSessionBySlug('composer-queued');
     const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });

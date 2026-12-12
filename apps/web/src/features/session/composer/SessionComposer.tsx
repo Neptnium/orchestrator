@@ -82,6 +82,8 @@ export interface SessionComposerProps {
   status: SessionStatus;
   /** The session's events, in seq order. */
   events: readonly SessionEvent[];
+  /** Last sequence included in the initial stream snapshot, once received. */
+  replayThrough: number | null;
   /** Background task strip from the conversation. */
   backgroundTasks?: ReactNode;
   /** Uploads one file; `POST /api/attachments` by default (tests pass a stub). */
@@ -103,6 +105,7 @@ export function SessionComposer({
   session,
   status,
   events,
+  replayThrough,
   backgroundTasks,
   upload,
 }: SessionComposerProps) {
@@ -209,6 +212,7 @@ export function SessionComposer({
         <ComposerStatus
           queue={queue}
           events={events}
+          replayThrough={replayThrough}
           cancelling={cancelling}
           sending={send.isPending}
           drafts={drafts.drafts}

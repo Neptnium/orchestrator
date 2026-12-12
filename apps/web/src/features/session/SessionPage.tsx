@@ -334,6 +334,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
                   session={session}
                   status={status}
                   events={events}
+                  replayThrough={replayThrough}
                   backgroundTasks={
                     <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
                   }

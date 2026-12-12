@@ -26,7 +26,7 @@ export interface StickToBottom {
 }
 
 /**
- * Keeps a scroll container scrolled to the bottom when its content changes,
+ * Keeps a scroll container scrolled to the bottom when its content or size changes,
  * but only if the user was already near the bottom (so reading older content
  * is not interrupted). The first content is shown from the bottom. When
  * content arrives while the user reads above, `unseen` turns true until the
@@ -62,7 +62,15 @@ export function useStickToBottom(
       setAway((current) => (near ? null : (current ?? { content: latest.current })));
     };
     element.addEventListener('scroll', onScroll, { passive: true });
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(() => {
+            if (follow.current) element.scrollTop = element.scrollHeight;
+          });
+    observer?.observe(element);
     return () => {
+      observer?.disconnect();
       element.removeEventListener('scroll', onScroll);
     };
   }, [containerRef]);
