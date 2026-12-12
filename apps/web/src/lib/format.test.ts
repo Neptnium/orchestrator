@@ -1,3 +1,4 @@
+import { EventPayloadSchemas } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   countLines,
@@ -99,5 +100,31 @@ describe('describeTerminal', () => {
     expect(describeTerminal({ ...stopped, status: 'failed', reason: 'new_reason' })).toBe(
       'Failed: new_reason.',
     );
+  });
+
+  it('describes a fatal agent error in words', () => {
+    const item: TerminalFacts = {
+      status: 'failed',
+      reason: 'driver_failed',
+      exitCode: null,
+      oomKilled: false,
+    };
+    expect(describeTerminal(item)).toBe(
+      'Failed: the agent hit an error it could not recover from.',
+    );
+  });
+
+  it('has words for every terminal reason in the protocol', () => {
+    const terminals = [
+      ['stopped', EventPayloadSchemas['session.stopped'].shape.reason.options],
+      ['crashed', EventPayloadSchemas['session.crashed'].shape.reason.options],
+      ['failed', EventPayloadSchemas['session.failed'].shape.reason.options],
+    ] as const;
+    for (const [status, reasons] of terminals) {
+      for (const reason of reasons) {
+        const text = describeTerminal({ status, reason, exitCode: null, oomKilled: false });
+        expect(text).not.toContain(`: ${reason}.`);
+      }
+    }
   });
 });
