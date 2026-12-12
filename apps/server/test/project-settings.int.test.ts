@@ -3,6 +3,9 @@
 import {
   AgentSettingsApiErrorSchema,
   DEFAULT_PROJECT_SETTINGS,
+  MAX_SCRIPT_COMMAND_LENGTH,
+  MAX_SCRIPT_STEP_NAME_LENGTH,
+  MAX_SCRIPT_STEPS,
   type Project,
   ProjectSchema,
   type RoleAgent,
@@ -112,6 +115,23 @@ describe('settings', () => {
     // Stored: a later read gives the same settings.
     const read = await test.api.json<Project>('GET', `/api/projects/${project.id}`);
     expect(read.settings).toEqual(updated.settings);
+  });
+
+  it('accepts both full script lists with JSON-escaped source text', async () => {
+    const project = await createProject(test.api);
+    const step = {
+      name: '\u0001'.repeat(MAX_SCRIPT_STEP_NAME_LENGTH),
+      command: '\u0001'.repeat(MAX_SCRIPT_COMMAND_LENGTH),
+      enabled: false,
+    };
+    const steps = Array.from({ length: MAX_SCRIPT_STEPS }, () => step);
+    const updated = await patched(project, {
+      settings: { scripts: { setup: steps, cleanup: steps } },
+    });
+    expect(updated.settings.scripts.setup).toHaveLength(MAX_SCRIPT_STEPS);
+    expect(updated.settings.scripts.cleanup).toHaveLength(MAX_SCRIPT_STEPS);
+    expect(updated.settings.scripts.setup.at(-1)).toMatchObject(step);
+    expect(updated.settings.scripts.cleanup.at(-1)).toMatchObject(step);
   });
 
   it('refuses an empty or invalid settings patch with 400, changing nothing', async () => {

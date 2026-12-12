@@ -2,14 +2,17 @@ import { STATUS_CODES } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
 /**
- * Largest JSON body of the environment routes: an import may hold 256 Ki
- * characters of names and values (`MAX_ENV_TOTAL_LENGTH`), up to six bytes
- * each once escaped in JSON.
+ * Largest JSON body for project settings and environment writes.
+ * The limit covers an environment import or both full script lists, with
+ * up to six JSON bytes per UTF-16 code unit plus the enclosing fields.
  */
-export const ENVIRONMENT_JSON_LIMIT = '2mb';
+export const PROJECT_JSON_LIMIT = '2mb';
 
 /** Paths whose bodies may carry project environment values. */
 const ENVIRONMENT_PATH = /^\/api\/projects\/[^/]+\/environment(?:\/[^/]+)?\/?$/i;
+
+/** Path of the project PATCH that can replace both script lists. */
+const PROJECT_PATH = /^\/api\/projects\/[^/]+\/?$/i;
 
 /** Message answered for each status of a refused body; never the body's text. */
 const BODY_ERROR_MESSAGES: Readonly<Record<number, string>> = {
@@ -26,9 +29,8 @@ const BODY_ERROR_MESSAGES: Readonly<Record<number, string>> = {
  * which quotes part of the body, and Express's default handler logs it and
  * may send it back. A body can hold a secret (a password, an environment
  * value), so a refused body is answered here with a fixed message per
- * status and is never logged. The environment routes accept larger bodies
- * ({@link ENVIRONMENT_JSON_LIMIT}); every other route keeps Express's
- * default limit.
+ * status and is never logged. Environment routes and project PATCH use
+ * {@link PROJECT_JSON_LIMIT}. Other routes keep Express's default limit.
  *
  * @returns Middleware parsing JSON bodies.
  */
@@ -38,9 +40,12 @@ export function jsonBodyParser(): (
   next: NextFunction,
 ) => void {
   const parse = express.json();
-  const parseLarge = express.json({ limit: ENVIRONMENT_JSON_LIMIT });
+  const parseLarge = express.json({ limit: PROJECT_JSON_LIMIT });
   return (request, response, next) => {
-    const parser = ENVIRONMENT_PATH.test(request.path) ? parseLarge : parse;
+    const large =
+      ENVIRONMENT_PATH.test(request.path) ||
+      (request.method === 'PATCH' && PROJECT_PATH.test(request.path));
+    const parser = large ? parseLarge : parse;
     parser(request, response, (error?: unknown) => {
       if (error === undefined || error === null) {
         next();

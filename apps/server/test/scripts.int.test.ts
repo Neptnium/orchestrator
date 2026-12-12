@@ -367,4 +367,41 @@ describe('stopping a session with cleanup steps', () => {
     expect(events.map((event) => event.type)).toContain('session.history_incomplete');
     expect(expireSeconds).toBe(300);
   });
+
+  it('stops a detached sandbox while another sandbox is still cleaning up', async () => {
+    const project = await projectWith({ cleanup: CLEANUP });
+    const slow = await createSession(test.api, { projectId: project.id });
+    const fast = await createSession(test.api);
+    const slowRunner = (await attach(test, slow, ['scripts'])).runner;
+    const fastRunner = (await attach(test, fast, ['scripts'])).runner;
+    await slowRunner.emit(slow.id, 2, READY);
+    await fastRunner.emit(fast.id, 2, READY);
+
+    await test.api.json('POST', `/api/sessions/${slow.id}/stop`);
+    const slowDetach = await slowRunner.nextCommand('session.detach');
+    try {
+      await waitFor(async () => {
+        const { rows } = await sql`
+          select id from pgboss.job
+          where name = 'sandbox.stop' and singleton_key = ${`stop:${slow.id}`}
+            and state = 'active'
+        `.execute(test.db);
+        return rows[0];
+      }, 'active cleanup stop job');
+      await test.api.json('POST', `/api/sessions/${fast.id}/stop`);
+      const fastDetach = await fastRunner.nextCommand('session.detach');
+      await fastRunner.emit(fast.id, 4, [
+        { type: 'session.detached', payload: { reason: fastDetach.reason } },
+      ]);
+      await waitForStatus(test.api, fast.id, 'stopped');
+      expect(await test.api.json<SessionDetail>('GET', `/api/sessions/${slow.id}`)).toMatchObject({
+        status: 'stopping',
+      });
+    } finally {
+      await slowRunner.emit(slow.id, 4, [
+        { type: 'session.detached', payload: { reason: slowDetach.reason } },
+      ]);
+      await waitForStatus(test.api, slow.id, 'stopped');
+    }
+  });
 });

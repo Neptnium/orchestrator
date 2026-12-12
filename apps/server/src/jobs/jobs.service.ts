@@ -91,13 +91,20 @@ export class JobsService {
    *
    * @param name - Queue name.
    * @param handler - Called once per job; throw to fail (and retry) the job.
+   * @param concurrency - Maximum handlers for the queue on this server.
    * @throws Error when called before {@link start}.
    */
   async work<N extends JobName>(
     name: N,
     handler: (data: JobPayloads[N], job: JobWithMetadata<JobPayloads[N]>) => Promise<void>,
+    concurrency = 1,
   ): Promise<void> {
-    const options = { batchSize: 1, pollingIntervalSeconds: 0.5, includeMetadata: true } as const;
+    const options = {
+      batchSize: 1,
+      localConcurrency: concurrency,
+      pollingIntervalSeconds: 0.5,
+      includeMetadata: true,
+    } as const;
     await this.requireBoss().work<JobPayloads[N], unknown, typeof options>(
       name,
       options,

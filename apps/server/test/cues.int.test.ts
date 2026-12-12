@@ -13,7 +13,7 @@ import {
   type SessionDetail,
 } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { FakeRunner } from './harness.js';
+import { type FakeRunner, waitFor } from './harness.js';
 import {
   attach,
   createProject,
@@ -222,6 +222,15 @@ describe('running a cue', () => {
     // Sent, not started yet: already counts.
     await refused(await run(target, check.id), 'script_running');
     await runner.nextCommand('session.run_script');
+    await waitFor(async () => {
+      const command = await test.db
+        .selectFrom('runner_commands')
+        .select('status')
+        .where('id', '=', first.commandId)
+        .executeTakeFirstOrThrow();
+      return command.status === 'acked' ? true : undefined;
+    }, 'cue command acknowledgement');
+    await refused(await run(target, check.id), 'script_running');
     await runner.emit(target.id, 4, [
       {
         type: 'script.started',

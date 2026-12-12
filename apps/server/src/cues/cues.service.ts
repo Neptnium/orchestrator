@@ -362,7 +362,7 @@ export class CuesService {
       .select('id')
       .where('session_id', '=', sessionId)
       .where('kind', '=', 'session.run_script')
-      .where('status', '=', 'pending')
+      .where('status', 'in', ['pending', 'acked'])
       .execute();
     return waiting.some((command) => !started.has(command.id));
   }
