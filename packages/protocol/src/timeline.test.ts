@@ -397,6 +397,9 @@ describe('capabilities', () => {
       'pull_requests',
       'prompt.source',
       'reviews',
+      'orchestrator.tools',
+      'orchestrator.prompts',
+      'browser',
     ]);
   });
 

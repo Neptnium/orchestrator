@@ -3,8 +3,8 @@
  * session and sandbox statuses, runner ↔ server messages, REST DTOs,
  * projects, the board, the project stream, the composer's settings, the
  * rich timeline, the workspace RPC, usage meters, git credentials, pull
- * requests, session automation, the activity timeline, reviews and
- * notifications.
+ * requests, session automation, the activity timeline, reviews,
+ * notifications, the orchestrator agent's tools and the live browser.
  *
  * @packageDocumentation
  */
@@ -15,12 +15,14 @@ export * from './approval.js';
 export * from './attachments.js';
 export * from './automation.js';
 export * from './board.js';
+export * from './browser.js';
 export * from './common.js';
 export * from './events.js';
 export * from './frames.js';
 export * from './git.js';
 export * from './naming.js';
 export * from './notifications.js';
+export * from './orchestrator.js';
 export * from './permission.js';
 export * from './project-stream.js';
 export * from './projects.js';

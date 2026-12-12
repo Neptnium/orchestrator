@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { hasDefinedField, IdSchema } from './common.js';
+import { hasDefinedField, IdSchema, MAX_SESSION_TITLE_LENGTH } from './common.js';
 import type { SessionEvent } from './events.js';
 import { GitRefTextSchema, GitShaSchema } from './git.js';
+import { SESSION_ROLE_LABELS } from './session-meta.js';
 
 /*
  * Session automation: what the server does by itself around a worker's pull
@@ -142,6 +143,24 @@ export const MAX_PROMPT_SOURCE_CHECKS = 20;
 const pullRequestNumber = z.int().min(1);
 
 /**
+ * Why a worker no longer goes on by itself, in a `worker_waiting` prompt
+ * source.
+ *
+ * @remarks
+ * The worker's activity when the server wrote the prompt: `needs_input` (a
+ * permission request waits for the user), `idle` (its turn ended and no
+ * prompt is queued: it waits for instructions) or `failed` (its turn or the
+ * session failed: it waits for a decision).
+ */
+export const WORKER_WAITING_REASONS = ['needs_input', 'idle', 'failed'] as const;
+
+/** Schema of why a worker waits. */
+export const WorkerWaitingReasonSchema = z.enum(WORKER_WAITING_REASONS);
+
+/** Why a worker waits, see {@link WORKER_WAITING_REASONS}. */
+export type WorkerWaitingReason = z.infer<typeof WorkerWaitingReasonSchema>;
+
+/**
  * Schema of the source of a prompt the user did not type.
  *
  * @remarks
@@ -160,10 +179,22 @@ const pullRequestNumber = z.int().min(1);
  *   (`reviewId` is null);
  * - `review_request`: asks a reviewer session to review `headCommit` of a
  *   pull request, for the review run `reviewId`. The runner answers with
- *   `review.submitted` naming the same run.
+ *   `review.submitted` naming the same run;
+ * - `orchestrator`: a message of the orchestrator session `sessionId` to a
+ *   worker: its first prompt (`create_worker`) or a later one
+ *   (`message_worker`). The worker's chat shows it with the orchestrator as
+ *   its author, never as a bubble of the user;
+ * - `worker_waiting`: tells an orchestrator session that the worker
+ *   `sessionId`, which it created, no longer goes on by itself (`reason`).
+ *   `title` is the worker's title then, so the line reads without a lookup;
+ *   `notificationId` names the `needs_input` notification the server
+ *   created for the user at the same time, or is null. The orchestrator's
+ *   chat shows a line that links to the worker.
  *
  * The server sends a source only to a runner that announced `prompt.source`
- * (an older runner would drop it and record the prompt as the user's).
+ * (an older runner would drop it and record the prompt as the user's), and
+ * the last two kinds only to one that also announced `orchestrator.prompts`
+ * (a runner cannot parse a command whose source it does not know).
  */
 export const PromptSourceSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -202,6 +233,21 @@ export const PromptSourceSchema = z.discriminatedUnion('kind', [
     /** Head commit to review. */
     headCommit: GitShaSchema,
   }),
+  z.object({
+    kind: z.literal('orchestrator'),
+    /** The orchestrator session that sent the message. */
+    sessionId: IdSchema,
+  }),
+  z.object({
+    kind: z.literal('worker_waiting'),
+    /** The worker session that waits. */
+    sessionId: IdSchema,
+    /** The worker's title when the prompt was written. */
+    title: z.string().min(1).max(MAX_SESSION_TITLE_LENGTH),
+    reason: WorkerWaitingReasonSchema,
+    /** The user's `needs_input` notification about the same wait, or null. */
+    notificationId: IdSchema.nullable(),
+  }),
 ]);
 
 /** The source of a prompt the user did not type, see {@link PromptSourceSchema}. */
@@ -216,6 +262,17 @@ export const PROMPT_SOURCE_KINDS = [
   'merge_conflict',
   'review_comments',
   'review_request',
+  'orchestrator',
+  'worker_waiting',
+] as const satisfies readonly PromptSourceKind[];
+
+/**
+ * Source kinds a runner knows only when it announced `orchestrator.prompts`,
+ * on top of `prompt.source`.
+ */
+export const ORCHESTRATOR_PROMPT_SOURCE_KINDS = [
+  'orchestrator',
+  'worker_waiting',
 ] as const satisfies readonly PromptSourceKind[];
 
 /**
@@ -249,20 +306,34 @@ export function isAutoFixSource(source: PromptSource | null | undefined): source
  * Returns the line the timeline shows for a prompt with a source, instead of
  * a user bubble.
  *
+ * @remarks
+ * For an `orchestrator` source this is the author's name: the chat shows
+ * the message itself after it.
+ *
  * @param source - The prompt's source.
- * @returns For example "CI failed on PR #95".
+ * @returns For example "CI failed on PR #95", or "speed-trap needs your input".
  */
 export function promptSourceLabel(source: PromptSource): string {
-  const pr = `PR #${String(source.pullRequestNumber)}`;
   switch (source.kind) {
     case 'ci_failure':
-      return `CI failed on ${pr}`;
+      return `CI failed on PR #${String(source.pullRequestNumber)}`;
     case 'merge_conflict':
-      return `${pr} conflicts with ${source.baseRef}`;
+      return `PR #${String(source.pullRequestNumber)} conflicts with ${source.baseRef}`;
     case 'review_comments':
-      return `Review comments on ${pr}`;
+      return `Review comments on PR #${String(source.pullRequestNumber)}`;
     case 'review_request':
-      return `Review requested for ${pr}`;
+      return `Review requested for PR #${String(source.pullRequestNumber)}`;
+    case 'orchestrator':
+      return SESSION_ROLE_LABELS.orchestrator;
+    case 'worker_waiting':
+      switch (source.reason) {
+        case 'needs_input':
+          return `${source.title} needs your input`;
+        case 'idle':
+          return `${source.title} is waiting for instructions`;
+        case 'failed':
+          return `${source.title} failed`;
+      }
   }
 }
 

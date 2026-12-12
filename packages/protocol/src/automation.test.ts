@@ -8,6 +8,7 @@ import {
   isAutoFixSource,
   MAX_AUTO_FIX_ATTEMPTS,
   MAX_PROMPT_SOURCE_CHECKS,
+  ORCHESTRATOR_PROMPT_SOURCE_KINDS,
   PROMPT_SOURCE_KINDS,
   type PromptSource,
   promptSourceLabel,
@@ -19,6 +20,7 @@ import {
   SessionDetailSchema,
   type SessionEvent,
   UpdateSessionRequestSchema,
+  WORKER_WAITING_REASONS,
 } from './index.js';
 
 const A = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5a';
@@ -52,6 +54,22 @@ const reviewRequest: PromptSource = {
   pullRequestNumber: 94,
   headCommit: SHA,
 };
+const orchestratorMessage: PromptSource = { kind: 'orchestrator', sessionId: A };
+const workerWaiting: PromptSource = {
+  kind: 'worker_waiting',
+  sessionId: B,
+  title: 'speed-trap',
+  reason: 'needs_input',
+  notificationId: C,
+};
+const everySource = [
+  ciFailure,
+  mergeConflict,
+  reviewComments,
+  reviewRequest,
+  orchestratorMessage,
+  workerWaiting,
+];
 
 describe('session automation toggles', () => {
   it('default to off, field by field', () => {
@@ -165,12 +183,10 @@ describe('session automation toggles', () => {
 
 describe('prompt sources', () => {
   it('parse every kind unchanged', () => {
-    for (const source of [ciFailure, mergeConflict, reviewComments, reviewRequest]) {
+    for (const source of everySource) {
       expect(PromptSourceSchema.parse(source)).toEqual(source);
     }
-    expect(
-      [ciFailure, mergeConflict, reviewComments, reviewRequest].map((source) => source.kind),
-    ).toEqual([...PROMPT_SOURCE_KINDS]);
+    expect(everySource.map((source) => source.kind)).toEqual([...PROMPT_SOURCE_KINDS]);
     expect(
       PromptSourceSchema.parse({ ...reviewComments, origin: 'host', reviewId: null }),
     ).toMatchObject({ origin: 'host', reviewId: null });
@@ -220,6 +236,41 @@ describe('prompt sources', () => {
     expect(promptSourceLabel(mergeConflict)).toBe('PR #90 conflicts with main');
     expect(promptSourceLabel(reviewComments)).toBe('Review comments on PR #95');
     expect(promptSourceLabel(reviewRequest)).toBe('Review requested for PR #94');
+  });
+
+  it('name the orchestrator as an author, and say why a worker waits', () => {
+    expect(promptSourceLabel(orchestratorMessage)).toBe('Orchestrator');
+    expect(promptSourceLabel(workerWaiting)).toBe('speed-trap needs your input');
+    expect(promptSourceLabel({ ...workerWaiting, reason: 'idle', notificationId: null })).toBe(
+      'speed-trap is waiting for instructions',
+    );
+    expect(promptSourceLabel({ ...workerWaiting, reason: 'failed', notificationId: null })).toBe(
+      'speed-trap failed',
+    );
+    expect(WORKER_WAITING_REASONS).toEqual(['needs_input', 'idle', 'failed']);
+    expect(ORCHESTRATOR_PROMPT_SOURCE_KINDS).toEqual(['orchestrator', 'worker_waiting']);
+  });
+
+  it('are never an automatic fix when they come from or go to an orchestrator', () => {
+    expect(isAutoFixSource(orchestratorMessage)).toBe(false);
+    expect(isAutoFixSource(workerWaiting)).toBe(false);
+  });
+
+  it.each([
+    ['an orchestrator message without its session', { kind: 'orchestrator' }],
+    [
+      'an orchestrator message from something that is not a session',
+      { kind: 'orchestrator', sessionId: 'x' },
+    ],
+    ['a waiting worker without a title', { ...workerWaiting, title: '' }],
+    ['a waiting worker with a title past the limit', { ...workerWaiting, title: 't'.repeat(201) }],
+    ['a waiting worker for an unknown reason', { ...workerWaiting, reason: 'working' }],
+    [
+      'a waiting worker without the notification field',
+      { ...workerWaiting, notificationId: undefined },
+    ],
+  ])('reject %s', (_name, source) => {
+    expect(PromptSourceSchema.safeParse(source).success).toBe(false);
   });
 });
 

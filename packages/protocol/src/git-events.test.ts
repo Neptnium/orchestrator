@@ -335,6 +335,14 @@ describe('user.message source', () => {
       commentCount: 2,
     },
     { kind: 'review_request', reviewId: REVIEW, pullRequestNumber: 94, headCommit: SHA },
+    { kind: 'orchestrator', sessionId: REVIEW },
+    {
+      kind: 'worker_waiting',
+      sessionId: REVIEW,
+      title: 'speed-trap',
+      reason: 'idle',
+      notificationId: null,
+    },
   ];
 
   it('is optional, and parsing a prompt without it adds nothing', () => {
@@ -352,7 +360,7 @@ describe('user.message source', () => {
   });
 
   it('rejects a source it does not know, and null', () => {
-    for (const source of [{ kind: 'orchestrator' }, { kind: 'user' }, null, 'ci_failure']) {
+    for (const source of [{ kind: 'automation' }, { kind: 'user' }, null, 'ci_failure']) {
       expect(() =>
         parseEventPayload('user.message', { commandId: ID, text: 't', source }),
       ).toThrow();

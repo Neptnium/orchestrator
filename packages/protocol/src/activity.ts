@@ -186,6 +186,9 @@ export function sessionActivityEntries(
           case 'review_request':
             row('review_started', `Reviewing PR #${String(source.pullRequestNumber)}`);
             break;
+          // The chat shows these two; they are not steps of the session's own work.
+          case 'orchestrator':
+          case 'worker_waiting':
           case undefined:
             break;
         }

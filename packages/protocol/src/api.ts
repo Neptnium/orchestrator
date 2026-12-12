@@ -15,12 +15,14 @@ import {
   SessionAutomationSchema,
 } from './automation.js';
 import { SessionPullRequestSchema } from './board.js';
+import { BrowserErrorCodeSchema } from './browser.js';
 import {
   AgentDriverIdSchema,
   hasDefinedField,
   IdSchema,
   MAX_PROMPT_LENGTH,
   MAX_SESSION_NAME_LENGTH,
+  MAX_SESSION_TITLE_LENGTH,
   RepoUrlSchema,
   TimestampSchema,
 } from './common.js';
@@ -41,9 +43,6 @@ import { WorkspaceErrorCodeSchema } from './workspace.js';
  * client still parses an older server's answer. Servers always send every
  * field.
  */
-
-/** Maximum length of a session title, in characters. */
-export const MAX_SESSION_TITLE_LENGTH = 200;
 
 /** Schema of a session title in requests. */
 export const SessionTitleSchema = z.string().trim().min(1).max(MAX_SESSION_TITLE_LENGTH);
@@ -349,6 +348,16 @@ export const ReviewApiErrorSchema = ApiErrorSchema.extend({ code: ReviewErrorCod
 
 /** Error body of a refused review request. */
 export type ReviewApiError = z.infer<typeof ReviewApiErrorSchema>;
+
+/**
+ * Schema of the error body of `POST /api/sessions/:id/browser/commands`: the
+ * usual API error, plus the browser error code (its HTTP status is
+ * `BROWSER_ERROR_HTTP_STATUS`).
+ */
+export const BrowserApiErrorSchema = ApiErrorSchema.extend({ code: BrowserErrorCodeSchema });
+
+/** Error body of the browser command route. */
+export type BrowserApiError = z.infer<typeof BrowserApiErrorSchema>;
 
 /**
  * SSE event names used by `GET /api/sessions/:id/stream`.
