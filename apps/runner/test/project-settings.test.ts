@@ -10,7 +10,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FakeAgentDriver } from '../src/drivers/fake-agent-driver.js';
 import type { DriverSessionContext } from '../src/drivers/agent-driver.js';
-import { EVENTS_FILE, STATE_FILE, sessionsRoot } from '../src/store/session-store.js';
+import { EVENTS_FILE, STATE_FILE, SessionStore, sessionsRoot } from '../src/store/session-store.js';
 import {
   attachCommand,
   expectCompleteLog,
@@ -357,6 +357,34 @@ it('serializes, stops and deduplicates cues, and bounds their output before deli
   expect(h.storage.ofType(sessionId, 'script.started')).toHaveLength(2);
   expect(h.storage.ofType(sessionId, 'tool.result')).toHaveLength(0);
   expectCompleteLog(h.storage, sessionId);
+});
+
+it('rejects a command cue whose start cannot be written to the event log', async () => {
+  environment();
+  await h.startRunner();
+  await h.attach(sessionId);
+
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the store as `this`
+  const append = SessionStore.prototype.append;
+  const spy = vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (
+    this: SessionStore,
+    event,
+  ) {
+    if (event.type === 'script.started') return Promise.reject(new Error('synthetic ENOSPC'));
+    return append.call(this, event);
+  });
+  try {
+    const command = cue('exit 0');
+    h.server.sendCommand(command);
+    await waitFor(() => h.storage.environmentRequests.length === 2, 'session reload');
+    expect(h.storage.commands.get(command.commandId)).toMatchObject({
+      status: 'rejected',
+      rejectMessage: 'Could not record the command cue start',
+    });
+    expect(h.storage.ofType(sessionId, 'script.started')).toHaveLength(0);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it('closes a running cue on restart without running it again', async () => {

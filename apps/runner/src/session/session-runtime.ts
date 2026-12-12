@@ -572,7 +572,10 @@ export class SessionRuntime {
       workspace,
       AbortSignal.any([abort.signal, this.haltAbort.signal]),
     );
-    if (run === null) return;
+    if (run === null) {
+      reply.reject('Could not record the command cue start');
+      return;
+    }
     const finished = run.finished.finally(() => {
       this.cue = null;
     });
