@@ -69,7 +69,7 @@ describe('F11: login and password reset', () => {
       }),
     };
 
-    const login = auth.login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    const login = auth.login(ADMIN_EMAIL, ADMIN_PASSWORD, '127.0.0.1');
     await verified; // The old password was read and verified.
     await auth.resetPassword(ADMIN_EMAIL, 'a-brand-new-password');
     release();
@@ -77,8 +77,8 @@ describe('F11: login and password reset', () => {
 
     // Refused, or at least its session did not survive the reset.
     if (result !== null) expect(await auth.userForToken(result.token)).toBeNull();
-    expect(await auth.login(ADMIN_EMAIL, ADMIN_PASSWORD)).toBeNull();
-    const fresh = await auth.login(ADMIN_EMAIL, 'a-brand-new-password');
+    expect(await auth.login(ADMIN_EMAIL, ADMIN_PASSWORD, '127.0.0.1')).toBeNull();
+    const fresh = await auth.login(ADMIN_EMAIL, 'a-brand-new-password', '127.0.0.1');
     expect(fresh).not.toBeNull();
     expect(await auth.userForToken(fresh?.token ?? '')).toMatchObject({ email: ADMIN_EMAIL });
   });

@@ -49,6 +49,26 @@ describe('config', () => {
     expect(() => loadConfig({ ...base, ORCH_PUBLIC_ORIGIN: origin })).toThrow(/ORCH_PUBLIC_ORIGIN/);
   });
 
+  it('accepts a mixed list of proxy addresses and ranges', () => {
+    const { trustedProxies } = loadConfig({
+      ...base,
+      ORCH_TRUSTED_PROXIES: '192.0.2.10, 2001:db8:20::/64',
+    });
+    expect(trustedProxies.check('192.0.2.10', 'ipv4')).toBe(true);
+    expect(trustedProxies.check('192.0.2.11', 'ipv4')).toBe(false);
+    expect(trustedProxies.check('2001:db8:20::7', 'ipv6')).toBe(true);
+    expect(trustedProxies.check('2001:db8:21::7', 'ipv6')).toBe(false);
+  });
+
+  it.each(['proxy.example', '192.0.2.1/33', '2001:db8::1/129', '192.0.2.1,'])(
+    'rejects a malformed trusted proxy entry in %s',
+    (proxies) => {
+      expect(() => loadConfig({ ...base, ORCH_TRUSTED_PROXIES: proxies })).toThrow(
+        /ORCH_TRUSTED_PROXIES/,
+      );
+    },
+  );
+
   it('F14: passes configured agent deadlines to sandbox runners', () => {
     const deadlines = {
       ORCH_AGENT_STARTUP_TIMEOUT_MS: '45000',

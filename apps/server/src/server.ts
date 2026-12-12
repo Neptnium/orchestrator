@@ -25,6 +25,15 @@ import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "worker-src 'self'",
+].join('; ');
+
 /** A running server. */
 export interface RunningServer {
   /** The Nest application. */
@@ -70,6 +79,13 @@ export async function startServer(
       bodyParser: false,
     },
   );
+  app.use((_request: Request, response: Response, next: NextFunction) => {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
   app.use(cookieParser());
   serveWebApp(app, config.webDist, logger);
   const parseJson = express.json();

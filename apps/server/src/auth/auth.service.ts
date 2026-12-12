@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isIP, SocketAddress } from 'node:net';
 import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Me } from '@app/protocol';
 import { sql } from 'kysely';
@@ -14,10 +15,27 @@ export const SESSION_COOKIE = 'orch_sid';
 
 const LOGIN_WINDOW_SECONDS = 60;
 const EMAIL_ATTEMPT_LIMIT = 5;
+const ADDRESS_ATTEMPT_LIMIT = 10;
 /** Password checks (login) or setup checks one server runs at once, each. */
 export const MAX_ACTIVE_LOGIN_CHECKS = 4;
 /** Accounts checked for the placeholder password at start when no admin is configured. */
 const PLACEHOLDER_CHECK_LIMIT = 10;
+
+function loginAddressKey(address: string): string {
+  if (isIP(address) !== 6) return address;
+  const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
+  const mappedPrefix = '::ffff:';
+  const mapped = canonical.startsWith(mappedPrefix) ? canonical.slice(mappedPrefix.length) : '';
+  if (isIP(mapped) === 4) return mapped;
+
+  const [start = '', end = ''] = canonical.split('::');
+  const leading = start.split(':').filter(Boolean);
+  const trailing = end.split(':').filter(Boolean);
+  // The final two groups can be rendered as a single dotted IPv4 address.
+  const zeros = 8 - leading.length - trailing.length - Number(end.includes('.'));
+  const groups = [...leading, ...Array<string>(zeros).fill('0'), ...trailing];
+  return `${groups.slice(0, 4).join(':')}::/64`;
+}
 
 /**
  * A login (or first-run setup) request exceeded its quota or the server has
@@ -60,8 +78,8 @@ export class AuthService {
   private readonly logger: JsonLogger;
   /** Hash used to keep the timing of unknown-email logins close to real ones. */
   private dummyHash: Promise<string> | null = null;
-  /** Login verifications in flight on this server. */
-  private activeLoginChecks = 0;
+  /** Addresses or IPv6 prefixes with a verification in flight, bounded by MAX_ACTIVE_LOGIN_CHECKS. */
+  private readonly activeLoginAddresses = new Set<string>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -158,9 +176,10 @@ export class AuthService {
    * Checks credentials and opens a login session.
    *
    * @remarks
-   * Reserves a local verification slot and charges a Postgres-backed email
-   * quota before password verification, even for an unknown email. The slot
-   * is released after verification, and the quota resets after its window.
+   * Reserves at most one local verification slot per IPv4 address or IPv6
+   * /64 and charges the same Postgres-backed quota followed by the quota for
+   * that address or prefix and email. Both apply to unknown emails. The slot
+   * is released after verification and each quota resets after its window.
    *
    * The session is inserted in a transaction that holds a share lock on the
    * user row and checks that the stored hash is still the one verified. A
@@ -170,11 +189,12 @@ export class AuthService {
    *
    * @param email - Email (case-insensitive).
    * @param password - Password.
+   * @param address - Client IP address from the socket or a trusted proxy.
    * @returns The session, or null when the credentials are wrong.
-   * @throws LoginThrottledException when the email quota or local slots are exhausted.
+   * @throws LoginThrottledException when a quota or local slot is exhausted.
    */
-  async login(email: string, password: string): Promise<LoginResult | null> {
-    const user = await this.verifyLogin(email.toLowerCase(), password);
+  async login(email: string, password: string, address: string): Promise<LoginResult | null> {
+    const user = await this.verifyLogin(email.toLowerCase(), password, loginAddressKey(address));
     if (user === null) return null;
     if (password === PLACEHOLDER_ADMIN_PASSWORD) this.warnPlaceholder(user.email);
     const token = randomToken();
@@ -228,11 +248,19 @@ export class AuthService {
     await this.db.deleteFrom('auth_sessions').where('token_hash', '=', hashToken(token)).execute();
   }
 
-  private async verifyLogin(email: string, password: string) {
-    if (this.activeLoginChecks >= MAX_ACTIVE_LOGIN_CHECKS) throw new LoginThrottledException(1);
-    this.activeLoginChecks++;
+  private async verifyLogin(email: string, password: string, addressKey: string) {
+    if (
+      this.activeLoginAddresses.has(addressKey) ||
+      this.activeLoginAddresses.size >= MAX_ACTIVE_LOGIN_CHECKS
+    ) {
+      throw new LoginThrottledException(1);
+    }
+    this.activeLoginAddresses.add(addressKey);
     try {
-      await consumeAuthAttempt(this.db, hashToken(email));
+      await consumeAuthAttempt(this.db, hashToken(`address:${addressKey}`), {
+        limit: ADDRESS_ATTEMPT_LIMIT,
+      });
+      await consumeAuthAttempt(this.db, hashToken(JSON.stringify([addressKey, email])));
       const user = await this.db
         .selectFrom('users')
         .select(['id', 'email', 'password_hash'])
@@ -245,7 +273,7 @@ export class AuthService {
       }
       return (await verifyPassword(password, user.password_hash)) ? user : null;
     } finally {
-      this.activeLoginChecks--;
+      this.activeLoginAddresses.delete(addressKey);
     }
   }
 
@@ -259,19 +287,23 @@ export class AuthService {
 }
 
 /**
- * Charges one attempt to a shared fixed-window quota: five per 60 seconds,
- * kept in Postgres so it holds across server instances and restarts.
+ * Charges one attempt to a shared 60-second fixed-window quota, kept in
+ * Postgres so it holds across server instances and restarts.
  *
  * @remarks
- * Login keys its quota on the SHA-256 of the email; first-run setup uses
- * one global key (`SetupService`).
+ * Login hashes the address or IPv6 prefix, with the email for the narrower quota.
+ * First-run setup uses one global key (`SetupService`).
  *
  * @param db - Database.
  * @param bucket - Quota key.
- * @param message - Message of the 429 when the quota is exhausted.
+ * @param options - Override the default limit of five and the 429 message.
  * @throws LoginThrottledException (retry after 60 s) when the quota is exhausted.
  */
-export async function consumeAuthAttempt(db: Db, bucket: string, message?: string): Promise<void> {
+export async function consumeAuthAttempt(
+  db: Db,
+  bucket: string,
+  { limit = EMAIL_ATTEMPT_LIMIT, message }: { limit?: number; message?: string } = {},
+): Promise<void> {
   const expired = sql<boolean>`login_attempts.expires_at <= statement_timestamp()`;
   const result = await sql<{ bucket: string }>`
     insert into login_attempts (bucket, attempts, expires_at)
@@ -279,7 +311,7 @@ export async function consumeAuthAttempt(db: Db, bucket: string, message?: strin
     on conflict (bucket) do update set
       attempts = case when ${expired} then 1 else login_attempts.attempts + 1 end,
       expires_at = case when ${expired} then excluded.expires_at else login_attempts.expires_at end
-    where ${expired} or login_attempts.attempts < ${EMAIL_ATTEMPT_LIMIT}
+    where ${expired} or login_attempts.attempts < ${limit}
     returning bucket
   `.execute(db);
   if (result.rows.length === 0) throw new LoginThrottledException(LOGIN_WINDOW_SECONDS, message);
