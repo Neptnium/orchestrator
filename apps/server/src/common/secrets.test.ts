@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
+import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
 import {
   EXPIRED_SECRET_RETENTION_MS,
   registerConfigSecrets,
@@ -115,6 +116,170 @@ describe('ServerSecrets', () => {
     // The last day's tokens and the one still valid, not all 240.
     expect(kept).toBeGreaterThanOrEqual(24);
     expect(kept).toBeLessThanOrEqual(26);
+  });
+});
+
+describe('ServerSecrets: credentials known by their format', () => {
+  // Synthetic, built here so that no line of this file looks like a token.
+  const PREFIX = ['gh', 's_'].join('');
+  /** The 40 character form: the prefix and 36 letters and digits. */
+  const legacy = `${PREFIX}${'Ab3dE6'.repeat(6)}`;
+  /** The form of today: the prefix, an App id and a JWT, about 520 characters. */
+  const stateless = `${PREFIX}424242_${'eyJh-_bG'.repeat(5)}.${'cGF5bG9hZA'.repeat(12)}.${'c2lnbmF0dXJl_-'.repeat(25)}`;
+
+  /** A registry that never saw a token issued, as a server that just started. */
+  function restarted(): ServerSecrets {
+    const registry = new ServerSecrets();
+    registry.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
+    return registry;
+  }
+
+  it('redacts a token it never registered, in both forms GitHub issues', () => {
+    expect(legacy).toHaveLength(40);
+    expect(stateless.length).toBeGreaterThan(500);
+    const registry = restarted();
+    for (const token of [legacy, stateless]) {
+      expect(registry.redact(token)).toBe('[redacted]');
+      expect(registry.redact(`password=${token}\n`)).toBe('password=[redacted]\n');
+      expect(registry.redact(`https://x-access-token:${token}@github.example/a/b.git`)).toBe(
+        'https://x-access-token:[redacted]@github.example/a/b.git',
+      );
+      // Inside text that was already serialised, as a log line is.
+      expect(registry.redact(JSON.stringify({ output: `a ${token} b`, n: 1 }))).toBe(
+        '{"output":"a [redacted] b","n":1}',
+      );
+      // The period ends the sentence, not the token.
+      expect(registry.redact(`It printed ${token}. Then it stopped.`)).toBe(
+        'It printed [redacted]. Then it stopped.',
+      );
+      expect(registry.redact(`${token} ${token}`)).toBe('[redacted] [redacted]');
+    }
+    // Without the format the same registry knows nothing: this is the gap.
+    expect(new ServerSecrets().redact(`password=${legacy}`)).toBe(`password=${legacy}`);
+  });
+
+  it('leaves alone what only resembles a token', () => {
+    const registry = restarted();
+    for (const text of [
+      `tokens start with ${PREFIX} and are long`,
+      `${PREFIX}short`,
+      `${PREFIX}${'a'.repeat(19)}`,
+      'ghp and ghs are prefixes; see gh_s_ and GHS_ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+      'a'.repeat(600),
+      'eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiI0MjQyNDIifQ.c2lnbmF0dXJl',
+      '',
+    ]) {
+      expect(registry.redact(text), text).toBe(text);
+    }
+    // From twenty characters after the prefix it is taken for one.
+    expect(registry.redact(`${PREFIX}${'a'.repeat(20)}`)).toBe('[redacted]');
+  });
+
+  it('redacts by format in event payloads, with the care of the protocol for their shape', () => {
+    const registry = restarted();
+    expect(
+      registry.redactEventPayload('tool.result', {
+        turnId: 't1',
+        toolCallId: 'call-1',
+        status: 'completed',
+        output: `password=${legacy}\nremote=${stateless}`,
+        truncated: false,
+        blobKey: null,
+      }),
+    ).toEqual({
+      turnId: 't1',
+      toolCallId: 'call-1',
+      status: 'completed',
+      output: 'password=[redacted]\nremote=[redacted]',
+      truncated: false,
+      blobKey: null,
+    });
+    // Arbitrary JSON is redacted in full, property names included.
+    expect(
+      registry.redactEventPayload('tool.call', {
+        turnId: 't1',
+        toolCallId: 'call-1',
+        name: 'Bash',
+        title: `push with ${legacy}`,
+        kind: 'execute',
+        input: { env: { [`T_${legacy}`]: [stateless, 7] } },
+      }),
+    ).toEqual({
+      turnId: 't1',
+      toolCallId: 'call-1',
+      name: 'Bash',
+      title: 'push with [redacted]',
+      kind: 'execute',
+      input: { env: { 'T_[redacted]': ['[redacted]', 7] } },
+    });
+    // What an agent asks a pull request with, cut back to the title's limit.
+    const requested = registry.redactEventPayload('pull_request.requested', {
+      requestId: 'pr-1',
+      turnId: null,
+      toolCallId: null,
+      title: `${'x'.repeat(250)} ${legacy}`,
+      body: `See ${stateless}`,
+      draft: false,
+    });
+    expect(requested.title).toBe(`${'x'.repeat(250)} [reda`);
+    expect(requested.body).toBe('See [redacted]');
+    // An identifier is kept as it is, as for a registered value: it is a key.
+    expect(registry.redactEventPayload('turn.started', { turnId: legacy })).toEqual({
+      turnId: legacy,
+    });
+  });
+
+  it('applies the formats with no value registered, and next to registered values', () => {
+    // The protocol's redactor does nothing while it holds no value.
+    const empty = restarted();
+    expect(empty.redactDeep({ a: [legacy] })).toEqual({ a: ['[redacted]'] });
+    expect(empty.redactEventPayload('assistant.delta', { turnId: 't1', text: legacy })).toEqual({
+      turnId: 't1',
+      text: '[redacted]',
+    });
+
+    let now = 0;
+    const registry = new ServerSecrets(() => now);
+    registry.add('synthetic-permanent-secret');
+    registry.addExpiring('synthetic-hourly-token-9', new Date(HOUR));
+    registry.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
+    // Registering it again, as each provider start does, changes nothing.
+    registry.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
+    const text = `synthetic-permanent-secret synthetic-hourly-token-9 ${legacy}`;
+    expect(registry.redact(text)).toBe('[redacted] [redacted] [redacted]');
+    // A registered token of that format is redacted once, not twice.
+    registry.addExpiring(stateless, new Date(HOUR));
+    expect(registry.redact(`a ${stateless} b`)).toBe('a [redacted] b');
+    // Values expire; the format does not.
+    now = HOUR + EXPIRED_SECRET_RETENTION_MS + 1;
+    expect(registry.redact(`${text} ${stateless}`)).toBe(
+      '[redacted] synthetic-hourly-token-9 [redacted] [redacted]',
+    );
+  });
+
+  it('redacts the beginning of a token at the end of a text that was cut', () => {
+    const registry = restarted();
+    expect(registry.redactPartialTail(`password=${legacy.slice(0, 9)}`)).toBe(
+      'password=[redacted]',
+    );
+    expect(registry.redactPartialTail(`password=${PREFIX}`)).toBe('password=[redacted]');
+    expect(registry.redactPartialTail(`remote ${stateless.slice(0, 300)}`)).toBe(
+      'remote [redacted]',
+    );
+    expect(registry.redactPartialTail(`${legacy} then text`)).toBe('[redacted] then text');
+    // Only at the very end, and only from the whole prefix.
+    expect(registry.redactPartialTail(`${PREFIX}abc then text`)).toBe(`${PREFIX}abc then text`);
+    expect(registry.redactPartialTail('ends with gh')).toBe('ends with gh');
+  });
+
+  it('stays fast on text made to look like many tokens', () => {
+    const registry = restarted();
+    const hostile = `${`${PREFIX}${'.'.repeat(2000)} `.repeat(2000)}${legacy}`;
+    const started = performance.now();
+    const redacted = registry.redact(hostile);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(redacted.endsWith(' [redacted]')).toBe(true);
+    expect(redacted).not.toContain(legacy);
   });
 });
 

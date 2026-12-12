@@ -11,6 +11,7 @@ import {
   type GitHostErrorKind,
   type GitHostProvider,
 } from '../git-host/git-host-provider.js';
+import { GITHUB_INSTALLATION_TOKEN_FORMAT } from './github-installation-tokens.js';
 import {
   GITHUB_TOKEN_USERNAME,
   GitHubGitHostProvider,
@@ -41,6 +42,7 @@ function github(options: Partial<GitHubGitHostProviderOptions> = {}): GitHostPro
     appId: fake.appId,
     privateKey: createPrivateKey(fake.privateKeyPem),
     apiUrl: fake.url,
+    host: 'github.example',
     userAgent: 'orch-test',
     now: () => fake.now(),
     http: {
@@ -100,6 +102,102 @@ describe('GitHubGitHostProvider: repository credentials', () => {
     expect(provider.name).toBe('github');
     expect(provider.configured).toBe(true);
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it('recognises every form of installation token the host issues', async () => {
+    const provider = github();
+    const format = GITHUB_INSTALLATION_TOKEN_FORMAT;
+    for (const tokenFormat of ['legacy', 'stateless'] as const) {
+      fake.tokenFormat = tokenFormat;
+      const { token } = await provider.issueRepositoryCredential({
+        repository: WIDGETS,
+        permissions: { contents: 'read' },
+        exclusive: true,
+      });
+      // The whole token is what the format matches, alone and inside a remote URL.
+      expect(token.replace(format.pattern, ''), tokenFormat).toBe('');
+      expect(`https://x-access-token:${token}@github.example/`.replace(format.pattern, '#')).toBe(
+        'https://x-access-token:#@github.example/',
+      );
+      expect(format.partialTail.test(token.slice(0, 12))).toBe(true);
+      expect(await use(token, 'GET', '/repos/acme/widgets')).toBe(200);
+    }
+    // The form of today is the long one.
+    expect(fake.tokens.map((issued) => issued.token.length > 400)).toEqual([false, true]);
+  });
+
+  it('names the repository of a URL on its own host, and of no other host', () => {
+    const provider = github();
+    for (const url of [
+      'https://github.example/acme/widgets',
+      'https://github.example/acme/widgets.git',
+      'https://github.example/acme/widgets/',
+      'https://GitHub.Example/acme/widgets.git/',
+    ]) {
+      expect(provider.repositoryOf(url), url).toEqual(WIDGETS);
+    }
+    // Names keep their case: the host compares them without it.
+    expect(provider.repositoryOf('https://github.example/Acme/Widgets.GIT')).toEqual({
+      owner: 'Acme',
+      name: 'Widgets',
+    });
+    for (const url of [
+      // The same owner and name elsewhere: git would send the token there.
+      'https://evil.example/acme/widgets.git',
+      'https://github.example.evil.example/acme/widgets',
+      'https://api.github.example/acme/widgets',
+      'https://github.example:8443/acme/widgets',
+      'https://github.example@evil.example/acme/widgets',
+      // Not what a session clones.
+      'http://github.example/acme/widgets',
+      'ssh://git@github.example/acme/widgets.git',
+      'git@github.example:acme/widgets.git',
+      'https://user:secret@github.example/acme/widgets',
+      'https://github.example/acme/widgets?x=1',
+      'https://github.example/acme/widgets#main',
+      // Not a repository.
+      'https://github.example/acme',
+      'https://github.example/acme/widgets/pulls',
+      'https://github.example/acme/widgets/.git',
+      'https://github.example/acme/..',
+      'https://github.example/acme/%2e%2e',
+      'https://github.example/acme/wid%20gets',
+      'https://github.example//widgets',
+      'not a url',
+      '',
+    ]) {
+      expect(provider.repositoryOf(url), url).toBeNull();
+    }
+    // Decided from the configuration alone.
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it('issues an exclusive credential to one caller only', async () => {
+    const provider = github();
+    const ask = (exclusive: boolean) =>
+      provider.issueRepositoryCredential({
+        repository: WIDGETS,
+        permissions: { contents: 'write' },
+        exclusive,
+      });
+    const shared = await ask(false);
+    // Asked at the same moment: each gets its own, and not the cached one.
+    const [first, second] = await Promise.all([ask(true), ask(true)]);
+    expect(new Set([shared.token, first.token, second.token]).size).toBe(3);
+    expect(first).toMatchObject({ repository: WIDGETS, permissions: { contents: 'write' } });
+    // An exclusive credential never becomes the cached one.
+    expect((await ask(false)).token).toBe(shared.token);
+    expect(fake.tokens).toHaveLength(3);
+    for (const issued of fake.tokens) {
+      expect(issued).toMatchObject({
+        repositoryIds: [widgets.id],
+        permissions: { contents: 'write', metadata: 'read' },
+      });
+    }
+    // One caller's token can be revoked without cutting the others off.
+    fake.revokeToken(first.token);
+    expect(await use(first.token, 'GET', '/repos/acme/widgets')).toBe(401);
+    expect(await use(second.token, 'GET', '/repos/acme/widgets')).toBe(200);
   });
 
   it('issues a short-lived credential for one repository and the permissions asked', async () => {
@@ -313,13 +411,14 @@ describe('GitHubGitHostProvider: repository credentials', () => {
       }),
       'not_found',
     );
-    await failure(
+    const lacking = await failure(
       provider.issueRepositoryCredential({
         repository: WIDGETS,
         permissions: { contents: 'write', workflows: 'write' },
       }),
-      'validation',
+      'forbidden',
     );
+    expect(lacking.message).toContain('lacks the permission workflows: write');
     expect(fake.tokens).toHaveLength(0);
   });
 });
@@ -338,6 +437,63 @@ describe('GitHubGitHostProvider: reading', () => {
       cloneUrl: `${fake.origin}/acme/widgets.git`,
       url: `${fake.origin}/acme/widgets`,
     });
+  });
+
+  it('reads a branch, and tells a missing branch from a repository it cannot see', async () => {
+    const sha = fake.addBranch(widgets, 'orch/fix-login/root');
+    const provider = github();
+    expect(await provider.getBranch(WIDGETS, 'orch/fix-login/root')).toEqual({
+      name: 'orch/fix-login/root',
+      sha,
+    });
+    expect(await provider.getBranch(WIDGETS, 'main')).toEqual({
+      name: 'main',
+      sha: widgets.branches.get('main'),
+    });
+    // Nothing was pushed to it: no branch, and no error.
+    expect(await provider.getBranch(WIDGETS, 'orch/other/root')).toBeNull();
+    expect(await provider.getBranch(WIDGETS, 'orch/fix-login')).toBeNull();
+    // With one token, which reads content and nothing else.
+    expect(fake.tokens.map((token) => token.permissions)).toEqual([
+      { metadata: 'read', contents: 'read' },
+    ]);
+
+    // The App is not installed there: that is not "no branch".
+    fake.addRepository({ owner: 'elsewhere', name: 'things' });
+    await failure(provider.getBranch({ owner: 'elsewhere', name: 'things' }, 'main'), 'not_found');
+    const before = fake.requests.length;
+    await failure(provider.getBranch(WIDGETS, 'a b'), 'validation');
+    expect(fake.requests).toHaveLength(before);
+  });
+
+  it('does not take a repository that lost its name for a missing branch', async () => {
+    const provider = github();
+    expect(await provider.getBranch(WIDGETS, 'main')).not.toBeNull();
+    // The name now leads to a repository the App is not installed on.
+    widgets.name = 'widgets-archive';
+    fake.addRepository({ owner: 'acme', name: 'widgets', installed: false });
+    await failure(provider.getBranch(WIDGETS, 'main'), 'not_found');
+  });
+
+  it('reports an empty repository as having no branch, and a failing host as failing', async () => {
+    const provider = github({ http: { maxRetries: 0 } });
+    fake.failNext({
+      method: 'GET',
+      path: /\/git\/ref\//,
+      status: 409,
+      body: { message: 'Git Repository is empty.' },
+    });
+    expect(await provider.getBranch(WIDGETS, 'main')).toBeNull();
+    fake.failNext({ method: 'GET', path: /\/git\/ref\//, status: 503 });
+    await failure(provider.getBranch(WIDGETS, 'main'), 'server');
+    // An answer about another reference is not this branch.
+    fake.failNext({
+      method: 'GET',
+      path: /\/git\/ref\//,
+      status: 200,
+      body: { ref: 'refs/heads/main-2', object: { sha: 'a'.repeat(40) } },
+    });
+    expect(await provider.getBranch(WIDGETS, 'main')).toBeNull();
   });
 
   it('reads a pull request', async () => {
@@ -815,8 +971,8 @@ describe('GitHubGitHostProvider: least privilege and renewal', () => {
     delete installation.permissions.checks;
     const provider = github();
     const sha = widgets.pulls[0]?.head.sha ?? '';
-    const error = await failure(provider.listCheckRuns(WIDGETS, sha), 'validation');
-    expect(error.message).toContain('permissions requested are not granted');
+    const error = await failure(provider.listCheckRuns(WIDGETS, sha), 'forbidden');
+    expect(error.message).toContain('lacks the permission checks: read');
     expect((await provider.getPullRequest(WIDGETS, 1)).number).toBe(1);
     expect((await provider.getCombinedStatus(WIDGETS, sha)).state).toBe('success');
   });

@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import { z } from 'zod';
 import {
+  type Branch,
   type CheckRun,
   type CombinedStatus,
   type GitHostCallOptions,
@@ -30,6 +31,7 @@ import {
   CheckRunsPageSchema,
   CombinedStatusSchema,
   CommitSchema,
+  GitRefSchema,
   parseGitHub,
   PullRequestDetailsSchema,
   PullRequestSchema,
@@ -61,6 +63,7 @@ const PAGE_SIZE = 100;
  * then only fails the calls that need it.
  */
 const READ_REPOSITORY: GitHubPermissions = { metadata: 'read' };
+const READ_CONTENTS: GitHubPermissions = { contents: 'read' };
 const READ_PULL_REQUESTS: GitHubPermissions = { pull_requests: 'read' };
 const WRITE_PULL_REQUESTS: GitHubPermissions = { pull_requests: 'write' };
 const READ_CHECKS: GitHubPermissions = { checks: 'read' };
@@ -84,6 +87,12 @@ export interface GitHubGitHostProviderOptions {
   privateKey: KeyObject;
   /** Base URL of the REST API, without a trailing slash. */
   apiUrl: string;
+  /**
+   * Host of the repositories' URLs (`https://HOST/owner/name`), with its
+   * port when it has one; for github.com, `github.com`. Only URLs on this
+   * host designate a repository of this provider ({@link GitHubGitHostProvider.repositoryOf}).
+   */
+  host: string;
   /** `User-Agent` header of every call. */
   userAgent: string;
   /** Logger. Never receives a token, a key or a response body. */
@@ -123,6 +132,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
 
   private readonly http: GitHubHttp;
   private readonly tokens: GitHubInstallationTokens;
+  private readonly host: string;
 
   /**
    * Creates the provider. No network call is made until an operation runs.
@@ -130,6 +140,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
    * @param options - App identity, API location and hooks into the server's redaction.
    */
   constructor(options: GitHubGitHostProviderOptions) {
+    this.host = options.host.toLowerCase();
     this.http = new GitHubHttp({
       ...options.http,
       apiUrl: options.apiUrl,
@@ -150,18 +161,46 @@ export class GitHubGitHostProvider implements GitHostProvider {
   }
 
   /**
+   * Names the repository a clone URL designates on this GitHub.
+   *
+   * @remarks
+   * `https://<host>/<owner>/<name>`, with or without `.git` and a trailing
+   * slash, where `<host>` is the configured host and nothing else: no
+   * subdomain, no other port. The comparison ignores case, as GitHub does.
+   *
+   * @param repoUrl - Repository URL of a session or a project.
+   * @returns Owner and name, or null when the URL is not a repository of
+   *   this host.
+   */
+  repositoryOf(repoUrl: string): RepositoryRef | null {
+    const url = URL.parse(repoUrl);
+    if (url?.protocol !== 'https:' || url.host.toLowerCase() !== this.host) return null;
+    if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
+      return null;
+    }
+    const [owner, name, ...rest] = url.pathname
+      .replace(/\/+$/, '')
+      .replace(/\.git$/i, '')
+      .split('/')
+      .slice(1);
+    if (owner === undefined || name === undefined || rest.length > 0) return null;
+    return isRepositoryName(owner) && isRepositoryName(name) ? { owner, name } : null;
+  }
+
+  /**
    * Issues an installation access token for one repository.
    *
    * @remarks
    * A cached token is returned only after GitHub confirmed that the name
    * still designates the repository the token is bound to (one request, a
-   * free 304 when nothing changed).
+   * free 304 when nothing changed). An `exclusive` request never reads or
+   * fills the cache: its token is new and nobody else receives it.
    *
-   * @param request - Repository, permissions, cache bypass.
+   * @param request - Repository, permissions, cache bypass, exclusivity.
    * @returns The credential; git uses it as an HTTPS password.
    * @throws GitHostError `validation` for an invalid repository name or no
-   *   permission, or when the installation lacks a permission; `not_found`
-   *   when the App is not installed on the repository.
+   *   permission; `forbidden` when the installation lacks a permission;
+   *   `not_found` when the App is not installed on the repository.
    */
   async issueRepositoryCredential(
     request: RepositoryCredentialRequest,
@@ -177,6 +216,7 @@ export class GitHubGitHostProvider implements GitHostProvider {
     }
     const token = await this.tokens.get(repository, permissions, {
       fresh: request.fresh,
+      exclusive: request.exclusive,
       signal: request.signal,
       // This token leaves the server: it must be the one of the repository
       // the name designates now, not of one that had the name before.
@@ -204,6 +244,60 @@ export class GitHubGitHostProvider implements GitHostProvider {
   ): Promise<Repository> {
     const body = await this.read(repository, READ_REPOSITORY, '', {}, options);
     return toRepository(parseGitHub(RepositorySchema, body, 'repository'));
+  }
+
+  /**
+   * Reads a branch (`GET /repos/{owner}/{repo}/git/ref/heads/{branch}`).
+   *
+   * @remarks
+   * GitHub answers 404 for a branch that does not exist and for a
+   * repository the token cannot see. Only the first is "no such branch":
+   * a 404 of the ref request itself, once a stale token is ruled out (the
+   * check every call of this class makes). A 404 met while obtaining the
+   * token (the App is not installed) is reported as `not_found`. An empty
+   * repository (409) has no branch at all.
+   *
+   * @param repository - The repository.
+   * @param branch - Branch name.
+   * @param options - Abort signal.
+   * @returns The branch and its head commit, or null when it does not exist.
+   * @throws GitHostError `validation` for an invalid branch name.
+   */
+  async getBranch(
+    repository: RepositoryRef,
+    branch: string,
+    options?: GitHostCallOptions,
+  ): Promise<Branch | null> {
+    const name = checkedRef(branch);
+    const ref = name.split('/').map(encodeURIComponent).join('/');
+    let refFailure: unknown = null;
+    let body: unknown;
+    try {
+      const response = await this.call(repository, READ_CONTENTS, options, async (auth, path) => {
+        try {
+          return await this.http.request({
+            method: 'GET',
+            path: `${path}/git/ref/heads/${ref}`,
+            auth,
+            signal: options?.signal,
+          });
+        } catch (error) {
+          refFailure = error;
+          throw error;
+        }
+      });
+      body = response.body;
+    } catch (error) {
+      const absent =
+        error === refFailure &&
+        error instanceof GitHostError &&
+        (error.kind === 'not_found' || (error.kind === 'validation' && error.status === 409));
+      if (absent) return null;
+      throw error;
+    }
+    const found = parseGitHub(GitRefSchema, body, 'git ref');
+    // Only this very ref: an answer about another one is not this branch.
+    return found.ref === `refs/heads/${name}` ? { name, sha: found.object.sha } : null;
   }
 
   /**
@@ -490,12 +584,21 @@ const NAME_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
  *   GitHub name (`.` and `..` included: a URL would resolve them away).
  */
 function checkedRepository(repository: RepositoryRef): RepositoryRef {
-  for (const part of [repository.owner, repository.name]) {
-    if (!NAME_PATTERN.test(part) || part === '.' || part === '..') {
-      throw new GitHostError('validation', 'Invalid repository owner or name');
-    }
+  if (!isRepositoryName(repository.owner) || !isRepositoryName(repository.name)) {
+    throw new GitHostError('validation', 'Invalid repository owner or name');
   }
   return repository;
+}
+
+/**
+ * Tells whether a string can be an owner or a repository name on GitHub.
+ *
+ * @param part - Owner or repository name.
+ * @returns False for anything that is not one URL path segment of GitHub's
+ *   characters, `.` and `..` included.
+ */
+function isRepositoryName(part: string): boolean {
+  return NAME_PATTERN.test(part) && part !== '.' && part !== '..';
 }
 
 /**

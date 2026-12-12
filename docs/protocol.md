@@ -866,7 +866,8 @@ or to a lost or corrupt runner volume.
 
 All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
-except login, first-run setup and health require the session cookie.
+except login, first-run setup and health require the session cookie; the
+routes under `/api/runner` take a runner token instead, and ignore the cookie.
 
 | Method and path                                  | Body                                | Response                                                                      |
 | ------------------------------------------------ | ----------------------------------- | ----------------------------------------------------------------------------- |
@@ -896,6 +897,8 @@ except login, first-run setup and health require the session cookie.
 | `POST /api/sessions/:id/permissions/:requestId`  | `{ decision, optionId? }`           | 202 `{ commandId }`; 409 when `optionId` is unknown or contradicts `decision` |
 | `POST /api/sessions/:id/cancel`                  |                                     | 202 `{ commandId }`                                                           |
 | `POST /api/sessions/:id/stop`                    |                                     | 202 `SessionDetail`                                                           |
+| `POST /api/sessions/:id/pull-request`            | `OpenPullRequestRequest`            | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request")   |
+| `POST /api/runner/sessions/:id/git-credential`   | `GitCredentialRequest`              | `GitCredentialResponse`; runner token only (see "Git credentials")            |
 | `DELETE /api/sessions/:id`                       |                                     | 204 (stopped sessions only; removes the volume)                               |
 | `POST /api/attachments`                          | file bytes, see "Attachments"       | 201 `AttachmentRef`                                                           |
 | `GET /api/sandboxes/:id`                         |                                     | `SandboxSummary`                                                              |
@@ -942,28 +945,26 @@ Bodies extended with the projects, board and composer contracts:
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                                          | Body                                 | Response                                                                    |
-| -------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
-| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                                     |
-| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                                             |
-| `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                                       |
-| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
-| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments")     | the attachment's bytes, for runners only                                    |
-| `POST /api/runner/sessions/:id/git-credential`           | runner token, `GitCredentialRequest` | `GitCredentialResponse`, for runners only (see "Git credentials")           |
-| `GET /api/sessions/:id/pull-request`                     |                                      | `PullRequestDetail`; 404 when the session has none                          |
-| `POST /api/sessions/:id/pull-request`                    | `OpenPullRequestRequest`             | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request") |
-| `GET /api/sessions/:id/reviews`                          |                                      | `SessionReviews`, see "Review"                                              |
-| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`               | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
-| `POST /api/reviews/:id/cancel`                           |                                      | `ReviewRun` (cancelled); 409 `already_finished`                             |
-| `POST /api/reviews/:id/deliver`                          |                                      | 202 `{ commandId }`: its comments sent to the worker; 409                   |
-| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`                | `ReviewRun`; 409 `not_finished`                                             |
-| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`       | `NotificationList`, see "Notifications"                                     |
-| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`       | `NotificationCounts`                                                        |
-| `DELETE /api/notifications`                              |                                      | 204: "Clear all"                                                            |
-| `GET /api/notifications/stream`                          |                                      | SSE, see "Notification stream"                                              |
-| `GET /api/push/public-key`                               |                                      | `WebPushPublicKey`                                                          |
-| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`            | 201 `PushSubscriptionInfo`                                                  |
-| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`             | 204                                                                         |
+| Method and path                                          | Body                             | Response                                                  |
+| -------------------------------------------------------- | -------------------------------- | --------------------------------------------------------- |
+| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                   |
+| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                           |
+| `GET /api/sessions/:id/workspace/git`                    |                                  | `WorkspaceGitSummary`                                     |
+| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments") | the attachment's bytes, for runners only                  |
+| `GET /api/sessions/:id/pull-request`                     |                                  | `PullRequestDetail`; 404 when the session has none        |
+| `GET /api/sessions/:id/reviews`                          |                                  | `SessionReviews`, see "Review"                            |
+| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                     |
+| `POST /api/reviews/:id/cancel`                           |                                  | `ReviewRun` (cancelled); 409 `already_finished`           |
+| `POST /api/reviews/:id/deliver`                          |                                  | 202 `{ commandId }`: its comments sent to the worker; 409 |
+| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                           |
+| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                   |
+| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`   | `NotificationCounts`                                      |
+| `DELETE /api/notifications`                              |                                  | 204: "Clear all"                                          |
+| `GET /api/notifications/stream`                          |                                  | SSE, see "Notification stream"                            |
+| `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                        |
+| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                |
+| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                       |
 
 Example `SessionDetail`:
 
@@ -1740,6 +1741,29 @@ instance can answer it, and a server that does not know it answers a plain
 - **Not revoked.** A credential stays valid until it expires, also after its
   session ended.
 
+What the server adds to these rules (`apps/server/src/git-credentials/`, see
+[github.md](github.md), "Credentials for sandboxes"):
+
+- **Every answer is a new token.** The server asks its git host client for a
+  credential of the session's own (`exclusive`): never a cached one, never
+  one another sandbox holds. `fresh` therefore changes nothing in what is
+  issued; its limit of one per minute still applies.
+- **A limit per session.** At most 10 requests of a session reach the git
+  host in any 10 minutes, both operations together; the next one answers
+  `rate_limited` with `retryAt`. A runner that keeps its credential, as
+  above, asks a few times an hour.
+- **`not_configured` for another host.** A session whose repository is not
+  on the server's git host gets `not_configured`, like every session of a
+  server without one: a credential of one host is never issued for a URL on
+  another.
+- **A request that is not one** (no `requestId`, an unknown `operation`)
+  answers a plain 400 without a `code`, which a runner reads as "no
+  credential". A `repoUrl` that is not a repository URL is another
+  repository: `repository_mismatch`.
+- **Recorded.** Every request that reaches the git host is a row of
+  `git_credential_issuances` (who, when, which repository, which operation,
+  the outcome), never the token.
+
 ## Branches, pushes and pull requests
 
 A worker session works on its own branch, `<branchPrefix>/<slug>/root`
@@ -1821,6 +1845,22 @@ branch and the base the project's default branch: the body cannot name
 another. 201 with the `PullRequestDetail` when opened, 200 when the branch
 already had an open pull request, which is then linked. It also works for a
 session that ended, as long as its branch is on the git host.
+
+The answer is what the git host said about the pull request when it was
+opened or found: its `commits` are empty, `checks.state` is `none` and
+`reviews` has no item, until the pull request sync reads them (`GET
+/api/sessions/:id/pull-request` and the `pull-request` frame, not built
+yet). The `session.link_pull_request` command is stored when the link is
+new: asking again for the same pull request writes no second
+`pull_request.linked`.
+
+An agent's `pull_request.requested` is handled only for a live session
+whose runner announced `pull_requests`, and at most 10 of a session are
+sent to the git host in any 10 minutes: the next ones get
+`session.fail_pull_request` with `rate_limited` and, in the message, the
+time to ask again, which is when a place is free. A request that the server
+retries counts once. A sandbox writes these events, and each one makes the
+server ask the git host.
 
 Errors are `PullRequestApiError` bodies (the API error plus `code`); the
 same codes are the `code` of `session.fail_pull_request` and

@@ -28,6 +28,8 @@ through the socket proxy.
 | `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
 | `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration     |
 | `src/github/`           | GitHub App: JWT, single-repository tokens, REST client, webhook check   |
+| `src/git-credentials/`  | Git credentials for sandboxes: the runner route, rules, limit, record   |
+| `src/pull-requests/`    | Opening and linking the pull request of a session                       |
 | `test/`                 | Integration harness: test Postgres, stub provider, scripted runner,     |
 |                         | fake GitHub server (`fake-github.ts`)                                   |
 
@@ -46,6 +48,46 @@ marker until their containers are removed. Migration `0002-sandbox-cleanup`
 adds the marker and indexes runner commands by session for detach lookups.
 Cleanup and stop retries preserve the workspace volume. Each Docker request
 has a 15-second deadline.
+
+## Git credentials and pull requests
+
+Migration `0011-git` adds `git_credential_issuances`, `session_branches`,
+`session_pull_request_links`, `session_pull_request_admissions` and a unique
+index on `runner_commands`. The
+rules and their reasons are in `docs/github.md`; in short:
+
+- **Credentials** (`src/git-credentials/`). `RunnerGitController` is the one
+  route opened by a runner token over HTTP
+  (`POST /api/runner/sessions/:id/git-credential`); it ignores login cookies
+  and answers `Cache-Control: no-store`. `GitCredentialsService` decides
+  (`decideGitCredential`, then `GitHostProvider.repositoryOf` on the
+  session's own repository), applies the limits and writes the record in one
+  transaction under a per-session advisory lock, then asks the git host for
+  an `exclusive` credential. The record is written first, so a token never
+  leaves without one, and it is what the limit counts: nothing about either
+  lives in server memory.
+- **Branches.** `session.attach` carries the worker's branch and its base
+  (stripped for a runner without `git.branches`). `EventLogService` projects
+  `branch.created` and `branch.pushed` into `session_branches` in the
+  transaction that stores the event. That table is what a sandbox reported:
+  read it to know when the git host is worth asking, never to decide.
+- **Pull requests** (`src/pull-requests/`). `PullRequestsService.open` is
+  shared by the user's route and by the job `pull_request.open`, which
+  `EventLogService` enqueues in the transaction that stores a
+  `pull_request.requested` event. The answer to an agent is a command, stored
+  with `CommandsService.enqueueAnswer`: the unique index allows one per
+  session and request id. A command is checked against `RunnerCommandSchema`
+  before it is stored, since a runner refuses a frame it cannot parse. The
+  job handles a request only for a live session whose runner announced
+  `pull_requests`, and lets at most 10 per session through in 10 minutes
+  (`PullRequestsService.admit`). A request reserves its place in
+  `session_pull_request_admissions` before the git host is asked, under a
+  per-session advisory lock, and finds it again when the job retries; only
+  those rows are counted.
+- **Adopting the link.** `session_pull_request_links` is written in one
+  place (`PullRequestsService.link`). A table that stores the state of pull
+  requests can reference it by `session_id`, or copy its rows and replace
+  that one write.
 
 ## Projects and session metadata
 

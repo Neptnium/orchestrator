@@ -17,6 +17,30 @@ export type GitHubPermissionName =
 export type GitHubPermissions = Readonly<Partial<Record<GitHubPermissionName, 'read' | 'write'>>>;
 
 /**
+ * What an installation access token looks like, for redaction that does not
+ * depend on the server remembering the token (see `SecretFormat`).
+ *
+ * @remarks
+ * Every installation token starts with `ghs_`. GitHub has issued two forms
+ * and tells integrators to treat tokens as opaque and not to assume a
+ * length:
+ * - 40 characters: `ghs_` and 36 letters and digits;
+ * - since 2026, by default: `ghs_<app id>_<JWT>`, about 520 characters, with
+ *   the `_`, `-` and `.` of a JWT.
+ *
+ * So the format is the prefix followed by a run of token characters of any
+ * length from 20, not one of the two forms: a rule written for the 40
+ * character form would let every token of today through. A final `.` is
+ * left out of the match: it ends a sentence more often than a token.
+ * `partialTail` is the prefix and whatever follows it up to the end of a
+ * text.
+ */
+export const GITHUB_INSTALLATION_TOKEN_FORMAT = {
+  pattern: /ghs_[A-Za-z0-9_.-]{19,}[A-Za-z0-9_-]/g,
+  partialTail: /ghs_[A-Za-z0-9_.-]*$/,
+} as const;
+
+/**
  * How long before its expiry a cached token stops being handed out.
  *
  * @remarks
@@ -66,6 +90,14 @@ export interface InstallationTokenOptions {
   /** Drops the cached token and issues a new one. */
   fresh?: boolean;
   /**
+   * Issues a token for this caller alone: the cache is neither read nor
+   * written, and the request does not join one in flight, so two callers
+   * never receive the same token. For a token that leaves the server to one
+   * consumer (a sandbox). `fresh` and `verifyRepository` add nothing: the
+   * token is new, and bound to the repository the name designates now.
+   */
+  exclusive?: boolean;
+  /**
    * Before a cached token is returned, asks GitHub whether the name still
    * designates the repository the token was issued for, and issues a new one
    * when it does not. For a token that is handed to someone else: a
@@ -94,6 +126,9 @@ export interface InstallationTokenOptions {
  * {@link DEFAULT_TOKEN_RENEWAL_MARGIN_MS} before their expiry, and concurrent
  * requests for the same one share a single call. The cache holds nothing that
  * cannot be issued again: after a restart the next request asks GitHub.
+ * That sharing is for the calls the server makes itself. A token handed to
+ * a sandbox is asked with {@link InstallationTokenOptions.exclusive}: it is
+ * never cached and never shared, so each sandbox holds a token of its own.
  *
  * The cache is looked up by name, but GitHub binds a token to a repository
  * id. The two can come apart: a repository is renamed and another takes its
@@ -135,12 +170,14 @@ export class GitHubInstallationTokens {
    *
    * @param repository - The repository; owner and name already validated.
    * @param permissions - Permissions of the token; at least one.
-   * @param options - Cache bypass, identity check and abort signal.
+   * @param options - Cache bypass, exclusivity, identity check and abort signal.
    * @returns A token valid for at least the renewal margin.
    * @throws GitHostError `validation` without permissions; `not_found` when
-   *   the App is not installed on the repository; `validation` when the
-   *   installation lacks a permission; `server` when GitHub issues a token
-   *   whose scope differs from the request; and the transport's errors.
+   *   the App is not installed on the repository; `forbidden` when the
+   *   installation lacks a permission (`validation` when only GitHub's
+   *   refusal says so, on a host that does not list an installation's
+   *   permissions); `server` when GitHub issues a token whose scope differs
+   *   from the request; and the transport's errors.
    */
   async get(
     repository: RepositoryRef,
@@ -164,6 +201,11 @@ export class GitHubInstallationTokens {
     for (const [key, cached] of this.cache) {
       if (cached.expiresAt.getTime() <= now) this.cache.delete(key);
     }
+    if (options.exclusive === true) {
+      // Before anything shared is touched: not the cached token, not the
+      // request in flight, and what the server itself uses stays cached.
+      return waitUnlessAborted(this.issue(repository, requested, scope, false), options.signal);
+    }
     if (options.fresh === true) this.cache.delete(scope);
     const cached = this.cache.get(scope);
     if (cached !== undefined && cached.expiresAt.getTime() - now > this.renewalMarginMs) {
@@ -172,7 +214,7 @@ export class GitHubInstallationTokens {
     }
     let pending = this.pending.get(scope);
     if (pending === undefined) {
-      pending = this.issue(repository, requested, scope).finally(() => {
+      pending = this.issue(repository, requested, scope, true).finally(() => {
         this.pending.delete(scope);
       });
       this.pending.set(scope, pending);
@@ -247,10 +289,21 @@ export class GitHubInstallationTokens {
     }
   }
 
+  /**
+   * Asks GitHub for a new token and checks its scope.
+   *
+   * @param repository - The repository.
+   * @param permissions - Permissions of the token, only those really asked.
+   * @param scope - Cache key of the repository and permission set.
+   * @param remember - Whether to keep the token in the cache; false for an
+   *   exclusive token, which nobody else may receive.
+   * @returns The token.
+   */
   private async issue(
     repository: RepositoryRef,
     permissions: GitHubPermissions,
     scope: string,
+    remember: boolean,
   ): Promise<InstallationToken> {
     const path = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
     const found = await this.http.request({
@@ -259,6 +312,15 @@ export class GitHubInstallationTokens {
       auth: this.appAuth(),
     });
     const installation = parseGitHub(InstallationSchema, found.body, 'installation');
+    const lacking = lackingPermission(permissions, installation.permissions);
+    if (lacking !== null) {
+      // Said by the installation itself, so it is reported as what it is
+      // and not as the invalid request GitHub would answer (422).
+      throw new GitHostError(
+        'forbidden',
+        `The GitHub App installation on ${repository.owner}/${repository.name} lacks the permission ${lacking}`,
+      );
+    }
     const created = await this.http.request({
       method: 'POST',
       path: `/app/installations/${installation.id}/access_tokens`,
@@ -308,12 +370,13 @@ export class GitHubInstallationTokens {
         rateLimitKey: `installation:${installation.id}`,
       },
     };
-    this.cache.set(scope, token);
+    if (remember) this.cache.set(scope, token);
     this.logger?.info('github installation token issued', {
       repository: `${token.repository.owner}/${token.repository.name}`,
       installationId: installation.id,
       permissions: scope.slice(scope.indexOf(' ') + 1),
       expiresAt: expiresAt.toISOString(),
+      exclusive: !remember,
     });
     return token;
   }
@@ -330,6 +393,30 @@ export class GitHubInstallationTokens {
       rateLimitKey: 'app',
     };
   }
+}
+
+/**
+ * Finds a requested permission the installation was not granted.
+ *
+ * @param requested - Permissions asked for a token.
+ * @param granted - The installation's permissions, as GitHub lists them;
+ *   undefined when the answer does not list them.
+ * @returns The first missing permission (`name: level`), or null when every
+ *   one is granted or when the installation's permissions are not known
+ *   (GitHub then decides, and refuses the token request itself).
+ */
+function lackingPermission(
+  requested: GitHubPermissions,
+  granted: Record<string, string> | undefined,
+): string | null {
+  if (granted === undefined) return null;
+  for (const [name, level] of Object.entries(requested)) {
+    // GitHub grants `metadata: read` to every installation and every token.
+    if (name === 'metadata' && level === 'read') continue;
+    const has = granted[name];
+    if (has !== 'write' && !(has === 'read' && level === 'read')) return `${name}: ${level}`;
+  }
+  return null;
 }
 
 /**

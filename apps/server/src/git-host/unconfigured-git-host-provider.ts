@@ -14,6 +14,15 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
   readonly configured = false;
 
   /**
+   * No URL designates a repository of a host that is not configured.
+   *
+   * @returns Always null.
+   */
+  repositoryOf(): null {
+    return null;
+  }
+
+  /**
    * Always fails.
    *
    * @returns Never resolves.
@@ -28,6 +37,15 @@ export class UnconfiguredGitHostProvider implements GitHostProvider {
    * @returns Never resolves.
    */
   getRepository(): Promise<never> {
+    return refuse();
+  }
+
+  /**
+   * Always fails.
+   *
+   * @returns Never resolves.
+   */
+  getBranch(): Promise<never> {
     return refuse();
   }
 

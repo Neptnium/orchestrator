@@ -44,6 +44,7 @@ describe('git host: not configured', () => {
     expect(provider).toBeInstanceOf(UnconfiguredGitHostProvider);
     expect(provider.name).toBe('none');
     expect(provider.configured).toBe(false);
+    // It issues no credential, so it has no format to redact.
     expect(logs.lines().map((line) => line.msg)).toEqual(['no git host configured']);
   });
 

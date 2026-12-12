@@ -16,6 +16,8 @@ import {
   type CreateSessionRequestSchema,
   type EventPayload,
   type EventsPage,
+  GitBranchNameSchema,
+  GitRefNameSchema,
   INITIAL_SESSION_ACTIVITY,
   isTerminalSessionStatus,
   NO_PROJECT,
@@ -83,6 +85,34 @@ export interface ScopeRead {
 
 /** Statuses in which a prompt or a permission answer can be accepted. */
 const ACCEPTS_INPUT = ['provisioning', 'ready', 'running', 'waiting_permission'] as const;
+
+/**
+ * Returns the branch fields of a session's attach command: the branch the
+ * runner creates and checks out, and the branch it starts from.
+ *
+ * @remarks
+ * Only a worker of a project has a branch. A runner refuses a whole command
+ * whose field does not parse, and the command would then be resent forever:
+ * so a name the protocol's schemas refuse is left out (the runner then
+ * stays on the cloned branch, or starts from the repository's default).
+ * The project's default branch can be such a name: it is chosen on the git
+ * host, or was read from the repository.
+ *
+ * @param branch - The session's branch, or null.
+ * @param project - The session's project, or null.
+ * @returns `branch` and `baseBranch` where they apply.
+ */
+function attachBranches(
+  branch: string | null,
+  project: ProjectRow | null,
+): { branch?: string; baseBranch?: string } {
+  if (branch === null || project === null || !GitBranchNameSchema.safeParse(branch).success) {
+    return {};
+  }
+  return GitRefNameSchema.safeParse(project.default_branch).success
+    ? { branch, baseBranch: project.default_branch }
+    : { branch };
+}
 
 /**
  * Sessions: creation (with their sandbox, inside a project or not), lists,
@@ -274,6 +304,7 @@ export class SessionsService {
       repoUrl,
       nextSeq: (created?.seq ?? 1) + 1,
       ...settings,
+      ...attachBranches(branch, project),
     });
     await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
     return { sessionId, sandboxId, projectId: request.projectId };

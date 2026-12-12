@@ -20,6 +20,7 @@ import {
 import { type WebSocket, WebSocketServer } from 'ws';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
@@ -336,7 +337,12 @@ export class RunnerGateway {
           commandId: message.commandId,
           message: message.message,
         });
-        await this.commands.settle(connection.sandboxId, message.commandId, message.message);
+        // The reason is the runner's text, and it is stored: redacted like an event.
+        await this.commands.settle(
+          connection.sandboxId,
+          message.commandId,
+          secrets.redact(message.message),
+        );
         return;
     }
   }
@@ -574,6 +580,23 @@ export class RunnerGateway {
             delete command.approvalMode;
           } else if (!supports('approval_modes')) {
             delete command.approvalMode;
+          }
+          if (!supports('git.branches')) {
+            delete command.branch;
+            delete command.baseBranch;
+          }
+          break;
+        case 'session.link_pull_request':
+        case 'session.fail_pull_request':
+          // Stored for a runner that announced the capability; another one
+          // (an older image after a restart) would never ack them.
+          if (!supports('pull_requests')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support pull requests',
+            );
+            continue;
           }
           break;
       }

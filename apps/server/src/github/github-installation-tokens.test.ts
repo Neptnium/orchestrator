@@ -152,7 +152,15 @@ describe('GitHubInstallationTokens: issuing', () => {
         installationId: installation.id,
         permissions: 'contents=read',
         expiresAt: token.expiresAt.toISOString(),
+        exclusive: false,
       },
+    });
+    // The line of a token handed to one caller says so, and has no token either.
+    const own = await tokens.get(WIDGETS, { contents: 'read' }, { exclusive: true });
+    expect(JSON.stringify(logged)).not.toContain(own.token);
+    expect(logged).toContainEqual({
+      message: 'github installation token issued',
+      fields: expect.objectContaining({ permissions: 'contents=read', exclusive: true }) as unknown,
     });
   });
 
@@ -190,15 +198,80 @@ describe('GitHubInstallationTokens: issuing', () => {
     expect(fake.tokens).toHaveLength(0);
   });
 
-  it('fails with validation when the installation lacks a permission', async () => {
+  it('fails with forbidden when the installation lacks a permission, without asking a token', async () => {
     const { tokens } = issuer();
     // The default installation has checks: read only, and no actions at all.
-    for (const permissions of [{ checks: 'write' }, { actions: 'read' }] as const) {
-      const error = await failure(tokens.get(WIDGETS, permissions), 'validation');
-      expect(error.status).toBe(422);
-      expect(error.message).toContain('permissions requested are not granted');
+    for (const [permissions, lacking] of [
+      [{ checks: 'write' }, 'checks: write'],
+      [{ actions: 'read' }, 'actions: read'],
+      [{ contents: 'write', actions: 'read' }, 'actions: read'],
+    ] as const) {
+      const error = await failure(tokens.get(WIDGETS, permissions), 'forbidden');
+      expect(error.message).toContain(`acme/widgets lacks the permission ${lacking}`);
     }
+    // What the installation has is granted: write covers read.
+    expect((await tokens.get(WIDGETS, { contents: 'read', metadata: 'read' })).token).toBeTruthy();
+    expect(fake.requestsTo('POST', /access_tokens$/)).toHaveLength(1);
+    expect(fake.tokens).toHaveLength(1);
+  });
+
+  it("reports GitHub's own refusal when the installation does not list its permissions", async () => {
+    const { tokens } = issuer();
+    // A host whose installation answer carries no `permissions`.
+    fake.failNext({
+      method: 'GET',
+      path: /\/installation$/,
+      status: 200,
+      body: { id: installation.id },
+    });
+    const error = await failure(tokens.get(WIDGETS, { actions: 'read' }), 'validation');
+    expect(error.status).toBe(422);
+    expect(error.message).toContain('permissions requested are not granted');
     expect(fake.tokens).toHaveLength(0);
+  });
+
+  it('issues an exclusive token to each caller and keeps it out of the cache', async () => {
+    const { tokens, registered } = issuer();
+    const shared = await tokens.get(WIDGETS, { contents: 'write' });
+
+    // Two sandboxes asking at the same moment: two tokens, neither the cached one.
+    const [first, second] = await Promise.all([
+      tokens.get(WIDGETS, { contents: 'write' }, { exclusive: true }),
+      tokens.get(WIDGETS, { contents: 'write' }, { exclusive: true }),
+    ]);
+    expect(new Set([shared.token, first.token, second.token]).size).toBe(3);
+    for (const token of [first, second]) {
+      expect(token.permissions).toEqual({ contents: 'write' });
+      expect(token.repositoryId).toBe(widgets.id);
+    }
+    // Every one of them is registered for redaction the moment it is issued.
+    expect(registered.map((entry) => entry.token)).toEqual(
+      expect.arrayContaining([shared.token, first.token, second.token]),
+    );
+
+    // The cache still holds the shared token, and no exclusive one.
+    expect((await tokens.get(WIDGETS, { contents: 'write' })).token).toBe(shared.token);
+    expect(fake.tokens).toHaveLength(3);
+
+    // `fresh` adds nothing to an exclusive request, and evicts nothing shared.
+    const third = await tokens.get(
+      WIDGETS,
+      { contents: 'write' },
+      { exclusive: true, fresh: true },
+    );
+    expect(third.token).not.toBe(shared.token);
+    expect((await tokens.get(WIDGETS, { contents: 'write' })).token).toBe(shared.token);
+    expect(fake.tokens).toHaveLength(4);
+
+    // Revoking one sandbox's token leaves the others usable.
+    fake.revokeToken(first.token);
+    const use = (token: string): Promise<number> =>
+      fetch(`${fake.url}/repos/acme/widgets`, {
+        headers: { authorization: `Bearer ${token}` },
+      }).then((response) => response.status);
+    expect(await use(first.token)).toBe(401);
+    expect(await use(second.token)).toBe(200);
+    expect(await use(shared.token)).toBe(200);
   });
 
   it('fails with unauthorized when the key is not the one of the App', async () => {

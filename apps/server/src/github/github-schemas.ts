@@ -28,7 +28,11 @@ const AccountSchema = z.object({ login: z.string() }).nullish();
 const text = z.string().nullish();
 
 /** `GET /repos/{owner}/{repo}/installation`. */
-export const InstallationSchema = z.object({ id: z.number().int().positive() });
+export const InstallationSchema = z.object({
+  id: z.number().int().positive(),
+  /** What the account granted the App on this installation; absent on a host that omits it. */
+  permissions: z.record(z.string(), z.string()).optional(),
+});
 
 /** `POST /app/installations/{id}/access_tokens`. */
 export const AccessTokenSchema = z.object({
@@ -38,6 +42,12 @@ export const AccessTokenSchema = z.object({
   repositories: z
     .array(z.object({ id: z.number(), name: z.string(), full_name: z.string().optional() }))
     .optional(),
+});
+
+/** `GET /repos/{owner}/{repo}/git/ref/{ref}`: one reference and the object it points at. */
+export const GitRefSchema = z.object({
+  ref: z.string(),
+  object: z.object({ sha: z.string() }),
 });
 
 /** The identity of a repository: `GET /repos/{owner}/{repo}`, reduced to its id. */

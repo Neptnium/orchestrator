@@ -29,15 +29,16 @@ export function createGitHostProvider(config: GitHostConfig, logger: JsonLogger)
       logger.info('no git host configured');
       return new UnconfiguredGitHostProvider();
     case 'github': {
-      const { appId, apiUrl, privateKey } = config.github;
+      const { appId, apiUrl, host, privateKey } = config.github;
       if (!apiUrl.startsWith('https://')) {
         logger.warn('the GitHub API URL is not HTTPS: tokens are sent in clear text', { apiUrl });
       }
-      logger.info('git host configured', { host: 'github', apiUrl });
+      logger.info('git host configured', { host: 'github', apiUrl, repositoryHost: host });
       return new GitHubGitHostProvider({
         appId,
         privateKey: parseAppPrivateKey(privateKey),
         apiUrl,
+        host,
         userAgent: `${APP_SLUG}-server`,
         logger,
         redact: (text) => secrets.redact(text),

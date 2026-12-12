@@ -14,6 +14,8 @@ import { JsonLogger, LOGGER } from './common/logger.js';
 import { APP_CONFIG, type AppConfig } from './config/config.js';
 import { createDatabase, DATABASE } from './db/database.js';
 import { EventLogService } from './events/event-log.service.js';
+import { GitCredentialsService } from './git-credentials/git-credentials.service.js';
+import { RunnerGitController } from './git-credentials/runner-git.controller.js';
 import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
@@ -29,6 +31,8 @@ import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
+import { PullRequestsController } from './pull-requests/pull-requests.controller.js';
+import { PullRequestsService } from './pull-requests/pull-requests.service.js';
 import {
   noReviewNotifications,
   noReviewPullRequests,
@@ -94,6 +98,8 @@ export class AppModule {
         ProjectsController,
         DriversController,
         SandboxesController,
+        RunnerGitController,
+        PullRequestsController,
         HealthController,
         UsageController,
         NotificationsController,
@@ -129,6 +135,8 @@ export class AppModule {
         PushService,
         PushTransport,
         SandboxesService,
+        GitCredentialsService,
+        PullRequestsService,
         SessionsService,
         SessionStreamService,
         DefaultBranchResolver,

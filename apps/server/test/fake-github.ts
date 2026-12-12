@@ -84,7 +84,7 @@ export interface FakePullRequest {
   merged: boolean;
   draft: boolean;
   user: string | null;
-  head: { ref: string; sha: string; owner: string };
+  head: { ref: string; sha: string; owner: string; name: string };
   base: { ref: string; sha: string };
   createdAt: string;
   updatedAt: string;
@@ -200,7 +200,23 @@ export interface FakeGitHubOptions {
   basePath?: string;
   /** Lifetime of the tokens it issues. Default one hour, as GitHub. */
   tokenTtlMs?: number;
+  /**
+   * Origin of the web pages it reports (`html_url`, `clone_url`), for example
+   * `https://github.example`. Default: its own HTTP origin.
+   */
+  webOrigin?: string;
+  /** Format of the tokens it issues, see {@link FakeTokenFormat}. Default `legacy`. */
+  tokenFormat?: FakeTokenFormat;
 }
+
+/**
+ * The two formats GitHub has issued installation tokens in. Both start with
+ * `ghs_`.
+ * - `legacy`: 40 characters, `ghs_` and 36 letters and digits.
+ * - `stateless`: `ghs_<app id>_<JWT>`, about 520 characters; what github.com
+ *   issues by default since the 2026 rollout.
+ */
+export type FakeTokenFormat = 'legacy' | 'stateless';
 
 /** Key pair of a fake App. */
 export interface FakeAppKeys {
@@ -261,6 +277,8 @@ export class FakeGitHub {
   /** Primary rate limit; `resetAt` is in seconds since the epoch. Tests may change it. */
   rateLimit = { limit: 5000, remaining: 5000, resetAt: 0 };
   tokenTtlMs: number;
+  /** Format of the next tokens it issues. Tests may change it. */
+  tokenFormat: FakeTokenFormat;
   /**
    * Whether the ETag of a list page also covers its `Link` header. False
    * models a host that digests the body only: a page whose items did not
@@ -272,6 +290,7 @@ export class FakeGitHub {
 
   private readonly publicKey: KeyObject;
   private readonly basePath: string;
+  private readonly webOrigin: string | null;
   private readonly server: Server;
   private readonly faults: FakeFault[] = [];
   private offsetMs = 0;
@@ -280,7 +299,9 @@ export class FakeGitHub {
   private constructor(options: FakeGitHubOptions, keys: FakeAppKeys) {
     this.appId = options.appId ?? '424242';
     this.basePath = options.basePath ?? '';
+    this.webOrigin = options.webOrigin ?? null;
     this.tokenTtlMs = options.tokenTtlMs ?? 60 * 60 * 1000;
+    this.tokenFormat = options.tokenFormat ?? 'legacy';
     this.privateKeyPem = keys.privateKeyPem;
     this.publicKey = keys.publicKey;
     this.server = createServer((request, response) => {
@@ -313,6 +334,11 @@ export class FakeGitHub {
   /** API base URL to configure on the server under test. */
   get url(): string {
     return `${this.origin}${this.basePath}`;
+  }
+
+  /** Origin of the web pages and clone URLs it reports. */
+  get web(): string {
+    return this.webOrigin ?? this.origin;
   }
 
   async close(): Promise<void> {
@@ -391,7 +417,12 @@ export class FakeGitHub {
   /** Adds a pull request whose mergeability is already computed (clean, unless given). */
   addPullRequest(
     repository: FakeRepository,
-    input: { head: string; base?: string; title?: string } & Partial<
+    input: {
+      head: string;
+      headRepository?: FakeRepository;
+      base?: string;
+      title?: string;
+    } & Partial<
       Pick<
         FakePullRequest,
         | 'body'
@@ -406,6 +437,7 @@ export class FakeGitHub {
     >,
   ): FakePullRequest {
     const base = input.base ?? repository.defaultBranch;
+    const headRepository = input.headRepository ?? repository;
     const now = this.timestamp();
     const closed = input.state === 'closed' || input.merged === true;
     const pull: FakePullRequest = {
@@ -419,8 +451,9 @@ export class FakeGitHub {
       user: input.user === undefined ? 'octocat' : input.user,
       head: {
         ref: input.head,
-        sha: repository.branches.get(input.head) ?? this.addBranch(repository, input.head),
-        owner: repository.owner,
+        sha: headRepository.branches.get(input.head) ?? this.addBranch(headRepository, input.head),
+        owner: headRepository.owner,
+        name: headRepository.name,
       },
       base: { ref: base, sha: repository.branches.get(base) ?? this.addBranch(repository, base) },
       createdAt: now,
@@ -549,7 +582,7 @@ export class FakeGitHub {
     permissions: FakePermissions = installation.permissions,
   ): FakeToken {
     const token: FakeToken = {
-      token: `ghs_${randomBytes(27).toString('base64url')}`,
+      token: this.newToken(),
       installationId: installation.id,
       repositoryIds: repositories.map((repository) => repository.id),
       permissions: { ...permissions, metadata: 'read' },
@@ -558,6 +591,18 @@ export class FakeGitHub {
     };
     this.tokens.push(token);
     return token;
+  }
+
+  /** A new token value in the current {@link FakeTokenFormat}. Random: it carries no claim. */
+  private newToken(): string {
+    if (this.tokenFormat === 'legacy') {
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+      const characters = Array.from(randomBytes(36), (byte) => alphabet[byte % alphabet.length]);
+      return `ghs_${characters.join('')}`;
+    }
+    const part = (bytes: number): string => randomBytes(bytes).toString('base64url');
+    const header = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
+    return `ghs_${this.appId}_${header}.${part(96)}.${part(256)}`;
   }
 
   /** Revokes a token: the next request with it is refused. */
@@ -570,6 +615,11 @@ export class FakeGitHub {
   failNext(fault: FakeFault): void {
     const times = fault.times ?? 1;
     if (times > 0) this.faults.push({ ...fault, times });
+  }
+
+  /** Drops the faults that no request consumed. */
+  clearFaults(): void {
+    this.faults.length = 0;
   }
 
   /** Requests received for a method and a path pattern. */
@@ -695,7 +745,10 @@ export class FakeGitHub {
     if (header === undefined) return { kind: 'none' };
     const credential = /^(?:Bearer|token)\s+(\S+)$/i.exec(header)?.[1];
     if (credential === undefined) return { kind: 'rejected', message: 'Bad credentials' };
-    if (credential.split('.').length === 3) return this.verifyAppJwt(credential);
+    // A stateless installation token holds a JWT, but is not an App JWT.
+    if (!credential.startsWith('ghs_') && credential.split('.').length === 3) {
+      return this.verifyAppJwt(credential);
+    }
     const token = this.tokens.find((candidate) => candidate.token === credential);
     if (token === undefined || token.revoked || token.expiresAt <= this.now()) {
       return { kind: 'rejected', message: 'Bad credentials' };
@@ -839,6 +892,17 @@ export class FakeGitHub {
           return { status: 200, body };
         }
       }
+    }
+    if ((match = /^\/git\/ref\/heads\/(.+)$/.exec(rest)) && method === 'GET') {
+      if (!allowed('contents', 'read')) return forbidden;
+      const branch = decodeURIComponent(segment(match, 1));
+      const sha = repository.branches.get(branch);
+      // Like GitHub: one reference, or 404 (never the references it prefixes).
+      if (sha === undefined) return notFound();
+      return {
+        status: 200,
+        body: { ref: `refs/heads/${branch}`, object: { sha, type: 'commit' } },
+      };
     }
     if ((match = /^\/commits\/(.+)\/(check-runs|status)$/.exec(rest)) && method === 'GET') {
       const ref = segment(match, 1);
@@ -1011,7 +1075,12 @@ export class FakeGitHub {
       return invalid([{ resource: 'PullRequest', field: 'base', code: 'invalid' }]);
     }
     const existing = repository.pulls.find(
-      (pull) => pull.state === 'open' && pull.head.ref === ref && pull.base.ref === base,
+      (pull) =>
+        pull.state === 'open' &&
+        same(pull.head.owner, repository.owner) &&
+        same(pull.head.name, repository.name) &&
+        pull.head.ref === ref &&
+        pull.base.ref === base,
     );
     if (existing !== undefined) {
       return invalid([
@@ -1047,7 +1116,7 @@ export class FakeGitHub {
       head_sha: run.headSha,
       status: run.status,
       conclusion: run.conclusion,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/runs/${run.id}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/runs/${run.id}`,
       started_at: run.startedAt,
       completed_at: run.completedAt,
       app: { slug: run.app },
@@ -1118,8 +1187,8 @@ export class FakeGitHub {
       private: repository.private,
       archived: repository.archived,
       default_branch: repository.defaultBranch,
-      clone_url: `${this.origin}/${fullName}.git`,
-      html_url: `${this.origin}/${fullName}`,
+      clone_url: `${this.web}/${fullName}.git`,
+      html_url: `${this.web}/${fullName}`,
     };
   }
 
@@ -1129,17 +1198,22 @@ export class FakeGitHub {
     details: boolean,
   ): Record<string, unknown> {
     const repo = this.repositoryJson(repository);
+    const headRepository = this.findRepository(pull.head.owner, pull.head.name);
     const computed = pull.mergeabilityComputed && !pull.merged;
     return {
       id: pull.id,
       number: pull.number,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/pull/${pull.number}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/pull/${pull.number}`,
       state: pull.state,
       title: pull.title,
       body: pull.body,
       draft: pull.draft,
       user: pull.user === null ? null : { login: pull.user },
-      head: { ref: pull.head.ref, sha: pull.head.sha, repo },
+      head: {
+        ref: pull.head.ref,
+        sha: pull.head.sha,
+        repo: headRepository === undefined ? null : this.repositoryJson(headRepository),
+      },
       base: { ref: pull.base.ref, sha: pull.base.sha, repo },
       created_at: pull.createdAt,
       updated_at: pull.updatedAt,
@@ -1162,7 +1236,7 @@ export class FakeGitHub {
   private commitJson(repository: FakeRepository, commit: FakeCommit): Record<string, unknown> {
     return {
       sha: commit.sha,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/commit/${commit.sha}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/commit/${commit.sha}`,
       commit: {
         message: commit.message,
         author: { name: commit.authorName, date: commit.date },
@@ -1183,7 +1257,7 @@ export class FakeGitHub {
       state: review.state,
       commit_id: review.commitId,
       submitted_at: review.submittedAt,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/pull/${pull.number}#pullrequestreview-${review.id}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/pull/${pull.number}#pullrequestreview-${review.id}`,
     };
   }
 
@@ -1205,7 +1279,7 @@ export class FakeGitHub {
       diff_hunk: comment.diffHunk,
       created_at: comment.createdAt,
       updated_at: comment.updatedAt,
-      html_url: `${this.origin}/${repository.owner}/${repository.name}/pull/${pull.number}#discussion_r${comment.id}`,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/pull/${pull.number}#discussion_r${comment.id}`,
     };
   }
 

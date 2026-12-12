@@ -54,6 +54,15 @@ export interface RepositoryCredentialRequest extends GitHostCallOptions {
    * rejected the previous one (revoked, or expired early).
    */
   fresh?: boolean;
+  /**
+   * Issues a credential for this caller alone: never one from the cache,
+   * never kept in it, and never the one a concurrent request receives. For
+   * a credential handed to one consumer outside the server (a sandbox), so
+   * that no two consumers ever hold the same token: one of them leaking or
+   * losing its token then says nothing about the others, and revoking it
+   * cuts nobody else off. Always a new credential, so `fresh` adds nothing.
+   */
+  exclusive?: boolean;
 }
 
 /**
@@ -96,6 +105,14 @@ export interface Repository {
   cloneUrl: string;
   /** Web page of the repository. */
   url: string;
+}
+
+/** A branch of a repository, as the host reports it. */
+export interface Branch {
+  /** Branch name. */
+  name: string;
+  /** Commit the branch points at. */
+  sha: string;
 }
 
 /** One side of a pull request. */
@@ -418,14 +435,41 @@ export interface GitHostProvider {
   readonly configured: boolean;
 
   /**
+   * Names the repository a clone URL designates on this host, without
+   * asking the host.
+   *
+   * @remarks
+   * The one place that decides whether a URL belongs to this host. A
+   * credential of this host must never be issued for a URL that is not
+   * its own: git sends a credential to the host of the URL it asked about,
+   * so a URL on another host with the same owner and name would carry the
+   * token there. Null for another host, another scheme than `https`, a URL
+   * with credentials, a query or a fragment, and a path that is not a
+   * repository of this host. Always null when no host is configured.
+   */
+  repositoryOf(repoUrl: string): RepositoryRef | null;
+
+  /**
    * Issues a credential valid for one repository and exactly the requested
    * permissions, for the shortest lifetime the host offers. A cached one is
-   * returned while it stays valid long enough to be used.
+   * returned while it stays valid long enough to be used, unless the
+   * request is `fresh` or `exclusive`.
    */
   issueRepositoryCredential(request: RepositoryCredentialRequest): Promise<RepositoryCredential>;
 
   /** Reads a repository. */
   getRepository(repository: RepositoryRef, options?: GitHostCallOptions): Promise<Repository>;
+
+  /**
+   * Reads a branch. Null when the repository has no such branch (nothing
+   * was pushed to it yet); a repository the server cannot see fails with
+   * `not_found`, like every other operation.
+   */
+  getBranch(
+    repository: RepositoryRef,
+    branch: string,
+    options?: GitHostCallOptions,
+  ): Promise<Branch | null>;
 
   /** Reads one pull request, with its mergeability. */
   getPullRequest(
