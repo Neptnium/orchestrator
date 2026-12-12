@@ -1,0 +1,57 @@
+# Project settings
+
+The project settings modal (docs/design/v2/SPEC.md "Modal (project
+settings)", mockups `preview/V2Settings-*.html`; docs/protocol.md "Project
+settings"): General, Agents, Scripts, Environment and Cues.
+
+## Opening it
+
+- The URL holds it: `?settings=<projectId>&settingsTab=<tab>` on whatever
+  page is behind (`settings-url.ts`), so a tab can be linked and survives a
+  reload. Without `settingsTab`, desktop shows General and phones show the
+  navigation screen.
+- `SettingsHost` (a dialog host, `register.ts`) reads the URL. Opening
+  pushes a history entry, switching tabs replaces it, and closing goes back
+  to the entry before (or drops the parameters when the page was loaded with
+  them).
+- Entry points call `openProjectSettings(projectId, tab?)`
+  (`open-request.ts`): the "Project settings" entry of a project row's menu
+  (the `projectMenuItems` shell extension) and the gear of the sidebar
+  footer, shown on the pages of a project (its pages, or a session of it).
+
+## Behaviour
+
+- Focus is trapped in the modal; Escape, the close button and the veil close
+  it, and focus goes back to the element that opened it. Escape inside an
+  open editor only cancels that editor.
+- Unsaved edits register with `useUnsavedChanges` (`unsaved-changes.ts`).
+  A navigation that would drop them (closing, another tab, Back, a link
+  behind, a reload) asks first (`useBlocker` in `SettingsHost`).
+- General and Agents save each change at once, optimistically: the change is
+  written into the projects feature's queries (so the sidebar follows), goes
+  back on an error, and is replaced by the server's answer
+  (`project-patch.ts`). The forms show the server's 400 message when
+  `settings` or `defaultBranchAuto` writes are unavailable. The response
+  check also detects older servers that acknowledged those writes without
+  applying them.
+- Agents: choices come from `GET /api/drivers`; changing the driver or the
+  model resets what belongs to it with the protocol's `resolveSessionAgent`;
+  "Default" is `null`. A 422 `AgentSettingsApiError` shows each problem on
+  the field it names.
+- Scripts: Setup and Cleanup drafts are kept side by side and saved together
+  with "Save changes"; the protocol's list schemas check every limit before
+  the server would (`script-draft.ts`). A step moves by dragging its handle,
+  or with the arrow keys, Home and End on it.
+- Environment: values are write-only. A value field is never prefilled; the
+  value is sent with a plain request (not as mutation variables, which the
+  query client keeps), cleared as soon as it is sent, and never put in the
+  URL, storage or a log. "Paste .env" reads the text with `parseDotEnv` and
+  reports skipped lines by number only.
+- Cues: list, create, edit and delete; the row's play button sends the cue
+  to a live session of the project.
+- Routes a server does not have yet (404) show "This server does not … yet"
+  instead of an error.
+
+Tests use `test/fixtures/v2/project-settings/server.ts`, a stateful
+stand-in for the project routes, and the fixtures' scenarios
+(`projectSettings.environment`, `projectSettings.cues`).

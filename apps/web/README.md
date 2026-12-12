@@ -122,17 +122,18 @@ come first, with the id breaking ties. Leave gaps to make room for later
 entries. Ids are unique within each list, and route paths are unique across
 the app.
 
-| Contribution      | Entry fields besides `order`                               |
-| ----------------- | ---------------------------------------------------------- |
-| `shellRoutes`     | `{ route }`, whose parent is `shellRoute`                  |
-| `publicRoutes`    | `{ route }`, whose parent is `rootRoute`                   |
-| `navItems`        | `{ id, label, icon, link: linkOptions({ to }) }`           |
-| `sidebarSections` | `{ id, Component }`, usually using `SidebarGroup`          |
-| `sidebarFooter`   | `{ id, Component }`                                        |
-| `topBarActions`   | `{ id, Component }`, receives `{ page, compact }`          |
-| `sidePanelTabs`   | `{ id, label, icon, Component }`, receives `{ sessionId }` |
-| `dialogs`         | `{ id, Component }`, mounted once for the signed-in layout |
-| `chatBlocks`      | `{ id, promptSources, Prompt, rows, Row, useToolLabel }`   |
+| Contribution       | Entry fields besides `order`                                        |
+| ------------------ | ------------------------------------------------------------------- |
+| `shellRoutes`      | `{ route }`, whose parent is `shellRoute`                           |
+| `publicRoutes`     | `{ route }`, whose parent is `rootRoute`                            |
+| `navItems`         | `{ id, label, icon, link: linkOptions({ to }) }`                    |
+| `sidebarSections`  | `{ id, Component }`, usually using `SidebarGroup`                   |
+| `sidebarFooter`    | `{ id, Component }`                                                 |
+| `topBarActions`    | `{ id, Component }`, receives `{ page, compact }`                   |
+| `sidePanelTabs`    | `{ id, label, icon, Component }`, receives `{ sessionId }`          |
+| `dialogs`          | `{ id, Component }`, mounted once for the signed-in layout          |
+| `chatBlocks`       | `{ id, promptSources, Prompt, rows, Row, useToolLabel }`            |
+| `projectMenuItems` | `{ id, label, icon, onSelect(projectId) }`, in a project row's menu |
 
 A top-bar action returns nothing where it doesn't apply. The `page` prop
 identifies a standalone page, project, or session. Side panel tabs can
