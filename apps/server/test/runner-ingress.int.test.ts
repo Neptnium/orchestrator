@@ -128,7 +128,7 @@ async function stack(overrides: Record<string, string>) {
     };
   }
 
-  return { attached, created, open, stall };
+  return { api, attached, created, open, stall };
 }
 
 function delta(seq: number, text: string): SessionEvent {
@@ -317,23 +317,42 @@ describe('SEC-02: handshakes do not get around the inbound budget', () => {
     await waitFor(() => (replacement.welcomed() ? true : undefined), 'welcome');
   });
 
-  it('does not read a new connection while the server-wide budget is spent', async () => {
-    const { attached, created, open, stall } = await stack({
+  it('reads a runner with nothing waiting, a frame at a time, while the server-wide budget is spent', async () => {
+    const { api, attached, created, open, stall } = await stack({
       ORCH_RUNNER_INBOUND_TOTAL_FRAMES: '4',
     });
     const busy = await attached('busy');
+    const healthy = await attached('healthy');
     const fresh = await created('fresh');
     const release = await stall(busy.sessionId);
     const last = sendFrames(busy.runner, busy.sessionId, 2, 6, 1024);
     await sleep(500);
 
+    // Another session stops: its runner's detach and last event are read in
+    // time, so the stop loses nothing.
+    await api.json('POST', `/api/sessions/${healthy.sessionId}/stop`);
+    await healthy.runner.nextCommand('session.detach');
+    await healthy.runner.emit(healthy.sessionId, 2, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    expect(healthy.runner.acked.get(healthy.sessionId)).toBe(2);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${healthy.sessionId}`);
+      return detail.status === 'stopped' ? true : undefined;
+    }, 'stopped');
+    const history = await api.json<{ events: { type: string }[] }>(
+      'GET',
+      `/api/sessions/${healthy.sessionId}/events`,
+    );
+    expect(history.events.map(({ type }) => type)).not.toContain('session.history_incomplete');
+
+    // A new runner's handshake goes through as well.
     const socket = await open(fresh.sandboxId);
     socket.hello();
-    await sleep(1_500);
-    expect(socket.welcomed()).toBe(false);
-
-    await release();
     await waitFor(() => (socket.welcomed() ? true : undefined), 'welcome');
+
+    // The stalled runner was paused, and loses nothing either.
+    await release();
     await allAcked(busy.runner, busy.sessionId, last);
   });
 });
