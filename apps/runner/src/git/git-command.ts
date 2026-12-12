@@ -17,6 +17,13 @@ const MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_GIT_STDERR_CHARS = 4000;
 
 /**
+ * How long a stopped git command may take to release its pipes before the
+ * runner closes them itself, in milliseconds: a descendant that left git's
+ * process group can still hold them.
+ */
+const GIT_RELEASE_GRACE_MS = 2000;
+
+/**
  * Configuration every git command of the runner runs with (`git -c`).
  *
  * @remarks
@@ -111,7 +118,16 @@ export class GitCommandError extends Error {
  * @remarks
  * No shell (`spawn` with an argument list), the environment of
  * {@link gitEnvironment}, the configuration of `RUNNER_GIT_CONFIG` (no
- * hook, no monitor, any owner), `SIGKILL` at the deadline or on abort.
+ * hook, no monitor, any owner).
+ *
+ * Git runs in a process group of its own (POSIX): at the deadline or on
+ * abort the whole group gets `SIGKILL`, so a remote helper git started
+ * (`git-remote-https` stalled on a host that accepts the connection and
+ * never answers) dies with it instead of keeping the output pipes, and the
+ * command, open. The group is also killed once git exits, so no straggler
+ * outlives the command. If the pipes are still open
+ * `GIT_RELEASE_GRACE_MS` after a kill, the runner closes them and settles
+ * anyway.
  *
  * @param args - Git arguments, after the global options.
  * @param options - Directory, deadline, input and accepted exit codes.
@@ -136,15 +152,34 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
       cwd: options.cwd,
       env: gitEnvironment(),
       stdio: ['pipe', 'pipe', 'pipe'],
+      // Its own process group, so its descendants can be killed with it.
+      detached: process.platform !== 'win32',
     });
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = '';
     let failure: GitCommandError | null = null;
+    let release: NodeJS.Timeout | undefined;
+    const killGroup = (): void => {
+      const { pid } = child;
+      if (pid === undefined) return;
+      try {
+        if (process.platform === 'win32') child.kill('SIGKILL');
+        else process.kill(-pid, 'SIGKILL');
+      } catch {
+        // ESRCH: the group is already gone.
+      }
+    };
     const stop = (error: GitCommandError): void => {
       failure ??= error;
-      child.kill('SIGKILL');
+      killGroup();
+      release ??= setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, GIT_RELEASE_GRACE_MS);
     };
+    // Stragglers of a git that exited (a helper still running) die with it.
+    child.on('exit', killGroup);
     const timer = setTimeout(() => {
       stop(new GitCommandError(`git ${command} timed out after ${String(timeoutMs)} ms`, null));
     }, timeoutMs);
@@ -172,6 +207,7 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(release);
       options.signal?.removeEventListener('abort', onAbort);
       const trimmedStderr = stderr.slice(0, MAX_GIT_STDERR_CHARS).trim();
       if (failure !== null) {
