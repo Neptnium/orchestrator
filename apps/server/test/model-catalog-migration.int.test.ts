@@ -3,7 +3,7 @@ import { type Kysely, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { expect, it } from 'vitest';
 import { createDatabase, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
-import * as migration from '../src/db/migrations/0090-model-catalog-per-user.js';
+import * as migration from '../src/db/migrations/0015-model-catalog-per-user.js';
 import { createTestDatabase } from './harness.js';
 
 it('retains only legacy catalogs attributable to one owner and clears them on rollback', async () => {
