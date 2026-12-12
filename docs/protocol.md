@@ -393,8 +393,19 @@ push from the sandbox. `previousCommit` is `null` for the first push;
 `forced` is true when the previous commit is not an ancestor of the new
 head. `commitCount` counts the commits the push added; `commits` lists the
 newest of them, newest first, at most 50 (`MAX_PUSHED_COMMITS`), each with
-the first line of its message cut to 200 characters (`commitSubject`) and
-its author date (`null` when unknown).
+the first line of its message cut to 200 characters (`commitSubject`), its
+author date (`null` when unknown) and `replaces`.
+
+`replaces` is the evidence that a forced push rewrote a commit: the id of a
+commit the push removed from the branch (reachable from `previousCommit`,
+not from `headCommit`) that carried the same change as this one. The runner
+tells by their patch ids (`git patch-id --stable`: the diff, whatever the
+message, the parent or the dates), so a rebase names one for each commit it
+moved and an amend that changes the content names none. It is `null` for a
+new commit, when the runner cannot tell, and always in a push that is not
+forced; no two commits replace the same one, and none replaces a commit the
+push lists. Nothing else says that two commits are the same change: not
+their subject, not their author date.
 
 ```json
 {
@@ -407,7 +418,8 @@ its author date (`null` when unknown).
     {
       "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
       "subject": "fix(osint_multi_speed-trap_qr): limit the speed flag to 3 attempts",
-      "authoredAt": "2026-12-10T20:13:00.000Z"
+      "authoredAt": "2026-12-10T20:13:00.000Z",
+      "replaces": null
     }
   ]
 }
@@ -1679,7 +1691,9 @@ gets one pull request, which the server opens.
    the branch moved on the remote and writes `branch.pushed`. Suggested
    detection: after each `execute` tool result and at the end of each turn,
    compare `refs/remotes/origin/<branch>` with the commit it last reported
-   (kept in `state.json`), and list the commits in between.
+   (kept in `state.json`), and list the commits in between. For a forced
+   push, pair the commits it removed with the ones it added by patch id, and
+   name each pair in `replaces`.
 3. **Pull request, asked by the agent.** The agent uses a tool of the
    runner; the runner writes `pull_request.requested`. The server handles
    each request once (by session and `requestId`): it opens a pull request
@@ -1981,13 +1995,15 @@ for the chat, and from the session for the first row. Each row has a `verb`
 | "Approved", "Requested changes" + "2 comments" | in a reviewer session, `review.submitted`                                     |
 
 Rows after the first are sorted newest first, at most 50 in all
-(`MAX_ACTIVITY_ENTRIES`). A commit is listed once, by its id. Only a forced
-push can report again, under a new id, commits that earlier pushes listed (a
-rebase or an amend keeps the author date and the subject): each commit
-listed before hides one such rewritten commit. Commits that merely share a
-subject and an author date are all listed, in one push or in several. A
-commit's time is the push's when it has no author date or one later than
-the push. What happens on the git host without an event of the session (a
+(`MAX_ACTIVITY_ENTRIES`). A commit is listed once, by its id, and commits
+are told apart by their id only: two that share a subject and an author date
+are two rows, in one push or in several, forced or not. A commit of a forced
+push gets no row of its own when the event says it rewrites a commit already
+listed (`replaces`): that row stays and takes the commit's subject, so a
+rebase does not list its commits again and a reworded commit shows its
+message of now. A commit that replaces nothing, or a commit never listed,
+gets its row. A commit's time is
+the push's when it has no author date or one later than the push. What happens on the git host without an event of the session (a
 merge, a review by a person) is not a row: the pull request card shows it.
 
 ## Review

@@ -118,6 +118,49 @@ export type GitCommitSummary = z.infer<typeof GitCommitSummarySchema>;
 export const MAX_PUSHED_COMMITS = 50;
 
 /**
+ * Schema of one commit listed by a `branch.pushed` event.
+ *
+ * @remarks
+ * `replaces` is the evidence that a forced push rewrote a commit: the id of
+ * a commit the push removed from the branch (reachable from the previous
+ * head, not from the new one) that carried the same change as this one. The
+ * runner tells by their patch ids (`git patch-id --stable`: the diff,
+ * whatever the message, the parent or the dates), so a rebase names one for
+ * each commit it moved, and an amend that changes the content names none.
+ * Null for a new commit, when the runner cannot tell, and always in a push
+ * that is not forced. Nothing else says that two commits are the same
+ * change: not their subject, not their author date.
+ */
+export const PushedCommitSchema = GitCommitSummarySchema.extend({
+  /** The removed commit this one rewrites, or null. */
+  replaces: GitShaSchema.nullable(),
+});
+
+/** One commit listed by a `branch.pushed` event. */
+export type PushedCommit = z.infer<typeof PushedCommitSchema>;
+
+/**
+ * Checks the `replaces` of the commits a push lists.
+ *
+ * @param push - The push's `forced` flag and listed commits.
+ * @returns True when only a forced push names replaced commits, no two
+ *   commits replace the same one, and no commit replaces one the push lists
+ *   (a listed commit was added, not removed).
+ */
+export function consistentPushedCommits(push: {
+  forced: boolean;
+  commits: readonly Pick<PushedCommit, 'sha' | 'replaces'>[];
+}): boolean {
+  const replaced = push.commits.flatMap((commit) =>
+    commit.replaces === null ? [] : [commit.replaces],
+  );
+  if (replaced.length === 0) return true;
+  if (!push.forced) return false;
+  const listed = new Set(push.commits.map((commit) => commit.sha));
+  return new Set(replaced).size === replaced.length && replaced.every((sha) => !listed.has(sha));
+}
+
+/**
  * Returns the identity of a repository URL, for comparing two of them.
  *
  * @remarks

@@ -77,7 +77,8 @@
             {
               "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
               "subject": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
-              "authoredAt": "2026-12-10T19:55:00.000Z"
+              "authoredAt": "2026-12-10T19:55:00.000Z",
+              "replaces": null
             }
           ]
         },
@@ -159,7 +160,8 @@
             {
               "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
               "subject": "fix(osint_multi_speed-trap_qr): build the image with the pinned base",
-              "authoredAt": null
+              "authoredAt": null,
+              "replaces": null
             }
           ]
         },
@@ -229,6 +231,32 @@
           "message": "The git host limits requests; try again later."
         },
         "ts": "2026-12-10T21:00:12.000Z"
+      },
+      {
+        "seq": 19,
+        "type": "branch.pushed",
+        "payload": {
+          "branch": "orch/speed-trap/root",
+          "headCommit": "1f2e3d4c5b6a79880716253443526170fedcba98",
+          "previousCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+          "forced": true,
+          "commitCount": 2,
+          "commits": [
+            {
+              "sha": "1f2e3d4c5b6a79880716253443526170fedcba98",
+              "subject": "fix(osint_multi_speed-trap_qr): build the image with the pinned base",
+              "authoredAt": null,
+              "replaces": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22"
+            },
+            {
+              "sha": "9a8b7c6d5e4f30211203f4e5d6c7b8a990817263",
+              "subject": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+              "authoredAt": "2026-12-10T19:55:00.000Z",
+              "replaces": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+            }
+          ]
+        },
+        "ts": "2026-12-10T21:05:00.000Z"
       }
     ],
     "reviewer-reviews-a-pull-request": [

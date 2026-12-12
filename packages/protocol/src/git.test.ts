@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canReuseGitCredential,
   commitSubject,
+  consistentPushedCommits,
   decideGitCredential,
   GIT_CREDENTIAL_ERROR_CODES,
   GIT_CREDENTIAL_ERROR_HTTP_STATUS,
@@ -24,6 +25,7 @@ import {
   MIN_SECRET_LENGTH,
   parseRunnerMessage,
   parseServerMessage,
+  PushedCommitSchema,
   repositoryKey,
   runnerGitCredentialPath,
   sameRepository,
@@ -503,5 +505,62 @@ describe('canReuseGitCredential: a held credential only answers its own reposito
     ).toBe(false);
     expect(canReuseGitCredential({ ...held, expiresAt: at(1000) }, request, now, 0)).toBe(true);
     expect(canReuseGitCredential({ ...held, expiresAt: 'never' }, request, now)).toBe(false);
+  });
+});
+
+describe('pushed commits and the evidence of a rewrite (review of PR 27)', () => {
+  const OLD = `0a1b2c3${'0'.repeat(33)}`;
+  const commit = { sha: SHA1, subject: 'feat: x', authoredAt: '2026-12-10T22:00:00.000Z' };
+
+  it('carry the commit they replace, or null', () => {
+    expect(PushedCommitSchema.parse({ ...commit, replaces: null })).toEqual({
+      ...commit,
+      replaces: null,
+    });
+    expect(PushedCommitSchema.parse({ ...commit, replaces: OLD }).replaces).toBe(OLD);
+    expect(PushedCommitSchema.parse({ ...commit, replaces: SHA256 }).replaces).toBe(SHA256);
+    expect(PushedCommitSchema.safeParse(commit).success).toBe(false);
+    expect(PushedCommitSchema.safeParse({ ...commit, replaces: 'feat: x' }).success).toBe(false);
+    expect(PushedCommitSchema.safeParse({ ...commit, replaces: '' }).success).toBe(false);
+  });
+
+  it('are consistent without any replaced commit, forced or not', () => {
+    const commits = [
+      { sha: SHA1, replaces: null },
+      { sha: SHA256, replaces: null },
+    ];
+    expect(consistentPushedCommits({ forced: false, commits })).toBe(true);
+    expect(consistentPushedCommits({ forced: true, commits })).toBe(true);
+    expect(consistentPushedCommits({ forced: false, commits: [] })).toBe(true);
+  });
+
+  it('replace only in a forced push', () => {
+    const commits = [{ sha: SHA1, replaces: OLD }];
+    expect(consistentPushedCommits({ forced: true, commits })).toBe(true);
+    expect(consistentPushedCommits({ forced: false, commits })).toBe(false);
+  });
+
+  it('replace each removed commit at most once, and never a listed one', () => {
+    expect(
+      consistentPushedCommits({
+        forced: true,
+        commits: [
+          { sha: SHA1, replaces: OLD },
+          { sha: SHA256, replaces: OLD },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      consistentPushedCommits({ forced: true, commits: [{ sha: SHA1, replaces: SHA1 }] }),
+    ).toBe(false);
+    expect(
+      consistentPushedCommits({
+        forced: true,
+        commits: [
+          { sha: SHA1, replaces: SHA256 },
+          { sha: SHA256, replaces: null },
+        ],
+      }),
+    ).toBe(false);
   });
 });

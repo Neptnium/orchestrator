@@ -105,6 +105,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
   const UUID = '0b7c5f0e-6f6e-4b8f-9f5e-2f7f8e1c3a10';
   const ID = 'identifier-equal-to-a-secret';
   const SHA = '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+  const REPLACED = `0a1b2c3${'0'.repeat(33)}`;
   // One valid payload per event type, using the longest enum values.
   const samples: Record<SessionEventType, unknown> = {
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
@@ -203,7 +204,9 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
       previousCommit: null,
       forced: true,
       commitCount: 1,
-      commits: [{ sha: SHA, subject: 's', authoredAt: '2026-12-10T22:00:00.000Z' }],
+      commits: [
+        { sha: SHA, subject: 's', authoredAt: '2026-12-10T22:00:00.000Z', replaces: REPLACED },
+      ],
     },
     'pull_request.requested': {
       requestId: ID,
@@ -274,6 +277,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     redactor.add(UUID);
     redactor.add(ID);
     redactor.add(SHA);
+    redactor.add(REPLACED);
     for (const type of SESSION_EVENT_TYPES) {
       const payload = parseEventPayload(type, samples[type]);
       const redacted = redactor.redactEventPayload(type, payload);

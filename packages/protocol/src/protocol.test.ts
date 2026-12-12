@@ -98,7 +98,7 @@ const EXAMPLES: Record<SessionEventType, unknown> = {
     previousCommit: SHA,
     forced: false,
     commitCount: 1,
-    commits: [{ sha: SHA2, subject: 'feat: add the health check', authoredAt: TS }],
+    commits: [{ sha: SHA2, subject: 'feat: add the health check', authoredAt: TS, replaces: null }],
   },
   'pull_request.requested': {
     requestId: 'pr-1',

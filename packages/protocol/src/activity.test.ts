@@ -34,7 +34,7 @@ const workspaceReady: EventBody = {
 };
 const pushed = (
   head: string,
-  commits: { sha: string; subject: string; authoredAt: string | null }[],
+  commits: { sha: string; subject: string; authoredAt: string | null; replaces?: string }[],
   previous: string | null = null,
   forced = false,
 ): EventBody => ({
@@ -45,7 +45,7 @@ const pushed = (
     previousCommit: previous,
     forced,
     commitCount: commits.length,
-    commits,
+    commits: commits.map((commit) => ({ ...commit, replaces: commit.replaces ?? null })),
   },
 });
 const linked = (origin: 'agent' | 'user' | 'detected'): EventBody => ({
@@ -209,9 +209,9 @@ describe('sessionActivityEntries', () => {
     expect(entries[0]?.detail).toBe('065ae1e');
   });
 
-  it('lists a commit once when a forced push reports it again', () => {
+  it('lists a commit once when a forced push says it rewrote it', () => {
     const first = { sha: sha('a1'), subject: 'feat: x', authoredAt: at(4) };
-    const rebased = { sha: sha('d4'), subject: 'feat: x', authoredAt: at(4) };
+    const rebased = { ...first, sha: sha('d4'), replaces: sha('a1') };
     const entries = sessionActivityEntries(
       log(
         [10, pushed(sha('a1'), [first])],
@@ -224,7 +224,12 @@ describe('sessionActivityEntries', () => {
   });
 
   describe('commits that only look alike (review of PR 27)', () => {
-    const fix = (id: string) => ({ sha: sha(id), subject: 'fix tests', authoredAt: at(4) });
+    const fix = (id: string, replaces?: string) => ({
+      sha: sha(id),
+      subject: 'fix tests',
+      authoredAt: at(4),
+      ...(replaces === undefined ? {} : { replaces: sha(replaces) }),
+    });
 
     it('keeps two commits of one ordinary push with the same subject and author date', () => {
       const entries = sessionActivityEntries(log([10, pushed(sha('b2'), [fix('b2'), fix('a1')])]));
@@ -248,12 +253,44 @@ describe('sessionActivityEntries', () => {
       expect(entries).toHaveLength(2);
     });
 
-    it('hides, in a forced push, only as many rewritten commits as were listed before', () => {
+    it('keeps a new commit of a forced push that resembles a commit still in the history', () => {
+      // A then B were pushed, then the branch is forced to A then C. C is another
+      // change that has the subject and the author date of A, and A was not rewritten.
+      const entries = sessionActivityEntries(
+        log(
+          [
+            10,
+            pushed(sha('b2'), [
+              { sha: sha('b2'), subject: 'second', authoredAt: at(6) },
+              fix('a1'),
+            ]),
+          ],
+          [20, pushed(sha('c3'), [fix('c3')], sha('b2'), true)],
+        ),
+      );
+      expect(entries.map((entry) => [entry.detail, entry.seq])).toEqual([
+        ['second', 1],
+        ['fix tests', 2],
+        ['fix tests', 1],
+      ]);
+    });
+
+    it('keeps a commit of a forced push that looks like a listed one and replaces nothing', () => {
+      const entries = sessionActivityEntries(
+        log(
+          [10, pushed(sha('a1'), [fix('a1')])],
+          [20, pushed(sha('d4'), [fix('d4')], sha('a1'), true)],
+        ),
+      );
+      expect(entries.map((entry) => entry.seq)).toEqual([2, 1]);
+    });
+
+    it('leaves out exactly the commits a forced push says it rewrote', () => {
       const entries = sessionActivityEntries(
         log(
           [10, pushed(sha('b2'), [fix('b2'), fix('a1')])],
-          // The two commits rewritten by a rebase, and a third one that is new.
-          [20, pushed(sha('e5'), [fix('e5'), fix('d4'), fix('c3')], sha('b2'), true)],
+          // A rebase rewrote both, and added a third commit that looks the same.
+          [20, pushed(sha('e5'), [fix('e5'), fix('d4', 'b2'), fix('c3', 'a1')], sha('b2'), true)],
         ),
       );
       expect(entries.map((entry) => entry.seq)).toEqual([2, 1, 1]);
@@ -263,10 +300,49 @@ describe('sessionActivityEntries', () => {
       const entries = sessionActivityEntries(
         log(
           [10, pushed(sha('a1'), [fix('a1')])],
-          [20, pushed(sha('d4'), [fix('d4')], sha('a1'), true)],
-          [30, pushed(sha('d4'), [fix('d4')], sha('d4'), true)],
-          [40, pushed(sha('e5'), [fix('e5')], sha('d4'), true)],
+          [20, pushed(sha('d4'), [fix('d4', 'a1')], sha('a1'), true)],
+          [30, pushed(sha('d4'), [fix('d4')], sha('d4'))],
+          [40, pushed(sha('e5'), [fix('e5', 'd4')], sha('d4'), true)],
         ),
+      );
+      expect(rows(entries)).toEqual([['Committed', 'fix tests', at(4)]]);
+      expect(entries[0]?.seq).toBe(1);
+    });
+
+    it('shows the latest message of a commit that a forced push reworded', () => {
+      const first = pushed(sha('a1'), [{ sha: sha('a1'), subject: 'wip', authoredAt: at(4) }]);
+      const reworded = pushed(
+        sha('d4'),
+        [
+          {
+            sha: sha('d4'),
+            subject: 'feat: add the speed flag',
+            authoredAt: at(4),
+            replaces: sha('a1'),
+          },
+        ],
+        sha('a1'),
+        true,
+      );
+      const emptied = pushed(
+        sha('e5'),
+        [{ sha: sha('e5'), subject: '', authoredAt: at(4), replaces: sha('d4') }],
+        sha('d4'),
+        true,
+      );
+      const details = (...pushes: [number, EventBody][]) =>
+        sessionActivityEntries(log(...pushes)).map((entry) => [entry.detail, entry.at, entry.seq]);
+      expect(details([10, first], [20, reworded])).toEqual([
+        ['feat: add the speed flag', at(4), 1],
+      ]);
+      expect(details([10, first], [20, reworded], [30, emptied])).toEqual([
+        [sha('e5').slice(0, 7), at(4), 1],
+      ]);
+    });
+
+    it('lists a commit that replaces one it never listed', () => {
+      const entries = sessionActivityEntries(
+        log([10, pushed(sha('d4'), [fix('d4', 'a1')], sha('a1'), true)]),
       );
       expect(entries).toHaveLength(1);
     });

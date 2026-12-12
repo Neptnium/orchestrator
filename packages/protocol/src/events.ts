@@ -16,10 +16,11 @@ import {
   TimestampSchema,
 } from './common.js';
 import {
-  GitCommitSummarySchema,
+  consistentPushedCommits,
   GitRefTextSchema,
   GitShaSchema,
   MAX_PUSHED_COMMITS,
+  PushedCommitSchema,
 } from './git.js';
 import {
   MAX_PULL_REQUEST_BODY_LENGTH,
@@ -335,7 +336,8 @@ export const EventPayloadSchemas = {
    * the remote after a push from the sandbox. `commitCount` counts the
    * commits the push added (reachable from `headCommit` and not from
    * `previousCommit`, or not from the base for a first push); `commits`
-   * lists the newest of them, newest first.
+   * lists the newest of them, newest first. In a forced push, a commit that
+   * rewrites one the push removed names it in `replaces`.
    */
   'branch.pushed': z
     .object({
@@ -347,11 +349,15 @@ export const EventPayloadSchemas = {
       /** True when `previousCommit` is not an ancestor of `headCommit` (a forced push). */
       forced: z.boolean(),
       commitCount: z.int().min(0),
-      commits: z.array(GitCommitSummarySchema).max(MAX_PUSHED_COMMITS),
+      commits: z.array(PushedCommitSchema).max(MAX_PUSHED_COMMITS),
     })
     .refine(
       (push) => push.commitCount >= push.commits.length,
       'commitCount smaller than the listed commits',
+    )
+    .refine(
+      consistentPushedCommits,
+      'Only a forced push replaces commits, each at most once and never a listed one',
     ),
   /**
    * Written by the runner when the agent asks to open a pull request for

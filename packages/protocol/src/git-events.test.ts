@@ -51,10 +51,13 @@ const branchPushed = {
   forced: false,
   commitCount: 2,
   commits: [
-    { sha: SHA2, subject: 'fix: limit attempts', authoredAt: TS },
-    { sha: SHA, subject: 'feat: add the challenge', authoredAt: null },
+    { sha: SHA2, subject: 'fix: limit attempts', authoredAt: TS, replaces: null },
+    { sha: SHA, subject: 'feat: add the challenge', authoredAt: null, replaces: null },
   ],
 };
+/** Commits a forced push removed from the branch. */
+const OLD = `0a1b2c3${'0'.repeat(33)}`;
+const OLD2 = `0d4e5f6${'0'.repeat(33)}`;
 const requested = {
   requestId: 'pr-1',
   turnId: 't1',
@@ -142,6 +145,63 @@ describe('branch events', () => {
   it('count more commits than they list', () => {
     const many = { ...branchPushed, commitCount: 400 };
     expect(parseEventPayload('branch.pushed', many).commitCount).toBe(400);
+  });
+
+  it('name, in a forced push, the commits that were rewritten (review of PR 27)', () => {
+    const rebased = {
+      ...branchPushed,
+      forced: true,
+      commits: [
+        { sha: SHA2, subject: 'fix: limit attempts', authoredAt: TS, replaces: OLD2 },
+        { sha: SHA, subject: 'feat: add the challenge', authoredAt: null, replaces: OLD },
+      ],
+    };
+    expect(parseEventPayload('branch.pushed', rebased)).toEqual(rebased);
+    const partly = {
+      ...rebased,
+      commits: [rebased.commits[0], { ...rebased.commits[1], replaces: null }],
+    };
+    expect(parseEventPayload('branch.pushed', partly)).toEqual(partly);
+  });
+
+  it.each([
+    ['a commit without the replaces field', [{ sha: SHA2, subject: 's', authoredAt: null }]],
+    [
+      'a replaced commit that is not a commit id',
+      [{ sha: SHA2, subject: 's', authoredAt: null, replaces: 'HEAD~1' }],
+    ],
+    [
+      'a commit that replaces itself',
+      [{ sha: SHA2, subject: 's', authoredAt: null, replaces: SHA2 }],
+    ],
+    [
+      'a commit that replaces another commit of the same push',
+      [
+        { sha: SHA2, subject: 's', authoredAt: null, replaces: SHA },
+        { sha: SHA, subject: 's', authoredAt: null, replaces: null },
+      ],
+    ],
+    [
+      'two commits that replace the same one',
+      [
+        { sha: SHA2, subject: 's', authoredAt: null, replaces: OLD },
+        { sha: SHA, subject: 's', authoredAt: null, replaces: OLD },
+      ],
+    ],
+  ])('reject, in a forced push, %s', (_name, commits) => {
+    expect(() =>
+      parseEventPayload('branch.pushed', { ...branchPushed, forced: true, commits }),
+    ).toThrow();
+  });
+
+  it('reject a replaced commit in a push that is not forced', () => {
+    const commits = [{ sha: SHA2, subject: 's', authoredAt: null, replaces: OLD }];
+    expect(() =>
+      parseEventPayload('branch.pushed', { ...branchPushed, commitCount: 1, commits }),
+    ).toThrow();
+    expect(() =>
+      parseEventPayload('branch.pushed', { ...branchPushed, forced: true, commits }),
+    ).not.toThrow();
   });
 
   it.each([
@@ -333,9 +393,12 @@ describe('redaction of the new events', () => {
   it('replaces a secret in commit subjects and keeps commit ids', () => {
     const pushed = valid('branch.pushed', {
       ...branchPushed,
-      commits: [{ sha: SHA2, subject: `add ${SECRET}`, authoredAt: TS }],
+      forced: true,
+      commits: [{ sha: SHA2, subject: `add ${SECRET}`, authoredAt: TS, replaces: OLD }],
     });
-    expect(pushed.commits).toEqual([{ sha: SHA2, subject: `add ${REDACTED}`, authoredAt: TS }]);
+    expect(pushed.commits).toEqual([
+      { sha: SHA2, subject: `add ${REDACTED}`, authoredAt: TS, replaces: OLD },
+    ]);
     expect(pushed.headCommit).toBe(SHA2);
     expect(pushed.commitCount).toBe(2);
   });
@@ -449,7 +512,10 @@ describe('redaction of the new events', () => {
       ['branch.created', { ...branchCreated, branch: remote }],
       [
         'branch.pushed',
-        { ...branchPushed, commits: [{ sha: SHA, subject: remote, authoredAt: null }] },
+        {
+          ...branchPushed,
+          commits: [{ sha: SHA, subject: remote, authoredAt: null, replaces: null }],
+        },
       ],
       ['pull_request.requested', { ...requested, body: `git remote -v\norigin ${remote}` }],
       ['pull_request.linked', { ...linked, title: remote.slice(0, 200) }],
