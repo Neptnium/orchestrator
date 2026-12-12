@@ -84,6 +84,16 @@ export async function checkoutReviewCommit(
  * fetched. Unrelated histories, or a clone without `origin/HEAD`, have no
  * merge base: the checkout goes on without one.
  *
+ * Each deepen fetch asks for the default branch by name, without a
+ * destination (`refs/heads/<default>`), next to the refspec that updates
+ * `origin/<default>`. Git leaves a ref out of the request when its
+ * remote-tracking ref already has the remote's commit, and since git 2.54 a
+ * server deepens only the history of the commits asked for: through the
+ * remote-tracking refspec alone, the default branch was never deepened, and a
+ * deepen that reached no shallow commit cut the reviewed commit's history
+ * back to {@link REVIEW_DEEPEN_STEP} commits. A ref without a destination is
+ * always asked for.
+ *
  * @param dir - The clone.
  * @param commit - The reviewed commit.
  * @param signal - Aborts the git commands.
@@ -97,7 +107,8 @@ export async function deepenToMergeBase(
 ): Promise<boolean> {
   const base = await defaultBranchRef(dir, signal);
   if (base === null) return false;
-  const refspecs = ['origin', commit, `+refs/heads/${base.branch}:${base.ref}`];
+  const branch = `refs/heads/${base.branch}`;
+  const refspecs = ['origin', commit, branch, `+${branch}:${base.ref}`];
   for (let step = 0; ; step++) {
     if (await hasMergeBase(dir, base.ref, commit, signal)) return true;
     if (!(await isShallow(dir, signal))) return false;
