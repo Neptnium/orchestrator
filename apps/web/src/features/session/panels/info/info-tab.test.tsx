@@ -187,6 +187,66 @@ describe('Info tab', () => {
     expect(document.querySelector('aside [role="alert"]')).toBeNull();
   });
 
+  it('keeps an archive that arrived while a toggle was saving', async () => {
+    let release: (response: MockResponse) => void = () => undefined;
+    const archivedAt = fixtureTime(119);
+    let session = infoSession;
+    const { streams } = await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.method === 'PATCH'
+          ? new Promise<MockResponse>((resolve) => {
+              release = resolve;
+            })
+          : request.method === 'GET' && request.pathname === `/api/sessions/${INFO_SESSION_ID}`
+            ? json(200, session)
+            : undefined,
+    });
+    const panel = await infoPanel();
+    click(toggle('Archive on merge'));
+    await waitFor(() => toggle('Archive on merge').getAttribute('aria-busy') === 'true');
+    // The session is archived (elsewhere) while the PATCH answer is on its way.
+    session = { ...withAutomation({ archiveOnMerge: true }), archivedAt };
+    streams[0]?.send('status', session);
+    await waitFor(() => hasText('Unavailable while the session is archived.', panel));
+    // The answer was written before the archive: it must not undo it.
+    release(json(200, withAutomation({ archiveOnMerge: true })));
+    await waitFor(() => toggle('Archive on merge').getAttribute('aria-busy') === null);
+    await settle();
+    expect(hasText('Unavailable while the session is archived.', panel)).toBe(true);
+    expect(toggle('Archive on merge').disabled).toBe(true);
+    expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps both toggles when two saves answer out of order', async () => {
+    const held = new Map<string, (response: MockResponse) => void>();
+    await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) => {
+        if (request.method !== 'PATCH') return undefined;
+        const [key] = Object.keys((request.body as { automation: object }).automation);
+        return new Promise<MockResponse>((resolve) => {
+          held.set(key ?? '', resolve);
+        });
+      },
+    });
+    await infoPanel();
+    click(toggle('Automatically fix CI failures'));
+    click(toggle('Archive on merge'));
+    await waitFor(() => held.size === 2);
+    // The server applied the CI change first, then archive on merge; the answers cross.
+    held.get('archiveOnMerge')?.(
+      json(200, withAutomation({ fixCiFailures: false, archiveOnMerge: true })),
+    );
+    await waitFor(() => toggle('Archive on merge').getAttribute('aria-busy') === null);
+    held.get('fixCiFailures')?.(json(200, withAutomation({ fixCiFailures: false })));
+    await waitFor(() => toggle('Automatically fix CI failures').getAttribute('aria-busy') === null);
+    await settle();
+    expect(toggle('Automatically fix CI failures').getAttribute('aria-checked')).toBe('false');
+    expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelector('aside [role="alert"]')).toBeNull();
+  });
+
   it('rolls a toggle back and says why when saving fails', async () => {
     await renderApp({
       route: INFO_ROUTE,

@@ -29,9 +29,12 @@ export interface AutomationToggle {
  * @remarks
  * Optimistic: the switch shows the new value while the request runs. On an
  * error it shows the session's value again (nothing was written to the cache)
- * with the reason. The answer replaces the session in the cache; when it
- * still has the old value (a server that does not apply automation yet
- * ignores the field), the switch shows the server's value and says so.
+ * with the reason. The answer's value of this toggle, and only it, goes into
+ * the cached session: the rest of the answer may be older than what the
+ * cache holds by then (an archive or another toggle whose `status` frame or
+ * answer came first). When the answer still has the old value (a server that
+ * does not apply automation yet ignores the field), the switch shows the
+ * server's value and says so.
  *
  * @param session - The session.
  * @param key - The toggle.
@@ -46,12 +49,18 @@ export function useAutomationToggle(session: SessionDetail, key: AutomationKey):
       setProblem(null);
     },
     onSuccess: (detail, value) => {
-      queryClient.setQueryData(sessionKeys.session(detail.id), detail);
-      const { sandbox: _sandbox, ...summary } = detail;
-      queryClient.setQueryData<SessionSummary[]>(sessionKeys.sessions, (list) =>
-        list?.map((entry) => (entry.id === summary.id ? summary : entry)),
+      const saved = detail.automation[key];
+      const withSaved = <T extends SessionSummary>(entry: T): T => ({
+        ...entry,
+        automation: { ...entry.automation, [key]: saved },
+      });
+      queryClient.setQueryData<SessionDetail>(sessionKeys.session(detail.id), (current) =>
+        current === undefined ? current : withSaved(current),
       );
-      if (detail.automation[key] !== value) {
+      queryClient.setQueryData<SessionSummary[]>(sessionKeys.sessions, (list) =>
+        list?.map((entry) => (entry.id === detail.id ? withSaved(entry) : entry)),
+      );
+      if (saved !== value) {
         setProblem('Not saved: the server kept the previous setting.');
       }
     },

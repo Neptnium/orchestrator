@@ -33,7 +33,9 @@ rows, the pace sentence, the shared tick line).
   stays focusable; an error, or an answer that kept the old value (a server
   that ignores `automation`), puts the server's value back with the reason.
   Disabled with a reason for archived sessions, without git host, and for
-  sessions that are not a project's workers.
+  sessions that are not a project's workers. Only the saved toggle's value from the answer goes into the cached
+  session: the rest of an answer may be older than a `status` frame or
+  another answer that came first.
 - **Usage.** One meter per reported window and model; "unknown" without a
   percentage; expired readings hidden. The tick's label is written once under
   the meters when they share it, with the reset time on phones. One sentence
