@@ -133,8 +133,10 @@ export class AutomationsService {
         },
         1,
       );
-      const project = await this.projects.requireOwned({ id: ownerId }, existing.project_id, tx);
-      await this.checkAgent(tx, ownerId, project.settings, request.agent ?? existing.agent);
+      if (request.agent !== undefined || request.enabled === true) {
+        const project = await this.projects.requireOwned({ id: ownerId }, existing.project_id, tx);
+        await this.checkAgent(tx, ownerId, project.settings, request.agent ?? existing.agent);
+      }
       const changes: UpdateObject<Database, 'automations'> = { updated_at: sql<Date>`now()` };
       if (request.name !== undefined) changes.name = request.name;
       if (request.prompt !== undefined) changes.prompt = request.prompt;

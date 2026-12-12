@@ -16,6 +16,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       agent jsonb not null,
       enabled boolean not null,
       last_admitted_start_at timestamptz,
+      last_admitted_trigger text,
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );

@@ -3550,8 +3550,8 @@ the protocol: `driver_unavailable` when the driver is not available,
 to be complete), `unsupported_effort` when the catalog lists the model (for
 a `null` model, the driver's default one) and its `supportedEfforts` lack
 the effort. The server checks each role a settings change names, and the
-resolved agent of an automation when it is saved; any problem refuses the
-request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and
+resolved agent of an automation when it is created, changed to a different
+agent, or enabled. Any problem refuses the request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and
 every problem with its `role` and `field`).
 
 ### Scripts
@@ -3803,7 +3803,10 @@ up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
    (`previous_run_active`): runs never overlap, and a manual run then
    answers 409 `run_in_progress`. Under the same per-automation lock, compare
    the prospective start with the last admitted run's `startedAt` using
-   `hasAutomationRunIntervalElapsed`. If the interval has not elapsed,
+   `hasAutomationRunIntervalElapsed`. Between two scheduled runs, compare
+   their starts at UTC minute precision so sub-minute pickup jitter does not
+   skip an on-time firing. When either run is manual, compare the exact
+   timestamps. If the interval has not elapsed,
    record `skipped` with `minimum_interval` and answer a manual request with
    409 `run_too_soon`. A skip leaves the last admitted start untouched, and
    pruning run history must preserve that timestamp. Otherwise reserve the

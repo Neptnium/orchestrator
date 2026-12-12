@@ -341,6 +341,8 @@ export interface AutomationsTable {
   enabled: boolean;
   /** Latest admitted start, kept independently of skips and history pruning. */
   last_admitted_start_at: ColumnType<Date | null, undefined, Date | string>;
+  /** Trigger of the latest admitted start, kept with its timestamp. */
+  last_admitted_trigger: ColumnType<AutomationRunTrigger | null, undefined, AutomationRunTrigger>;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
 }

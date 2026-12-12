@@ -597,3 +597,96 @@ it('enforces the admission interval for both triggers after skips and history pr
   if (refused === undefined) throw new Error('Expected the concurrent request to be refused');
   await expectError(refused, 409, 'run_in_progress');
 });
+
+it('allows renaming and disabling an automation after its saved agent becomes unavailable', async () => {
+  const { id } = await project();
+  const automation = await create(id);
+  const path = `/api/automations/${automation.id}`;
+  // Simulate an automation saved when this driver was available.
+  await db
+    .updateTable('automations')
+    .set({ agent: JSON.stringify({ driver: 'claude-code' }) })
+    .where('id', '=', automation.id)
+    .execute();
+
+  expect(await api.json('PATCH', path, { name: 'Renamed' })).toMatchObject({
+    name: 'Renamed',
+    enabled: true,
+  });
+  expect(await api.json('PATCH', path, { enabled: false })).toMatchObject({
+    enabled: false,
+    nextRunAt: null,
+  });
+  expect((await jobs().automationSchedules()).some((row) => row.key === automation.id)).toBe(false);
+  for (const patch of [{ enabled: true }, { agent: { driver: 'claude-code' } }]) {
+    const response = await api.request('PATCH', path, patch);
+    expect(response.status).toBe(422);
+    expect(AgentSettingsApiErrorSchema.parse(await response.json())).toMatchObject({
+      code: 'invalid_agent',
+    });
+  }
+});
+
+it.each([
+  { pickupDelay: 700, status: 'running', reason: null },
+  { pickupDelay: 120_700, status: 'skipped', reason: 'minimum_interval' },
+] as const)(
+  'handles a scheduled pickup delay of $pickupDelay ms',
+  async ({ pickupDelay, status, reason }) => {
+    const { id } = await project();
+    const automation = await create(id, {
+      enabled: false,
+      schedule: { cron: '*/15 * * * *', timeZone: 'UTC' },
+    });
+    // The test supplies both firings. Keep the live cron schedule out of pg-boss.
+    await db
+      .updateTable('automations')
+      .set({ enabled: true })
+      .where('id', '=', automation.id)
+      .execute();
+    const firstSlot = Date.parse('2026-01-21T01:15:00.000Z');
+    const secondSlot = firstSlot + minimumIntervalMs;
+    const fire = async (occurrence: number) => {
+      const scheduledFor = new Date(occurrence);
+      await db.transaction().execute(async (tx) => {
+        const job = await jobs().send(
+          'automation.run',
+          { automationId: automation.id },
+          { db: tx },
+        );
+        await sql`update pgboss.job set created_on = ${scheduledFor} where id = ${job}`.execute(tx);
+      });
+      return waitFor(
+        async () =>
+          (await history(automation.id)).runs.find(
+            (run) => run.trigger === 'schedule' && run.scheduledFor === scheduledFor.toISOString(),
+          ),
+        'recorded scheduled firing',
+      );
+    };
+
+    currentTime = firstSlot + pickupDelay;
+    const first = await fire(firstSlot);
+    const { session, runner, prompt } = await connect(
+      await runState(automation.id, first.id, 'running'),
+    );
+    await runner.emit(session.id, 4, [
+      { type: 'prompt.cancelled', payload: { commandId: prompt.commandId, reason: 'user' } },
+    ]);
+    await runState(automation.id, first.id, 'cancelled');
+
+    currentTime = secondSlot + 300;
+    await expectError(
+      await api.request('POST', `/api/automations/${automation.id}/run`),
+      409,
+      'run_too_soon',
+    );
+    const second = await fire(secondSlot);
+    const actualStatus =
+      second.status === 'starting'
+        ? (await runState(automation.id, second.id, 'running')).status
+        : second.status;
+    expect(actualStatus).toBe(status);
+    expect(second).toMatchObject({ reason, startedAt: now().toISOString() });
+  },
+);

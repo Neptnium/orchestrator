@@ -32,6 +32,10 @@ const ACTIVE = ['starting', 'running'] as const;
 
 class ReservationLost extends Error {}
 
+function startOfUtcMinute(instant: Date): Date {
+  return new Date(Math.floor(instant.getTime() / 60_000) * 60_000);
+}
+
 /** Records scheduled and manual runs, launches workers and follows their prompt outcomes. */
 @Injectable()
 export class AutomationRunsService {
@@ -55,10 +59,10 @@ export class AutomationRunsService {
     await this.jobs.work('automation.run', async ({ automationId }, job) => {
       // pg-boss's default cron delivery window is the minute containing the
       // occurrence. createdOn survives retries, unlike the job's start time.
-      const minute = Math.floor(job.createdOn.getTime() / 60_000) * 60_000;
+      const firing = startOfUtcMinute(job.createdOn);
       const signal = await this.jobs.attemptSignal(this.db, job);
       await this.db.transaction().execute(async (tx) => {
-        await this.reserve(tx, automationId, 'schedule', new Date(minute));
+        await this.reserve(tx, automationId, 'schedule', firing);
         await this.jobs.complete(tx, job, signal);
       });
     });
@@ -176,7 +180,12 @@ export class AutomationRunsService {
     let owned = tx
       .selectFrom('automations')
       .innerJoin('projects', 'projects.id', 'automations.project_id')
-      .select(['automations.enabled', 'automations.last_admitted_start_at', 'projects.archived_at'])
+      .select([
+        'automations.enabled',
+        'automations.last_admitted_start_at',
+        'automations.last_admitted_trigger',
+        'projects.archived_at',
+      ])
       .where('automations.id', '=', automationId);
     if (ownerId !== undefined) owned = owned.where('projects.owner_id', '=', ownerId);
     const automation = await owned.forUpdate('automations').forShare('projects').executeTakeFirst();
@@ -203,9 +212,16 @@ export class AutomationRunsService {
       (active.status === 'starting' ||
         (await followAutomationRun(tx, active, this.now)) === 'running');
     const started = this.now();
+    const previousStart = automation.last_admitted_start_at;
+    // Cron fires on UTC minute boundaries. Compare consecutive scheduled
+    // starts at that precision so pickup jitter does not skip an on-time fire.
+    // Keep exact elapsed time whenever a manual run participates.
+    const scheduledPair = trigger === 'schedule' && automation.last_admitted_trigger === 'schedule';
+    const admissionTime = (instant: Date) =>
+      (scheduledPair ? startOfUtcMinute(instant) : instant).toISOString();
     const intervalElapsed = hasAutomationRunIntervalElapsed(
-      automation.last_admitted_start_at?.toISOString() ?? null,
-      started.toISOString(),
+      previousStart === null ? null : admissionTime(previousStart),
+      admissionTime(started),
     );
     const reason =
       automation.archived_at !== null
@@ -235,7 +251,7 @@ export class AutomationRunsService {
     if (run.status === 'starting') {
       await tx
         .updateTable('automations')
-        .set({ last_admitted_start_at: started })
+        .set({ last_admitted_start_at: started, last_admitted_trigger: trigger })
         .where('id', '=', automationId)
         .execute();
       await this.queueLaunch(tx, run.id);
