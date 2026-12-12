@@ -305,6 +305,13 @@ describe('session page', () => {
       route: routeOf('elf-run'),
       streams: { [fixture.summary.id]: { status: sessionDetail(fixture), events } },
     });
+    // The command block is drawn once the call is opened.
+    const line = await waitFor(() =>
+      Array.from(document.querySelectorAll('button')).find((button) =>
+        button.textContent.includes('pnpm --filter elf-run test'),
+      ),
+    );
+    click(line);
     const link = await waitFor(() => named<HTMLAnchorElement>('a', 'Open the full output'));
     expect(link.getAttribute('href')).toBe(
       `/api/sessions/${fixture.summary.id}/events/${resultSeq}/output`,

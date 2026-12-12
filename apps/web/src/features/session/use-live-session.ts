@@ -7,11 +7,12 @@ import {
 } from '@app/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { buildTimeline, type Timeline } from '../../lib/timeline';
 import { useSessionStream, type StreamState } from '../../lib/use-session-stream';
 import { meQuery } from '../auth/queries';
 import { sessionStreamPath } from './api';
 import { sessionKeys, sessionQuery } from './queries';
+import type { Timeline } from './timeline/items';
+import { useTimeline } from './timeline/use-timeline';
 
 /** Value of {@link useLiveSession}. */
 export interface LiveSession {
@@ -78,7 +79,7 @@ export function useLiveSession(sessionId: string): LiveSession {
       void queryClient.query({ ...meQuery(), staleTime: 0 }).catch(() => undefined);
     },
   });
-  const timeline = useMemo(() => buildTimeline(stream.events), [stream.events]);
+  const timeline = useTimeline(stream.events);
   const folded = useMemo(() => foldSessionActivity(stream.events).activity, [stream.events]);
   return {
     session,

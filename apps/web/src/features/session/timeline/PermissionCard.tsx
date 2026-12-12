@@ -1,7 +1,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useId } from 'react';
 import { errorMessage } from '../../../lib/http';
-import type { PermissionItem } from '../../../lib/timeline';
+import type { PermissionItem } from './items';
 import { Button } from '../../../ui/Button';
 import { Icon } from '../../../ui/Icon';
 import { answerPermission } from '../api';

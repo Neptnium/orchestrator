@@ -4,8 +4,9 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, click, render } from '../../../../test/dom';
 import { makeEvent } from '../../../../test/fixtures';
-import { buildTimeline, type TimelineItem } from '../../../lib/timeline';
-import { TimelineItemView } from './TimelineItemView';
+import { buildTimeline } from './fold';
+import type { TimelineItem } from './items';
+import { TimelineRow } from './TimelineRow';
 
 afterEach(cleanup);
 
@@ -31,7 +32,7 @@ const opening = [
  * @param items - Items to render.
  * @returns The container.
  */
-function renderItems(items: TimelineItem[]): HTMLElement {
+function renderItems(items: readonly TimelineItem[]): HTMLElement {
   const client = new QueryClient();
   const wrap = (node: ReactNode) => (
     <QueryClientProvider client={client}>{node}</QueryClientProvider>
@@ -41,7 +42,7 @@ function renderItems(items: TimelineItem[]): HTMLElement {
       <ol>
         {items.map((item) => (
           <li key={item.key}>
-            <TimelineItemView sessionId="00000002-0000-4000-8000-000000000001" item={item} />
+            <TimelineRow sessionId="00000002-0000-4000-8000-000000000001" item={item} />
           </li>
         ))}
       </ol>,
@@ -49,7 +50,7 @@ function renderItems(items: TimelineItem[]): HTMLElement {
   ).container;
 }
 
-describe('TimelineItemView', () => {
+describe('TimelineRow', () => {
   it('collapses reasoning to a line that expands to the text', () => {
     const { items } = buildTimeline([
       ...opening,
@@ -98,6 +99,37 @@ describe('TimelineItemView', () => {
     expect(document.getElementById(line.getAttribute('aria-controls')!)?.textContent).toContain(
       'exit 2',
     );
+  });
+
+  it('shows the whole input of an edit logged before the rich timeline', () => {
+    const { items } = buildTimeline([
+      ...opening,
+      makeEvent(5, 'tool.call', {
+        turnId: 't-1',
+        toolCallId: 'c-1',
+        name: 'Edit',
+        title: 'Edit challenge.toml',
+        kind: 'edit',
+        input: { file_path: 'challenge.toml', old_string: 'submissions = 5', new_string: '' },
+      }),
+      makeEvent(6, 'tool.result', {
+        turnId: 't-1',
+        toolCallId: 'c-1',
+        status: 'completed',
+        output: '',
+      }),
+    ]);
+    const container = renderItems(items);
+    const line = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent.includes('Edit challenge.toml'),
+    )!;
+    click(line);
+    const input = document
+      .getElementById(line.getAttribute('aria-controls')!)
+      ?.querySelector('pre[aria-label="Edit input"]');
+    expect(input?.textContent).toContain('"file_path": "challenge.toml"');
+    expect(input?.textContent).toContain('"old_string": "submissions = 5"');
+    expect(input?.textContent).toContain('"new_string": ""');
   });
 
   it('shows agent errors and how the session ended', () => {

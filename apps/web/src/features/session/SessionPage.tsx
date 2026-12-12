@@ -6,7 +6,7 @@ import {
   type SessionStatus,
 } from '@app/protocol';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { SESSION_STATUS_LABELS, SESSION_STATUS_TONES } from '../../lib/status';
 import type { StreamState } from '../../lib/use-session-stream';
@@ -21,10 +21,13 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { Spinner } from '../../ui/Spinner';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
-import { ChatTimeline, type QueuedPrompt } from './chat/ChatTimeline';
 import { Composer } from './chat/Composer';
 import { NewTaskButton } from './NewTaskButton';
 import { SessionActivityIcon } from './SessionActivityIcon';
+import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
+import { JumpToLatest } from './timeline/JumpToLatest';
+import { useReviewTarget } from './timeline/review-target';
+import { TaskStrip } from './timeline/TaskStrip';
 import { useLiveSession } from './use-live-session';
 
 /** Classes of the phone top bar's 44px buttons. */
@@ -182,7 +185,14 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   );
   const queued = sent.filter((prompt) => !echoed.has(prompt.commandId));
   const title = session === undefined ? 'Session' : sessionDisplayTitle(session);
-  useStickToBottom(scrollRef, `${timeline.lastSeq}:${timeline.items.length}:${queued.length}`);
+  // What the conversation draws: the items (kept as is by events that change
+  // none, such as task progress), the thinking row, the queued prompts.
+  const conversation = useMemo(
+    () => [timeline.items, timeline.activeTurnId, queued.length] as const,
+    [timeline.items, timeline.activeTurnId, queued.length],
+  );
+  const { unseen, jumpToLatest } = useStickToBottom(scrollRef, conversation, timeline.tasks.length);
+  const onReview = useReviewTarget();
 
   useEffect(() => {
     document.title = `${title} · ${APP_DISPLAY_NAME}`;
@@ -237,18 +247,25 @@ export function SessionPage({ sessionId }: SessionPageProps) {
             Session status: {SESSION_STATUS_LABELS[status]}
           </p>
           <StreamIndicator state={streamState} />
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-7 mobile:px-4">
+          <div
+            ref={scrollRef}
+            tabIndex={-1}
+            className="min-h-0 flex-1 overflow-y-auto px-7 outline-none mobile:px-4"
+          >
             <div className="mx-auto flex min-h-full w-full max-w-chat flex-col justify-end pt-5 pb-3.5 mobile:pt-3">
               <ChatTimeline
                 sessionId={sessionId}
                 timeline={timeline}
                 queued={queued}
                 status={status}
+                onReview={onReview}
               />
             </div>
           </div>
           <div className="flex-none px-7 pb-5 mobile:px-3 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
-            <div className="mx-auto w-full max-w-chat">
+            <div className="relative mx-auto w-full max-w-chat">
+              {unseen && <JumpToLatest onJump={jumpToLatest} />}
+              <TaskStrip tasks={timeline.tasks} />
               <Composer sessionId={sessionId} status={status} onSent={onSent} />
             </div>
           </div>

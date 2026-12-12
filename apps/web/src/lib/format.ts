@@ -1,5 +1,3 @@
-import type { TerminalItem } from './timeline';
-
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ['year', 365 * 24 * 3600],
   ['month', 30 * 24 * 3600],
@@ -119,13 +117,25 @@ const TERMINAL_REASONS: Record<string, string> = {
   protocol_error: 'protocol error',
 };
 
+/** How a session ended: the facts of its terminal event that {@link describeTerminal} reads. */
+export interface TerminalFacts {
+  /** Terminal status. */
+  status: 'stopped' | 'crashed' | 'failed';
+  /** The event's reason code. */
+  reason: string;
+  /** Exit code of the sandbox, when known. */
+  exitCode: number | null;
+  /** Whether the sandbox was killed for running out of memory. */
+  oomKilled: boolean;
+}
+
 /**
  * Describes how a session ended, for the header and the timeline banner.
  *
- * @param item - Terminal timeline item.
+ * @param item - The terminal event's facts (a terminal timeline item).
  * @returns One sentence, e.g. "Crashed: the sandbox ran out of memory (exit code 137, OOM killed)."
  */
-export function describeTerminal(item: TerminalItem): string {
+export function describeTerminal(item: TerminalFacts): string {
   const label = { stopped: 'Stopped', crashed: 'Crashed', failed: 'Failed' }[item.status];
   const reason = TERMINAL_REASONS[item.reason] ?? item.reason;
   const facts: string[] = [];
