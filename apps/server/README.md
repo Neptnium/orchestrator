@@ -25,6 +25,7 @@ through the socket proxy.
 | `src/usage/`            | Usage projection and authenticated account usage API                    |
 | `src/sandboxes/`        | Sandbox lifecycle: provisioning and stop jobs, crash monitor            |
 | `src/runner-gateway/`   | Runner WebSocket: auth, hello/welcome, acks, commands, inbound budget   |
+| `src/browser/`          | Live browser: command route, viewer WebSocket, relay of frames          |
 | `src/sandbox/`          | `SandboxProvider` interface and `DockerSandboxProvider`                 |
 | `src/bus/`, `src/blob/` | `EventBus` and `BlobStore` interfaces and implementations               |
 | `src/pull-requests/`    | Pull request of each worker: sync job, stored copy, toggles, webhook    |
@@ -477,6 +478,17 @@ page byte limit. An event larger than the page limit yields an omission marker
 at its original sequence. When the response buffer fills, subsequent writes
 and page reads wait for drain. The server disconnects a reader after 30 seconds
 without drain, and the client can resume from its last received event id.
+
+The browser viewer stream (`GET /api/sessions/:id/browser/stream`) is a
+WebSocket, and a WebSocket handshake is not subject to the same-origin
+policy. The server applies the rule of mutations to it: cross-site fetch
+metadata is refused and a supplied `Origin` must match the expected origin
+(403). It then needs the login cookie (401) and a session the user owns
+(404). A request without `Origin` is not a browser's and still needs the
+cookie. While the stream is open the login is rechecked every second, and
+the stream closes within about two seconds of a logout, a revocation or an
+expiry. Until `ws` takes over, the raw socket of an upgrade has an `error`
+listener, added before the first `await`.
 
 ## Running outside Docker
 
