@@ -10,8 +10,8 @@ import type { ToolProgress, ToolRequest, ToolResponse } from './tool-protocol.js
 export interface AskWaits {
   /** From the connection to the answer, or to the first progress line. */
   firstMs: number;
-  /** From each progress line to the answer; `firstMs` when absent. */
-  afterProgressMs?: number;
+  /** From each progress line to the answer; null suspends the deadline, absent uses `firstMs`. */
+  afterProgressMs?: number | null;
 }
 
 /**
@@ -47,8 +47,9 @@ export function ask(
       if (outcome instanceof Error) reject(outcome);
       else resolve(outcome);
     };
-    const arm = (ms: number): void => {
+    const arm = (ms: number | null): void => {
       clearTimeout(timer);
+      if (ms === null) return;
       timer = setTimeout(() => {
         settle(new Error('the runner did not answer in time'));
       }, ms);
@@ -74,7 +75,9 @@ export function ask(
           settle(message as ToolResponse);
           return;
         }
-        if (message.progress !== undefined) arm(waits.afterProgressMs ?? waits.firstMs);
+        if (message.progress !== undefined) {
+          arm(waits.afterProgressMs === undefined ? waits.firstMs : waits.afterProgressMs);
+        }
       }
     });
     socket.on('error', (error) => {

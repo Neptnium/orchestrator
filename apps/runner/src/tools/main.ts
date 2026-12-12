@@ -31,6 +31,7 @@ import {
 } from './tool-protocol.js';
 import { submitReview } from './submit-review.js';
 import { ask, readStdin } from './tool-client.js';
+import { orchestratorCommands, runOrchestratorCommand } from '../orchestrator/commands.js';
 
 /** How long the credential helper waits for the runner (its own wait is 30 s). */
 const CREDENTIAL_WAIT_MS = 40_000;
@@ -181,8 +182,16 @@ switch (tool) {
   case 'submit-review':
     exitCode = await submitReview(rest);
     break;
-  default:
-    process.stderr.write('Usage: tools.mjs git-credential|pr|submit-review …\n');
-    exitCode = TOOL_EXIT_USAGE;
+  default: {
+    const op = orchestratorCommands.find((name) => name === tool);
+    if (op === undefined) {
+      process.stderr.write(
+        `Usage: tools.mjs git-credential|pr|submit-review|${orchestratorCommands.join('|')} …\n`,
+      );
+      exitCode = TOOL_EXIT_USAGE;
+    } else {
+      exitCode = await runOrchestratorCommand(op, rest);
+    }
+  }
 }
 process.exitCode = exitCode;

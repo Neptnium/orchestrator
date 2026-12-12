@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   choosePermissionOption,
   decideApproval,
+  decideOrchestratorToolApproval,
   DEFAULT_APPROVAL_MODE,
   MAX_PULL_REQUEST_BODY_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
@@ -15,6 +16,9 @@ import {
   type EventPayload,
   parseEventPayload,
   type EventBody,
+  type OrchestratorRequestMessage,
+  type OrchestratorToolOp,
+  type OrchestratorToolResult,
   type RunnerCommand,
 } from '@app/protocol';
 import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
@@ -38,6 +42,8 @@ import { DriverUnavailableError } from '../drivers/agent-process.js';
 import type { DriverFactory, DriverOptions } from '../drivers/registry.js';
 import { errorMessage, type Logger } from '../log.js';
 import { secrets } from '../secrets.js';
+import { toolError } from '../orchestrator/requests.js';
+import { TurnTextRedaction } from '../redaction/turn-text.js';
 import { turnIdFor, type QueuedPrompt, type SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
 import { GitCredentialBroker, type GitCredentialAction } from '../git/credential-broker.js';
@@ -77,6 +83,8 @@ export const PUSH_DETECTION_TIMEOUT_MS = 30_000;
 export interface SessionGitDeps {
   /** Where the runner's tools are. */
   tools: ToolPaths;
+  /** Whether the orchestrator command wrappers and socket are ready. */
+  orchestratorTools?: boolean;
   /** Base URL of the server's HTTP API, `http(s)://host[:port][/prefix]`. */
   serverUrl: string;
   /** The sandbox's runner token, for the git credential route. */
@@ -149,6 +157,7 @@ interface ActiveTurn {
   controller: AbortController;
   permissions: Map<string, PendingPermission>;
   toolKinds: Map<string, ToolKind>;
+  redaction: TurnTextRedaction;
   finished: boolean;
   /** Set when a fatal driver error stopped this turn: reported with stop reason `error`. */
   fatal?: boolean;
@@ -172,6 +181,7 @@ interface ActiveTask {
  * nothing more.
  */
 export class SessionRuntime {
+  private readonly recordingSpawns = new Map<string, Promise<boolean>>();
   private readonly tasks = new Map<string, ActiveTask>();
   private lastUsage: EventPayload<'usage.updated'> | null = null;
   private agent: AgentSession | null = null;
@@ -1134,7 +1144,13 @@ export class SessionRuntime {
         env:
           this.deps.git === undefined
             ? GIT_NO_PROMPT_ENV
-            : agentToolEnvironment(this.deps.git.tools, this.sessionId),
+            : agentToolEnvironment(
+                this.deps.git.tools,
+                this.sessionId,
+                undefined,
+                this.deps.git.orchestratorTools === true &&
+                  this.store.state.session.role === 'orchestrator',
+              ),
         settings: this.settings,
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
@@ -1320,6 +1336,10 @@ export class SessionRuntime {
       controller: new AbortController(),
       permissions: new Map(),
       toolKinds: new Map(),
+      redaction: new TurnTextRedaction(secrets, (event) => {
+        const body = this.boundedDriverEvent(event, turnId);
+        if (body !== null) void this.writeEvent(body);
+      }),
       finished: false,
     };
     this.turn = active;
@@ -1393,6 +1413,7 @@ export class SessionRuntime {
         usage = result.usage;
       }
     } catch (error) {
+      active.redaction.finish(false);
       if (error instanceof FatalDriverError) {
         await this.failAgent(error, turnId);
         stopReason = 'error';
@@ -1413,6 +1434,8 @@ export class SessionRuntime {
       }
     }
     active.finished = true;
+    if (active.fatal === true) stopReason = 'error';
+    active.redaction.finish(stopReason === 'end_turn');
     if (before !== null && !this.halted) {
       const after = await snapshotTurnFiles(workdir, this.filesAbort.signal, filesDeadlineMs);
       if (after !== null) {
@@ -1427,7 +1450,6 @@ export class SessionRuntime {
         if (files !== null) await this.emitFilesChanged(files);
       }
     }
-    if (active.fatal === true) stopReason = 'error';
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;
     this.reviews.end(turnId);
@@ -1514,7 +1536,7 @@ export class SessionRuntime {
       attachments: prompt.attachments,
       ...(prompt.source === undefined ? {} : { source: prompt.source }),
       signal: active.controller.signal,
-      emit: (event: DriverEvent) => {
+      emit: (event: DriverEvent, writerId?: string) => {
         if (active.finished) {
           this.deps.log.warn('Ignoring a driver event emitted after its turn ended', {
             type: event.type,
@@ -1525,6 +1547,16 @@ export class SessionRuntime {
           throw new Error(`Drivers may not emit "${event.type}" events`);
         }
         switch (event.type) {
+          case 'assistant.delta':
+          case 'reasoning.delta':
+            active.redaction.push(
+              {
+                type: event.type,
+                payload: parseEventPayload(event.type, event.payload),
+              },
+              writerId,
+            );
+            return;
           case 'task.started':
           case 'task.updated':
           case 'task.ended':
@@ -1603,14 +1635,19 @@ export class SessionRuntime {
    *
    * @param active - The turn.
    * @param request - What the driver asks.
+   * @param orchestrator - The operation and local socket lifetime for an orchestrator command.
    * @returns The decision given to the driver.
    * @throws ZodError when the request does not match the protocol schema.
    */
   private requestPermission(
     active: ActiveTurn,
     request: PermissionRequest,
+    orchestrator?: { op: OrchestratorToolOp; signal: AbortSignal },
   ): Promise<PermissionDecision> {
-    const signal = active.controller.signal;
+    const signal =
+      orchestrator === undefined
+        ? active.controller.signal
+        : AbortSignal.any([active.controller.signal, orchestrator.signal]);
     if (signal.aborted || active.finished) {
       return Promise.resolve({ decision: 'deny', optionId: null });
     }
@@ -1640,15 +1677,21 @@ export class SessionRuntime {
     }
     const requested = this.emit({ type: 'permission.requested', payload });
     const automatic =
-      this.approvalMode === undefined
-        ? undefined
-        : decideApproval(this.approvalMode, {
-            options: payload.options,
-            toolKind:
-              request.toolCallId === null
-                ? null
-                : (active.toolKinds.get(request.toolCallId) ?? null),
-          });
+      orchestrator !== undefined
+        ? decideOrchestratorToolApproval(
+            this.approvalMode ?? DEFAULT_APPROVAL_MODE,
+            orchestrator.op,
+            payload.options,
+          )
+        : this.approvalMode === undefined
+          ? undefined
+          : decideApproval(this.approvalMode, {
+              options: payload.options,
+              toolKind:
+                request.toolCallId === null
+                  ? null
+                  : (active.toolKinds.get(request.toolCallId) ?? null),
+            });
     if (automatic?.action === 'allow') {
       const { decision, optionId } = automatic.choice;
       const resolved = this.emit({
@@ -1675,6 +1718,96 @@ export class SessionRuntime {
       active.permissions.set(requestId, { options: payload.options, settle });
       signal.addEventListener('abort', onAbort, { once: true });
     });
+  }
+
+  /**
+   * Applies the session's tool approval policy, relays an orchestrator request and records a spawn.
+   * @param message - The validated request of this session.
+   * @param send - Relays the request to the server and waits for its result.
+   * @param waitingForPermission - Extends the CLI's deadline while a user can answer.
+   * @param signal - Aborted when the CLI disconnects.
+   * @returns The tool result.
+   */
+  async orchestratorTool(
+    message: OrchestratorRequestMessage,
+    send: (message: OrchestratorRequestMessage) => Promise<OrchestratorToolResult>,
+    waitingForPermission: () => void,
+    signal: AbortSignal,
+  ): Promise<OrchestratorToolResult> {
+    const closed = (): boolean => this.halted || this.store.state.detached !== null;
+    if (closed()) {
+      return toolError('session_closed', 'The orchestrator session has ended.');
+    }
+    const { request } = message;
+    const active = this.turn?.finished === false ? this.turn : null;
+    const turnEnded = (): boolean =>
+      active !== null && (active.finished || active.controller.signal.aborted);
+    const options: PermissionOption[] = [
+      { optionId: 'allow', label: 'Allow once', kind: 'allow_once' },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once' },
+    ];
+    const mode = this.approvalMode ?? DEFAULT_APPROVAL_MODE;
+    const approval = decideOrchestratorToolApproval(mode, request.op, options);
+    if (active !== null) {
+      if (approval.action === 'ask') waitingForPermission();
+      const { decision } = await this.requestPermission(
+        active,
+        {
+          toolCallId: null,
+          title: request.op,
+          description:
+            request.op === 'create_worker'
+              ? request.title
+              : 'workerSessionId' in request
+                ? request.workerSessionId
+                : null,
+          options,
+        },
+        { op: request.op, signal },
+      );
+      if (decision !== 'allow') return toolError('forbidden', 'The tool call was not approved.');
+    } else if (approval.action === 'ask') {
+      return toolError('forbidden', 'This operation needs approval during an active turn.');
+    }
+    if (closed() || signal.aborted || turnEnded()) {
+      return toolError('session_closed', 'The tool call ended before it could be sent.');
+    }
+    const result = await send(message);
+    if (!closed() && result.status === 'ok' && result.response.op === 'create_worker') {
+      const { worker } = result.response;
+      const {
+        sessionId: workerSessionId,
+        title,
+        driver,
+        model,
+        effort,
+        approvalMode,
+        branch,
+      } = worker;
+      if (!this.store.recovered.spawnedWorkerIds.has(workerSessionId)) {
+        let recording = this.recordingSpawns.get(workerSessionId);
+        if (recording === undefined) {
+          recording = this.emit({
+            type: 'worker.spawned',
+            payload: {
+              requestId: message.requestId,
+              turnId: active?.turnId ?? null,
+              toolCallId: null,
+              workerSessionId,
+              title,
+              driver,
+              model,
+              effort,
+              approvalMode,
+              branch,
+            },
+          }).finally(() => this.recordingSpawns.delete(workerSessionId));
+          this.recordingSpawns.set(workerSessionId, recording);
+        }
+        await recording;
+      }
+    }
+    return result;
   }
 
   /**
@@ -1802,6 +1935,16 @@ export class SessionRuntime {
   }
 
   /**
+   * Records an intervening event after any pending turn text.
+   * @param body - Event type and payload.
+   * @returns True when the event is on disk.
+   */
+  private emit(body: EventBody): Promise<boolean> {
+    this.turn?.redaction.pause();
+    return this.writeEvent(body);
+  }
+
+  /**
    * Appends an event to the buffer and notifies the runner. Does nothing once
    * halted. A failed write stops the runtime (`failStorage`):
    * the history would otherwise silently miss the event while the agent goes on.
@@ -1809,7 +1952,7 @@ export class SessionRuntime {
    * @param body - Event type and payload.
    * @returns True when the event is on disk.
    */
-  private async emit(body: EventBody): Promise<boolean> {
+  private async writeEvent(body: EventBody): Promise<boolean> {
     if (this.halted) return false;
     try {
       // Known secret values never enter the history (F07).

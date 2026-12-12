@@ -44,6 +44,13 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     // The session parses the document and says what is wrong with it.
     document: z.string().max(MAX_REVIEW_DOCUMENT_BYTES),
   }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('orchestrator'),
+    sessionId: IdSchema,
+    requestId: z.string().max(100),
+    request: z.unknown(),
+  }),
 ]);
 
 /** A validated tool request. */
@@ -56,6 +63,7 @@ export type ParsedToolRequest = z.infer<typeof ToolRequestSchema>;
 export type ToolHandler = (
   request: ParsedToolRequest,
   progress: (event: ToolProgress['progress']) => void,
+  signal: AbortSignal,
 ) => Promise<ToolResponse>;
 
 /**
@@ -126,7 +134,11 @@ export class ToolServer {
 
   private serve(socket: Socket, handler: ToolHandler, log: Logger): void {
     this.sockets.add(socket);
-    socket.on('close', () => this.sockets.delete(socket));
+    const disconnected = new AbortController();
+    socket.on('close', () => {
+      this.sockets.delete(socket);
+      disconnected.abort();
+    });
     // A tool that disconnects early must not crash the runner.
     socket.on('error', () => undefined);
     socket.setTimeout(TOOL_REQUEST_READ_TIMEOUT_MS, () => socket.destroy());
@@ -161,7 +173,7 @@ export class ToolServer {
       const progress = (event: ToolProgress['progress']): void => {
         if (!socket.destroyed) socket.write(`${JSON.stringify({ progress: event })}\n`);
       };
-      handler(request, progress).then(reply, (error: unknown) => {
+      handler(request, progress, disconnected.signal).then(reply, (error: unknown) => {
         log.error('Tool request failed', { tool: request.tool, error: errorMessage(error) });
         reply({ exitCode: 1, stdout: '', stderr: 'The runner could not answer\n' });
       });

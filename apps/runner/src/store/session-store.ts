@@ -18,6 +18,7 @@ import {
   type EventBody,
   type EventPayload,
   type SessionEvent,
+  SessionRoleSchema,
 } from '@app/protocol';
 import { z } from 'zod';
 import { createLogger, errorMessage, type Logger } from '../log.js';
@@ -57,6 +58,7 @@ export const SessionStateSchema = z.object({
     model: ModelIdSchema.nullable().optional(),
     effort: AgentEffortSchema.nullable().optional(),
     approvalMode: ApprovalModeSchema.optional(),
+    role: SessionRoleSchema.optional(),
     /** The session's branch (`session.attach`), checked out once the workspace is ready. */
     branch: GitBranchNameSchema.optional(),
     /** Branch to start `branch` from; absent: the cloned one. */
@@ -129,6 +131,7 @@ export const SessionStateSchema = z.object({
       lastPushedHead: GitShaSchema.nullable().optional(),
       /** The pending pull request command's id, when its event is in the compacted prefix. */
       pullRequestCommandIds: z.array(z.string()).optional(),
+      spawnedWorkerIds: z.array(IdSchema).optional(),
     })
     .optional(),
 });
@@ -166,6 +169,8 @@ export class CompactedHistoryError extends Error {}
  * loaded after a runner restart.
  */
 export interface LogSummary {
+  /** Workers already recorded in the orchestrator's timeline. */
+  spawnedWorkerIds: Set<string>;
   /** The turn that was started but not completed, with its unanswered permission requests. */
   openTurn: { turnId: string; pendingRequestIds: string[] } | null;
   /** Started turn ids still relevant to recovering queued prompts. */
@@ -473,6 +478,8 @@ export class SessionStore {
       if (event.type === 'branch.pushed') this.recovered.lastPushedHead = event.payload.headCommit;
       if (event.type === 'review.submitted')
         this.recovered.reviewSubmittedTurnIds.add(event.payload.turnId);
+      if (event.type === 'worker.spawned')
+        this.recovered.spawnedWorkerIds.add(event.payload.workerSessionId);
       return event;
     });
   }
@@ -527,6 +534,9 @@ export class SessionStore {
       if (pending?.type === 'prompt.cancelled') cancelled.add(pending.payload.commandId);
       this.state.checkpoint = {
         throughSeq,
+        ...(summary.spawnedWorkerIds.size === 0
+          ? {}
+          : { spawnedWorkerIds: [...summary.spawnedWorkerIds] }),
         openTurn: summary.openTurn,
         startedTurnIds: queued.map(turnIdFor).filter((id) => summary.startedTurnIds.has(id)),
         userMessageCommandIds: userMessages.filter(
@@ -946,6 +956,7 @@ async function scanEventFile(
  */
 function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary {
   return {
+    spawnedWorkerIds: new Set(checkpoint?.spawnedWorkerIds),
     openTurn: structuredClone(checkpoint?.openTurn ?? null),
     startedTurnIds: new Set(checkpoint?.startedTurnIds),
     userMessageCommandIds: new Set(checkpoint?.userMessageCommandIds),
@@ -970,6 +981,9 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
  */
 function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
   switch (event.type) {
+    case 'worker.spawned':
+      summary.spawnedWorkerIds.add(event.payload.workerSessionId);
+      break;
     case 'turn.started':
       summary.openTurn = { turnId: event.payload.turnId, pendingRequestIds: [] };
       summary.startedTurnIds.add(event.payload.turnId);

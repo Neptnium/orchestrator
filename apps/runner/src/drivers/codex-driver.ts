@@ -188,7 +188,12 @@ const Item = z.object({
   query: z.string().optional(),
 });
 const TurnScope = z.object({ threadId: Id, turnId: Id });
-const Delta = TurnScope.extend({ itemId: LocalId, delta: z.string() });
+const Delta = TurnScope.extend({
+  itemId: LocalId,
+  delta: z.string(),
+  summaryIndex: z.int().nonnegative().optional(),
+  contentIndex: z.int().nonnegative().optional(),
+});
 const TurnError = z.object({ message: z.string() });
 const CompletedTurn = z.object({
   id: Id,
@@ -1109,9 +1114,17 @@ class CodexTurn {
         return;
       }
       case 'item/reasoning/summaryTextDelta':
-      case 'item/reasoning/textDelta':
-        this.emitText('reasoning.delta', params.itemId, params.delta);
+      case 'item/reasoning/textDelta': {
+        const index =
+          method === 'item/reasoning/summaryTextDelta' ? params.summaryIndex : params.contentIndex;
+        this.emitText(
+          'reasoning.delta',
+          params.itemId,
+          params.delta,
+          JSON.stringify([method, params.itemId, index ?? 0]),
+        );
         return;
+      }
       case 'item/started':
         this.onTool(params.item);
         this.ensureTool(params.item);
@@ -1250,9 +1263,10 @@ class CodexTurn {
     type: 'assistant.delta' | 'reasoning.delta',
     messageId: string,
     text: unknown,
+    writerId = messageId,
   ): void {
     if (typeof text !== 'string' || text === '') return;
-    this.turn.emit({ type, payload: { turnId: this.turn.turnId, messageId, text } });
+    this.turn.emit({ type, payload: { turnId: this.turn.turnId, messageId, text } }, writerId);
   }
 }
 

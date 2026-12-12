@@ -9,6 +9,10 @@ import { errorMessage } from '../log.js';
 import { runFakeReview } from '../reviews/fake-reviewer.js';
 import { withoutSecrets } from '../secrets.js';
 import { PULL_REQUEST_TOOL_NAME } from '../tools/tool-protocol.js';
+import {
+  FAKE_ORCHESTRATOR_FLOW_MARKER,
+  runFakeOrchestratorTurn,
+} from '../orchestrator/fake-flow.js';
 import type {
   AgentDriver,
   AgentSession,
@@ -145,6 +149,9 @@ class FakeAgentSession implements AgentSession {
       return runFakeReview(turn, { workdir: this.workdir, env: this.env, speed: this.speed });
     }
     if (turn.text.includes(FAKE_GIT_FLOW_MARKER)) return this.runGitFlow(turn);
+    if (turn.text.includes(FAKE_ORCHESTRATOR_FLOW_MARKER)) {
+      return runFakeOrchestratorTurn(turn, (op, args) => this.command(op, args, turn.signal));
+    }
     const { turnId, signal } = turn;
     const wait = (ms: number): Promise<void> => sleep(ms * this.speed, undefined, { signal });
     let outputChars = 0;
