@@ -127,14 +127,15 @@ describe.skipIf(executable === null)(
       executable,
       // Records every browser started, to check afterwards that none is left.
       launcher: async (options) => {
-        const browser = await launchBrowser(options);
+        const browser = await launchBrowser({ ...options, startTimeoutMs: 45_000 });
         started.push(browser);
         return browser;
       },
       // The indicator's delay is long: on a busy machine two tool calls of one
       // turn must not look like two browsing periods.
-      // Allow cold Chromium startup on CI. The fake CDP suite tests the deadline.
-      timings: { coldNavigationTimeoutMs: 30_000, navigationTimeoutMs: 2500, agentIdleMs: 20_000 },
+      // Allow CI's Chromium startup plus DevTools attachment. The fake CDP
+      // suite tests the navigation deadline.
+      timings: { coldNavigationTimeoutMs: 55_000, navigationTimeoutMs: 2500, agentIdleMs: 20_000 },
     };
     const config = { browser: { executable, noSandbox, idleCloseMs: 600_000 }, fakeSpeed: 0.05 };
 
