@@ -60,8 +60,10 @@ export interface ProjectStreamSink {
    *   {@link ProjectStream.onDrain}.
    */
   write(chunk: string): boolean;
-  /** Ends the response. */
+  /** Ends the response after the data already written. */
   end(): void;
+  /** Aborts the response at once, dropping what is still queued. */
+  destroy(): void;
 }
 
 /** Timings of a project stream, in milliseconds. */
@@ -209,14 +211,22 @@ export class ProjectStream {
     this.onProjectChanged();
   }
 
-  /** Ends the stream and its timers; idempotent. */
+  /**
+   * Ends the stream and its timers; idempotent.
+   *
+   * @remarks
+   * A response whose buffer is full is destroyed rather than ended: a
+   * graceful end would wait behind the queued data, keeping the socket
+   * (and the client's reconnection) hanging.
+   */
   close(): void {
     if (this.closed) return;
     this.closed = true;
     if (this.timer !== null) clearTimeout(this.timer);
     if (this.drainTimer !== null) clearTimeout(this.drainTimer);
     for (const interval of this.intervals) clearInterval(interval);
-    this.sink.end();
+    if (this.blocked) this.sink.destroy();
+    else this.sink.end();
     this.options.onClose?.();
   }
 
@@ -316,8 +326,14 @@ export class ProjectStream {
     const moved = [...new Set([...this.held.keys(), ...this.archivedIds])].filter(
       (id) => !active.has(id) && !(archivedNow.has(id) && !this.held.has(id)),
     );
+    // Archived sessions the client never saw: created and archived between
+    // two reads (or while it was behind). Their frame carries the new count.
+    const unseen = archived.ids.filter((id) => !this.held.has(id) && !this.archivedIds.has(id));
     const found = new Map(
-      (await this.source.sessionsByIds(moved)).map((session) => [session.id, session]),
+      (await this.source.sessionsByIds([...moved, ...unseen])).map((session) => [
+        session.id,
+        session,
+      ]),
     );
     if (!(await this.checkAuth())) return;
     const projectJson = JSON.stringify(project);
@@ -336,6 +352,10 @@ export class ProjectStream {
         // Archived, past the archived ids bound.
         this.archivedIds.delete(id);
       } else this.offer(session, archived.count, now);
+    }
+    for (const id of unseen) {
+      const session = found.get(id);
+      if (session?.archivedAt != null) this.offer(session, archived.count, now);
     }
     for (const session of sessions) this.offer(session, archived.count, now);
   }
@@ -372,7 +392,13 @@ export class ProjectStream {
     const held = this.held.get(session.id);
     const archived = session.archivedAt !== null;
     if (archived && held === undefined) {
-      this.archivedIds.add(session.id);
+      // Known as archived already, or never seen: then it is sent once, so
+      // the client gets the new archived count.
+      if (this.archivedIds.has(session.id)) return;
+      const frame: ProjectSessionFrame = { session, archivedSessionCount };
+      if (this.writeFrame(PROJECT_SSE_EVENT_NAMES.session, frame)) {
+        this.archivedIds.add(session.id);
+      }
       return;
     }
     const json = JSON.stringify(session);

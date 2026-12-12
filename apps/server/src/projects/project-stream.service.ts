@@ -87,6 +87,9 @@ export class ProjectStreamService {
         end: () => {
           if (!response.writableEnded) response.end();
         },
+        destroy: () => {
+          response.destroy();
+        },
       },
       {
         onError: (error) => {

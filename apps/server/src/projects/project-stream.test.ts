@@ -125,6 +125,7 @@ class FakeSink implements ProjectStreamSink {
   readonly chunks: string[] = [];
   full = false;
   ended = false;
+  destroyed = false;
 
   write(chunk: string): boolean {
     this.chunks.push(chunk);
@@ -133,6 +134,10 @@ class FakeSink implements ProjectStreamSink {
 
   end(): void {
     this.ended = true;
+  }
+
+  destroy(): void {
+    this.destroyed = true;
   }
 
   frames(event?: string): { event: string; data: unknown }[] {
@@ -281,6 +286,44 @@ describe('ProjectStream', () => {
     ]);
   });
 
+  it('reports a session created and archived between two reads', async () => {
+    await open();
+    const brief = scope.put(session({ archivedAt: '2026-12-10T23:00:00.000Z' }));
+    stream.onProjectChanged();
+    await settle();
+    expect(sink.sessionFrames(brief.id)).toMatchObject([
+      { session: { archivedAt: '2026-12-10T23:00:00.000Z' }, archivedSessionCount: 1 },
+    ]);
+    stream.onProjectChanged();
+    await settle();
+    expect(sink.sessionFrames(brief.id)).toHaveLength(1);
+    scope.rows.delete(brief.id);
+    stream.onProjectChanged();
+    await settle();
+    expect(sink.frames('session-removed').map((f) => f.data)).toEqual([
+      { sessionId: brief.id, archivedSessionCount: 0 },
+    ]);
+  });
+
+  it('reports a session created and archived while the client is behind', async () => {
+    const busy = scope.put(session());
+    await open();
+    sink.full = true;
+    scope.change(busy.id, { lastSeq: 2 });
+    stream.onProjectChanged();
+    await settle();
+    const brief = scope.put(session({ archivedAt: '2026-12-10T23:00:00.000Z' }));
+    stream.onProjectChanged();
+    await settle();
+    expect(sink.sessionFrames(brief.id)).toEqual([]);
+    sink.full = false;
+    stream.onDrain();
+    await settle();
+    expect(sink.sessionFrames(brief.id)).toMatchObject([
+      { session: { id: brief.id }, archivedSessionCount: 1 },
+    ]);
+  });
+
   it('sends an unarchived session back as an upsert', async () => {
     const back = scope.put(session({ archivedAt: '2026-12-09T23:00:00.000Z' }));
     await open();
@@ -389,7 +432,9 @@ describe('ProjectStream', () => {
     await vi.advanceTimersByTimeAsync(TIMINGS.drainTimeoutMs - 100);
     expect(sink.ended).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
-    expect(sink.ended).toBe(true);
+    // Destroyed, not ended: a graceful end would queue behind the stuck writes.
+    expect(sink.destroyed).toBe(true);
+    expect(sink.ended).toBe(false);
     expect(closed).toBe(1);
   });
 
