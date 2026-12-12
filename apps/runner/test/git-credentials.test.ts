@@ -185,6 +185,39 @@ describe('git credentials', () => {
     expect(host.attempts.filter((a) => a.repo === 'acme/other' && a.token !== null)).toEqual([]);
   });
 
+  it('gives git nothing when the session detaches while its credential request is in flight', async () => {
+    const { sessionId, runner, repo } = await attachWorker();
+    // A new process holds no credential, so the next get asks the server.
+    await h.stopRunner(runner);
+    await h.startRunner();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const issue = issuingHandler(host, { issued });
+    h.storage.credentialHandler = async (id, body) => {
+      await held;
+      return issue(id, body);
+    };
+    const requests = h.storage.credentialRequests.length;
+    const answer = credentialGet(
+      sessionId,
+      `protocol=https\nhost=git.test:${String(host.port)}\npath=${repo}.git\n\n`,
+    );
+    await vi.waitFor(() => {
+      expect(h.storage.credentialRequests.length).toBe(requests + 1);
+    });
+    h.server.sendCommand({
+      kind: 'session.detach',
+      commandId: randomUUID(),
+      sessionId,
+      reason: 'stop',
+    });
+    await h.nth(sessionId, 'session.detached');
+    release();
+    expect(await answer).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+  });
+
   it('answers nothing for a session it does not run', async () => {
     await attachWorker();
     const input = `protocol=https\nhost=git.test:${String(host.port)}\npath=acme/x.git\n\n`;

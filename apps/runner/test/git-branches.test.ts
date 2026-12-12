@@ -4,7 +4,14 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { attachCommand, expectCompleteLog, Harness, promptCommand, typesOf } from './helpers.js';
+import {
+  attachCommand,
+  expectCompleteLog,
+  Harness,
+  permissionCommand,
+  promptCommand,
+  typesOf,
+} from './helpers.js';
 import { GitHost } from './git-host.js';
 import { agentGit, issuingHandler, useGitHostEnv } from './git-support.js';
 
@@ -105,6 +112,73 @@ describe('the session branch', () => {
     expect((await agentGit(workdir, 'rev-parse', 'HEAD')).stdout.trim()).toBe(remoteHead);
   });
 
+  it('takes the remote head as the push baseline: no push without a move, and a later forced push is seen as one', async () => {
+    const repo = `acme/${randomUUID()}`;
+    await host.createRepo(repo, { branches: [BRANCH] });
+    const remoteHead = await host.head(repo, BRANCH);
+    const sessionId = randomUUID();
+    await h.startRunner();
+    h.server.sendCommand(attachCommand(sessionId, { repoUrl: host.url(repo), branch: BRANCH }));
+    const workdir = (await h.nth(sessionId, 'session.ready')).payload.workdir;
+    // A turn (its end checks for pushes) while the remote branch did not move.
+    await runDeniedTurn(sessionId, 1);
+    expect(h.storage.ofType(sessionId, 'branch.pushed')).toEqual([]);
+    // The agent rewrites the remote's commit and force-pushes.
+    await agentGit(workdir, 'commit', '--quiet', '--amend', '-m', 'Reworded');
+    expect(await agentGit(workdir, 'push', '--quiet', '--force')).toMatchObject({ code: 0 });
+    const rewritten = await host.head(repo, BRANCH);
+    await runDeniedTurn(sessionId, 2);
+    expect(h.storage.ofType(sessionId, 'branch.pushed').map((event) => event.payload)).toEqual([
+      {
+        branch: BRANCH,
+        headCommit: rewritten,
+        previousCommit: remoteHead,
+        forced: true,
+        commitCount: 1,
+        commits: [
+          {
+            sha: rewritten,
+            subject: 'Reworded',
+            authoredAt: expect.any(String) as string,
+            replaces: remoteHead,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('retries the branch set-up after a restart when it failed at attach', async () => {
+    const repo = `acme/${randomUUID()}`;
+    await host.createRepo(repo);
+    const sessionId = randomUUID();
+    const first = await h.startRunner();
+    h.server.sendCommand(
+      attachCommand(sessionId, { repoUrl: host.url(repo), branch: BRANCH, baseBranch: 'release' }),
+    );
+    await h.nth(sessionId, 'agent.models');
+    expect(h.storage.ofType(sessionId, 'agent.error')[0]!.payload.code).toBe('branch_failed');
+    await h.stopRunner(first);
+    // The base branch is there now (the failure was transient).
+    const releaseHead = await host.addBranch(repo, 'release');
+    await h.startRunner();
+    const created = await h.nth(sessionId, 'branch.created');
+    expect(created.payload).toEqual({
+      branch: BRANCH,
+      baseBranch: 'release',
+      baseCommit: releaseHead,
+    });
+    const workdir = join(h.dataDir, 'workspace', repo.split('/')[1]!);
+    expect((await agentGit(workdir, 'symbolic-ref', '--short', 'HEAD')).stdout.trim()).toBe(BRANCH);
+    // Push detection works from there.
+    await agentGit(workdir, 'commit', '--quiet', '--allow-empty', '-m', 'Work');
+    expect(await agentGit(workdir, 'push', '--quiet')).toMatchObject({ code: 0 });
+    await runDeniedTurn(sessionId, 1);
+    expect(h.storage.ofType(sessionId, 'branch.pushed')[0]?.payload).toMatchObject({
+      previousCommit: null,
+      commitCount: 1,
+    });
+  });
+
   it('does not create a branch without one in session.attach, and stays on the cloned branch', async () => {
     const repo = `acme/${randomUUID()}`;
     await host.createRepo(repo);
@@ -155,3 +229,12 @@ describe('the session branch', () => {
     });
   });
 });
+
+// Runs the fake agent's default turn, denying its command (an execute tool
+// result), and waits for its end, where the runner checks for pushes.
+async function runDeniedTurn(sessionId: string, n: number): Promise<void> {
+  h.server.sendCommand(promptCommand(sessionId, 'look around'));
+  const requested = await h.nth(sessionId, 'permission.requested', n);
+  h.server.sendCommand(permissionCommand(sessionId, requested.payload.requestId, 'deny'));
+  await h.nth(sessionId, 'turn.completed', n);
+}

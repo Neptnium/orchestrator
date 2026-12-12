@@ -160,6 +160,10 @@ export class GitCredentialBroker {
   private readonly freshNext = new Set<GitCredentialOperation>();
   /** Requests in flight, by operation and repository, shared by concurrent `get`s. */
   private readonly inflight = new Map<string, Promise<HeldCredential | null>>();
+  /** Incremented by {@link GitCredentialBroker.clear}: an answer of an older generation is dropped. */
+  private generation = 0;
+  /** Aborts the requests of the current generation. */
+  private cancel = new AbortController();
   private readonly now: () => number;
 
   /**
@@ -193,11 +197,16 @@ export class GitCredentialBroker {
   }
 
   /**
-   * Forgets every credential (the session ended or was detached).
+   * Forgets every credential (the session ended or was detached), aborts
+   * the requests in flight and drops any answer they still bring, so a
+   * credential never reaches git after the session stopped.
    */
   clear(): void {
     this.held = null;
     this.inflight.clear();
+    this.generation += 1;
+    this.cancel.abort();
+    this.cancel = new AbortController();
   }
 
   private async get(input: GitCredentialInput): Promise<string> {
@@ -283,6 +292,8 @@ export class GitCredentialBroker {
     const { log } = this.options;
     const requestId = randomUUID();
     const fresh = this.freshNext.has(operation);
+    const generation = this.generation;
+    const cancelled = this.cancel.signal;
     const url = `${this.options.serverUrl}${runnerGitCredentialPath(this.options.sessionId)}`;
     let status: number;
     let body: unknown;
@@ -298,7 +309,10 @@ export class GitCredentialBroker {
         // The bearer token never follows a redirect.
         redirect: 'error',
         cache: 'no-store',
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? GIT_CREDENTIAL_TIMEOUT_MS),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(this.options.timeoutMs ?? GIT_CREDENTIAL_TIMEOUT_MS),
+          cancelled,
+        ]),
       });
       status = response.status;
       const text = await response.text();
@@ -308,7 +322,9 @@ export class GitCredentialBroker {
         body = null;
       }
     } catch (error) {
-      log.warn('Git credential request failed', { requestId, error: errorMessage(error) });
+      if (generation === this.generation) {
+        log.warn('Git credential request failed', { requestId, error: errorMessage(error) });
+      }
       return null;
     }
 
@@ -331,6 +347,10 @@ export class GitCredentialBroker {
     }
     const { username, token, expiresAt } = parsed.data;
     this.options.registerSecret(token);
+    if (generation !== this.generation) {
+      log.info('Dropping a git credential that arrived after the session stopped', { requestId });
+      return null;
+    }
     if (this.wasErased(token)) {
       log.warn('The server answered a credential git rejected; none given', { requestId });
       return null;

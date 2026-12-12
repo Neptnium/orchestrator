@@ -81,9 +81,7 @@ remote one if it already exists there (a new sandbox), else a new branch
 from `origin/<baseBranch>` (fetched shallow) or from the cloned commit. Its
 upstream is `origin/<branch>`, so `git push` works without arguments, and a
 fetch refspec over the branch's namespace (`<prefix>/<slug>/*`) keeps
-`refs/remotes/origin/<branch>` current. `branch.created` is written once
-(the runner reads it back from its event log after a restart). A failure is
-a non-fatal `agent.error` (`branch_failed`); the agent starts anyway.
+`refs/remotes/origin/<branch>` current. `branch.created` is written once (the runner reads it back from its event log after a restart). A failure is a non-fatal `agent.error` (`branch_failed`); the agent starts anyway, and the next runner restart sets the branch up again.
 
 **Credentials.** The clone's `.git/config` gets, scoped to the repository's
 URL only, an empty `credential.<url>.helper` (which drops any other helper:
@@ -103,16 +101,13 @@ a private one fails with git's own error.
 
 Where a credential lives: **only in the runner's process memory**, in the
 session's broker, from the server's answer until it is within a minute of
-`expiresAt`, git erases it, the session is detached or closed, or the
-runner stops. It is registered with the redactor before git sees it, and is
+`expiresAt`, git erases it, the session is detached or closed (a request still in flight is aborted and its answer dropped), or the runner stops. It is registered with the redactor before git sees it, and is
 never written to `.git/config`, the remote URL, a credential store, the
 volume (`events.jsonl`, `state.json`), an environment variable, a command
 line, an event or a log line. Git holds it for the duration of one command.
 
 **Pushes.** After every `execute` tool result, at the end of each turn,
-before a pull request request and after a restart, the runner compares
-`refs/remotes/origin/<branch>` with the head it reported last (from its
-event log) and writes `branch.pushed`: the commits the push added (newest
+before a pull request request and after a restart, the runner compares `refs/remotes/origin/<branch>` with the head it reported last (from its event log), or before the first report with the remote's head at attach when the branch came from the remote (`pushBaseline` in `state.json`, so an existing branch is not reported as pushed), and writes `branch.pushed`: the commits the push added (newest
 50, and their count) and, for a forced push, the removed commit each new one
 rewrites, paired by `git patch-id --verbatim`. Local reads only, bounded by
 30 s.
@@ -212,7 +207,7 @@ ${ORCH_DATA_DIR}/
   runner/sessions/<sessionId>/
     events.jsonl                 event buffer, one JSON object per line, flushed before sending
     state.json                   nextSeq, ackedSeq, metadata (name, driver, repoUrl, workdir,
-                                 branch, baseBranch), attached / detached, the last 1000
+                                 branch, baseBranch), pushBaseline, attached / detached, the last 1000
                                  processed command ids, pending prompts and recovery
                                  checkpoint, when present
   runner/tools.sock              the tool socket (git's credential helper, orch-pr), mode 0600

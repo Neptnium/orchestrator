@@ -755,24 +755,27 @@ export class SessionRuntime {
   /**
    * Restarts an attached session after a runner restart: applies the git
    * configuration again (the tools' paths may have changed with the
-   * runner), looks for a push the interrupted turn did not report, and
-   * restarts the driver. The branch is not checked out again: the agent may
-   * have switched on purpose.
+   * runner), sets the session's branch up if that failed before (no
+   * `branch.created` yet), looks for a push the interrupted turn did not
+   * report, and restarts the driver. A branch already set up is not checked
+   * out again: the agent may have switched on purpose.
    *
    * @returns Resolves once the driver started or failed.
    */
   private async restartAttached(): Promise<void> {
     const workdir = this.store.state.session.workdir ?? workspaceRoot(this.deps.dataDir);
-    await this.prepareGit(workdir, { checkoutBranch: false });
+    await this.prepareGit(workdir, { checkoutBranch: true });
     void this.checkPush();
     if (await this.startAgent(workdir)) await this.enableModelReports();
   }
 
   /**
    * Sets git up in the session's clone: the credential helper and the
-   * default identity, then (on attach) the session's branch, reported once
-   * with `branch.created`. A failure is a non-fatal `agent.error`: the agent
-   * still works in the clone.
+   * default identity, then the session's branch unless `branch.created` was
+   * already written, reported once with `branch.created`. A branch taken
+   * from the remote gives push detection its baseline (`pushBaseline`,
+   * saved before the event). A failure is a non-fatal `agent.error`: the
+   * agent still works in the clone, and the next restart tries again.
    *
    * @param workdir - The agent's working directory.
    * @param options - Whether to check out the session's branch.
@@ -801,11 +804,21 @@ export class SessionRuntime {
       return;
     }
     try {
-      const created = await checkoutSessionBranch(workdir, {
+      const { remoteHead, ...created } = await checkoutSessionBranch(workdir, {
         branch,
         baseBranch: session.baseBranch ?? null,
         signal,
       });
+      if (remoteHead !== null) {
+        // The remote already had the branch: that head is not a push of this session.
+        this.store.state.pushBaseline = remoteHead;
+        try {
+          await this.store.save();
+        } catch (error) {
+          this.failStorage(error);
+          return;
+        }
+      }
       await this.emit({
         type: 'branch.created',
         payload: parseEventPayload('branch.created', created),
@@ -892,7 +905,7 @@ export class SessionRuntime {
     ]);
     try {
       const head = await remoteBranchHead(dir, branch, signal);
-      const previousCommit = recovered.lastPushedHead;
+      const previousCommit = recovered.lastPushedHead ?? this.store.state.pushBaseline ?? null;
       if (head === null || head === previousCommit) return;
       const push = await describePush(
         dir,
@@ -919,8 +932,10 @@ export class SessionRuntime {
    */
   async gitCredential(action: GitCredentialAction, input: string): Promise<ToolResponse> {
     const none: ToolResponse = { exitCode: 0, stdout: '', stderr: '' };
-    if (this.credentials === null || this.halted || this.store.state.detached) return none;
-    return { ...none, stdout: await this.credentials.answer(action, input) };
+    if (this.credentials === null || this.stopped()) return none;
+    const stdout = await this.credentials.answer(action, input);
+    // The session may have stopped while the server answered.
+    return this.stopped() ? none : { ...none, stdout };
   }
 
   /**

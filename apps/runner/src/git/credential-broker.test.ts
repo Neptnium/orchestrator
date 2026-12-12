@@ -302,6 +302,42 @@ describe('GitCredentialBroker', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('discards an answer that arrives after clear(), and aborts the request', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let aborted = false;
+    let calls = 0;
+    const { broker } = setup(undefined, {
+      fetch: async (_url, init) => {
+        calls += 1;
+        const body = JSON.parse(init?.body as string) as { requestId: string };
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+        });
+        await held;
+        return new Response(
+          JSON.stringify({
+            requestId: body.requestId,
+            username: 'u',
+            token: `token-late-${String(calls)}`,
+            expiresAt: '2026-12-12T11:00:00.000Z',
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const pending = broker.answer('get', INPUT);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    broker.clear();
+    release();
+    expect(await pending).toBe('');
+    expect(aborted).toBe(true);
+    // Nothing was kept: the next get asks again.
+    expect(await broker.answer('get', INPUT)).toContain('password=token-late-2');
+  });
+
   it('holds nothing after clear()', async () => {
     const { broker, calls } = setup();
     await broker.answer('get', INPUT);

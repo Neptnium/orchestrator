@@ -103,6 +103,12 @@ export const SessionStateSchema = z.object({
       }),
     ])
     .optional(),
+  /**
+   * Remote head of the session's branch when the runner took the branch from
+   * the remote at attach: push detection's baseline until the first
+   * `branch.pushed`, so that head is not reported as a push of this session.
+   */
+  pushBaseline: GitShaSchema.optional(),
   /** Recovery state for the acknowledged prefix removed from the log. */
   checkpoint: z
     .object({

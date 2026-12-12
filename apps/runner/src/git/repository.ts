@@ -111,7 +111,7 @@ export async function configureRepository(
   }
 }
 
-/** The session's branch once checked out, as `branch.created` reports it. */
+/** The session's branch once checked out: what `branch.created` reports, and the remote's head. */
 export interface CheckedOutBranch {
   /** The session's branch. */
   branch: string;
@@ -119,6 +119,12 @@ export interface CheckedOutBranch {
   baseBranch: string | null;
   /** Commit it starts from, or null in a repository without commits. */
   baseCommit: string | null;
+  /**
+   * Head of the branch on the remote when it was taken from there, else
+   * null: push detection's baseline, since that head is not a push of the
+   * session.
+   */
+  remoteHead: string | null;
 }
 
 /**
@@ -147,7 +153,9 @@ export function branchFetchRefspec(branch: string): string {
  *
  * @remarks
  * In order: a local branch of that name is checked out as it is (the runner
- * restarted during the attach); a branch the remote already has is fetched
+ * restarted during the attach, or set-up is retried after a failure), and
+ * starts where it forks from the base (`origin/<baseBranch>`, or
+ * `origin/HEAD`); a branch the remote already has is fetched
  * and checked out at its head (the session was attached to a new sandbox);
  * otherwise the branch is created from `refs/remotes/origin/<baseBranch>`
  * (fetched first) or, without a base, from the cloned commit. In every case
@@ -193,7 +201,20 @@ export async function checkoutSessionBranch(
   const local = await commitOf(dir, localRef, signal);
   if (local !== null) {
     if ((await currentBranch(dir, signal)) !== branch) await run(['checkout', '--quiet', branch]);
-    result = { branch, baseBranch, baseCommit: local };
+    const baseRef =
+      baseBranch === null ? 'refs/remotes/origin/HEAD' : `refs/remotes/origin/${baseBranch}`;
+    // Exit 1: no common ancestor (a shallow clone may not reach it).
+    const fork =
+      (await commitOf(dir, baseRef, signal)) === null
+        ? null
+        : await run(['merge-base', localRef, baseRef], { okCodes: [0, 1] });
+    const forkCommit = fork?.code === 0 ? fork.stdout.trim() : '';
+    result = {
+      branch,
+      baseBranch,
+      baseCommit: forkCommit === '' ? local : forkCommit,
+      remoteHead: null,
+    };
   } else {
     // Exit 2: the remote has no such branch.
     const remote = await run(['ls-remote', '--exit-code', '--heads', 'origin', localRef], {
@@ -210,7 +231,7 @@ export async function checkoutSessionBranch(
       const head = await commitOf(dir, trackingRef, signal);
       if (head === null) throw new Error(`The fetched branch ${branch} has no commit`);
       await run(['checkout', '--quiet', '--no-track', '-b', branch, head]);
-      result = { branch, baseBranch, baseCommit: head };
+      result = { branch, baseBranch, baseCommit: head, remoteHead: head };
     } else {
       let start: string | null;
       if (baseBranch !== null) {
@@ -237,7 +258,7 @@ export async function checkoutSessionBranch(
       } else {
         await run(['checkout', '--quiet', '--no-track', '-b', branch, start]);
       }
-      result = { branch, baseBranch, baseCommit: start };
+      result = { branch, baseBranch, baseCommit: start, remoteHead: null };
     }
   }
   await run(['config', `branch.${branch}.remote`, 'origin']);

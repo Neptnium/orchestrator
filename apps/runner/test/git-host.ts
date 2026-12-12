@@ -143,6 +143,22 @@ export class GitHost {
     return this.head(repo, 'main');
   }
 
+  // Adds a branch one commit ahead of main, as someone else pushing it.
+  async addBranch(repo: string, branch: string): Promise<string> {
+    const work = await mkdtemp(join(this.dir, 'seed-'));
+    try {
+      await this.git(work, 'clone', '--quiet', this.barePath(repo), '.');
+      await this.git(work, 'checkout', '--quiet', '-b', branch);
+      await writeFile(join(work, 'branch.txt'), `${branch}\n`);
+      await this.git(work, 'add', 'branch.txt');
+      await this.git(work, 'commit', '--quiet', '-m', `Work on ${branch}`);
+      await this.git(work, 'push', '--quiet', 'origin', branch);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+    return this.head(repo, branch);
+  }
+
   async head(repo: string, branch: string): Promise<string> {
     const { stdout } = await this.git(this.barePath(repo), 'rev-parse', `refs/heads/${branch}`);
     return stdout.trim();
