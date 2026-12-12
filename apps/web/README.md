@@ -35,8 +35,10 @@ src/
   features/
     auth/                   api.ts, queries.ts, login page and route, login guard, sidebar account footer
     session/                api.ts, queries.ts, home and session pages and routes, sidebar list,
-                            "New task" dialog, Stop/Delete, chat/ (composer), info/ (Info tab),
-                            timeline/ (the fold and the chat blocks, see "How the session page works")
+                            "New task" dialog, Stop/Delete, info/ (Info tab),
+                            timeline/ (the fold and the chat blocks, see "How the session page works"),
+                            composer/ (composer, model picker, approval menu, queue, attachments;
+                            its own api.ts; the /dev/composer sheet)
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
   lib/                      shared, feature-agnostic code:
@@ -173,11 +175,21 @@ drawer), and no second form can be opened meanwhile.
   while a turn runs. Above the composer: the running background tasks
   (`TaskStrip`) and "Jump to latest" when content arrived while the user
   reads above.
-- The composer sends with Enter (a new line with Shift+Enter, or Enter on
-  touch screens). While a turn runs a message is queued and shown dashed until
-  the runner echoes it; with an empty box the round button stops the turn.
-  The model pill and the approval menu go in its `leading` and `trailing`
-  slots when they exist.
+- The composer (`features/session/composer`, SPEC.md "Composer") sends with
+  Enter (a new line with Shift+Enter, or Enter on touch screens). While a turn
+  runs a message is queued: prompts waiting for their turn are listed above
+  the composer, from the events (`queuedPrompts`, so they survive a reload),
+  each with a cancel button (`DELETE /prompts/:commandId`), and left out of
+  the conversation until their turn starts; with an empty box the round
+  button stops the turn. The model pill opens the agent / model / effort
+  picker, fed by `GET /api/drivers` and the session's own `agent.models`
+  (no model name is written in the app; the driver of a running session is
+  fixed); it and the approval menu change the session through
+  `POST /api/sessions/:id/config`, shown at once until `session.configured`
+  arrives. Files are attached with `+`, paste or drop, uploaded with progress
+  (`POST /api/attachments`, 10 files of 25 MiB at most) and sent as
+  `attachmentIds`. The "New task" dialog uses the same picker and approval
+  menu.
 
 ## PWA
 
@@ -232,10 +244,13 @@ lives in `src/ui/`:
 Every primitive in every state. The top half mirrors
 `preview/V2Foundations.html`; the bottom half shows each component's states,
 with live menus, popover, modal, tooltip and hover card to try the keyboard.
-It is compiled in only when `__ORCH_DEV_ROUTES__` is true: always with
+`/dev/composer` (features/session/composer/dev) does the same for the
+composer: each state of `preview/V2Composer.html`, laid out like it, drawn
+by the real components (model lists from `GET /api/drivers`). Both are
+compiled in only when `__ORCH_DEV_ROUTES__` is true: always with
 `pnpm --filter @app/web dev`, and in a production build only with
 `ORCH_WEB_DEV_ROUTES=1` (the screenshot harness sets it; never deploy such a
-build). Otherwise `/dev/ui` is a 404 and the gallery code is not in the bundle.
+build). Otherwise they are 404s and their code is not in the bundle.
 
 ## Screenshots
 

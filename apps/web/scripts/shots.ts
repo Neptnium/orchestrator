@@ -1,4 +1,4 @@
-import { workerBySlug } from '../test/fixtures/v2/index.ts';
+import { composerSessionBySlug, workerBySlug } from '../test/fixtures/v2/index.ts';
 
 /*
  * What `pnpm --filter @app/web screenshots` captures. Add an entry when a PR
@@ -52,6 +52,19 @@ export interface Shot {
 function sessionRoute(slug: string): string {
   return `/sessions/${workerBySlug(slug).summary.id}`;
 }
+
+/**
+ * Route of a composer fixture session's page.
+ *
+ * @param slug - Fixture slug (`composer-queued`).
+ * @returns The path.
+ */
+function composerRoute(slug: string): string {
+  return `/sessions/${composerSessionBySlug(slug).detail.id}`;
+}
+
+/** Selector of the composer's model pill. */
+const MODEL_PILL = 'button[aria-label^="Model: "]';
 
 /** The shots, in order. */
 export const SHOTS: readonly Shot[] = [
@@ -188,5 +201,87 @@ export const SHOTS: readonly Shot[] = [
     viewports: ['mobile'],
     fullPage: false,
     clicks: ['button[aria-label="Show the session panel"]'],
+  },
+  // Composer: every state on one sheet (V2Composer.html's layout), then the real pages.
+  {
+    name: 'composer-sheet',
+    route: '/dev/composer',
+    viewports: ['desktop'],
+    waitFor: 'text=Composer and pickers',
+    mockup: 'V2Composer.html',
+  },
+  {
+    name: 'composer-idle',
+    route: composerRoute('composer-codex'),
+    viewports: ['desktop'],
+    fullPage: false,
+  },
+  {
+    name: 'composer-queued',
+    route: composerRoute('composer-queued'),
+    viewports: ['desktop'],
+    fullPage: false,
+  },
+  {
+    name: 'composer-picker-claude',
+    route: composerRoute('composer-queued'),
+    viewports: ['desktop'],
+    fullPage: false,
+    clicks: [MODEL_PILL],
+  },
+  {
+    name: 'composer-picker-codex',
+    route: composerRoute('composer-codex'),
+    viewports: ['desktop'],
+    fullPage: false,
+    clicks: [MODEL_PILL],
+  },
+  {
+    name: 'composer-effort',
+    route: composerRoute('composer-codex'),
+    viewports: ['desktop'],
+    fullPage: false,
+    clicks: [MODEL_PILL, 'button[aria-label^="Effort: "]'],
+  },
+  {
+    name: 'composer-approval',
+    route: composerRoute('composer-codex'),
+    viewports: ['desktop'],
+    fullPage: false,
+    clicks: ['button[aria-label^="Approval mode: "]'],
+  },
+  {
+    name: 'create-session-picker',
+    route: '/',
+    fullPage: false,
+    clicks: ['button[aria-label="New task"]', '[role="dialog"] button[aria-haspopup="dialog"]'],
+  },
+  {
+    name: 'mobile-composer-queued',
+    mockup: 'V2MobileSession.html',
+    route: composerRoute('composer-queued'),
+    viewports: ['mobile'],
+    fullPage: false,
+  },
+  {
+    name: 'mobile-composer-picker',
+    route: composerRoute('composer-queued'),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: [MODEL_PILL],
+  },
+  {
+    name: 'mobile-composer-effort',
+    route: composerRoute('composer-codex'),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: [MODEL_PILL, 'button[aria-label^="Effort: "]'],
+  },
+  {
+    name: 'mobile-composer-approval',
+    route: composerRoute('composer-codex'),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: ['button[aria-label^="Approval mode: "]'],
   },
 ];

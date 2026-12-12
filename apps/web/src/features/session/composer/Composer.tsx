@@ -14,6 +14,7 @@ import { IconButton } from '../../../ui/IconButton';
 import { Spinner } from '../../../ui/Spinner';
 import { Textarea } from '../../../ui/Textarea';
 import { ATTACHMENT_LIMITS_TEXT } from './attachments';
+import { PICKER_ANCHOR_ATTRIBUTE } from './ModelPicker';
 
 /** What the round button does. */
 export type ComposerAction = 'send' | 'queue' | 'stop';
@@ -212,43 +213,49 @@ export function Composer({
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            className="[&_textarea]:max-h-[40dvh] [&_textarea]:field-sizing-content mobile:pr-2"
+            className="[&_textarea]:max-h-[40dvh] [&_textarea]:min-h-12 [&_textarea]:field-sizing-content mobile:pr-2"
           />
           <div className="-ml-1.5 flex min-w-0 items-center gap-1.5 mobile:-ml-2.5 mobile:gap-1">
-            {onFiles !== undefined && (
-              <>
-                <button
-                  type="button"
-                  aria-label="Attach files"
-                  title={`Attach files. ${ATTACHMENT_LIMITS_TEXT}`}
-                  disabled={attach === undefined}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="hov inline-flex size-8 flex-none items-center justify-center rounded-control border-0 bg-transparent p-0 text-ink-2 disabled:text-ink-4 mobile:size-11 mobile:rounded-[10px]"
-                >
-                  <Icon name="plus" size={18} />
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  hidden
-                  tabIndex={-1}
-                  aria-hidden="true"
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    // Reset, so picking the same file again fires a change.
-                    event.target.value = '';
-                    if (files.length > 0) attach?.(files);
-                  }}
-                />
-              </>
-            )}
-            {working && (
-              <span className="inline-flex flex-none px-1 mobile:px-0.5">
-                <Spinner size={16} label="Agent working" />
-              </span>
-            )}
-            {modelControl}
+            {/* The model picker lines up with this cluster (V2Composer.html). */}
+            <div
+              {...{ [PICKER_ANCHOR_ATTRIBUTE]: '' }}
+              className="flex min-w-0 items-center gap-1.5 mobile:gap-1"
+            >
+              {onFiles !== undefined && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Attach files"
+                    title={`Attach files. ${ATTACHMENT_LIMITS_TEXT}`}
+                    disabled={attach === undefined}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="hov inline-flex size-8 flex-none items-center justify-center rounded-control border-0 bg-transparent p-0 text-ink-2 disabled:text-ink-4 mobile:size-11 mobile:rounded-[10px]"
+                  >
+                    <Icon name="plus" size={18} />
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(event) => {
+                      const files = Array.from(event.target.files ?? []);
+                      // Reset, so picking the same file again fires a change.
+                      event.target.value = '';
+                      if (files.length > 0) attach?.(files);
+                    }}
+                  />
+                </>
+              )}
+              {working && (
+                <span className="inline-flex flex-none px-1 mobile:px-0.5">
+                  <Spinner size={16} label="Agent working" />
+                </span>
+              )}
+              {modelControl}
+            </div>
             <span className="flex-1" />
             {approvalControl}
             {action === 'stop' ? (

@@ -1,5 +1,13 @@
 import { AGENT_DRIVER_LABELS, type AgentDriverId, type AgentEffort } from '@app/protocol';
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { AgentBadge } from '../../../ui/AgentBadge';
 import { Button } from '../../../ui/Button';
 import { cx } from '../../../ui/cx';
@@ -70,6 +78,14 @@ export interface ModelPickerProps {
 
 /** Selector of the picker's surface (the popover), for the effort submenu's position. */
 const PANEL_SELECTOR = '[role="dialog"]';
+
+/**
+ * Attribute of the element a picker lines up with when its trigger is inside
+ * one: the composer's left cluster (`+`, spinner, pill), so the picker
+ * starts at the composer's left edge as in V2Composer.html. Without one the
+ * picker anchors to its trigger.
+ */
+export const PICKER_ANCHOR_ATTRIBUTE = 'data-picker-anchor';
 
 /** Default text under an unknown model list. */
 const UNKNOWN_HINT = 'It appears once the agent has started. Until then the default model is used.';
@@ -255,7 +271,21 @@ export function ModelPicker({
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(-1);
   const [keyboardActive, setKeyboardActive] = useState(false);
+  // Preview: the hovered tile's tooltip opens once the picker is placed.
+  const [tooltipReady, setTooltipReady] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // Resolved when used, from the DOM: an ancestor's ref is not attached yet
+  // when a picker open on first render is placed.
+  const anchorRef = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const trigger = triggerRef.current;
+        return trigger?.closest<HTMLElement>(`[${PICKER_ANCHOR_ATTRIBUTE}]`) ?? trigger;
+      },
+    }),
+    [],
+  );
+  const wasOpen = useRef(open);
   const searchRef = useRef<HTMLInputElement>(null);
   const effortRowRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -276,6 +306,25 @@ export function ModelPicker({
     isSelectedModel(row.agent.models, value.model, row.model);
   const selectedIndex = rows.findIndex(isSelected);
   const activeIndex = active >= 0 && active < rows.length ? active : selectedIndex;
+
+  useEffect(() => {
+    // The anchor may be a plain box: when closing left focus nowhere, give it to the trigger.
+    const active = document.activeElement;
+    if (wasOpen.current && !open && (active === null || active === document.body)) {
+      triggerRef.current?.focus();
+    }
+    wasOpen.current = open;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || defaultTooltipAgent === undefined) return;
+    const frame = requestAnimationFrame(() => {
+      setTooltipReady(true);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [open, defaultTooltipAgent]);
 
   useEffect(() => {
     if (!keyboardActive || activeIndex < 0) return;
@@ -381,7 +430,7 @@ export function ModelPicker({
       <Popover
         open={open}
         onClose={close}
-        anchorRef={triggerRef}
+        anchorRef={anchorRef}
         label="Agent and model"
         placement={placement}
         offset={10}
@@ -414,10 +463,10 @@ export function ModelPicker({
         >
           {agents.map((agent) => (
             <AgentTile
-              key={agent.id}
+              key={`${agent.id}:${String(tooltipReady)}`}
               agent={agent}
               shown={agent.id === value.driver}
-              defaultTooltip={agent.id === defaultTooltipAgent}
+              defaultTooltip={tooltipReady && agent.id === defaultTooltipAgent}
               onShow={() => {
                 setQuery('');
                 setActive(-1);
