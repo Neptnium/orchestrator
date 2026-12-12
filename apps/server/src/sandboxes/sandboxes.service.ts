@@ -420,6 +420,7 @@ export class SandboxesService {
     });
     if (result === undefined) return;
     if (result === 'cleanup scheduled') {
+      this.bus.publish('sandbox.ended', { sandboxId });
       await this.notifySessions(sandboxId);
       return;
     }
