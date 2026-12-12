@@ -515,11 +515,15 @@ describe('sessions in projects', () => {
       { type: 'turn.completed', payload: { turnId: 't1', stopReason: 'error', usage: null } },
     ]);
     expect(await activityOf()).toBe('failed');
-    const stopping = await api.json<SessionDetail>('POST', `/api/sessions/${session.id}/stop`);
-    expect(stopping.activity).toBe('stopping');
-    expect(Date.parse(stopping.lastActivityAt ?? '')).toBeGreaterThan(
+    const pending = await api.json<SessionDetail>('POST', `/api/sessions/${session.id}/stop`);
+    expect(pending.activity).toBe('failed');
+    expect(Date.parse(pending.lastActivityAt ?? '')).toBeGreaterThan(
       Date.parse(detail.lastActivityAt ?? ''),
     );
+    await runner.nextCommand('session.detach');
+    await runner.emit(session.id, 8, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
   });
 });
 

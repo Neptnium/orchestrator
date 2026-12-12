@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { SessionEventType } from './events.js';
+import type { EventBody, SessionEventType } from './events.js';
 
 /** Every status a session can be in. */
 export const SESSION_STATUSES = [
@@ -69,6 +69,36 @@ export function isTerminalSessionStatus(status: SessionStatus): boolean {
 }
 
 /**
+ * Updates the open permission identities of the current turn.
+ *
+ * @param pending - Open permissions, updated in place by the fold.
+ * @param event - Next event in sequence order.
+ */
+export function trackSessionPermissions(pending: Set<string>, event: EventBody): void {
+  switch (event.type) {
+    case 'permission.requested':
+    case 'permission.resolved': {
+      const key = JSON.stringify([event.payload.turnId, event.payload.requestId]);
+      if (event.type === 'permission.requested') pending.add(key);
+      else pending.delete(key);
+      break;
+    }
+    case 'session.created':
+    case 'session.ready':
+    case 'turn.started':
+    case 'turn.completed':
+    case 'session.detached':
+    case 'session.stopped':
+    case 'session.crashed':
+    case 'session.failed':
+      pending.clear();
+      break;
+    default:
+      break;
+  }
+}
+
+/**
  * Computes the session status after an event, as a projection of the log.
  *
  * @remarks
@@ -79,11 +109,18 @@ export function isTerminalSessionStatus(status: SessionStatus): boolean {
  *
  * @param current - Status before the event.
  * @param type - Type of the event being applied.
+ * @param permissionsPending - Whether any requests remain open after applying the event.
  * @returns Status after the event.
  */
-export function nextSessionStatus(current: SessionStatus, type: SessionEventType): SessionStatus {
+export function nextSessionStatus(
+  current: SessionStatus,
+  type: SessionEventType,
+  permissionsPending = type === 'permission.requested',
+): SessionStatus {
   if (isTerminalSessionStatus(current)) return current;
   switch (type) {
+    case 'session.detached':
+      return 'stopping';
     case 'session.stopped':
       return 'stopped';
     case 'session.crashed':
@@ -101,10 +138,15 @@ export function nextSessionStatus(current: SessionStatus, type: SessionEventType
     case 'turn.completed':
       return 'ready';
     case 'turn.started':
-    case 'permission.resolved':
       return 'running';
     case 'permission.requested':
       return 'waiting_permission';
+    case 'permission.resolved':
+      return permissionsPending
+        ? 'waiting_permission'
+        : current === 'waiting_permission'
+          ? 'running'
+          : current;
     default:
       return current;
   }

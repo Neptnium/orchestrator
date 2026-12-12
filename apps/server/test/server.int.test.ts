@@ -119,28 +119,43 @@ describe('F19: replay of session status and activity', () => {
   it('replays a stop request and a drained stop', async () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());
-    const stop = vi.spyOn(provider, 'stop').mockImplementationOnce(async () => {
-      try {
-        await expectReplay(session.id, 'stopping', 'stopping');
-      } finally {
-        stop.mockRestore();
-      }
+    let removing!: () => void;
+    let finish!: () => void;
+    const cleanupStarted = new Promise<void>((resolve) => {
+      removing = resolve;
+    });
+    const finishCleanup = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const providerStop = provider.stop.bind(provider);
+    const stop = vi.spyOn(provider, 'stop').mockImplementationOnce(async (...args) => {
+      removing();
+      await finishCleanup;
+      await providerStop(...args);
     });
     try {
       const path = `/api/sessions/${session.id}`;
       const response = await api.json<SessionDetail>('POST', `${path}/stop`);
       // The response must agree with the history before the runner sees the request.
-      await expectReplay(session.id, response.status, response.activity);
+      expect(response.status).toBe('ready');
+      await expectReplay(session.id, 'ready', 'idle');
+      expect((await api.request('POST', `${path}/prompts`, { text: 'late input' })).status).toBe(
+        409,
+      );
       await runner.nextCommand('session.detach');
       await runner.emit(session.id, 4, [
         { type: 'session.detached', payload: { reason: 'stop_requested' } },
       ]);
+      await cleanupStarted;
+      await expectReplay(session.id, 'stopping', 'stopping');
+      finish();
       await waitFor(async () => {
         const detail = await api.json<SessionDetail>('GET', path);
         return detail.status === 'stopped' ? detail : undefined;
       }, 'stopped');
       await expectReplay(session.id, 'stopped', 'stopped');
     } finally {
+      finish();
       stop.mockRestore();
     }
   });
@@ -160,7 +175,20 @@ describe('F19: replay of session status and activity', () => {
       });
     }
     await runner.emit(session.id, 2, bodies);
-    await expectReplay(session.id, 'failed', 'failed');
+    expect((await runner.nextCommand('session.detach')).reason).toBe('driver_failed');
+    await runner.emit(session.id, bodies.length + 2, [
+      { type: 'session.detached', payload: { reason: 'driver_failed' } },
+    ]);
+    await waitFor(async () => {
+      const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return detail.status === 'failed' ? detail : undefined;
+    }, 'driver failure after drain');
+    const events = await expectReplay(session.id, 'failed', 'failed');
+    if (turnId !== null) expect(events.some((e) => e.type === 'turn.completed')).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: 'session.failed',
+      payload: { reason: 'driver_failed', message: 'Driver exited' },
+    });
   });
 
   it('keeps waiting after one of two permission requests resolves', async () => {
@@ -187,9 +215,9 @@ describe('F19: replay of session status and activity', () => {
       request('p2'),
     ]);
     await expectReplay(session.id, 'waiting_permission', 'needs_input');
-    await runner.emit(session.id, 7, [resolve('p1')]);
+    await runner.emit(session.id, 7, [resolve('p1'), resolve('p1'), resolve('unknown')]);
     await expectReplay(session.id, 'waiting_permission', 'needs_input');
-    await runner.emit(session.id, 8, [resolve('p2')]);
+    await runner.emit(session.id, 10, [resolve('p2')]);
     await expectReplay(session.id, 'running', 'working');
   });
 });
@@ -605,7 +633,7 @@ describe('stop, crash and delete', () => {
     const { session, runner } = await createAttachedSession();
     await runner.emit(session.id, 2, readyEvents());
     const stopping = await api.json<SessionDetail>('POST', `/api/sessions/${session.id}/stop`);
-    expect(stopping.status).toBe('stopping');
+    expect(stopping.status).toBe('ready');
     const detach = await runner.nextCommand('session.detach');
     expect(detach.reason).toBe('stop_requested');
     await runner.emit(session.id, 4, [
@@ -668,6 +696,9 @@ describe('stop, crash and delete', () => {
       const detail = await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
       return detail.status === 'stopped' ? true : undefined;
     }, 'stopped after timeout');
+    expect((await expectReplay(session.id, 'stopped', 'stopped')).at(-2)?.type).toBe(
+      'session.history_incomplete',
+    );
   });
 
   it('F03: a drained stop records no loss marker; a forced stop does', async () => {

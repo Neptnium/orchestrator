@@ -281,20 +281,24 @@ it.each(['session.cancel', 'session.detach'] as const)(
           code: 'driver_cancel_timeout',
           fatal: true,
         });
-        expect((await h.nth(sessionId, 'turn.started', 2)).payload.commandId).toBe(
-          queued.commandId,
-        );
-        expect((await h.nth(sessionId, 'turn.completed', 2)).payload.stopReason).toBe('error');
+        h.server.sendCommand({
+          kind: 'session.detach',
+          commandId: randomUUID(),
+          sessionId,
+          reason: 'driver_failed',
+        });
       } else {
         expect(completed.payload.stopReason).toBe('cancelled');
-        expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
-          commandId: queued.commandId,
-          reason: 'detached',
-        });
-        await h.nth(sessionId, 'session.detached');
-        expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
-        expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
       }
+      expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
+        commandId: queued.commandId,
+        reason: 'detached',
+      });
+      expect((await h.nth(sessionId, 'session.detached')).payload.reason).toBe(
+        kind === 'session.cancel' ? 'driver_failed' : 'stop_requested',
+      );
+      if (kind === 'session.detach') expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([]);
+      expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(1);
     } finally {
       release();
     }

@@ -3,6 +3,7 @@ import {
   INITIAL_SESSION_ACTIVITY,
   nextSessionActivity,
   nextSessionStatus,
+  trackSessionPermissions,
   type SessionActivity,
   type SessionStatus,
   type WorkerWaitingReason,
@@ -22,6 +23,8 @@ export interface WorkerFoldState {
   status: SessionStatus;
   /** Activity the events give at `checkedSeq`. */
   activity: SessionActivity;
+  /** Permission identities still open at the cursor. */
+  pendingPermissionIds: ReadonlySet<string>;
 }
 
 /** An event as the fold reads it: its seq, its type and its payload. */
@@ -43,6 +46,7 @@ export const INITIAL_WORKER_FOLD: WorkerFoldState = {
   checkedSeq: 0,
   status: 'provisioning',
   activity: INITIAL_SESSION_ACTIVITY,
+  pendingPermissionIds: new Set<string>(),
 };
 
 /**
@@ -99,14 +103,16 @@ export function foldWorkerWait(
 ): { state: WorkerFoldState; wait: WorkerWait | null } {
   let current = state;
   let entered = wait;
+  const pendingPermissionIds = new Set(state.pendingPermissionIds);
   for (const event of events) {
-    const status = nextSessionStatus(current.status, event.type);
+    trackSessionPermissions(pendingPermissionIds, event);
+    const status = nextSessionStatus(current.status, event.type, pendingPermissionIds.size > 0);
     const activity = nextSessionActivity(current.activity, status, event);
     if (activity !== current.activity) {
       const reason = waitingReasonOf(activity, event);
       entered = reason === null ? null : { reason, event };
     }
-    current = { checkedSeq: event.seq, status, activity };
+    current = { checkedSeq: event.seq, status, activity, pendingPermissionIds };
   }
   return { state: current, wait: entered };
 }

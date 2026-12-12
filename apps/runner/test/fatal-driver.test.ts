@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type DriverSessionContext,
@@ -16,7 +17,7 @@ afterEach(async () => {
 });
 
 describe('F06: a fatal driver error stops the session runtime', () => {
-  it('records a fatal agent.error, ends the turn and refuses later prompts', async () => {
+  it('records a fatal agent.error, ends the turn and drains queued prompts on detach', async () => {
     let ctx: DriverSessionContext | null = null;
     let closed = 0;
     let turns = 0;
@@ -66,17 +67,28 @@ describe('F06: a fatal driver error stops the session runtime', () => {
       stopReason: 'error',
     });
     expect(closed).toBe(1);
-    await h.prompt('second');
+    const sessionId = h.runtime.sessionId;
+    const queuedId = randomUUID();
+    expect(
+      await h.command({ kind: 'session.prompt', commandId: queuedId, sessionId, text: 'second' }),
+    ).toEqual({ acked: true, rejected: null });
+    await h.command({
+      kind: 'session.detach',
+      commandId: randomUUID(),
+      sessionId,
+      reason: 'driver_failed',
+    });
     await waitFor(
-      async () =>
-        (await readBufferedEvents(h.store)).filter((e) => e.type === 'turn.completed').length === 2,
-      'turn 2',
+      async () => (await readBufferedEvents(h.store)).at(-1)?.type === 'session.detached',
+      'detached after failure',
     );
     expect(turns).toBe(1);
-    expect(
-      (await readBufferedEvents(h.store))
-        .filter((e) => e.type === 'agent.error')
-        .map((e) => e.payload),
-    ).toContainEqual(expect.objectContaining({ code: 'driver_unavailable', fatal: true }));
+    const drained = await readBufferedEvents(h.store);
+    expect(drained.filter((event) => event.type === 'turn.started')).toHaveLength(1);
+    expect(drained.at(-2)).toMatchObject({
+      type: 'prompt.cancelled',
+      payload: { commandId: queuedId, reason: 'detached' },
+    });
+    expect(drained.at(-1)?.payload).toEqual({ reason: 'driver_failed' });
   });
 });

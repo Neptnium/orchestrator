@@ -3,7 +3,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
-import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import { JobsService, type JobPayloads } from '../jobs/jobs.service.js';
 
 /** A runner command without its id, as built by callers. */
 export type NewRunnerCommand = RunnerCommand extends infer C
@@ -27,7 +28,54 @@ export class CommandsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(JobsService) private readonly jobs: JobsService,
   ) {}
+
+  /**
+   * Reads the durable stop intent, including once its command has been acknowledged.
+   *
+   * @param db - Connection or transaction.
+   * @param sessionId - Session that may be stopping.
+   * @returns The last detach request, or undefined.
+   */
+  findDetach(db: DbOrTx, sessionId: string) {
+    return db
+      .selectFrom('runner_commands')
+      .select(['created_at', sql<string>`command->>'reason'`.as('reason')])
+      .where('session_id', '=', sessionId)
+      .where('kind', '=', 'session.detach')
+      .orderBy('position', 'desc')
+      .executeTakeFirst();
+  }
+
+  /**
+   * Requests detach and schedules cleanup once, without taking the runner's event sequence.
+   *
+   * @param tx - Transaction holding the session row lock.
+   * @param sandboxId - Sandbox hosting the session.
+   * @param sessionId - Session to stop.
+   * @param reason - What requested the stop.
+   * @returns Whether this call queued the detach.
+   */
+  async requestStop(
+    tx: Tx,
+    sandboxId: string,
+    sessionId: string,
+    reason: Exclude<JobPayloads['sandbox.stop']['reason'], 'history_budget'>,
+  ): Promise<boolean> {
+    if ((await this.findDetach(tx, sessionId)) !== undefined) return false;
+    await this.enqueue(tx, sandboxId, {
+      kind: 'session.detach',
+      sessionId,
+      reason: reason === 'user' ? 'stop_requested' : reason,
+    });
+    await this.jobs.send(
+      'sandbox.stop',
+      { sandboxId, sessionId, reason },
+      { db: tx, singletonKey: `stop:${sessionId}` },
+    );
+    return true;
+  }
 
   /**
    * Stores a command. Call {@link notify} after the transaction commits.

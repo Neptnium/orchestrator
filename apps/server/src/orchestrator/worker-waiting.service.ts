@@ -17,6 +17,7 @@ import { sql } from 'kysely';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { pendingSessionPermissions } from '../events/pending-permissions.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { selectSessions, type SessionSummaryRow } from '../sessions/session-query.js';
 import { ORCHESTRATOR_PROMPTS_CAPABILITY, workerWaitingText } from './orchestrator-prompts.js';
@@ -43,6 +44,7 @@ const FOLDED_PAYLOAD_TYPES = [
   'agent.error',
   'turn.completed',
   'permission.requested',
+  'permission.resolved',
   'session.failed',
 ] as const;
 
@@ -224,10 +226,19 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
         .selectAll()
         .where('worker_session_id', '=', sessionId)
         .executeTakeFirst();
-      let state: WorkerFoldState =
-        cursor === undefined
-          ? INITIAL_WORKER_FOLD
-          : { checkedSeq: cursor.checked_seq, status: cursor.status, activity: cursor.activity };
+      let state: WorkerFoldState = INITIAL_WORKER_FOLD;
+      if (cursor !== undefined) {
+        const pendingPermissionIds =
+          cursor.status === 'waiting_permission' || cursor.status === 'running'
+            ? await pendingSessionPermissions(tx, sessionId, cursor.checked_seq)
+            : new Set<string>();
+        state = {
+          checkedSeq: cursor.checked_seq,
+          status: pendingPermissionIds.size > 0 ? 'waiting_permission' : cursor.status,
+          activity: pendingPermissionIds.size > 0 ? 'needs_input' : cursor.activity,
+          pendingPermissionIds,
+        };
+      }
       if (state.checkedSeq >= worker.last_seq) return null;
       let wait: WorkerWait | null = null;
       while (state.checkedSeq < worker.last_seq) {
@@ -251,9 +262,10 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
           }),
         )
         .execute();
-      // The row is the truth: a status set without an event (`stopping`) is
-      // not in the log, and such a worker does not wait.
       if (wait === null || worker.activity !== state.activity) return null;
+      if (wait.reason !== 'failed' && (await this.commands.findDetach(tx, worker.id))) {
+        return null;
+      }
       return this.tell(tx, worker, wait);
     });
   }
@@ -284,6 +296,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
     ) {
       return null;
     }
+    if (await this.commands.findDetach(tx, parent.id)) return null;
     const sandbox = await tx
       .selectFrom('sandboxes')
       .select('runner_capabilities')

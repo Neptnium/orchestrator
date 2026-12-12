@@ -1069,6 +1069,7 @@ export class PullRequestSyncService {
     inFlight: boolean,
     outcome: SyncOutcome,
   ): Promise<AutomationAction | null> {
+    if (await this.commands.findDetach(tx, session.id)) return null;
     const capabilities = await this.capabilitiesOf(tx, session);
     const recorded = await this.recordedActions(tx, session.id);
     await this.tellRunner(tx, session, capabilities, recorded, pr.number, copy, outcome);

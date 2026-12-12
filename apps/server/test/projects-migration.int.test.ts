@@ -49,7 +49,7 @@ const turn = (stopReason: string): OldEvent[] => [
   ['turn.completed', { turnId: 't1', stopReason, usage: null }],
 ];
 
-it('backfills the activity of existing sessions, which keep working', async () => {
+it('backfills the activity and repairs old stop and permission projections', async () => {
   // Every migration that sorts before this one (its number changes at merge time).
   const name = Object.entries(MIGRATIONS).find(([, m]) => m === projectsMigration)?.[0] ?? '';
   expect(name).not.toBe('');
@@ -66,7 +66,12 @@ it('backfills the activity of existing sessions, which keep working', async () =
   const ownerId = randomUUID();
   await sql`insert into users (id, email, password_hash)
     values (${ownerId}, ${ADMIN_EMAIL}, ${await hashPassword(ADMIN_PASSWORD)})`.execute(db);
-  const cases: { status: string; events: OldEvent[]; activity: string }[] = [
+  const cases: {
+    status: string;
+    events: OldEvent[];
+    activity: string;
+    repaired?: { status: string; activity: string };
+  }[] = [
     { status: 'provisioning', events: [], activity: 'starting' },
     {
       status: 'provisioning',
@@ -84,11 +89,41 @@ it('backfills the activity of existing sessions, which keep working', async () =
       activity: 'working',
     },
     // Set by a stop request, without an event.
-    { status: 'stopping', events: [created, readyEvent], activity: 'stopping' },
+    {
+      status: 'stopping',
+      events: [created, readyEvent],
+      activity: 'stopping',
+      repaired: { status: 'ready', activity: 'idle' },
+    },
     {
       status: 'stopped',
       events: [created, readyEvent, ['session.stopped', { reason: 'user' }]],
       activity: 'stopped',
+    },
+    {
+      status: 'running',
+      events: [
+        created,
+        readyEvent,
+        ['turn.started', { turnId: 't1' }],
+        ...['p1', 'p2'].map((requestId): OldEvent => [
+          'permission.requested',
+          {
+            requestId,
+            turnId: 't1',
+            toolCallId: null,
+            title: 'Run echo',
+            description: null,
+            options: [{ optionId: 'no', label: 'Deny', kind: 'reject_once' }],
+          },
+        ]),
+        [
+          'permission.resolved',
+          { requestId: 'p1', turnId: 't1', optionId: 'no', decision: 'deny', source: 'user' },
+        ],
+      ],
+      activity: 'working',
+      repaired: { status: 'waiting_permission', activity: 'needs_input' },
     },
   ];
   const ids: string[] = [];
@@ -105,22 +140,14 @@ it('backfills the activity of existing sessions, which keep working', async () =
     }
   }
 
-  const remaining = Object.keys(MIGRATIONS)
-    .filter((key) => key >= name)
-    .sort();
-  expect(await migrateToLatest(db)).toEqual(remaining);
+  const withProjects = new Migrator({
+    db,
+    provider: { getMigrations: () => Promise.resolve({ ...earlier, [name]: projectsMigration }) },
+  });
+  expect((await withProjects.migrateToLatest()).error).toBeUndefined();
   const rows = await db
     .selectFrom('sessions')
-    .select([
-      'id',
-      'activity',
-      'last_activity_at',
-      'updated_at',
-      'history_bytes',
-      'role',
-      'project_id',
-      'automation',
-    ])
+    .select(['id', 'activity', 'last_activity_at', 'updated_at', 'role', 'project_id'])
     .execute();
   const byId = new Map(rows.map((row) => [row.id, row]));
   const { rows: historySizes } = await sql<{ session_id: string; bytes: string }>`
@@ -133,9 +160,14 @@ it('backfills the activity of existing sessions, which keep working', async () =
     expect(row?.activity, `${entry.status} ${index.toString()}`).toBe(entry.activity);
     expect(row?.last_activity_at.toISOString()).toBe(row?.updated_at.toISOString());
     expect(row).toMatchObject({ role: 'worker', project_id: null });
-    expect(row?.automation).toEqual(SESSION_AUTOMATION_OFF);
-    expect(row?.history_bytes).toBe(bytesById.get(ids[index] ?? '') ?? '0');
   }
+
+  const remaining = Object.keys(MIGRATIONS)
+    .filter((key) => key > name)
+    .sort();
+  expect(await migrateToLatest(db)).toEqual(remaining);
+  const withBudgets = await db.selectFrom('sessions').select(['id', 'history_bytes']).execute();
+  for (const row of withBudgets) expect(row.history_bytes).toBe(bytesById.get(row.id) ?? '0');
 
   // The server starts on the migrated database and serves the old sessions.
   config = testConfig(database.url);
@@ -143,9 +175,15 @@ it('backfills the activity of existing sessions, which keep working', async () =
   const api = new ApiClient(server.url);
   expect((await api.login()).status).toBe(200);
   const listed = await api.json<SessionSummary[]>('GET', '/api/sessions?projectId=none');
-  expect(new Map(listed.map((s) => [s.id, s.activity]))).toEqual(
-    new Map(ids.map((id, index) => [id, cases[index]?.activity])),
+  expect(new Map(listed.map((s) => [s.id, { status: s.status, activity: s.activity }]))).toEqual(
+    new Map(
+      cases.map((entry, index) => [
+        ids[index],
+        entry.repaired ?? { status: entry.status, activity: entry.activity },
+      ]),
+    ),
   );
+  for (const session of listed) expect(session.automation).toEqual(SESSION_AUTOMATION_OFF);
   const patched = await api.json<SessionSummary>('PATCH', `/api/sessions/${ids[2] ?? ''}`, {
     pinned: true,
   });

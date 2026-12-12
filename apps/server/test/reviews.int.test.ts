@@ -612,7 +612,9 @@ it.each(['running', 'completed'] as const)(
       await api.json('DELETE', workerPath, undefined, [204]);
       expect((await api.request('GET', workerPath)).status).toBe(404);
       expect(await history(reviewerId)).toEqual([]);
-      expect((await api.json<SessionDetail>('GET', reviewerPath)).status).toBe('stopping');
+      expect((await api.json<SessionDetail>('GET', reviewerPath)).status).toBe(
+        reviewStatus === 'completed' ? 'ready' : 'running',
+      );
       expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
       await runner.emit(reviewerId, reviewStatus === 'completed' ? 6 : 4, [
         { type: 'session.detached', payload: { reason: 'stop_requested' } },

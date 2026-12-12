@@ -116,8 +116,8 @@ project and get their activity from their history.
   the supplied toggles into the stored object.
 - **Activity.** `EventLogService` is the only writer of the status and the
   activity: every event moves both (`nextSessionActivity`) and
-  `last_activity_at` in the transaction that stores it; a stop request sets
-  `stopping` through `setStatusWithoutEvent`.
+  `last_activity_at` in the transaction that stores it. The runner's
+  `session.detached` event projects `stopping`.
 - **Reads.** Every read that becomes a `SessionSummary` (lists, details, the
   board, the project stream) starts from `selectSessions`
   (`src/sessions/session-query.ts`), which joins the session's pull request

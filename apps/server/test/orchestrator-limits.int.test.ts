@@ -107,7 +107,10 @@ it('answers limit_reached when the server has no room for another sandbox', asyn
     op: 'stop_worker',
     workerSessionId: worker.sessionId,
   });
-  expect(stopped).toMatchObject({ status: 'ok', response: { worker: { status: 'stopping' } } });
+  expect(stopped).toMatchObject({
+    status: 'ok',
+    response: { worker: { sessionId: worker.sessionId } },
+  });
   await waitFor(async () => {
     const detail = await api.json<SessionDetail>('GET', `/api/sessions/${worker.sessionId}`);
     return detail.status === 'stopped' ? true : undefined;

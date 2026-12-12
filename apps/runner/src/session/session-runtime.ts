@@ -1497,7 +1497,8 @@ export class SessionRuntime {
   /**
    * Stops the driver for good after a fatal driver error: records a fatal
    * `agent.error`, aborts the running turn (reported with stop reason
-   * `error`) and closes the driver. Later prompts get `driver_unavailable`.
+   * `error`) and closes the driver. Queued prompts wait for the server's
+   * detach, which records their cancellation.
    * Idempotent.
    *
    * @param error - The fatal error.
@@ -1523,12 +1524,13 @@ export class SessionRuntime {
 
   /** Starts the turn loop if prompts are waiting and it is not running. */
   private kick(): void {
-    if (this.loop !== null || this.halted || this.queue.length === 0) return;
+    if (this.loop !== null || this.halted || this.agentFailure !== null || this.queue.length === 0)
+      return;
     this.loop = (async () => {
       await this.ready;
       for (;;) {
         while (this.configurationWrite !== null) await this.configurationWrite;
-        if (this.halted || this.store.state.detached) return;
+        if (this.halted || this.store.state.detached || this.agentFailure !== null) return;
         const prompt = this.queue.shift();
         if (prompt === undefined) return;
         await this.runTurn(prompt);

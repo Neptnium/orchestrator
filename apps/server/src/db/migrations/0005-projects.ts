@@ -65,10 +65,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     status: SessionStatus;
   }>`select id, status from sessions`.execute(db);
   for (const session of sessions.rows) {
-    // Only these two types have payload fields the activity reads.
+    // Keep the payload fields read by the history fold.
     const events = await sql<EventBody>`
       select type,
-        case when type in ('agent.error', 'turn.completed') then payload else '{}'::jsonb end
+        case when type in ('agent.error', 'turn.completed', 'permission.requested', 'permission.resolved')
+          then payload else '{}'::jsonb end
           as payload
       from session_events
       where session_id = ${session.id}
