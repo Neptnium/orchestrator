@@ -153,6 +153,42 @@ describe('SessionStore', () => {
     await loaded.close();
   });
 
+  it('F12: retains unsettled command receipts across a long backlog and a restart', async () => {
+    const store = await newStore();
+    const first = randomUUID();
+    await store.recordCommand(first);
+    await Promise.all(Array.from({ length: 1_005 }, () => store.recordCommand(randomUUID())));
+    await store.close({ save: false });
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.hasCommand(first)).toBe(true);
+    } finally {
+      await loaded.close();
+    }
+  });
+
+  it('F12: does not publish a receipt when its state write fails', async () => {
+    const store = await newStore();
+    const commandId = randomUUID();
+    const blockedStateWrite = join(store.dir, `${STATE_FILE}.tmp`);
+    await mkdir(blockedStateWrite);
+    try {
+      await expect(store.recordCommand(commandId)).rejects.toThrow();
+      expect(store.hasCommand(commandId)).toBe(false);
+    } finally {
+      await store.close({ save: false });
+      await rm(blockedStateWrite, { recursive: true, force: true });
+    }
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.hasCommand(commandId)).toBe(false);
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('recovers composer metadata from acknowledged history after prompt id eviction', async () => {
     const store = await newStore();
     const promptId = randomUUID();
