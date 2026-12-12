@@ -3,6 +3,7 @@ import {
   BrowserViewerMessageSchema,
   decodeBrowserFrame,
   type BrowserErrorCode,
+  type BrowserFrame,
   type BrowserFrameMeta,
 } from '@app/protocol';
 import { openBrowserViewer } from './api';
@@ -90,11 +91,13 @@ export function watchBrowser(
   let retryDelay = 500;
   let socket: WebSocket | undefined;
   let drawing = false;
+  let pendingFrame: BrowserFrame | undefined;
   let streamId: string | null = null;
   let lastSeq = 0;
   let frameLifetime = new AbortController();
 
   function clearPicture(): void {
+    pendingFrame = undefined;
     frameLifetime.abort();
     frameLifetime = new AbortController();
     canvas.width = 0;
@@ -126,15 +129,38 @@ export function watchBrowser(
     }
   }
 
-  async function paint(bytes: ArrayBuffer): Promise<void> {
-    if (!showPicture || drawing || streamId === null) return;
+  function isCurrent({ meta }: BrowserFrame): boolean {
+    return meta.sessionId === sessionId && meta.streamId === streamId && meta.seq > lastSeq;
+  }
+
+  function receiveFrame(bytes: ArrayBuffer): void {
+    if (!showPicture || streamId === null) return;
+    let frame: BrowserFrame;
     try {
-      const { meta, image } = decodeBrowserFrame(new Uint8Array(bytes));
-      if (meta.sessionId !== sessionId || meta.streamId !== streamId || meta.seq <= lastSeq) return;
+      frame = decodeBrowserFrame(new Uint8Array(bytes));
+    } catch {
+      // Unrecognized frame versions and malformed data are dropped.
+      return;
+    }
+    if (!isCurrent(frame)) return;
+    if (drawing) {
+      // A quiet page may send no further frames. Keep just the newest one.
+      if (pendingFrame === undefined || frame.meta.seq > pendingFrame.meta.seq) {
+        pendingFrame = frame;
+      }
+    } else {
+      void paint(frame);
+    }
+  }
+
+  async function paint(frame: BrowserFrame): Promise<void> {
+    if (document.hidden || !isCurrent(frame)) return;
+    const { meta, image } = frame;
+    drawing = true;
+    try {
       const context = canvas.getContext('2d');
       if (context === null) return;
       const signal = frameLifetime.signal;
-      drawing = true;
       const blob = new Blob([new Uint8Array(image)], {
         type: BROWSER_FRAME_MEDIA_TYPES[meta.format],
       });
@@ -153,9 +179,12 @@ export function watchBrowser(
         });
       });
     } catch {
-      // Unrecognized frame versions, malformed data and failed image decodes are dropped.
+      // A failed image decode leaves the current picture in place.
     } finally {
       drawing = false;
+      const next = pendingFrame;
+      pendingFrame = undefined;
+      if (next !== undefined) void paint(next);
     }
   }
 
@@ -188,7 +217,7 @@ export function watchBrowser(
       connection.onmessage = ({ data }: MessageEvent<unknown>) => {
         if (document.hidden) return;
         if (typeof data === 'string') receiveText(data);
-        else if (data instanceof ArrayBuffer) void paint(data);
+        else if (data instanceof ArrayBuffer) receiveFrame(data);
       };
       connectTimer = setTimeout(unavailable, CONNECT_TIMEOUT_MS);
     } catch {

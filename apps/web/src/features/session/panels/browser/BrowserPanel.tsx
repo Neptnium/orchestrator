@@ -59,6 +59,7 @@ export function BrowserPanel({ sessionId }: SidePanelTabProps) {
   const [viewer, setViewer] = useState<BrowserViewerState>({ kind: 'connecting' });
   const [retry, setRetry] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
+  const [addressFocused, setAddressFocused] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const commandInFlight = useRef(false);
   const [pending, setPending] = useState(false);
@@ -173,27 +174,24 @@ export function BrowserPanel({ sessionId }: SidePanelTabProps) {
           }
           placeholder="Search or enter a URL"
           title={blocked ?? (currentUrl || undefined)}
-          value={draft ?? browserUrlLabel(currentUrl)}
+          value={draft ?? (addressFocused ? currentUrl : browserUrlLabel(currentUrl))}
           disabled={blocked !== null}
           readOnly={pending}
           onFocus={() => {
-            setDraft((edited) => edited ?? currentUrl);
+            setAddressFocused(true);
           }}
           onBlur={() => {
-            if (draft === currentUrl) setDraft(null);
+            setAddressFocused(false);
           }}
           onChange={(event) => {
             setDraft(event.currentTarget.value);
             setValidationError(null);
           }}
           onKeyDown={(event) => {
-            if (
-              event.key === 'Escape' &&
-              ((draft !== null && draft !== currentUrl) || validationError !== null)
-            ) {
+            if (event.key === 'Escape' && (draft !== null || validationError !== null)) {
               event.preventDefault();
               event.stopPropagation();
-              setDraft(currentUrl);
+              setDraft(null);
               setValidationError(null);
             }
           }}

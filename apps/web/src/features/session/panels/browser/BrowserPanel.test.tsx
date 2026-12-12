@@ -215,6 +215,67 @@ describe('Browser side panel', () => {
     expect(address().disabled).toBe(true);
   });
 
+  it.each(['open', 'empty'] as const)(
+    'follows agent navigation after focusing an untouched address with the browser %s',
+    async (scenario) => {
+      const app = await renderBrowser(scenario);
+      const { lastSeq } = browserFixture(scenario).status;
+      const field = address();
+      act(() => {
+        field.focus();
+      });
+      expect(field.value).toBe(scenario === 'open' ? BROWSER_URL : '');
+      const newUrl = 'http://localhost:8080/scoreboard';
+      act(() => {
+        if (scenario === 'empty') {
+          app.streams[0]!.emit(
+            makeEvent(lastSeq + 1, 'browser.opened', { viewport: { width: 1280, height: 800 } }),
+          );
+        }
+        app.streams[0]!.emit(
+          makeEvent(lastSeq + 2, 'browser.navigated', {
+            url: newUrl,
+            title: 'Scoreboard',
+            canGoBack: true,
+            canGoForward: false,
+            source: 'agent',
+          }),
+        );
+      });
+      await waitFor(() => field.title === newUrl);
+      act(() => {
+        field.blur();
+      });
+      expect(field.value).toBe('localhost:8080/scoreboard');
+
+      act(() => {
+        field.focus();
+      });
+      typeInto(field, 'web:3000/still-editing');
+      act(() => {
+        app.streams[0]!.emit(
+          makeEvent(lastSeq + 3, 'browser.navigated', {
+            url: BROWSER_URL,
+            title: BROWSER_TITLE,
+            canGoBack: true,
+            canGoForward: false,
+            source: 'agent',
+          }),
+        );
+      });
+      await waitFor(() => field.title === BROWSER_URL);
+      act(() => {
+        field.blur();
+      });
+      expect(field.value).toBe('web:3000/still-editing');
+      act(() => {
+        field.focus();
+      });
+      press(field, 'Escape');
+      expect(field.value).toBe(BROWSER_URL);
+    },
+  );
+
   it('validates addresses, normalizes local hosts and sends each navigation command during agent browsing', async () => {
     const app = await renderBrowser();
     await waitFor(() => document.body.textContent.includes('Agent is browsing'));
@@ -336,7 +397,7 @@ describe('Browser side panel', () => {
 });
 
 describe('browser viewer', () => {
-  it('drops a burst during decoding and checks both stream identity and sequence', async () => {
+  it('keeps only the latest valid frame during a burst and checks stream identity and sequence', async () => {
     const image = bitmap();
     let finish!: (value: ReturnType<typeof bitmap>) => void;
     createBitmap.mockImplementationOnce(
@@ -350,25 +411,66 @@ describe('browser viewer', () => {
     const socket = currentSocket();
     socket.text(browserReady(sessionId));
     socket.emit(frame(1));
-    for (let seq = 2; seq <= 8; seq++) socket.emit(frame(seq));
+    for (let seq = 2; seq <= 8; seq++) socket.emit(frame(seq, { title: `Picture ${seq}` }));
+    socket.emit(frame(4));
+    socket.emit(frame(9, { streamId: fixtureId(24, 99) }));
+    socket.emit(frame(9, { sessionId: fixtureId(23, 99) }));
+    socket.emit(new Uint8Array([0, 0, 0, 0]).buffer);
+    expect(createBitmap).toHaveBeenCalledOnce();
+    finish(image);
+    await vi.waitFor(() => {
+      expect(drawImage).toHaveBeenCalledTimes(2);
+    });
+    expect(onState).toHaveBeenLastCalledWith({
+      kind: 'live',
+      picture: { title: 'Picture 8', url: BROWSER_URL, viewport: { width: 1280, height: 800 } },
+    });
+    expect(image.close).toHaveBeenCalledOnce();
+    socket.emit(frame(8));
+    socket.emit(frame(9, { streamId: fixtureId(24, 99) }));
+    socket.emit(frame(9, { sessionId: fixtureId(23, 99) }));
+    socket.emit(new Uint8Array([0, 0, 0, 0]).buffer);
+    expect(createBitmap).toHaveBeenCalledTimes(2);
+    socket.emit(frame(10, { title: 'Scoreboard' }));
+    await vi.waitFor(() => {
+      expect(drawImage).toHaveBeenCalledTimes(3);
+    });
+    expect(onState).toHaveBeenLastCalledWith({
+      kind: 'live',
+      picture: { title: 'Scoreboard', url: BROWSER_URL, viewport: { width: 1280, height: 800 } },
+    });
+    stop();
+  });
+
+  it('paints the replacement stream’s first frame when an older decode settles', async () => {
+    const image = bitmap();
+    let finish!: (value: ReturnType<typeof bitmap>) => void;
+    createBitmap.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const onState = vi.fn();
+    const stop = watchBrowser(sessionId, document.createElement('canvas'), true, onState);
+    const socket = currentSocket();
+    socket.text(browserReady(sessionId));
+    socket.emit(frame(1));
+    socket.emit(frame(2));
+    const streamId = fixtureId(24, 2);
+    socket.text({ type: 'ready', sessionId, streamId });
+    socket.emit(frame(1, { streamId, title: 'Replacement' }));
+    socket.emit(frame(3));
     expect(createBitmap).toHaveBeenCalledOnce();
     finish(image);
     await vi.waitFor(() => {
       expect(drawImage).toHaveBeenCalledOnce();
     });
     expect(image.close).toHaveBeenCalledOnce();
-    socket.emit(frame(1));
-    socket.emit(frame(9, { streamId: fixtureId(24, 99) }));
-    socket.emit(frame(9, { sessionId: fixtureId(23, 99) }));
-    socket.emit(new Uint8Array([0, 0, 0, 0]).buffer);
-    expect(createBitmap).toHaveBeenCalledOnce();
-    socket.emit(frame(10, { title: 'Scoreboard' }));
-    await vi.waitFor(() => {
-      expect(drawImage).toHaveBeenCalledTimes(2);
-    });
+    expect(createBitmap).toHaveBeenCalledTimes(2);
     expect(onState).toHaveBeenLastCalledWith({
       kind: 'live',
-      picture: { title: 'Scoreboard', url: BROWSER_URL, viewport: { width: 1280, height: 800 } },
+      picture: { title: 'Replacement', url: BROWSER_URL, viewport: { width: 1280, height: 800 } },
     });
     stop();
   });
@@ -396,6 +498,7 @@ describe('browser viewer', () => {
         }),
     );
     socket.emit(frame(1, { streamId }));
+    socket.emit(frame(2, { streamId }));
     stop();
     finish(image);
     await vi.waitFor(() => {
