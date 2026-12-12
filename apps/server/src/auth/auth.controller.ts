@@ -1,4 +1,4 @@
-import { type BlockList, isIP, SocketAddress } from 'node:net';
+import { type BlockList, isIP } from 'node:net';
 import {
   Body,
   Controller,
@@ -29,14 +29,9 @@ function loginAddress(request: Request, trustedProxies: BlockList): string {
     peer !== undefined && trustedProxies.check(peer, type)
       ? request.headers['x-real-ip']
       : undefined;
-  const address =
-    typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
-      ? forwarded
-      : (peer ?? 'unknown');
-  if (isIP(address) !== 6) return address;
-  const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
-  const mappedPrefix = '::ffff:';
-  return canonical.startsWith(mappedPrefix) ? canonical.slice(mappedPrefix.length) : canonical;
+  return typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
+    ? forwarded
+    : (peer ?? 'unknown');
 }
 
 /**

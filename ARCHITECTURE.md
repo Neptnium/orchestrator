@@ -236,9 +236,10 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   Logout, cancel, stop and delete also accept empty requests. `AuthService` is
   the only place that knows how users are authenticated (OIDC later). The
   admin password is changed with the `reset-admin-password` command, which
-  also revokes every login session. Postgres limits login attempts per client
-  address and per address/email pair. A server allows one password check
-  per address and four in total. Clients sharing an address share its quota.
+  also revokes every login session. Postgres limits login attempts per IPv4
+  address or IPv6 `/64`, with a second quota per email within that address or
+  prefix. Each server allows one password check per address or prefix and
+  four in total.
   The login address comes from the socket by default. A reverse proxy can
   overwrite `X-Real-IP` with the client address. The server accepts that
   header only from a socket peer matching `ORCH_TRUSTED_PROXIES`.

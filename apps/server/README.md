@@ -252,15 +252,16 @@ Logout, cancel, stop and delete also accept
 an empty request without a content type. A body sent to any mutation must use
 `application/json` or the server responds with 415.
 
-Login admits up to ten attempts per client address and five per address and
-case-insensitive email, each in a fixed 60-second window. Postgres shares the
-quotas across server instances and restarts and removes expired buckets as
-new attempts are admitted. The server charges the address quota first.
-Successful logins and unknown emails count. Requests over either quota
-receive `429 Too Many Requests` with `Retry-After: 60`. Each server allows
-one password check in flight per address and four in total. Requests over
-these concurrency limits receive `429` with `Retry-After: 1` before either
-quota is charged.
+Login admits up to ten attempts per IPv4 address or IPv6 `/64` and five per
+case-insensitive email within that address or prefix, each in a fixed
+60-second window. IPv4-mapped IPv6 addresses use their corresponding IPv4
+quota. Postgres shares the quotas across server instances and restarts and
+removes expired buckets as new attempts are admitted. The server charges
+the address or prefix quota first. Successful logins and unknown emails
+count. Requests over either quota receive `429 Too Many Requests` with
+`Retry-After: 60`. Each server allows one password check in flight per
+IPv4 address or IPv6 `/64` and four in total. Requests over these concurrency
+limits receive `429` with `Retry-After: 1` before either quota is charged.
 
 The client address defaults to the socket address. Set `ORCH_TRUSTED_PROXIES`
 to a comma-separated list of trusted proxy IP addresses or CIDR ranges,
@@ -270,8 +271,7 @@ address as seen by the server container. Keep the sandbox network and
 any gateways shared with untrusted clients outside these ranges.
 The default empty list trusts no peers. Requests from other peers or with
 a missing or invalid header use the socket address. This setting applies
-only to login limits. Clients sharing an address share its quota, and
-attempts from distinct addresses count toward distinct email quotas.
+only to login limits.
 
 HTTP responses include `X-Content-Type-Options: nosniff`,
 `X-Frame-Options: DENY`, and `Referrer-Policy: same-origin`. The Content
