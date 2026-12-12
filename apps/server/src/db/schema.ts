@@ -126,6 +126,8 @@ export interface SessionEventsTable {
   seq: number;
   type: string;
   payload: ColumnType<unknown, string, never>;
+  /** Private resend check for a tool result stored as a preview after a quota breach. */
+  discarded_output_digest: ColumnType<string | null, string | null | undefined, never>;
   created_at: Timestamp;
 }
 

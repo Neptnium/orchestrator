@@ -152,9 +152,9 @@ it('F21: keeps the inline preview when the session budget is full and commits la
     output(8, 4),
   ]);
   expect(result).toMatchObject({ upToSeq: 4, rejected: null });
-  expect(await events.getEvent(sessionId, 2)).toMatchObject({
-    payload: { truncated: true, blobKey: expect.any(String) },
-  });
+  const offloaded = await events.getEvent(sessionId, 2);
+  expect(offloaded).toMatchObject({ type: 'tool.result', payload: { truncated: true } });
+  expect(offloaded?.type === 'tool.result' && offloaded.payload.blobKey).toMatch(/^sessions\//);
   expect(await events.getEvent(sessionId, 3)).toMatchObject({
     payload: { output: 'x'.repeat(1024), truncated: true, blobKey: null },
   });

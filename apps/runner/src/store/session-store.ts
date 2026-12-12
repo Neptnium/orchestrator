@@ -431,6 +431,7 @@ export class SessionStore {
           return false;
         }
         if (event.seq > previous) summarizeEvent(summary, event);
+        return true;
       });
       // Copy the suffix byte for byte so cursors held by an in-flight replay stay valid.
       if (keepFrom < this.fileSize) {
@@ -822,7 +823,7 @@ function parseEventLines(text: string, log: Logger): SessionEvent[] {
 async function scanEventFile(
   path: string,
   log: Logger,
-  visit: (event: SessionEvent, offset: number) => false | void,
+  visit: (event: SessionEvent, offset: number) => boolean,
 ): Promise<void> {
   let completeBytes = 0;
   let parts: Buffer[] = [];
@@ -847,7 +848,7 @@ async function scanEventFile(
         });
         continue;
       }
-      if (visit(event, completeBytes - line.length) === false) return;
+      if (!visit(event, completeBytes - line.length)) return;
     }
     if (offset < chunk.length) parts.push(chunk.subarray(offset));
   }

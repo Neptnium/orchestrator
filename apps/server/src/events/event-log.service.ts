@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type EventBody,
@@ -172,7 +173,6 @@ export class EventLogService {
       changed: false,
       conflictSeq: null,
       superseded: false,
-      rejected: null,
     };
     const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
     const clean = events.map(
@@ -229,7 +229,8 @@ export class EventLogService {
           // Offloaded only now: the sandbox owns the session, the session is
           // live and this seq is new, so no rejected or duplicate event can
           // replace the bytes of a committed one.
-          await this.insert(tx, sessionId, await this.offloadLargePayloads(prefix, event));
+          const stored = await this.offloadLargePayloads(prefix, event);
+          await this.insert(tx, sessionId, stored.event, stored.discardedOutputDigest);
           if (event.type === 'session.configured') {
             const { model, effort, approvalMode } = event.payload;
             await tx
@@ -276,9 +277,6 @@ export class EventLogService {
     const writing = needsBlobs ? this.blobCleanup.stage(sessionId, write) : write(null);
     const result = await writing.catch((error: unknown) => {
       if (error instanceof SupersededWrite) return superseded;
-      if (error instanceof BlobLimitError) {
-        return { ...nothing, upToSeq: 0, closedReason: null, rejected: error.message };
-      }
       throw error;
     });
     if (result.changed) this.notifyAppended(sessionId);
@@ -286,7 +284,7 @@ export class EventLogService {
       upToSeq: result.upToSeq,
       closedReason: result.closedReason,
       gap: result.gap,
-      rejected: result.rejected,
+      rejected: null,
       conflictSeq: result.conflictSeq,
       superseded: result.superseded,
     };
@@ -370,7 +368,7 @@ export class EventLogService {
     if (seen.length === 0) return null;
     const rows = await tx
       .selectFrom('session_events')
-      .select(['seq', 'type', 'payload', 'created_at'])
+      .select(['seq', 'type', 'payload', 'created_at', 'discarded_output_digest'])
       .where('session_id', '=', sessionId)
       .where(
         'seq',
@@ -394,15 +392,21 @@ export class EventLogService {
    * Tells whether a stored row is the same event as an incoming one: same type,
    * same timestamp and same payload. A tool output moved to the blob store is
    * compared byte for byte with the blob: the inline copy is only a prefix.
+   * When a quota prevented offloading, a private digest checks the discarded bytes.
    *
-   * @param row - Stored row (type, payload, created_at).
+   * @param row - Stored event and optional output digest.
    * @param type - Incoming type.
    * @param ts - Incoming timestamp.
    * @param payload - Incoming payload, redacted like stored payloads.
    * @returns True for an identical resend; false when it differs or its blob is missing.
    */
   private async sameStoredEvent(
-    row: { type: string; payload: unknown; created_at: Date },
+    row: {
+      type: string;
+      payload: unknown;
+      created_at: Date;
+      discarded_output_digest: string | null;
+    },
     type: string,
     ts: string,
     payload: unknown,
@@ -411,13 +415,20 @@ export class EventLogService {
     const kept = row.payload as Record<string, unknown>;
     const sent = payload as Record<string, unknown>;
     const blobKey = kept.blobKey;
-    if (type === 'tool.result' && kept.truncated === true && typeof blobKey === 'string') {
+    const digest = row.discarded_output_digest;
+    if (
+      type === 'tool.result' &&
+      kept.truncated === true &&
+      (typeof blobKey === 'string' || digest !== null)
+    ) {
       const { output: _o1, truncated: _t1, blobKey: _b1, ...keptRest } = kept;
-      const { output: sentOutput, truncated: _t2, blobKey: _b2, ...sentRest } = sent;
+      const { output: sentOutput, truncated: sentTruncated, blobKey: _b2, ...sentRest } = sent;
       if (typeof sentOutput !== 'string' || !deepEqual(keptRest, sentRest)) return false;
+      const expected = Buffer.from(sentOutput, 'utf8');
+      if (digest !== null) return digest === outputDigest(expected, sentTruncated === true);
+      if (typeof blobKey !== 'string') return false;
       const stream = await this.blobs.open(blobKey);
       if (stream === null) return false;
-      const expected = Buffer.from(sentOutput, 'utf8');
       let offset = 0;
       for await (const data of stream) {
         const chunk = data as Buffer;
@@ -438,7 +449,12 @@ export class EventLogService {
       .executeTakeFirst();
   }
 
-  private async insert(tx: Tx, sessionId: string, event: SessionEvent): Promise<void> {
+  private async insert(
+    tx: Tx,
+    sessionId: string,
+    event: SessionEvent,
+    discardedOutputDigest: string | null = null,
+  ): Promise<void> {
     await tx
       .insertInto('session_events')
       .values({
@@ -446,6 +462,7 @@ export class EventLogService {
         seq: event.seq,
         type: event.type,
         payload: JSON.stringify(event.payload),
+        discarded_output_digest: discardedOutputDigest,
         created_at: event.ts,
       })
       .onConflict((oc) => oc.columns(['session_id', 'seq']).doNothing())
@@ -480,24 +497,51 @@ export class EventLogService {
    *
    * @param prefix - Blob namespace of this ingest attempt, if one is needed.
    * @param event - Event to inspect.
-   * @returns The event, possibly with a truncated output and a blob key.
+   * @returns The event with its inline preview and, if its full output was discarded, its digest.
    */
   private async offloadLargePayloads(
     prefix: string | null,
     event: SessionEvent,
-  ): Promise<SessionEvent> {
-    if (event.type !== 'tool.result' || prefix === null) return event;
+  ): Promise<{ event: SessionEvent; discardedOutputDigest?: string }> {
+    if (event.type !== 'tool.result' || prefix === null) return { event };
     const limit = this.config.blob.toolOutputInlineBytes;
     const bytes = Buffer.from(event.payload.output, 'utf8');
-    if (bytes.length <= limit) return event;
+    if (bytes.length <= limit) return { event };
     const blobKey = `${prefix}/${event.seq.toString()}/output.txt`;
-    await this.blobs.put(blobKey, bytes);
-    // `ignoreBOM` keeps a leading U+FEFF: the inline copy is an exact prefix.
-    const inline = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
-      .decode(bytes.subarray(0, limit))
-      .replace(/�$/, '');
-    return { ...event, payload: { ...event.payload, output: inline, truncated: true, blobKey } };
+    // Keep a leading BOM and skip an incomplete code point at the byte limit.
+    const inline = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, limit), {
+      stream: true,
+    });
+    const payload = { ...event.payload, output: inline, truncated: true };
+    try {
+      await this.blobs.put(blobKey, bytes);
+      return { event: { ...event, payload: { ...payload, blobKey } } };
+    } catch (error) {
+      if (!(error instanceof BlobLimitError)) throw error;
+      this.logger.warn('keeping tool output preview after blob quota breach', {
+        prefix,
+        seq: event.seq,
+        reason: error.message,
+      });
+      return {
+        event: { ...event, payload: { ...payload, blobKey: null } },
+        discardedOutputDigest: outputDigest(bytes, event.payload.truncated),
+      };
+    }
   }
+}
+
+/**
+ * Identifies the full redacted output and its original truncation flag for resends.
+ * @param bytes - UTF-8 bytes before taking the inline preview.
+ * @param truncated - Truncation flag supplied by the runner.
+ * @returns Hex SHA-256 digest.
+ */
+function outputDigest(bytes: Buffer, truncated: boolean): string {
+  return createHash('sha256')
+    .update(truncated ? '1' : '0')
+    .update(bytes)
+    .digest('hex');
 }
 
 /** Thrown inside an ingest transaction to roll it back when its connection was superseded. */

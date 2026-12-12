@@ -236,8 +236,9 @@ it existed have none: prompts then started in `user.message` order.
 `tool.call` / `tool.result`: `kind` is one of `read`, `edit`, `delete`,
 `move`, `search`, `execute`, `fetch`, `think`, `other` (the ACP tool kinds).
 Long outputs are truncated in the event (`truncated: true`). When offloaded,
-the full ingested output streams from the blob referenced by `blobKey`. A
-blob quota breach rolls back the batch and leaves its events unacknowledged.
+the full ingested output streams from the blob referenced by `blobKey`. When
+a blob quota prevents offloading, the server stores and acknowledges the
+event with its inline preview, `truncated: true` and `blobKey: null`.
 
 ```json
 { "turnId": "t-1", "toolCallId": "c-1", "name": "read_file", "title": "Read package.json", "kind": "read", "input": { "path": "package.json" } }
