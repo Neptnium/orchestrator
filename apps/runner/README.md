@@ -83,7 +83,8 @@ to run `echo hello from the sandbox`, runs it if allowed (or reports
 The Codex driver validates inbound JSON-RPC and handles pipe failures. It limits
 frames to 8 MiB, enforces a 30-second RPC reply deadline, and scopes turn events
 and approvals by both thread and turn. The per-request deadline also applies
-while the driver starts. See [Real agents](../../docs/real-agents.md).
+while the driver starts. Cancelling a turn or closing the app-server connection
+ends a device-code login wait immediately. See [Real agents](../../docs/real-agents.md).
 
 ## Configuration
 

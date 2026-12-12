@@ -359,8 +359,9 @@ class ClaudeCodeSession implements AgentSession {
         prompt: [{ type: 'text', text: turn.text }],
       });
       this.throwIfFatal();
-      state.finishOpenTools('completed');
-      return { stopReason: mapStopReason(response.stopReason), usage: null };
+      const stopReason = mapStopReason(response.stopReason, turn.signal);
+      state.finishOpenTools(stopReason === 'end_turn' ? 'completed' : 'failed');
+      return { stopReason, usage: null };
     } catch (error) {
       state.finishOpenTools('failed');
       this.throwIfFatal();
@@ -599,7 +600,8 @@ export function describeInput(input: unknown): string | null {
   return text.length > 2000 ? `${sliceText(text, 2000)}…` : text;
 }
 
-function mapStopReason(reason: acp.StopReason): StopReason {
+function mapStopReason(reason: acp.StopReason, signal: AbortSignal): StopReason {
+  if (signal.aborted) return 'cancelled';
   switch (reason) {
     case 'end_turn':
     case 'cancelled':

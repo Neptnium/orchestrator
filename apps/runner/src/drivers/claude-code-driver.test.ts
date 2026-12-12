@@ -54,6 +54,7 @@ interface AgentOptions {
   /** The turn leaves plan mode the way adapter 0.117.0 does (ADAPTER_EXIT_PLAN_OPTIONS). */
   exitPlan?: boolean;
   modelSettings?: boolean;
+  stopWithOpenTool?: acp.StopReason;
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -257,6 +258,16 @@ function scriptedAgent(options: AgentOptions = {}) {
         status: 'completed',
         content: [{ type: 'content', content: { type: 'text', text: '# demo' } }],
       });
+      if (options.stopWithOpenTool !== undefined) {
+        await update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'bash-1',
+          title: 'Run a command',
+          kind: 'execute',
+          status: 'in_progress',
+        });
+        return { stopReason: options.stopWithOpenTool };
+      }
       const permission = await client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
         toolCall: {
@@ -441,6 +452,30 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
     expect(agent.seen.cancels).toBe(1);
     await run.session.close();
   });
+
+  it.each([
+    ['end_turn', 'completed', ''],
+    ['cancelled', 'failed', 'The turn ended before the tool finished'],
+    ['refusal', 'failed', 'The turn ended before the tool finished'],
+    ['max_tokens', 'failed', 'The turn ended before the tool finished'],
+  ] as const)(
+    'F23: resolves unfinished tools when Claude reports %s',
+    async (stopReason, status, output) => {
+      const agent = scriptedAgent({ stopWithOpenTool: stopReason });
+      const run = await runTurn(agent, () => Promise.reject(new Error('unused')));
+      try {
+        await expect(run.result).resolves.toMatchObject({ stopReason });
+        expect(
+          run.events.filter((event) => event.type === 'tool.result').map((event) => event.payload),
+        ).toEqual([
+          { turnId: 't-1', toolCallId: 'read-1', status: 'completed', output: '# demo' },
+          { turnId: 't-1', toolCallId: 'bash-1', status, output },
+        ]);
+      } finally {
+        await run.session.close();
+      }
+    },
+  );
 
   it('F14: never sends a prompt for an already-cancelled turn', async () => {
     const agent = scriptedAgent();
