@@ -1,10 +1,10 @@
 import {
+  APPROVAL_MODE_INFO,
   CreateSessionRequestSchema,
-  DriverInfoSchema,
+  DEFAULT_APPROVAL_MODE,
   MAX_SESSION_NAME_LENGTH,
-  type AgentDriverId,
+  type ApprovalMode,
   type CreateSessionRequest,
-  type DriverInfo,
   type SessionDetail,
 } from '@app/protocol';
 import {
@@ -16,14 +16,13 @@ import {
 import { useNavigate } from '@tanstack/react-router';
 import { useId, useRef, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
-import { AgentBadge } from '../../ui/AgentBadge';
-import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
-import { DropdownTrigger } from '../../ui/DropdownTrigger';
-import { Menu, type MenuItem } from '../../ui/Menu';
 import { Modal } from '../../ui/Modal';
 import { TextField } from '../../ui/TextField';
 import { createSession } from './api';
+import { ApprovalMenu } from './composer/ApprovalMenu';
+import { agentChoices } from './composer/catalog';
+import { ModelPicker, type ModelSelection } from './composer/ModelPicker';
 import { driversQuery, sessionKeys } from './queries';
 
 /** Field errors of the form. */
@@ -35,34 +34,12 @@ interface FieldErrors {
 /** No field error. */
 const NO_ERRORS: FieldErrors = { name: null, repoUrl: null };
 
-/** Drivers shown before `GET /api/drivers` answers: the fake one, always available. */
-const FALLBACK_DRIVERS: DriverInfo[] = DriverInfoSchema.array().parse([
-  { id: 'fake', available: true, reason: null },
-]);
+/** Agent, model and effort selected when the dialog opens: the fake driver, defaults. */
+const DEFAULT_SELECTION: ModelSelection = { driver: 'fake', model: null, effort: null };
 
-/** Driver selected by default: the first available one, else the fake driver. */
-const DEFAULT_DRIVER: AgentDriverId = 'fake';
-
-/**
- * Menu entries of the agent picker: badge, name, and why a driver cannot be
- * used on this server.
- *
- * @param drivers - Drivers from the server.
- * @returns The entries.
- */
-function driverItems(drivers: readonly DriverInfo[]): MenuItem<AgentDriverId>[] {
-  return drivers.map((driver) => ({
-    value: driver.id,
-    label: AGENT_LABELS[driver.id],
-    leading: <AgentBadge agent={driver.id} decorative />,
-    description: driver.available
-      ? driver.id === 'fake'
-        ? 'Scripted demo agent'
-        : undefined
-      : `Not configured${driver.reason === null ? '' : `: ${driver.reason}`}`,
-    disabled: !driver.available,
-  }));
-}
+/** What the picker says while a driver's model list is unknown. */
+const UNKNOWN_MODELS_HINT =
+  'It appears once a session of this agent has started. The new session uses the default model.';
 
 /** The dialog's create request, owned by the dialog so it knows when it may close. */
 type CreateMutation = UseMutationResult<SessionDetail, Error, CreateSessionRequest>;
@@ -78,9 +55,9 @@ interface CreateSessionFormProps {
 }
 
 /**
- * The form of the "New task" dialog: a name, the agent driver and an optional
- * public https git URL, validated with `CreateSessionRequestSchema` before
- * posting.
+ * The form of the "New task" dialog: a name, the agent, model and effort
+ * (the composer's model picker), the approval mode and an optional public
+ * https git URL, validated with `CreateSessionRequestSchema` before posting.
  *
  * @param props - Name input ref, create request and cancel handler.
  * @returns The form.
@@ -88,10 +65,12 @@ interface CreateSessionFormProps {
 function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormProps) {
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
-  const [driver, setDriver] = useState<AgentDriverId>(DEFAULT_DRIVER);
+  const [selection, setSelection] = useState<ModelSelection>(DEFAULT_SELECTION);
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
   const [errors, setErrors] = useState<FieldErrors>(NO_ERRORS);
   const drivers = useQuery(driversQuery());
   const agentLabelId = useId();
+  const approvalLabelId = useId();
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -99,7 +78,8 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
     const parsed = CreateSessionRequestSchema.safeParse({
       name,
       repoUrl: trimmedUrl === '' ? null : trimmedUrl,
-      driver,
+      ...selection,
+      approvalMode,
     });
     if (!parsed.success) {
       const fieldErrors = { ...NO_ERRORS };
@@ -116,12 +96,16 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
     }
     setErrors(NO_ERRORS);
     // Only what the form sets: the server applies the defaults of the other fields.
-    const { name: validName, repoUrl: validUrl, driver: validDriver } = parsed.data;
-    mutation.mutate({ name: validName, repoUrl: validUrl, driver: validDriver });
+    const { data } = parsed;
+    mutation.mutate({
+      name: data.name,
+      repoUrl: data.repoUrl,
+      driver: data.driver,
+      model: data.model,
+      effort: data.effort,
+      approvalMode: data.approvalMode,
+    });
   };
-
-  const items = driverItems(drivers.data ?? FALLBACK_DRIVERS);
-  const selected = items.find((item) => item.value === driver);
 
   return (
     <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
@@ -139,27 +123,39 @@ function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormPro
         }}
         className="[&_input]:h-10"
       />
-      <div className="flex flex-col gap-1.5">
+      <div className="flex min-w-0 flex-col gap-1.5">
         <span id={agentLabelId} className="text-secondary font-medium text-ink-2">
-          Agent
+          Agent and model
         </span>
-        <Menu
-          label="Agent"
-          items={items}
-          value={driver}
-          onSelect={setDriver}
-          className="min-w-[280px]"
-          renderTrigger={(props) => (
-            <DropdownTrigger
-              {...props}
-              aria-labelledby={`${agentLabelId} ${props.id}`}
-              leading={<AgentBadge agent={driver} decorative />}
-              className="h-10 self-start"
-            >
-              {selected?.label ?? AGENT_LABELS[driver]}
-            </DropdownTrigger>
-          )}
+        <ModelPicker
+          variant="field"
+          placement="bottom-start"
+          labelId={agentLabelId}
+          agents={agentChoices({
+            catalog: { drivers: drivers.data, failed: drivers.isError },
+            include: selection.driver,
+          })}
+          value={selection}
+          onChange={setSelection}
+          unknownHint={UNKNOWN_MODELS_HINT}
+          onRetry={() => {
+            void drivers.refetch();
+          }}
         />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <span id={approvalLabelId} className="text-secondary font-medium text-ink-2">
+          Approval
+        </span>
+        <ApprovalMenu
+          variant="field"
+          labelId={approvalLabelId}
+          value={approvalMode}
+          onChange={setApprovalMode}
+        />
+        <span className="text-secondary text-ink-3">
+          {APPROVAL_MODE_INFO[approvalMode].description}. You can change it in the session.
+        </span>
       </div>
       <TextField
         label="Git repository (optional)"

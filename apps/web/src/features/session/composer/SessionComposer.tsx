@@ -1,0 +1,252 @@
+import {
+  PromptRequestSchema,
+  isTerminalSessionStatus,
+  type AttachmentRef,
+  type SessionDetail,
+  type SessionEvent,
+  type SessionStatus,
+} from '@app/protocol';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { ApiRequestError, errorMessage } from '../../../lib/http';
+import { canSendPrompt, isTurnRunning } from '../../../lib/status';
+import { cancelTurn } from '../api';
+import { driversQuery } from '../queries';
+import { cancelQueuedPrompt, sendComposedPrompt } from './api';
+import { ApprovalMenu } from './ApprovalMenu';
+import { AttachmentChips } from './AttachmentChips';
+import { draftsReady } from './attachments';
+import { agentChoices, latestModelReport } from './catalog';
+import { Composer, type ComposerAction } from './Composer';
+import { ModelPicker } from './ModelPicker';
+import { promptQueue, type SentPrompt } from './queue';
+import { QueueStrip } from './QueueStrip';
+import { useAttachmentDrafts, type Uploader } from './use-attachment-drafts';
+import { useSessionSettings } from './use-session-settings';
+
+/**
+ * Placeholder of the message box, which also explains why it is disabled.
+ *
+ * @param status - Session status.
+ * @returns The placeholder.
+ */
+export function placeholderFor(status: SessionStatus): string {
+  switch (status) {
+    case 'provisioning':
+      return 'The sandbox is starting…';
+    case 'stopping':
+      return 'The session is stopping…';
+    case 'stopped':
+    case 'crashed':
+    case 'failed':
+      return 'This session has ended.';
+    case 'running':
+    case 'waiting_permission':
+      return 'Next message you send will be queued';
+    case 'ready':
+      return 'Message the agent';
+  }
+}
+
+/**
+ * Error line of a failed request, with what was attempted.
+ *
+ * @param action - What failed ("Sending failed").
+ * @param error - The error.
+ * @returns The line.
+ */
+function failure(action: string, error: unknown): string {
+  return `${action}: ${errorMessage(error)}`;
+}
+
+/** Props of {@link SessionComposer}. */
+export interface SessionComposerProps {
+  /** Session the prompts go to. */
+  sessionId: string;
+  /** Its snapshot, undefined while loading. */
+  session: SessionDetail | undefined;
+  /** Current status (the snapshot's, or folded from the events while loading). */
+  status: SessionStatus;
+  /** The session's events, in seq order. */
+  events: readonly SessionEvent[];
+  /** Uploads one file; `POST /api/attachments` by default (tests pass a stub). */
+  upload?: Uploader;
+}
+
+/**
+ * The composer of a session page, wired to the composer API: model pill and
+ * picker (the catalog and the session's own `agent.models`; the driver is
+ * fixed), approval menu, queued prompts with cancel (from the events, so
+ * they survive a reload), the stop button while a turn runs, and
+ * attachments uploaded before sending and sent as references.
+ *
+ * @param props - Session id, snapshot, status and events.
+ * @returns The composer.
+ */
+export function SessionComposer({
+  sessionId,
+  session,
+  status,
+  events,
+  upload,
+}: SessionComposerProps) {
+  const [text, setText] = useState('');
+  const [sent, setSent] = useState<SentPrompt[]>([]);
+  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
+  const drafts = useAttachmentDrafts(upload);
+  const settings = useSessionSettings(sessionId, session, events);
+  const drivers = useQuery(driversQuery());
+
+  const send = useMutation({
+    mutationFn: (prompt: { text: string; attachments: AttachmentRef[] }) =>
+      sendComposedPrompt(
+        sessionId,
+        prompt.text,
+        prompt.attachments.map((ref) => ref.id),
+      ),
+    onSuccess: ({ commandId }, prompt) => {
+      setSent((current) => [...current, { commandId, ...prompt }]);
+      setText('');
+      drafts.clear();
+    },
+  });
+  const stop = useMutation({ mutationFn: () => cancelTurn(sessionId) });
+  const cancelPrompt = useMutation({
+    mutationFn: (commandId: string) => cancelQueuedPrompt(sessionId, commandId),
+    onMutate: (commandId) => {
+      setCancelling((current) => new Set(current).add(commandId));
+    },
+    onSuccess: (_accepted, commandId) => {
+      // A prompt the runner never echoed may never get a `prompt.cancelled`.
+      setSent((current) => current.filter((prompt) => prompt.commandId !== commandId));
+    },
+    onError: (_error, commandId) => {
+      setCancelling((current) => {
+        const next = new Set(current);
+        next.delete(commandId);
+        return next;
+      });
+    },
+  });
+
+  const driver = session?.driver;
+  const report = useMemo(
+    () => (driver === undefined ? null : latestModelReport(events, driver)),
+    [events, driver],
+  );
+  const terminal = isTerminalSessionStatus(status);
+  const queue = useMemo(
+    () => (terminal ? [] : promptQueue(events, sent)),
+    [terminal, events, sent],
+  );
+  const enabled = canSendPrompt(status);
+  const running = isTurnRunning(status);
+  const configurable = !terminal && status !== 'stopping';
+  const parsed = PromptRequestSchema.safeParse({ text });
+  const filesReady = draftsReady(drafts.drafts);
+  const canSubmit = enabled && parsed.success && filesReady && !send.isPending;
+  const action: ComposerAction =
+    running && text.trim() === '' && drafts.drafts.length === 0
+      ? 'stop'
+      : running
+        ? 'queue'
+        : 'send';
+
+  const errors = [
+    ...drafts.notices,
+    ...drafts.drafts.flatMap((draft) =>
+      draft.status === 'failed'
+        ? [`${draft.name} could not be uploaded: ${draft.error ?? ''}`]
+        : [],
+    ),
+    ...(send.error === null ? [] : [failure('Sending failed', send.error)]),
+    ...(stop.error === null ? [] : [failure('The turn could not be stopped', stop.error)]),
+    ...(cancelPrompt.error === null
+      ? []
+      : [
+          cancelPrompt.error instanceof ApiRequestError && cancelPrompt.error.status === 409
+            ? 'That message has already started, it can no longer be cancelled.'
+            : failure('The message could not be cancelled', cancelPrompt.error),
+        ]),
+    ...(settings.error === null ? [] : [failure('The setting was not changed', settings.error)]),
+  ];
+
+  const endedReason = 'This session has ended.';
+  return (
+    <Composer
+      text={text}
+      onTextChange={setText}
+      placeholder={placeholderFor(status)}
+      disabled={!enabled}
+      working={running}
+      action={action}
+      canSubmit={canSubmit}
+      submitHint={filesReady ? undefined : 'Wait for the files to finish uploading'}
+      busy={action === 'stop' ? stop.isPending : send.isPending}
+      onSubmit={() => {
+        if (!parsed.success) return;
+        const attachments = drafts.drafts.flatMap((draft) =>
+          draft.ref === null ? [] : [draft.ref],
+        );
+        send.mutate({ text: parsed.data.text, attachments });
+      }}
+      onStop={() => {
+        stop.mutate();
+      }}
+      onFiles={drafts.add}
+      attachments={
+        <AttachmentChips drafts={drafts.drafts} onRemove={drafts.remove} onRetry={drafts.retry} />
+      }
+      above={
+        <QueueStrip
+          entries={queue}
+          cancelling={cancelling}
+          canCancel={enabled}
+          onCancel={(commandId) => {
+            cancelPrompt.mutate(commandId);
+          }}
+        />
+      }
+      modelControl={
+        driver !== undefined && (
+          <ModelPicker
+            agents={agentChoices({
+              catalog: { drivers: drivers.data, failed: drivers.isError },
+              lockedDriver: driver,
+              report,
+            })}
+            value={{ driver, model: settings.settings.model, effort: settings.settings.effort }}
+            onChange={(next) => {
+              settings.change({ model: next.model, effort: next.effort });
+            }}
+            disabled={!configurable}
+            disabledReason={endedReason}
+            onRetry={() => {
+              void drivers.refetch();
+            }}
+          />
+        )
+      }
+      approvalControl={
+        session !== undefined && (
+          <ApprovalMenu
+            value={settings.settings.approvalMode}
+            onChange={(approvalMode) => {
+              settings.change({ approvalMode });
+            }}
+            disabled={!configurable}
+            disabledReason={endedReason}
+          />
+        )
+      }
+      errors={errors}
+      onDismissErrors={() => {
+        drafts.dismissNotices();
+        send.reset();
+        stop.reset();
+        cancelPrompt.reset();
+        settings.dismissError();
+      }}
+    />
+  );
+}

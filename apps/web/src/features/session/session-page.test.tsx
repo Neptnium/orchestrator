@@ -153,7 +153,7 @@ describe('session page', () => {
     expect(named<HTMLButtonElement>('button', 'Deny')?.disabled).toBe(true);
   });
 
-  it('sends a prompt with Enter and shows it queued until the agent echoes it', async () => {
+  it('sends a prompt with Enter and lists it above the composer until the agent echoes it', async () => {
     const id = workerBySlug('star-trails').summary.id;
     const { requests, streams } = await renderApp({ route: routeOf('star-trails') });
     await waitFor(() => hasText('Worked for'));
@@ -161,7 +161,7 @@ describe('session page', () => {
     typeInto(messageBox(), 'Ajoute un indice pour la latitude.');
     expect(named<HTMLButtonElement>('button', 'Send')?.disabled).toBe(false);
     press(messageBox(), 'Enter');
-    await waitFor(() => hasText('Queued, waiting for the agent…'));
+    await waitFor(() => document.querySelector('section[aria-label="1 queued message"]'));
     expect(
       requests.find((request) => request.path === `/api/sessions/${id}/prompts`)?.body,
     ).toEqual({ text: 'Ajoute un indice pour la latitude.' });
@@ -174,7 +174,12 @@ describe('session page', () => {
         text: 'Ajoute un indice pour la latitude.',
       }),
     );
-    await waitFor(() => !hasText('Queued, waiting for the agent…'));
+    // Echoed, it is in the runner's queue until its turn starts.
+    await waitFor(() => document.querySelector('section[aria-label="1 queued message"]'));
+    streams[0]!.emit(
+      makeEvent(15, 'turn.started', { turnId: 'turn-2', commandId: fixtureId(4, 99) }),
+    );
+    await waitFor(() => document.querySelector('section[aria-label$="queued message"]') === null);
     expect(hasText('Ajoute un indice pour la latitude.')).toBe(true);
   });
 
@@ -183,10 +188,10 @@ describe('session page', () => {
     const { requests } = await renderApp({ route: routeOf('elf-run') });
     await waitFor(() => hasText('Le checker valide le flag.'));
     expect(messageBox().placeholder).toBe('Next message you send will be queued');
-    click(named<HTMLButtonElement>('button', 'Stop turn')!);
+    click(named<HTMLButtonElement>('button', 'Stop')!);
     await waitFor(() => requests.find((request) => request.path === `/api/sessions/${id}/cancel`));
     typeInto(messageBox(), 'Pense au README.');
-    expect(named('button', 'Stop turn')).toBeNull();
+    expect(named('button', 'Stop')).toBeNull();
     expect(named<HTMLButtonElement>('button', 'Queue message')?.disabled).toBe(false);
   });
 

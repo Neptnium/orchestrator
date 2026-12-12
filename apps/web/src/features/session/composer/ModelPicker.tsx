@@ -1,0 +1,523 @@
+import { AGENT_DRIVER_LABELS, type AgentDriverId, type AgentEffort } from '@app/protocol';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { AgentBadge } from '../../../ui/AgentBadge';
+import { Button } from '../../../ui/Button';
+import { cx } from '../../../ui/cx';
+import { DropdownTrigger } from '../../../ui/DropdownTrigger';
+import { Icon } from '../../../ui/Icon';
+import { Popover } from '../../../ui/Popover';
+import { SearchField } from '../../../ui/SearchField';
+import { Spinner } from '../../../ui/Spinner';
+import { Tooltip } from '../../../ui/Tooltip';
+import type { Placement } from '../../../ui/use-anchored-position';
+import {
+  effortFor,
+  effortLabel,
+  isSelectedModel,
+  resolveModel,
+  searchModels,
+  type AgentChoice,
+  type ModelList,
+  type ModelMatch,
+} from './catalog';
+import { EffortMenu } from './EffortMenu';
+
+/** What the picker chooses: agent, model and effort. */
+export interface ModelSelection {
+  /** Agent driver. */
+  driver: AgentDriverId;
+  /** Model id; null: the driver's default. */
+  model: string | null;
+  /** Effort; null: the default. */
+  effort: AgentEffort | null;
+}
+
+/**
+ * Look of the trigger: `pill` is the composer's model pill, `field` the
+ * bordered dropdown of a form (the "New task" dialog).
+ */
+export type ModelPickerVariant = 'pill' | 'field';
+
+/** Props of {@link ModelPicker}. */
+export interface ModelPickerProps {
+  /** The agent row (see `agentChoices`). */
+  agents: readonly AgentChoice[];
+  /** Current choice. */
+  value: ModelSelection;
+  /** Called with a new choice (never with the current one). */
+  onChange: (next: ModelSelection) => void;
+  /** Trigger look; `pill` by default. */
+  variant?: ModelPickerVariant;
+  /** Where the picker opens; above the trigger by default (the composer). */
+  placement?: Placement;
+  /** Disables the trigger. */
+  disabled?: boolean;
+  /** Why it is disabled, shown as the trigger's title. */
+  disabledReason?: string;
+  /** Text under an unknown model list (what happens until it is known). */
+  unknownHint?: string;
+  /** Reloads the catalog after an error; no retry button without it. */
+  onRetry?: () => void;
+  /** Accessible name of a `field` trigger's label element, for `aria-labelledby`. */
+  labelId?: string;
+  /** Open on first render (previews). */
+  defaultOpen?: boolean;
+  /** Effort submenu open on first render (previews). */
+  defaultEffortOpen?: boolean;
+  /** Agent tile shown as hovered, with its tooltip, on first render (previews). */
+  defaultTooltipAgent?: AgentDriverId;
+}
+
+/** Selector of the picker's surface (the popover), for the effort submenu's position. */
+const PANEL_SELECTOR = '[role="dialog"]';
+
+/** Default text under an unknown model list. */
+const UNKNOWN_HINT = 'It appears once the agent has started. Until then the default model is used.';
+
+/**
+ * The label of a selection's model, for the trigger.
+ *
+ * @param agents - The agent row.
+ * @param value - The selection.
+ * @returns The model's label, its id, or "Default model".
+ */
+function modelLabelOf(agents: readonly AgentChoice[], value: ModelSelection): string {
+  const list = agents.find((agent) => agent.id === value.driver)?.models ?? { state: 'unknown' };
+  return resolveModel(list, value.model).label;
+}
+
+/**
+ * Accessible name of the trigger: "Model: Claude Code, Opus 5.5, effort Xhigh".
+ *
+ * @param agentLabel - Agent name.
+ * @param modelLabel - Model label.
+ * @param effort - Effort, or null when default.
+ * @returns The name.
+ */
+function triggerName(agentLabel: string, modelLabel: string, effort: AgentEffort | null): string {
+  const effortPart = effort === null ? '' : `, effort ${effortLabel(effort)}`;
+  return `Model: ${agentLabel}, ${modelLabel}${effortPart}`;
+}
+
+/** Props of {@link AgentTile}. */
+interface AgentTileProps {
+  /** The agent. */
+  agent: AgentChoice;
+  /** Whether it is the chosen agent (its models are the ones listed). */
+  shown: boolean;
+  /** Chooses it. */
+  onShow: () => void;
+  /** Tooltip shown on first render (previews). */
+  defaultTooltip: boolean;
+}
+
+/**
+ * A 28px agent tile of the picker's agent row, on a 40px button (surface-3
+ * when chosen), with its name (and why it cannot be chosen)
+ * in a tooltip. A disabled agent stays focusable so the reason can be read.
+ *
+ * @param props - Agent, state and handler.
+ * @returns The tile.
+ */
+function AgentTile({ agent, shown, onShow, defaultTooltip }: AgentTileProps) {
+  const disabled = agent.disabledReason !== null;
+  return (
+    <Tooltip
+      content={disabled ? `${agent.label}: ${agent.disabledReason}` : agent.label}
+      defaultOpen={defaultTooltip}
+    >
+      {(tip) => (
+        <button
+          {...tip}
+          type="button"
+          aria-label={agent.label}
+          aria-pressed={shown}
+          aria-disabled={disabled ? true : undefined}
+          onClick={() => {
+            if (!disabled) onShow();
+          }}
+          className={cx(
+            'inline-flex size-10 flex-none items-center justify-center rounded-[10px] border-0 p-0',
+            shown ? 'bg-surface-3' : 'bg-transparent',
+            disabled ? 'cursor-not-allowed opacity-40' : !shown && 'hov',
+          )}
+        >
+          <AgentBadge agent={agent.id} size={28} decorative />
+        </button>
+      )}
+    </Tooltip>
+  );
+}
+
+/** Props of {@link ListMessage}. */
+interface ListMessageProps {
+  /** Main line. */
+  title: string;
+  /** Second line, ink-3. */
+  detail?: string;
+  /** Leading spinner (loading). */
+  busy?: boolean;
+  /** Retry action. */
+  onRetry?: () => void;
+}
+
+/**
+ * What the model list shows instead of rows: loading, error, unknown list,
+ * no match.
+ *
+ * @param props - Text, spinner and retry.
+ * @returns The message.
+ */
+function ListMessage({ title, detail, busy = false, onRetry }: ListMessageProps) {
+  return (
+    <div role="status" className="flex flex-col gap-1 px-3 py-2.5">
+      <span className="flex items-center gap-2 text-ui text-ink-2">
+        {busy && <Spinner tone="idle" size={14} />}
+        {title}
+      </span>
+      {detail !== undefined && <span className="text-secondary text-ink-3">{detail}</span>}
+      {onRetry !== undefined && (
+        <Button onClick={onRetry} className="mt-1 self-start">
+          Retry
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The message for a model list that has no rows to show.
+ *
+ * @param list - The shown agent's list.
+ * @param query - Search text.
+ * @param unknownHint - Text under an unknown list.
+ * @param onRetry - Retry after an error.
+ * @returns The message.
+ */
+function emptyMessage(
+  list: ModelList,
+  query: string,
+  unknownHint: string,
+  onRetry: (() => void) | undefined,
+) {
+  if (query.trim() !== '') {
+    return <ListMessage title={`No agent or model matches “${query.trim()}”.`} />;
+  }
+  switch (list.state) {
+    case 'loading':
+      return <ListMessage busy title="Loading models…" />;
+    case 'error':
+      return <ListMessage title="The model list could not be loaded." onRetry={onRetry} />;
+    case 'unknown':
+      return <ListMessage title="The model list is not known yet." detail={unknownHint} />;
+    case 'known':
+      return <ListMessage title="This agent reported no models." detail={unknownHint} />;
+  }
+}
+
+/**
+ * The composer's model pill and its picker (SPEC.md "Model picker popover",
+ * V2Composer.html): a search field, the agent row (28px tiles with
+ * tooltips; agents that cannot be chosen are dimmed and say why; choosing
+ * one keeps the picker open on its models, default model and effort), the
+ * model rows of the chosen agent (or the matches of every agent while searching),
+ * and the effort row opening its submenu beside the picker.
+ *
+ * @remarks
+ * Lists come from the API (see `agentChoices`); a `null` model selects the
+ * row of the model the default resolves to. Keyboard: ArrowUp/ArrowDown on
+ * the trigger open it; in the search field arrows move through the models
+ * and Enter chooses; Tab reaches the agent tiles and the effort row;
+ * ArrowRight on the effort row opens the submenu; Escape closes the top layer
+ * and focus returns to the trigger. Choosing a model or an effort closes the
+ * picker.
+ *
+ * @param props - Agents, selection, change handler, look and preview flags.
+ * @returns The trigger and, when open, the picker.
+ */
+export function ModelPicker({
+  agents,
+  value,
+  onChange,
+  variant = 'pill',
+  placement = 'top-start',
+  disabled = false,
+  disabledReason,
+  unknownHint = UNKNOWN_HINT,
+  onRetry,
+  labelId,
+  defaultOpen = false,
+  defaultEffortOpen = false,
+  defaultTooltipAgent,
+}: ModelPickerProps) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [effortOpen, setEffortOpen] = useState(defaultEffortOpen);
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(-1);
+  const [keyboardActive, setKeyboardActive] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const effortRowRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const baseId = useId();
+  const listId = `${baseId}-models`;
+
+  const agentLabel = AGENT_DRIVER_LABELS[value.driver];
+  const modelLabel = modelLabelOf(agents, value);
+  const selectedAgent = agents.find((agent) => agent.id === value.driver);
+  const selectedList: ModelList = selectedAgent?.models ?? { state: 'unknown' };
+  const selectedModel = resolveModel(selectedList, value.model).model;
+  const efforts = selectedModel?.supportedEfforts ?? [];
+  const rows = searchModels(agents, value.driver, query);
+  const severalAgents = new Set(rows.map((row) => row.agent.id)).size > 1;
+  const isSelected = (row: ModelMatch): boolean =>
+    row.agent.id === value.driver &&
+    row.agent.models.state === 'known' &&
+    isSelectedModel(row.agent.models, value.model, row.model);
+  const selectedIndex = rows.findIndex(isSelected);
+  const activeIndex = active >= 0 && active < rows.length ? active : selectedIndex;
+
+  useEffect(() => {
+    if (!keyboardActive || activeIndex < 0) return;
+    const node = optionRefs.current[activeIndex];
+    if (node !== null && node !== undefined && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, keyboardActive]);
+
+  const close = (): void => {
+    setOpen(false);
+    setEffortOpen(false);
+  };
+  const openPicker = (): void => {
+    setQuery('');
+    setActive(-1);
+    setOpen(true);
+  };
+  const commit = (next: ModelSelection): void => {
+    close();
+    if (
+      next.driver !== value.driver ||
+      next.model !== value.model ||
+      next.effort !== value.effort
+    ) {
+      onChange(next);
+    }
+  };
+  const choose = (row: ModelMatch): void => {
+    if (row.agent.models.state !== 'known') return;
+    // Choosing the row a `null` model resolves to keeps "default".
+    const keepsDefault = isSelected(row) && value.model === null;
+    commit({
+      driver: row.agent.id,
+      model: keepsDefault ? null : row.model.id,
+      effort: effortFor(value.effort, row.model),
+    });
+  };
+
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (rows.length === 0) return;
+    const count = rows.length;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const from = activeIndex < 0 ? (step === 1 ? -1 : 0) : activeIndex;
+      setKeyboardActive(true);
+      setActive((from + step + count) % count);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const row = rows[activeIndex];
+      if (row !== undefined) choose(row);
+    }
+  };
+
+  const triggerProps = {
+    ref: triggerRef,
+    'aria-haspopup': 'dialog' as const,
+    'aria-expanded': open,
+    disabled,
+    title: disabled ? disabledReason : undefined,
+    onClick: () => {
+      if (open) close();
+      else openPicker();
+    },
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault();
+      openPicker();
+    },
+  };
+
+  return (
+    <>
+      {variant === 'pill' ? (
+        <button
+          {...triggerProps}
+          type="button"
+          aria-label={triggerName(agentLabel, modelLabel, value.effort)}
+          className="hov inline-flex h-8 max-w-[280px] min-w-0 flex-none items-center gap-2 rounded-control border-0 bg-hover px-2.5 text-ui whitespace-nowrap text-ink aria-expanded:bg-surface-3 disabled:text-ink-3 mobile:ml-1 mobile:h-11 mobile:max-w-[200px] mobile:gap-1.5 mobile:rounded-[10px]"
+        >
+          <AgentBadge agent={value.driver} decorative />
+          <span className="clip min-w-0 font-medium">{modelLabel}</span>
+          {value.effort !== null && (
+            <span className="flex-none text-ink-3">{effortLabel(value.effort)}</span>
+          )}
+        </button>
+      ) : (
+        <DropdownTrigger
+          {...triggerProps}
+          aria-labelledby={labelId === undefined ? undefined : `${labelId} ${baseId}-value`}
+          leading={<AgentBadge agent={value.driver} decorative />}
+          className="h-10 max-w-full min-w-0 self-start"
+        >
+          <span id={`${baseId}-value`} className="clip min-w-0">
+            {agentLabel} · {modelLabel}
+            {value.effort !== null && (
+              <span className="text-ink-3"> · {effortLabel(value.effort)}</span>
+            )}
+          </span>
+        </DropdownTrigger>
+      )}
+      <Popover
+        open={open}
+        onClose={close}
+        anchorRef={triggerRef}
+        label="Agent and model"
+        placement={placement}
+        offset={10}
+        initialFocusRef={searchRef}
+        className="w-[320px] max-w-[calc(100vw-16px)] p-2"
+      >
+        <SearchField
+          ref={searchRef}
+          label="Search agents and models"
+          placeholder="Search agents and models"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setActive(-1);
+          }}
+          onKeyDown={onSearchKeyDown}
+          className="h-9 w-full flex-none bg-surface px-3 mobile:h-10"
+        />
+        <div
+          role="group"
+          aria-label="Agents"
+          className="flex h-11 flex-none items-center gap-1 px-0.5 pt-1"
+        >
+          {agents.map((agent) => (
+            <AgentTile
+              key={agent.id}
+              agent={agent}
+              shown={agent.id === value.driver}
+              defaultTooltip={agent.id === defaultTooltipAgent}
+              onShow={() => {
+                setQuery('');
+                setActive(-1);
+                // Another agent starts on its default model and effort.
+                if (agent.id !== value.driver)
+                  onChange({ driver: agent.id, model: null, effort: null });
+              }}
+            />
+          ))}
+        </div>
+        <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
+        <div
+          role="listbox"
+          id={listId}
+          aria-label="Models"
+          className="flex min-h-10 flex-col overflow-y-auto"
+        >
+          {rows.map((row, index) => {
+            const selected = isSelected(row);
+            const isActive = index === activeIndex && keyboardActive;
+            return (
+              <div
+                key={`${row.agent.id}:${row.model.id}`}
+                ref={(node) => {
+                  optionRefs.current[index] = node;
+                }}
+                id={`${listId}-${index}`}
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  choose(row);
+                }}
+                onPointerMove={() => {
+                  if (active !== index || keyboardActive) {
+                    setActive(index);
+                    setKeyboardActive(false);
+                  }
+                }}
+                className={cx(
+                  'flex h-10 flex-none cursor-default items-center gap-2.5 rounded-control px-3 text-ui text-ink',
+                  selected ? 'bg-surface-3' : 'hov',
+                  isActive && 'outline-2 outline-offset-[-2px] outline-focus',
+                )}
+              >
+                {severalAgents && <AgentBadge agent={row.agent.id} decorative />}
+                <span className="clip min-w-0 flex-1" title={row.model.label}>
+                  {row.model.label}
+                </span>
+                {selected && <Icon name="check" className="flex-none text-ink-2" />}
+              </div>
+            );
+          })}
+        </div>
+        {rows.length === 0 && emptyMessage(selectedList, query, unknownHint, onRetry)}
+        <div aria-hidden="true" className="mx-1 my-1 h-px flex-none bg-line" />
+        <button
+          ref={effortRowRef}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={effortOpen}
+          aria-label={`Effort: ${effortLabel(value.effort)}`}
+          disabled={efforts.length === 0 && value.effort === null}
+          title={
+            efforts.length === 0 && value.effort === null
+              ? selectedModel === undefined
+                ? 'Effort levels are not known yet.'
+                : 'This model has no effort levels.'
+              : undefined
+          }
+          onClick={() => {
+            setEffortOpen((current) => !current);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            setEffortOpen(true);
+          }}
+          className={cx(
+            'flex h-10 w-full flex-none items-center gap-2 rounded-control border-0 pr-2 pl-3 text-left text-ui disabled:cursor-default',
+            effortOpen ? 'bg-surface-3' : 'hov bg-transparent',
+          )}
+        >
+          <span className={value.effort === null ? 'text-ink-3' : 'text-ink'}>Effort</span>
+          <span className="ml-auto text-ink-3">{effortLabel(value.effort)}</span>
+          <Icon name="chevron-right" size={14} className="text-ink-3" />
+        </button>
+      </Popover>
+      <EffortMenu
+        open={open && effortOpen}
+        onClose={() => {
+          setEffortOpen(false);
+        }}
+        rowRef={effortRowRef}
+        panelSelector={PANEL_SELECTOR}
+        efforts={efforts}
+        value={value.effort}
+        onSelect={(effort) => {
+          commit({ ...value, effort });
+        }}
+      />
+    </>
+  );
+}

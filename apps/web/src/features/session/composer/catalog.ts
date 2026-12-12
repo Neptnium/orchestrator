@@ -1,0 +1,303 @@
+import {
+  AGENT_DRIVER_LABELS,
+  AGENT_EFFORT_LABELS,
+  DEFAULT_SETTING_LABEL,
+  type AgentDriverId,
+  type AgentEffort,
+  type AgentModel,
+  type DriverInfo,
+  type SessionEvent,
+} from '@app/protocol';
+
+/*
+ * What the model picker lists, derived from the API only (docs/protocol.md,
+ * "Driver catalog"): the models a running session reported (`agent.models`),
+ * else the server's catalog (`GET /api/drivers`: the last reported list, or
+ * its static fallback). No model name is written in the app.
+ */
+
+/** The models a running session reported for its driver (an `agent.models` event). */
+export interface ModelReport {
+  /** Driver that reported them. */
+  driver: AgentDriverId;
+  /** The models, in the driver's order. */
+  models: AgentModel[];
+  /** Model the session runs now, if the driver said. */
+  currentModelId: string | null;
+}
+
+/**
+ * Finds the last model list a session's driver reported.
+ *
+ * @param events - The session's events, in seq order.
+ * @param driver - The session's driver.
+ * @returns The last non-empty report for that driver, or null.
+ */
+export function latestModelReport(
+  events: readonly SessionEvent[],
+  driver: AgentDriverId,
+): ModelReport | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.type !== 'agent.models' || event.payload.driver !== driver) continue;
+    if (event.payload.models.length === 0) continue;
+    return { ...event.payload };
+  }
+  return null;
+}
+
+/** Where a known model list comes from: this session's report, or the catalog's list. */
+export type ModelListOrigin = 'session' | 'reported' | 'static';
+
+/** The model list of one driver, as the picker shows it. */
+export type ModelList =
+  | {
+      /** The catalog is still loading. */
+      state: 'loading';
+    }
+  | {
+      /** The catalog could not be loaded. */
+      state: 'error';
+    }
+  | {
+      /** Nothing reported yet and no static list: "not known yet". */
+      state: 'unknown';
+    }
+  | {
+      /** A list to choose from. */
+      state: 'known';
+      /** The models, in the driver's order. */
+      models: AgentModel[];
+      /** Where they come from. */
+      origin: ModelListOrigin;
+      /** Model the session runs now, when a session reported it. */
+      currentModelId: string | null;
+    };
+
+/** State of the catalog query (`GET /api/drivers`). */
+export interface CatalogState {
+  /** The drivers, once loaded. */
+  drivers: readonly DriverInfo[] | undefined;
+  /** Whether the query failed (and has no data). */
+  failed: boolean;
+}
+
+/**
+ * The model list of a driver: the session's own report first, then the
+ * catalog's list (reported or static), else "unknown".
+ *
+ * @param driver - Driver.
+ * @param catalog - Catalog query state.
+ * @param report - The session's last report for this driver, if any.
+ * @returns The list.
+ */
+export function modelListFor(
+  driver: AgentDriverId,
+  catalog: CatalogState,
+  report: ModelReport | null,
+): ModelList {
+  if (report !== null && report.driver === driver && report.models.length > 0) {
+    return {
+      state: 'known',
+      models: report.models,
+      origin: 'session',
+      currentModelId: report.currentModelId,
+    };
+  }
+  if (catalog.drivers === undefined) return { state: catalog.failed ? 'error' : 'loading' };
+  const info = catalog.drivers.find((candidate) => candidate.id === driver);
+  if (info === undefined || info.models.length === 0) return { state: 'unknown' };
+  return { state: 'known', models: info.models, origin: info.modelsSource, currentModelId: null };
+}
+
+/** An agent of the picker's agent row. */
+export interface AgentChoice {
+  /** Driver id. */
+  id: AgentDriverId;
+  /** Name shown in the tooltip and the search. */
+  label: string;
+  /** Why it cannot be chosen, or null when it can. */
+  disabledReason: string | null;
+  /** Its models. */
+  models: ModelList;
+}
+
+/** Reason shown on another agent's tile in a running session. */
+export const LOCKED_DRIVER_REASON =
+  'The agent cannot change in a running session. Start a new task to use it.';
+
+/** Options of {@link agentChoices}. */
+export interface AgentChoicesOptions {
+  /** Catalog query state. */
+  catalog: CatalogState;
+  /** Running session: its driver is the only one that can be chosen. */
+  lockedDriver?: AgentDriverId;
+  /** A driver listed even before the catalog answers (the current choice of a form). */
+  include?: AgentDriverId;
+  /** The session's last model report, if any. */
+  report?: ModelReport | null;
+}
+
+/**
+ * The agents of the picker's agent row, in catalog order: every driver the
+ * server knows. In a running session the other drivers are disabled (the
+ * driver cannot change); otherwise unavailable drivers are, with the server's
+ * reason. While the catalog loads, only the locked (or included) driver is
+ * listed.
+ *
+ * @param options - Catalog, locked driver and model report.
+ * @returns The choices.
+ */
+export function agentChoices({
+  catalog,
+  lockedDriver,
+  include,
+  report = null,
+}: AgentChoicesOptions): AgentChoice[] {
+  const known = catalog.drivers ?? [];
+  const ids = known.map((driver) => driver.id);
+  const always = lockedDriver ?? include;
+  if (always !== undefined && !ids.includes(always)) ids.unshift(always);
+  return ids.map((id): AgentChoice => {
+    const info = known.find((driver) => driver.id === id);
+    let disabledReason: string | null = null;
+    if (lockedDriver !== undefined && id !== lockedDriver) disabledReason = LOCKED_DRIVER_REASON;
+    else if (lockedDriver === undefined && info !== undefined && !info.available) {
+      disabledReason = `Not configured on this server${info.reason === null ? '' : `: ${info.reason}`}`;
+    }
+    return {
+      id,
+      label: AGENT_DRIVER_LABELS[id],
+      disabledReason,
+      models: modelListFor(id, catalog, id === lockedDriver ? report : null),
+    };
+  });
+}
+
+/**
+ * The model a `null` choice runs: the one the session reported as current,
+ * else the catalog's default.
+ *
+ * @param list - A known model list.
+ * @returns The model, or undefined when the list does not say.
+ */
+export function defaultModelOf(
+  list: Extract<ModelList, { state: 'known' }>,
+): AgentModel | undefined {
+  const current =
+    list.currentModelId === null
+      ? undefined
+      : list.models.find((model) => model.id === list.currentModelId);
+  return current ?? list.models.find((model) => model.isDefault);
+}
+
+/** A model choice resolved against a list. */
+export interface ResolvedModel {
+  /** The model, when the list has it. */
+  model: AgentModel | undefined;
+  /** What the pill shows: its label, the raw id of an unlisted model, or "Default model". */
+  label: string;
+}
+
+/** Pill label of a `null` model when the list does not name the default. */
+export const DEFAULT_MODEL_LABEL = `${DEFAULT_SETTING_LABEL} model`;
+
+/**
+ * Resolves the session's model setting against a list.
+ *
+ * @param list - The driver's model list.
+ * @param modelId - The setting; null: the driver's default.
+ * @returns The model and its label.
+ */
+export function resolveModel(list: ModelList, modelId: string | null): ResolvedModel {
+  if (list.state !== 'known') {
+    return { model: undefined, label: modelId ?? DEFAULT_MODEL_LABEL };
+  }
+  const model =
+    modelId === null ? defaultModelOf(list) : list.models.find((entry) => entry.id === modelId);
+  return { model, label: model?.label ?? modelId ?? DEFAULT_MODEL_LABEL };
+}
+
+/**
+ * Whether a model row is the selected one: the model's id, or for a `null`
+ * setting the model the default resolves to.
+ *
+ * @param list - The model's list.
+ * @param modelId - The setting.
+ * @param model - The row.
+ * @returns True when the row is selected.
+ */
+export function isSelectedModel(
+  list: Extract<ModelList, { state: 'known' }>,
+  modelId: string | null,
+  model: AgentModel,
+): boolean {
+  return modelId === null ? defaultModelOf(list)?.id === model.id : model.id === modelId;
+}
+
+/**
+ * Label of an effort setting.
+ *
+ * @param effort - The setting; null: the default.
+ * @returns "Default", "Low", … "Xhigh".
+ */
+export function effortLabel(effort: AgentEffort | null): string {
+  return effort === null ? DEFAULT_SETTING_LABEL : AGENT_EFFORT_LABELS[effort];
+}
+
+/**
+ * Keeps an effort only when the model accepts it, so a model change never
+ * carries an effort the new model refuses.
+ *
+ * @param effort - Current effort.
+ * @param model - The new model, if known.
+ * @returns The effort, or null (default).
+ */
+export function effortFor(
+  effort: AgentEffort | null,
+  model: AgentModel | undefined,
+): AgentEffort | null {
+  if (effort === null || model === undefined) return null;
+  return model.supportedEfforts.includes(effort) ? effort : null;
+}
+
+/** A model row of the picker, with the agent it belongs to. */
+export interface ModelMatch {
+  /** Agent of the model. */
+  agent: AgentChoice;
+  /** The model. */
+  model: AgentModel;
+}
+
+/**
+ * The model rows the picker shows: the selected agent's models without a
+ * query; with one, the models of every agent that can be chosen whose label
+ * or id contains it (all of an agent's models when its name does).
+ *
+ * @param agents - The agent row.
+ * @param selected - The selected agent.
+ * @param query - Search text.
+ * @returns The rows, agents in row order.
+ */
+export function searchModels(
+  agents: readonly AgentChoice[],
+  selected: AgentDriverId,
+  query: string,
+): ModelMatch[] {
+  const needle = query.trim().toLocaleLowerCase();
+  const rows: ModelMatch[] = [];
+  for (const agent of agents) {
+    if (agent.models.state !== 'known') continue;
+    if (needle === '' ? agent.id !== selected : agent.disabledReason !== null) continue;
+    const agentMatches = needle !== '' && agent.label.toLocaleLowerCase().includes(needle);
+    for (const model of agent.models.models) {
+      const matches =
+        needle === '' ||
+        agentMatches ||
+        model.label.toLocaleLowerCase().includes(needle) ||
+        model.id.toLocaleLowerCase().includes(needle);
+      if (matches) rows.push({ agent, model });
+    }
+  }
+  return rows;
+}
