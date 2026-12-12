@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   choosePermissionOption,
+  decideApproval,
+  DEFAULT_APPROVAL_MODE,
+  type ApprovalMode,
+  type ToolKind,
   type EventPayload,
   parseEventPayload,
   type EventBody,
@@ -13,6 +19,8 @@ import {
   DRIVER_EVENT_TYPES,
   FatalDriverError,
   type AgentSession,
+  type AgentSettings,
+  type AgentModelCatalog,
   type DriverEvent,
   type PermissionDecision,
   type PermissionOption,
@@ -83,6 +91,7 @@ interface ActiveTurn {
   turnId: string;
   controller: AbortController;
   permissions: Map<string, PendingPermission>;
+  toolKinds: Map<string, ToolKind>;
   finished: boolean;
   /** Set when a fatal driver error stopped this turn: reported with stop reason `error`. */
   fatal?: boolean;
@@ -118,6 +127,11 @@ export class SessionRuntime {
   private agent: AgentSession | null = null;
   private closingAgent: Promise<void> | null = null;
   private readonly agentDeadlines: AgentDeadlines;
+  private approvalMode: ApprovalMode | undefined;
+  private configurationWrite: Promise<void> | null = null;
+  private attemptedSettings: AgentSettings = { model: null, effort: null };
+  private modelReportsEnabled = false;
+  private lastModelReport: AgentModelCatalog | null = null;
   /** Why no agent is running, reported when a prompt arrives anyway. */
   private agentFailure: string | null = null;
   /** Prompts announced with `user.message` and waiting for their turn. */
@@ -165,6 +179,21 @@ export class SessionRuntime {
    */
   async start(): Promise<void> {
     const { state, recovered } = this.store;
+    if (recovered.lastModelReport !== null) {
+      const { models, currentModelId } = recovered.lastModelReport;
+      this.lastModelReport = { models, currentModelId };
+    }
+    const pending = state.pendingComposerEvent;
+    if (
+      pending !== undefined &&
+      !(pending.type === 'session.configured'
+        ? recovered.configuredCommandIds.has(pending.payload.commandId)
+        : recovered.cancelledPromptIds.has(pending.payload.commandId))
+    ) {
+      await this.emit(pending);
+    }
+    state.pendingComposerEvent = undefined;
+    this.approvalMode = state.session.approvalMode;
     if (recovered.openTurn) {
       const { turnId, pendingRequestIds } = recovered.openTurn;
       for (const requestId of pendingRequestIds) {
@@ -185,6 +214,7 @@ export class SessionRuntime {
 
     if (state.detached) {
       if (!recovered.detachedEmitted) {
+        await this.cancelDetachedPrompts();
         await this.emit({ type: 'session.detached', payload: { reason: state.detached.reason } });
       }
       this.markReady();
@@ -192,7 +222,9 @@ export class SessionRuntime {
     }
 
     const notStarted = state.queuedPrompts.filter(
-      (prompt) => !recovered.startedTurnIds.has(turnIdFor(prompt.commandId)),
+      (prompt) =>
+        !recovered.startedTurnIds.has(turnIdFor(prompt.commandId)) &&
+        !recovered.cancelledPromptIds.has(prompt.commandId),
     );
     if (notStarted.length !== state.queuedPrompts.length) {
       state.queuedPrompts = notStarted;
@@ -212,7 +244,11 @@ export class SessionRuntime {
     }
 
     const preparing = state.attached
-      ? this.startAgent(state.session.workdir ?? workspaceRoot(this.deps.dataDir))
+      ? this.startAgent(state.session.workdir ?? workspaceRoot(this.deps.dataDir)).then(
+          (started) => {
+            if (started) return this.enableModelReports();
+          },
+        )
       : this.runAttach();
     void preparing
       .catch((error: unknown) => {
@@ -245,11 +281,15 @@ export class SessionRuntime {
           reply.reject('Session is detached');
           return;
         }
-        const prompt = { commandId: command.commandId, text: command.text };
+        const prompt = {
+          commandId: command.commandId,
+          text: command.text,
+          ...(command.attachments === undefined ? {} : { attachments: command.attachments }),
+        };
         state.queuedPrompts.push(prompt);
         await this.recordCommand(command.commandId);
         reply.ack();
-        await this.emit({ type: 'user.message', payload: prompt });
+        if (!(await this.emit({ type: 'user.message', payload: prompt }))) return;
         this.queue.push(prompt);
         this.kick();
         return;
@@ -264,13 +304,44 @@ export class SessionRuntime {
         reply.ack();
         this.cancelTurn();
         return;
-      case 'session.configure':
-      case 'session.cancel_prompt':
       case 'session.stop_task':
-        // Not implemented yet (this runner does not announce the matching
-        // capability): rejected so the server does not resend it forever.
         reply.reject(`${command.kind} is not supported by this runner`);
         return;
+      case 'session.configure': {
+        if (state.detached) {
+          reply.reject('Session is detached');
+          return;
+        }
+        this.configurationWrite = this.configure(command, reply);
+        try {
+          await this.configurationWrite;
+        } finally {
+          this.configurationWrite = null;
+        }
+        return;
+      }
+      case 'session.cancel_prompt': {
+        const index = this.queue.findIndex(
+          (prompt) => prompt.commandId === command.promptCommandId,
+        );
+        if (state.detached || index === -1) {
+          reply.reject('Prompt is not queued');
+          return;
+        }
+        this.queue.splice(index, 1);
+        state.queuedPrompts = state.queuedPrompts.filter(
+          (prompt) => prompt.commandId !== command.promptCommandId,
+        );
+        await this.commitComposerEvent(
+          command.commandId,
+          {
+            type: 'prompt.cancelled',
+            payload: { commandId: command.promptCommandId, reason: 'user' },
+          },
+          reply,
+        );
+        return;
+      }
       case 'session.detach': {
         if (state.detached) {
           await this.recordCommand(command.commandId);
@@ -278,7 +349,6 @@ export class SessionRuntime {
           return;
         }
         state.detached = { reason: command.reason };
-        state.queuedPrompts = [];
         await this.recordCommand(command.commandId);
         reply.ack();
         void this.detach(command.reason).catch((error: unknown) => {
@@ -287,6 +357,68 @@ export class SessionRuntime {
         return;
       }
     }
+  }
+
+  /**
+   * Persists the requested settings and announces when they take effect.
+   *
+   * @param command - The requested settings update.
+   * @param reply - Command acknowledgement callbacks.
+   */
+  private async configure(
+    command: Extract<RunnerCommand, { kind: 'session.configure' }>,
+    reply: CommandReply,
+  ): Promise<void> {
+    const { session } = this.store.state;
+    if (command.model !== undefined) session.model = command.model;
+    if (command.effort !== undefined) session.effort = command.effort;
+    if (command.approvalMode !== undefined) session.approvalMode = command.approvalMode;
+    await this.commitComposerEvent(
+      command.commandId,
+      {
+        type: 'session.configured',
+        payload: {
+          commandId: command.commandId,
+          ...this.settings,
+          approvalMode: session.approvalMode ?? DEFAULT_APPROVAL_MODE,
+        },
+      },
+      reply,
+      () => {
+        this.approvalMode = session.approvalMode;
+      },
+    );
+  }
+
+  /**
+   * Writes the intent with the processed id, then emits the recoverable event.
+   *
+   * @param commandId - The id of the command that caused the event.
+   * @param event - The event to append or replay after a crash.
+   * @param reply - Command acknowledgement callbacks.
+   * @param onApplied - Runs once the event is ordered before subsequent events.
+   * @throws Error if the event could not be written. The command is then resent.
+   */
+  private async commitComposerEvent(
+    commandId: string,
+    event: NonNullable<SessionStore['state']['pendingComposerEvent']>,
+    reply: CommandReply,
+    onApplied?: () => void,
+  ): Promise<void> {
+    const { state } = this.store;
+    state.pendingComposerEvent = event;
+    await this.recordCommand(commandId);
+    const written = this.emit(event);
+    onApplied?.();
+    if (!(await written)) throw new Error('Could not write the composer event');
+    state.pendingComposerEvent = undefined;
+    reply.ack();
+  }
+
+  /** Requested model and effort, with defaults compatible with old state files. */
+  private get settings(): AgentSettings {
+    const { model, effort } = this.store.state.session;
+    return { model: model ?? null, effort: effort ?? null };
   }
 
   /**
@@ -395,6 +527,7 @@ export class SessionRuntime {
         type: 'session.ready',
         payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
       });
+      await this.enableModelReports();
     }
     if (this.halted) return;
     state.attached = true;
@@ -420,9 +553,13 @@ export class SessionRuntime {
     try {
       startupSignal.throwIfAborted();
       const driver = this.deps.driverFactory(session.driver, this.deps.driverOptions);
-      this.agent = await driver.startSession({
+      const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
+        settings: this.settings,
+        onModelsChanged: () => {
+          if (this.modelReportsEnabled) void this.reportModels();
+        },
         log: this.deps.log.child({ driver: session.driver }),
         startupSignal,
         agentStopGraceMs: this.agentDeadlines.agentStopGraceMs,
@@ -430,14 +567,27 @@ export class SessionRuntime {
           void this.failAgent(error, this.turn?.turnId ?? null);
         },
       });
-      if (startupSignal.aborted) {
-        // Stopped while the driver was starting: do not keep it running.
-        await this.closeAgent();
-        startupSignal.throwIfAborted();
-      }
+      this.agent = agent;
+      startupSignal.throwIfAborted();
+      // The driver can have finished opening its process while its settings
+      // request is still blocked. Keep that request within the startup budget.
+      let rejectOnAbort!: (error: Error) => void;
+      const interrupted = new Promise<never>((_resolve, reject) => {
+        rejectOnAbort = reject;
+      });
+      using _startupAbort = addAbortListener(startupSignal, () => {
+        rejectOnAbort(new Error(errorMessage(startupSignal.reason)));
+      });
+      const active = await Promise.race([
+        this.applySettings(agent, this.settings, null, startupSignal),
+        interrupted,
+      ]);
+      if (!active) return false;
+      startupSignal.throwIfAborted();
       this.deps.log.info('Agent driver started', { driver: session.driver, workdir });
       return true;
     } catch (error) {
+      await this.closeAgent();
       if (shutdown.aborted) return false;
       this.agentFailure = errorMessage(error);
       this.deps.log.error('Agent driver failed to start', {
@@ -462,6 +612,64 @@ export class SessionRuntime {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Starts model reporting once the session is ready. */
+  private async enableModelReports(): Promise<void> {
+    this.modelReportsEnabled = true;
+    await this.reportModels();
+  }
+
+  /** Publishes a new catalog or a change to the active model. */
+  private async reportModels(): Promise<void> {
+    if (this.agent === null) return;
+    const catalog = this.agent.modelCatalog?.() ?? { models: [], currentModelId: null };
+    if (isDeepStrictEqual(catalog, this.lastModelReport)) return;
+    this.lastModelReport = structuredClone(catalog);
+    await this.emit({
+      type: 'agent.models',
+      payload: { driver: this.store.state.session.driver, ...catalog },
+    });
+  }
+
+  /**
+   * Applies a selection at the turn boundary, leaving the agent usable after a refusal.
+   *
+   * @param agent - The driver being configured.
+   * @param settings - Requested model and effort.
+   * @param turnId - Next turn, or null during attach.
+   * @param signal - Signal of the startup or turn using this selection.
+   * @returns Whether the driver is still running.
+   */
+  private async applySettings(
+    agent: AgentSession,
+    settings: AgentSettings,
+    turnId: string | null,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    signal.throwIfAborted();
+    if (isDeepStrictEqual(settings, this.attemptedSettings)) return this.agent === agent;
+    try {
+      if (agent.configure === undefined) throw new Error('The driver cannot change settings');
+      await agent.configure(settings);
+    } catch (error) {
+      if (this.agent !== agent) return false;
+      if (error instanceof FatalDriverError) throw error;
+      signal.throwIfAborted();
+      await this.emit({
+        type: 'agent.error',
+        payload: {
+          turnId,
+          message: truncate(errorMessage(error)),
+          code: 'model_unavailable',
+          fatal: false,
+        },
+      });
+    }
+    if (this.agent !== agent) return false;
+    this.attemptedSettings = settings;
+    if (this.modelReportsEnabled) await this.reportModels();
+    return this.agent === agent;
   }
 
   /**
@@ -497,6 +705,7 @@ export class SessionRuntime {
     this.loop = (async () => {
       await this.ready;
       for (;;) {
+        while (this.configurationWrite !== null) await this.configurationWrite;
         if (this.halted || this.store.state.detached) return;
         const prompt = this.queue.shift();
         if (prompt === undefined) return;
@@ -520,18 +729,22 @@ export class SessionRuntime {
    * @param prompt - The prompt.
    */
   private async runTurn(prompt: QueuedPrompt): Promise<void> {
+    const settings = this.settings;
     const turnId = turnIdFor(prompt.commandId);
     const active: ActiveTurn = {
       turnId,
       controller: new AbortController(),
       permissions: new Map(),
+      toolKinds: new Map(),
       finished: false,
     };
     this.turn = active;
     // The agent runs only once its turn is durable: turn.started on disk,
     // then the prompt removed from the persisted queue. Either write failing
     // stops the runtime first; the prompt then stays queued on disk.
-    if (!(await this.emit({ type: 'turn.started', payload: { turnId } }))) {
+    if (
+      !(await this.emit({ type: 'turn.started', payload: { turnId, commandId: prompt.commandId } }))
+    ) {
       this.turn = null;
       return;
     }
@@ -563,7 +776,7 @@ export class SessionRuntime {
           },
         });
       } else {
-        const result = await this.runDriverTurn(this.agent, active, prompt.text);
+        const result = await this.runDriverTurn(this.agent, active, prompt, settings);
         stopReason = signal.aborted ? 'cancelled' : result.stopReason;
         usage = result.usage;
       }
@@ -600,14 +813,16 @@ export class SessionRuntime {
    *
    * @param agent - The running driver.
    * @param active - The running turn.
-   * @param text - The prompt.
+   * @param prompt - The queued prompt.
+   * @param settings - Model and effort captured at the start of the turn.
    * @returns The turn result, or a cancelled result while detaching or halting.
    * @throws FatalDriverError when a cancellation times out in an attached session.
    */
   private async runDriverTurn(
     agent: AgentSession,
     active: ActiveTurn,
-    text: string,
+    prompt: QueuedPrompt,
+    settings: AgentSettings,
   ): Promise<TurnResult> {
     const signal = active.controller.signal;
     if (signal.aborted) return { stopReason: 'cancelled', usage: null };
@@ -629,9 +844,15 @@ export class SessionRuntime {
     });
     signal.addEventListener('abort', onAbort, { once: true });
     shutdown.addEventListener('abort', onShutdown, { once: true });
+    const run = async (): Promise<TurnResult> => {
+      const configured = await this.applySettings(agent, settings, active.turnId, signal);
+      signal.throwIfAborted();
+      if (!configured) return { stopReason: 'cancelled', usage: null };
+      return agent.runTurn(this.turnContext(active, prompt));
+    };
     let result: TurnResult | null;
     try {
-      result = await Promise.race([agent.runTurn(this.turnContext(active, text)), expired]);
+      result = await Promise.race([run(), expired]);
     } finally {
       signal.removeEventListener('abort', onAbort);
       shutdown.removeEventListener('abort', onShutdown);
@@ -654,13 +875,14 @@ export class SessionRuntime {
    * Builds the context given to the driver for one turn.
    *
    * @param active - The turn.
-   * @param text - The prompt.
+   * @param prompt - The queued prompt.
    * @returns The context.
    */
-  private turnContext(active: ActiveTurn, text: string): TurnContext {
+  private turnContext(active: ActiveTurn, prompt: QueuedPrompt): TurnContext {
     return {
       turnId: active.turnId,
-      text,
+      text: prompt.text,
+      attachments: prompt.attachments,
       signal: active.controller.signal,
       emit: (event: DriverEvent) => {
         if (active.finished) {
@@ -681,6 +903,9 @@ export class SessionRuntime {
           if (!(error instanceof EventTooLargeError)) throw error;
           this.reportOversized(active.turnId, event.type, error);
           return;
+        }
+        if (event.type === 'tool.call') {
+          active.toolKinds.set(event.payload.toolCallId, event.payload.kind);
         }
         void this.emit({ type: event.type, payload } as EventBody);
       },
@@ -728,7 +953,27 @@ export class SessionRuntime {
       this.reportOversized(turnId, 'permission.requested', error);
       return Promise.resolve({ decision: 'deny', optionId: null });
     }
-    void this.emit({ type: 'permission.requested', payload });
+    const requested = this.emit({ type: 'permission.requested', payload });
+    const automatic =
+      this.approvalMode === undefined
+        ? undefined
+        : decideApproval(this.approvalMode, {
+            options: payload.options,
+            toolKind:
+              request.toolCallId === null
+                ? null
+                : (active.toolKinds.get(request.toolCallId) ?? null),
+          });
+    if (automatic?.action === 'allow') {
+      const { decision, optionId } = automatic.choice;
+      const resolved = this.emit({
+        type: 'permission.resolved',
+        payload: { turnId, requestId, decision, optionId, source: 'approval_mode' },
+      });
+      return Promise.all([requested, resolved]).then(([written, answered]) =>
+        written && answered ? { decision, optionId } : { decision: 'deny', optionId: null },
+      );
+    }
     return new Promise((resolve) => {
       const onAbort = (): void => {
         settle('deny', null, 'cancelled');
@@ -824,8 +1069,28 @@ export class SessionRuntime {
     await this.ready;
     await this.loop;
     await this.closeAgent();
+    await this.cancelDetachedPrompts();
     await this.emit({ type: 'session.detached', payload: { reason } });
     this.deps.log.info('Session detached', { reason });
+  }
+
+  /** Records each remaining queued prompt as detached, including on restart. */
+  private async cancelDetachedPrompts(): Promise<void> {
+    const { state, recovered } = this.store;
+    for (const { commandId } of state.queuedPrompts) {
+      if (
+        recovered.cancelledPromptIds.has(commandId) ||
+        recovered.startedTurnIds.has(turnIdFor(commandId))
+      )
+        continue;
+      if (
+        !(await this.emit({
+          type: 'prompt.cancelled',
+          payload: { commandId, reason: 'detached' },
+        }))
+      )
+        return;
+    }
   }
 
   /** Closes the driver session once and shares cleanup with concurrent callers. */

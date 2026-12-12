@@ -96,10 +96,9 @@ it('F09 (rest): bounds a stalled replay and resumes an interrupted chunked event
   expect(h.storage.lastContiguous(sessionId)).toBe(2);
   h.server.holdAcks = false;
   h.server.killConnections();
-  await waitFor(
-    () => h.storage.lastContiguous(sessionId) === lastSeq,
-    'ordered replay after reconnect',
-  );
+  // The restarted driver reports its catalog after the seeded backlog.
+  const catalog = await h.nth(sessionId, 'agent.models');
+  expect(catalog.seq).toBe(lastSeq + 1);
   const events = expectCompleteLog(h.storage, sessionId);
   expect(events[2]).toMatchObject({ payload: { text: bigText } });
   expect(h.storage.duplicateReceipts).toBe(0);

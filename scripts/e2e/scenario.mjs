@@ -390,6 +390,117 @@ async function main() {
     `7. after the restart: ${final.length} contiguous events, turn 3 complete, no loss, no duplicate`,
   );
 
+  // Keep the first turn waiting while the next two prompts enter the queue.
+  const path = `/api/sessions/${sessionId}`;
+  const held = await client.json('POST', `${path}/prompts`, { text: 'Hold this turn' });
+  const heldTurn = await waitFor(async () => {
+    return (await client.allEvents(sessionId)).find(
+      (e) => e.type === 'turn.started' && e.payload.commandId === held.commandId,
+    );
+  }, 'held turn started');
+  const heldRequest = await waitFor(async () => {
+    return (await client.allEvents(sessionId)).find(
+      (e) => e.type === 'permission.requested' && e.payload.turnId === heldTurn.payload.turnId,
+    );
+  }, 'held turn permission');
+  const dropped = await client.json('POST', `${path}/prompts`, {
+    text: 'Cancel this queued prompt',
+  });
+  const kept = await client.json('POST', `${path}/prompts`, { text: 'Run this queued prompt' });
+  await waitFor(async () => {
+    const history = await client.allEvents(sessionId);
+    return [dropped, kept].every(({ commandId }) =>
+      history.some((e) => e.type === 'user.message' && e.payload.commandId === commandId),
+    );
+  }, 'both prompts queued');
+  await client.json('DELETE', `${path}/prompts/${dropped.commandId}`);
+  const settings = await client.json('POST', `${path}/config`, {
+    model: 'fake-reasoning',
+    effort: 'high',
+    approvalMode: 'auto_approve',
+  });
+  await waitFor(async () => {
+    const history = await client.allEvents(sessionId);
+    return (
+      history.some(
+        (e) =>
+          e.type === 'prompt.cancelled' &&
+          e.payload.commandId === dropped.commandId &&
+          e.payload.reason === 'user',
+      ) &&
+      history.some(
+        (e) =>
+          e.type === 'session.configured' &&
+          e.payload.commandId === settings.commandId &&
+          e.payload.model === 'fake-reasoning',
+      )
+    );
+  }, 'queued cancellation and configuration');
+  await client.json('POST', `${path}/cancel`);
+  const keptTurn = await waitFor(async () => {
+    return (await client.allEvents(sessionId)).find(
+      (e) => e.type === 'turn.started' && e.payload.commandId === kept.commandId,
+    );
+  }, 'surviving queued turn');
+  const composerHistory = await waitFor(async () => {
+    const history = await client.allEvents(sessionId);
+    return history.some(
+      (e) => e.type === 'turn.completed' && e.payload.turnId === keptTurn.payload.turnId,
+    )
+      ? history
+      : undefined;
+  }, 'surviving queued turn completes');
+  assert(
+    !composerHistory.some(
+      (e) => e.type === 'turn.started' && e.payload.commandId === dropped.commandId,
+    ),
+    'dropped prompt never started',
+  );
+  assert(
+    composerHistory.some(
+      (e) =>
+        e.type === 'turn.completed' &&
+        e.payload.turnId === heldTurn.payload.turnId &&
+        e.payload.stopReason === 'cancelled',
+    ),
+    'held turn was cancelled',
+  );
+  assert(
+    composerHistory.some(
+      (e) =>
+        e.type === 'permission.resolved' &&
+        e.payload.requestId === heldRequest.payload.requestId &&
+        e.payload.source === 'cancelled',
+    ),
+    'waiting permission was cancelled',
+  );
+  assert(
+    composerHistory.some(
+      (e) =>
+        e.type === 'permission.resolved' &&
+        e.payload.turnId === keptTurn.payload.turnId &&
+        e.payload.source === 'approval_mode' &&
+        e.payload.decision === 'allow',
+    ),
+    'next turn was auto-approved',
+  );
+  assert(
+    composerHistory.some(
+      (e) => e.type === 'agent.models' && e.payload.currentModelId === 'fake-reasoning',
+    ),
+    'agent reported the selected model',
+  );
+  const catalog = await client.json('GET', '/api/drivers');
+  assert(
+    catalog.find((driver) => driver.id === 'fake')?.modelsSource === 'reported',
+    'catalog returns the reported models',
+  );
+  assert(
+    (await client.session(sessionId)).status === 'ready',
+    'turn cancellation kept the session alive',
+  );
+  log('composer queue, cancellation, model change and automatic approval verified');
+
   // 8. Stop the session: the container is removed, the volume kept until delete.
   const volume = `${container}-data`;
   await client.json('POST', `/api/sessions/${sessionId}/stop`);

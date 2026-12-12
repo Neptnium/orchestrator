@@ -1,3 +1,4 @@
+import type { AgentModel } from '@app/protocol';
 import { execFile } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -6,6 +7,8 @@ import { withoutSecrets } from '../secrets.js';
 import type {
   AgentDriver,
   AgentSession,
+  AgentModelCatalog,
+  AgentSettings,
   DriverSessionContext,
   TurnContext,
   TurnResult,
@@ -53,8 +56,26 @@ export class FakeAgentDriver implements AgentDriver {
   }
 }
 
+const DEFAULT_FAKE_MODEL: AgentModel = {
+  id: 'fake-default',
+  label: 'Fake Default',
+  isDefault: true,
+  supportedEfforts: ['low', 'medium'],
+};
+
+const FAKE_MODELS: AgentModel[] = [
+  DEFAULT_FAKE_MODEL,
+  {
+    id: 'fake-reasoning',
+    label: 'Fake Reasoning',
+    isDefault: false,
+    supportedEfforts: ['high', 'xhigh'],
+  },
+];
+
 /** One fake conversation; see {@link FakeAgentDriver}. */
 class FakeAgentSession implements AgentSession {
+  private model = DEFAULT_FAKE_MODEL;
   /**
    * Creates a session.
    *
@@ -65,6 +86,21 @@ class FakeAgentSession implements AgentSession {
     private readonly workdir: string,
     private readonly speed: number,
   ) {}
+
+  modelCatalog(): AgentModelCatalog {
+    return { models: FAKE_MODELS, currentModelId: this.model.id };
+  }
+
+  configure({ model, effort }: AgentSettings): Promise<void> {
+    const next = FAKE_MODELS.find((entry) =>
+      model === null ? entry.isDefault : entry.id === model,
+    );
+    if (next === undefined || (effort !== null && !next.supportedEfforts.includes(effort))) {
+      return Promise.reject(new Error('The scripted model or effort is unavailable'));
+    }
+    this.model = next;
+    return Promise.resolve();
+  }
 
   /**
    * Runs the scripted turn.

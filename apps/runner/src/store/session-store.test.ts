@@ -151,6 +151,42 @@ describe('SessionStore', () => {
     await loaded.close();
   });
 
+  it('recovers composer metadata from acknowledged history after prompt id eviction', async () => {
+    const store = await newStore();
+    const promptId = randomUUID();
+    const configId = randomUUID();
+    const catalog = { driver: 'fake' as const, models: [], currentModelId: null };
+    await store.recordCommand(promptId);
+    await store.append({ type: 'user.message', payload: { commandId: promptId, text: 'queued' } });
+    await store.append({
+      type: 'prompt.cancelled',
+      payload: { commandId: promptId, reason: 'user' },
+    });
+    await store.append({
+      type: 'session.configured',
+      payload: { commandId: configId, model: null, effort: null, approvalMode: 'auto' },
+    });
+    await store.append({ type: 'agent.models', payload: catalog });
+    store.ack(store.lastSeq);
+    await Promise.all(
+      Array.from({ length: MAX_PROCESSED_COMMAND_IDS }, () => store.recordCommand(randomUUID())),
+    );
+    expect(store.state.processedCommandIds).not.toContain(promptId);
+    expect(store.hasCommand(promptId)).toBe(true);
+    await store.close();
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(await readBufferedEvents(loaded)).toEqual([]);
+      expect(loaded.hasCommand(promptId)).toBe(true);
+      expect(loaded.recovered.cancelledPromptIds.has(promptId)).toBe(true);
+      expect(loaded.recovered.configuredCommandIds.has(configId)).toBe(true);
+      expect(loaded.recovered.lastModelReport).toEqual(catalog);
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('writes state.json atomically, leaving no temporary file', async () => {
     const store = await newStore();
     store.state.queuedPrompts.push({ commandId: randomUUID(), text: 'hi' });

@@ -15,6 +15,11 @@ import {
   type EventsPage,
   isTerminalSessionStatus,
   type PermissionAnswerRequestSchema,
+  type PromptRequestSchema,
+  type RunnerCapability,
+  type SessionConfigRequest,
+  parseSessionEvent,
+  queuedPrompts,
   type SessionDetail,
   type SessionSummary,
 } from '@app/protocol';
@@ -68,17 +73,24 @@ export class SessionsService {
    *
    * @param actor - Owner.
    * @param request - Validated creation request.
+   * @param choseApprovalMode - Whether the request selected an approval mode explicitly.
    * @returns The new session.
    * @throws HttpException 429 when the active sandbox limit is reached.
    */
   async create(
     actor: Actor,
     request: z.output<typeof CreateSessionRequestSchema>,
+    choseApprovalMode: boolean,
   ): Promise<SessionDetail> {
     const driver = driverAvailability(this.config).find((d) => d.id === request.driver);
     if (driver?.available !== true) {
       throw new ConflictException(driver?.reason ?? `Driver ${request.driver} is not available`);
     }
+    const settings = {
+      ...(request.model === null ? {} : { model: request.model }),
+      ...(request.effort === null ? {} : { effort: request.effort }),
+      ...(choseApprovalMode ? { approvalMode: request.approvalMode } : {}),
+    };
     const sessionId = randomUUID();
     const sandboxId = randomUUID();
     await this.db.transaction().execute(async (tx) => {
@@ -119,6 +131,9 @@ export class SessionsService {
           name: request.name,
           driver: request.driver,
           repo_url: request.repoUrl,
+          model: request.model,
+          effort: request.effort,
+          approval_mode: request.approvalMode,
           status: 'provisioning',
           ended_at: null,
         })
@@ -130,6 +145,7 @@ export class SessionsService {
           repoUrl: request.repoUrl,
           driver: request.driver,
           sandboxId,
+          ...settings,
         },
       });
       await this.commands.enqueue(tx, sandboxId, {
@@ -139,6 +155,7 @@ export class SessionsService {
         driver: request.driver,
         repoUrl: request.repoUrl,
         nextSeq: (created?.seq ?? 1) + 1,
+        ...settings,
       });
       await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
     });
@@ -234,17 +251,105 @@ export class SessionsService {
   }
 
   /**
-   * Sends a prompt to the session's runner.
+   * Sends a prompt, resolving any owned attachment ids in the requested order.
    *
    * @param actor - Owner.
    * @param sessionId - Session id.
-   * @param text - Prompt text (validated).
+   * @param request - Validated prompt.
    * @returns The command id (it appears in the `user.message` event).
-   * @throws NotFoundException or ConflictException when the session cannot take prompts.
    */
-  async prompt(actor: Actor, sessionId: string, text: string): Promise<CommandAccepted> {
+  async prompt(
+    actor: Actor,
+    sessionId: string,
+    { text, attachmentIds }: z.output<typeof PromptRequestSchema>,
+  ): Promise<CommandAccepted> {
     const session = await this.requireAcceptingInput(actor, sessionId);
-    return this.send(session, { kind: 'session.prompt', sessionId, text });
+    if (attachmentIds.length === 0)
+      return this.send(session, { kind: 'session.prompt', sessionId, text });
+    const rows = await this.db
+      .selectFrom('attachments')
+      .selectAll()
+      .where('owner_id', '=', actor.id)
+      .where('id', 'in', attachmentIds)
+      .execute();
+    const refs = new Map(
+      rows.map(({ id, name, size, media_type, sha256 }) => [
+        id,
+        { id, name, size, mediaType: media_type, sha256 },
+      ]),
+    );
+    const attachments = attachmentIds.map((id) => {
+      const ref = refs.get(id);
+      if (ref === undefined) throw new NotFoundException('Attachment not found');
+      return ref;
+    });
+    await this.requireCapability(session, 'prompt.attachments');
+    return this.send(session, { kind: 'session.prompt', sessionId, text, attachments });
+  }
+
+  /**
+   * Sends a settings update to a runner that can apply it.
+   *
+   * @param actor - Owner.
+   * @param sessionId - Session id.
+   * @param settings - Settings to change.
+   * @returns The command id.
+   */
+  async configure(
+    actor: Actor,
+    sessionId: string,
+    settings: SessionConfigRequest,
+  ): Promise<CommandAccepted> {
+    const session = await this.requireAcceptingInput(actor, sessionId);
+    await this.requireCapability(session, 'session.configure');
+    if (settings.approvalMode !== undefined)
+      await this.requireCapability(session, 'approval_modes');
+    return this.send(session, { kind: 'session.configure', sessionId, ...settings });
+  }
+
+  /**
+   * Requests cancellation of a prompt still queued in the persisted event log.
+   *
+   * @param actor - Owner.
+   * @param sessionId - Session id.
+   * @param promptCommandId - Command id of the queued prompt.
+   * @returns The cancellation command id.
+   */
+  async cancelPrompt(
+    actor: Actor,
+    sessionId: string,
+    promptCommandId: string,
+  ): Promise<CommandAccepted> {
+    const session = await this.requireAcceptingInput(actor, sessionId);
+    await this.requireCapability(session, 'session.cancel_prompt');
+    const rows = await this.db
+      .selectFrom('session_events')
+      .selectAll()
+      .where('session_id', '=', sessionId)
+      .where('type', 'in', [
+        'user.message',
+        'turn.started',
+        'prompt.cancelled',
+        'session.detached',
+        'session.stopped',
+        'session.crashed',
+        'session.failed',
+      ])
+      .orderBy('seq')
+      .execute();
+    const queue = queuedPrompts(
+      rows.map((row) =>
+        parseSessionEvent({
+          seq: row.seq,
+          type: row.type,
+          payload: row.payload,
+          ts: row.created_at.toISOString(),
+        }),
+      ),
+    );
+    if (!queue.some((prompt) => prompt.commandId === promptCommandId))
+      throw new ConflictException('Prompt is not queued');
+    return this.send(session, { kind: 'session.cancel_prompt', sessionId, promptCommandId });
   }
 
   /**
@@ -400,6 +505,17 @@ export class SessionsService {
     const command = await this.commands.enqueue(this.db, session.sandbox_id, body);
     this.commands.notify(session.sandbox_id);
     return { commandId: command.commandId };
+  }
+
+  private async requireCapability(
+    session: SessionRow,
+    capability: RunnerCapability,
+  ): Promise<void> {
+    const sandbox =
+      session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
+    if (sandbox?.runner_capabilities.includes(capability) !== true) {
+      throw new ConflictException('The runner does not support this feature');
+    }
   }
 
   private async requireAcceptingInput(actor: Actor, sessionId: string): Promise<SessionRow> {

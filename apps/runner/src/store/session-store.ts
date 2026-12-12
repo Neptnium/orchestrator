@@ -3,9 +3,15 @@ import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   AgentDriverIdSchema,
+  AgentEffortSchema,
+  ApprovalModeSchema,
+  AttachmentListSchema,
+  EventPayloadSchemas,
+  ModelIdSchema,
   IdSchema,
   parseSessionEvent,
   type EventBody,
+  type EventPayload,
   type SessionEvent,
 } from '@app/protocol';
 import { z } from 'zod';
@@ -38,6 +44,9 @@ export const SessionStateSchema = z.object({
     repoUrl: z.string().nullable(),
     /** Agent working directory, once the workspace is prepared. */
     workdir: z.string().nullable(),
+    model: ModelIdSchema.nullable().optional(),
+    effort: AgentEffortSchema.nullable().optional(),
+    approvalMode: ApprovalModeSchema.optional(),
   }),
   /** True once the attach procedure (workspace and driver start) finished, successfully or not. */
   attached: z.boolean(),
@@ -46,7 +55,26 @@ export const SessionStateSchema = z.object({
   /** Ids of the commands already processed, oldest first, at most {@link MAX_PROCESSED_COMMAND_IDS}. */
   processedCommandIds: z.array(z.string()),
   /** Accepted prompts whose turn has not started yet, in order. */
-  queuedPrompts: z.array(z.object({ commandId: IdSchema, text: z.string() })),
+  queuedPrompts: z.array(
+    z.object({
+      commandId: IdSchema,
+      text: z.string(),
+      attachments: AttachmentListSchema.optional(),
+    }),
+  ),
+  /** A composer command persisted with its state change before appending its event. */
+  pendingComposerEvent: z
+    .discriminatedUnion('type', [
+      z.object({
+        type: z.literal('session.configured'),
+        payload: EventPayloadSchemas['session.configured'],
+      }),
+      z.object({
+        type: z.literal('prompt.cancelled'),
+        payload: EventPayloadSchemas['prompt.cancelled'],
+      }),
+    ])
+    .optional(),
 });
 
 /**
@@ -76,6 +104,12 @@ export interface LogSummary {
   startedTurnIds: Set<string>;
   /** Command ids of every `user.message` event. */
   userMessageCommandIds: Set<string>;
+  /** Queued prompt ids already cancelled in the log. */
+  cancelledPromptIds: Set<string>;
+  /** Configure command ids already applied in the log. */
+  configuredCommandIds: Set<string>;
+  /** Most recent driver model report, if any. */
+  lastModelReport: EventPayload<'agent.models'> | null;
   /** Whether a `session.detached` event was written. */
   detachedEmitted: boolean;
 }
@@ -121,7 +155,7 @@ export class SessionStore {
     readonly dir: string,
     /** Persistent state; see {@link SessionState}. */
     readonly state: SessionState,
-    /** Summary of the log found at load time (empty for a new session). */
+    /** Startup recovery summary, with accepted prompt ids also recorded on live appends. */
     readonly recovered: LogSummary,
     private readonly events: FileHandle,
     /** Bytes of `events.jsonl` known to hold complete, durable lines. */
@@ -290,6 +324,8 @@ export class SessionStore {
       }
       this.fileSize += line.length;
       this.state.nextSeq += 1;
+      if (event.type === 'user.message')
+        this.recovered.userMessageCommandIds.add(event.payload.commandId);
       return event;
     });
   }
@@ -425,7 +461,7 @@ export class SessionStore {
    * @returns True when it was.
    */
   hasCommand(commandId: string): boolean {
-    return this.processed.has(commandId);
+    return this.processed.has(commandId) || this.recovered.userMessageCommandIds.has(commandId);
   }
 
   /**
@@ -605,6 +641,9 @@ function emptySummary(): LogSummary {
     openTurn: null,
     startedTurnIds: new Set(),
     userMessageCommandIds: new Set(),
+    cancelledPromptIds: new Set(),
+    configuredCommandIds: new Set(),
+    lastModelReport: null,
     detachedEmitted: false,
   };
 }
@@ -636,6 +675,15 @@ function summarize(summary: LogSummary, event: SessionEvent): void {
       break;
     case 'user.message':
       summary.userMessageCommandIds.add(event.payload.commandId);
+      break;
+    case 'prompt.cancelled':
+      summary.cancelledPromptIds.add(event.payload.commandId);
+      break;
+    case 'session.configured':
+      summary.configuredCommandIds.add(event.payload.commandId);
+      break;
+    case 'agent.models':
+      summary.lastModelReport = event.payload;
       break;
     case 'session.detached':
       summary.detachedEmitted = true;
