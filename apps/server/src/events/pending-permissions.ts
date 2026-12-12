@@ -15,10 +15,31 @@ export async function pendingSessionPermissions(
   sessionId: string,
   through: number,
 ): Promise<Set<string>> {
-  const { rows } = await sql<{ turn_id: string; request_id: string }>`
-    select turn_id, request_id from (
+  return new Set((await openSessionPermissions(db, sessionId, through)).keys());
+}
+
+/**
+ * Reads the open permission requests at a log prefix, with the seq of the
+ * `permission.requested` that opened each one.
+ *
+ * @remarks
+ * The seqs let the notification projection tell which open requests an
+ * unread alert stands for without reading the history again (SEC-09).
+ *
+ * @param db - Connection or event append transaction.
+ * @param sessionId - Session whose permissions are projected.
+ * @param through - Inclusive upper seq of the prefix.
+ * @returns Open permission identities (the replay fold's encoding) and their request seqs.
+ */
+export async function openSessionPermissions(
+  db: DbOrTx,
+  sessionId: string,
+  through: number,
+): Promise<Map<string, number>> {
+  const { rows } = await sql<{ turn_id: string; request_id: string; seq: number }>`
+    select turn_id, request_id, seq from (
       select distinct on (payload->>'turnId', payload->>'requestId')
-        payload->>'turnId' as turn_id, payload->>'requestId' as request_id, type
+        payload->>'turnId' as turn_id, payload->>'requestId' as request_id, type, seq
       from session_events
       where session_id = ${sessionId} and seq <= ${through}
         and type in ('permission.requested', 'permission.resolved')
@@ -32,5 +53,7 @@ export async function pendingSessionPermissions(
       order by payload->>'turnId', payload->>'requestId', seq desc
     ) latest where type = 'permission.requested'
   `.execute(db);
-  return new Set(rows.map(({ turn_id, request_id }) => JSON.stringify([turn_id, request_id])));
+  return new Map(
+    rows.map(({ turn_id, request_id, seq }) => [JSON.stringify([turn_id, request_id]), seq]),
+  );
 }

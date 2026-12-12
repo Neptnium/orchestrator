@@ -372,8 +372,9 @@ export class SandboxesService {
    * removes the container, keeps the volume and records the terminal outcome.
    *
    * @remarks
-   * For a history budget failure the session has already ended. If the
-   * sandbox has no live sessions, record a cleanup intent for the monitor.
+   * When ingest failed the session (history budget, clock skew) it has
+   * already ended. If the sandbox has no live sessions, record a cleanup
+   * intent for the monitor.
    *
    * @param data - Job payload.
    * @param job - Claimed attempt, when invoked by a queue worker.
@@ -381,11 +382,11 @@ export class SandboxesService {
    */
   async stopForSession(data: JobPayloads['sandbox.stop'], job?: Job<unknown>): Promise<void> {
     const { sandboxId, sessionId, reason } = data;
+    // Ingest already failed the session: nothing to drain.
+    const failed = reason === 'history_budget' || reason === 'clock_skew';
     const attempt =
       job === undefined ? undefined : { job, signal: await this.jobs.attemptSignal(this.db, job) };
-    const drained =
-      reason === 'history_budget' ||
-      (await this.waitForDetach(sandboxId, sessionId, attempt?.signal));
+    const drained = failed || (await this.waitForDetach(sandboxId, sessionId, attempt?.signal));
     const result = await this.db.transaction().execute(async (tx) => {
       const sandbox = await this.lock(tx, sandboxId);
       if (
@@ -401,12 +402,11 @@ export class SandboxesService {
         .forUpdate()
         .executeTakeFirst();
       if (session === undefined) return;
-      const needsCleanup =
-        reason === 'history_budget'
-          ? session.status === 'failed'
-          : !isTerminalSessionStatus(session.status) &&
-            (session.status === 'stopping' ||
-              (await this.commands.findDetach(tx, sessionId)) !== undefined);
+      const needsCleanup = failed
+        ? session.status === 'failed'
+        : !isTerminalSessionStatus(session.status) &&
+          (session.status === 'stopping' ||
+            (await this.commands.findDetach(tx, sessionId)) !== undefined);
       if (!needsCleanup) return;
       const other = await tx
         .selectFrom('sessions')
@@ -416,9 +416,15 @@ export class SandboxesService {
         .where('status', 'not in', TERMINAL_STATUSES)
         .limit(1)
         .executeTakeFirst();
-      if (reason === 'history_budget') {
+      if (failed) {
         if (other === undefined) {
-          await this.scheduleFailedCleanup(tx, sandboxId, 'Session history byte budget exceeded.');
+          await this.scheduleFailedCleanup(
+            tx,
+            sandboxId,
+            reason === 'clock_skew'
+              ? 'A runner event was stamped ahead of the server clock.'
+              : 'Session history byte budget exceeded.',
+          );
         }
         if (attempt !== undefined) await this.jobs.complete(tx, attempt.job, attempt.signal);
         return other === undefined ? 'cleanup scheduled' : undefined;

@@ -69,7 +69,10 @@ A session's history is an append-only list of events, stored in
 
 - `seq` starts at 1 and has no gaps.
 - `ts` is when the event happened (the runner's clock for runner events). It
-  is stored as `created_at`.
+  is stored as `created_at`. An event stamped more than
+  `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (300 by default) ahead of the server's
+  clock fails its session as the history budget does (see `error` below): the
+  events before it are stored, then `session.failed` (`protocol_error`).
 - **Writer** says who may write the type. The server writes only while no
   runner owns the session (before attach, after a terminal event); see
   ARCHITECTURE.md.
@@ -886,9 +889,10 @@ session and can continue to serve its other sessions on the same connection.
 ```
 
 `error`: a protocol error. Connection-level errors close the socket. When
-a batch exceeds the session history budget, the server sends an `error` with
-code `protocol_error`, then `session.closed` for the affected session, and
-keeps the socket open for other sessions.
+a batch exceeds the session history budget, or carries an event stamped too
+far ahead of the server's clock, the server sends an `error` with code
+`protocol_error`, then `session.closed` for the affected session, and keeps
+the socket open for other sessions.
 
 ```json
 { "type": "error", "code": "unauthorized", "message": "Invalid runner token" }
@@ -1940,7 +1944,8 @@ reported), `planLabel` its plan.
 
 `GET /api/usage` returns the signed-in user's last whole snapshot for each
 driver and exact account label. Each driver also has one slot for snapshots
-with a null label. The source session and event timestamp are returned as
+with a null label. The server keeps the newest snapshots of at most
+`ORCH_USAGE_ACCOUNTS_PER_DRIVER` (10 by default) labels per driver. The source session and event timestamp are returned as
 `sessionId` and `reportedAt`. Expired windows stay in the response. A user
 with no usage reports receives `[]`. A client can refetch when
 `usage.updated` arrives in a `session-event` frame on the session stream.
@@ -2760,6 +2765,9 @@ and is a row the server owns (`packages/protocol/src/notifications.ts`):
 | `ci_failed`        | the checks of a session's pull request fail (head commit)                      | "CI failed on PR #90", "A check failed. The agent is fixing it." when a fix prompt was sent         |
 | `pr_opened`        | a pull request is opened through the product (pull request; not when detected) | "PR #96 opened", "A worker opened a pull request against main."                                     |
 
+- A session has at most one unread `needs_input` notification: a
+  permission request made while it is unread adds none (and no push). It
+  stays unread while a request made since the one that raised it waits.
 - The texts are written by the server when the notification is created
   (`notificationText`, `notificationContext`) and never change: a title of
   at most 200 characters, a description of 500, a context line of 300
@@ -2819,7 +2827,10 @@ proxies from closing the stream.
   `endpoint` is `https` with a domain name and no credentials; `p256dh` the
   browser's public key; `auth` its 16-byte authentication secret. 201 with
   `{ id, createdAt }`: no response ever returns an endpoint or a key. The
-  same endpoint again replaces its keys. The server posts to the endpoint,
+  same endpoint again replaces its keys. The server keeps the newest
+  `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` (10 by default) subscriptions of a user:
+  registering one more drops the oldest, and a notification first drops those
+  of a user still above it (after an upgrade or a lowered setting). The server posts to the endpoint,
   so it must also refuse one that resolves to a private address.
 
 - `POST /api/push/unsubscribe` with `{ "endpoint": … }` removes it. 204,

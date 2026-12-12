@@ -679,6 +679,115 @@ describe('Web Push', () => {
     expect(await db.selectFrom('push_subscriptions').select('id').execute()).toEqual([]);
   });
 
+  it('SEC-09: keeps the newest 10 subscriptions per user, and pushes a flood of requests in one session once', async () => {
+    await start(randomBytes(32).toString('base64url'));
+    const other = await loginOther();
+    const transport = server.app.get(PushTransport);
+    vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
+    const send = vi.spyOn(transport, 'send').mockResolvedValue(201);
+    const theirs = await other.json<PushSubscriptionInfo>(
+      'POST',
+      PUSH + '/subscriptions',
+      browserSubscription('theirs'),
+    );
+    const ours: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const registered = await owner.json<PushSubscriptionInfo>(
+        'POST',
+        PUSH + '/subscriptions',
+        browserSubscription(`device-${String(i)}`),
+      );
+      ours.push(registered.id);
+    }
+    const ids = async () =>
+      (await db.selectFrom('push_subscriptions').select('id').execute())
+        .map((row) => row.id)
+        .sort();
+    expect(await ids()).toEqual([theirs.id, ...ours.slice(2)].sort());
+
+    const session = await createSession();
+    await waitForSandboxStart(owner, session.id);
+    const sandboxId = session.sandboxId ?? '';
+    const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => runner.close());
+    await runner.connect();
+    const attach = await runner.nextCommand('session.attach');
+    await runner.emit(
+      session.id,
+      attach.nextSeq,
+      Array.from({ length: 20 }, (_, i) => ({
+        ...permissionRequest,
+        payload: { ...permissionRequest.payload, requestId: `flood-${String(i)}` },
+      })),
+    );
+    const { rows } = await sql<{ n: string }>`
+      select count(*) as n from pgboss.job where name = 'notifications.push'
+    `.execute(db);
+    expect(Number(rows[0]?.n)).toBe(10);
+    // The request the alert was raised for is answered within the push delay,
+    // while the others still wait: the alert is still delivered.
+    await runner.emit(session.id, attach.nextSeq + 20, [
+      {
+        type: 'permission.resolved',
+        payload: {
+          turnId: 'turn-test',
+          requestId: 'flood-0',
+          decision: 'allow',
+          optionId: 'allow',
+          source: 'user',
+        },
+      },
+    ]);
+    await waitFor(
+      () => (send.mock.calls.length >= 10 ? true : undefined),
+      'push to every kept subscription',
+      20_000,
+    );
+    expect(send).toHaveBeenCalledTimes(10);
+  });
+
+  it('SEC-09: prunes subscriptions above the cap, by registration order, before pushing a notification', async () => {
+    await start(randomBytes(32).toString('base64url'));
+    const transport = server.app.get(PushTransport);
+    vi.spyOn(transport, 'validate').mockResolvedValue(undefined);
+    vi.spyOn(transport, 'send').mockResolvedValue(201);
+    const session = await createSession();
+    const { owner_id: ownerId } = await db
+      .selectFrom('sessions')
+      .select('owner_id')
+      .where('id', '=', session.id)
+      .executeTakeFirstOrThrow();
+    // Registered before the cap, or under a larger one: 12, oldest first.
+    const ids = Array.from({ length: 12 }, () => randomUUID());
+    await db
+      .insertInto('push_subscriptions')
+      .values(
+        ids.map((id, i) => ({
+          id,
+          user_id: ownerId,
+          endpoint: `https://push.example.com/before-the-cap-${String(i)}`,
+          p256dh: createECDH('prime256v1').generateKeys().toString('base64url'),
+          auth: randomBytes(16).toString('base64url'),
+          revision: randomUUID(),
+          created_at: new Date(Date.now() - (12 - i) * 60_000).toISOString(),
+          last_success_at: null,
+        })),
+      )
+      .execute();
+    expect(await service.raise(prEvent(session.id))).not.toBeNull();
+    const newest = ids.slice(2).sort();
+    expect(
+      (await db.selectFrom('push_subscriptions').select('id').execute())
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(newest);
+    const { rows } = await sql<{ subscription: string }>`
+      select data->>'subscriptionId' as subscription from pgboss.job
+      where name = 'notifications.push'
+    `.execute(db);
+    expect(rows.map((row) => row.subscription).sort()).toEqual(newest);
+  });
+
   it('dedupes concurrent transactional raises, drops rolled-back jobs, retries independently, and removes 404/410 endpoints', async () => {
     await start(randomBytes(32).toString('base64url'));
     const transport = server.app.get(PushTransport);

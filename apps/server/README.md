@@ -410,6 +410,60 @@ intent with the database deletion. The server processes both kinds of intent in
 the background and retries failures across restarts. Files orphaned before this
 migration require manual cleanup.
 
+## What a sandbox can make the server keep (SEC-09)
+
+Anything in a sandbox holds its runner token, so the server bounds the rows
+and times a runner's events produce. Compose exposes the same settings.
+
+| Variable                           | Default | Scope                                                            |
+| ---------------------------------- | ------: | ---------------------------------------------------------------- |
+| `ORCH_RUNNER_CLOCK_SKEW_SECONDS`   |   `300` | How far ahead of the server's clock a runner event's `ts` may be |
+| `ORCH_USAGE_ACCOUNTS_PER_DRIVER`   |    `10` | Usage readings (account labels) kept per user and driver         |
+| `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` |    `10` | Push subscriptions kept per user, the newest                     |
+
+An event stamped later than that fails its session, as the history budget
+does: the server stores the events before it, records `session.failed`
+(`protocol_error`, "Event N is stamped more than 300 s ahead of the server
+clock."), cancels the session's pending commands, sends `protocol_error` and
+`session.closed` to the runner (which drops the session and its buffer) and
+releases the sandbox if no live session is left. The event time,
+`last_activity_at` and the order of usage readings all come from `ts`. The
+server neither clamps it (a stored event keeps the `ts` it was sent with, which
+an identical resend must match) nor only refuses the batch (the runner would
+resend it at every reconnection). Migration `0020-sandbox-volume-caps` deletes
+usage readings stamped more than 5 minutes in the future and brings such a
+`last_activity_at` back to the migration time; the stored events keep their
+`ts`.
+
+A runner names the account of each usage reading, so the usage projection
+keeps the newest readings of at most `ORCH_USAGE_ACCOUNTS_PER_DRIVER` accounts
+per user and driver, in the order that replaces a snapshot (event time, seq,
+session), in the transaction that stores them. A flood of invented accounts can
+push an honest one out until it reports again; it cannot grow the table.
+Existing rows over the limit go at the user's next reading for that driver.
+
+A runner also chooses the request id of each `permission.requested`. A session
+has at most one unread `needs_input` notification: while the owner has not read
+it, a further request adds no row, no receipt and no push (the session is
+already known to wait); the orchestrator's notice about such a request links the
+unread one. It stands for the requests made since the one that raised it
+(those already waiting then were covered by an alert the owner had read):
+answering one while another of those waits leaves it unread (and its push is
+still sent). Otherwise an automatic answer to the request that raised it
+deletes it, before its push, and any other answer marks it read. Once it is read, the next
+request raises a new one. Each subscription gets one push per notification, so registering a
+push subscription beyond `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` drops the user's
+oldest (by registration), and so does a notification for a user still above
+the limit (after an upgrade or a lowered setting) before its pushes are queued.
+Notification receipts (which make a notification appear once even after it
+was cleared) record their session and are deleted with it, except CI failure
+receipts: pull request sync dedupes those by repository, pull request and head
+across the sessions of a branch. The migration marks all but the oldest unread `needs_input` of a
+session read (the oldest covers the requests made since it), and gives existing receipts their session where it can be known:
+from a permission receipt's key, or from its notification while it is shown.
+Permission receipts of deleted sessions are deleted; other receipts whose
+notification is gone keep no session and stay.
+
 ## Pull requests
 
 `src/pull-requests/` follows the pull request of each worker session and

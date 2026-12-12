@@ -18,14 +18,22 @@ export interface UsageReportsTable {
 
 /**
  * Projects newly accepted usage events from a runner in the log transaction.
+ *
+ * @remarks
+ * Keeps at most `maxAccounts` rows per owner and driver, the newest readings
+ * in the order that replaces a snapshot (event time, seq, session): a sandbox
+ * can name any number of accounts (SEC-09).
+ *
  * @param tx - The transaction writing the accepted events.
  * @param session - The locked session, which establishes the owner and driver.
  * @param events - Newly inserted usage events for that session.
+ * @param maxAccounts - Rows kept per owner and driver (`ORCH_USAGE_ACCOUNTS_PER_DRIVER`).
  */
 export async function projectUsageReports(
   tx: Tx,
   session: SessionRow,
   events: Extract<SessionEvent, { type: 'usage.updated' }>[],
+  maxAccounts: number,
 ): Promise<void> {
   const readings = events.filter((event) => event.payload.driver === session.driver);
   if (readings.length === 0) return;
@@ -66,6 +74,21 @@ export async function projectUsageReports(
         )
         .execute();
     }
+    // The account label identifies a row of an owner and driver (unique, nulls
+    // not distinct).
+    await sql`
+      delete from usage_reports old
+      where old.user_id = ${session.owner_id} and old.driver = ${session.driver}
+        and not exists (
+          select 1 from (
+            select account_label from usage_reports
+            where user_id = ${session.owner_id} and driver = ${session.driver}
+            order by reported_at desc, seq desc, session_id desc
+            limit ${maxAccounts}
+          ) kept
+          where kept.account_label is not distinct from old.account_label
+        )
+    `.execute(tx);
   } catch {
     // Database errors can include the account key or parts of the snapshot.
     throw new Error('Failed to project usage reports');

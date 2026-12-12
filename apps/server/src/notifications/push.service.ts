@@ -26,12 +26,14 @@ import {
   sealVapid,
   type VapidIdentity,
 } from './push-crypto.js';
+import { prunePushSubscriptions } from './push-subscriptions.js';
 import { PushEndpointRejected, PushTransport } from './push-transport.js';
 
 /** Web Push registration, installation keys and durable delivery. */
 @Injectable()
 export class PushService {
   private readonly encryptionKey: Buffer | null;
+  private readonly maxSubscriptions: number;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -44,6 +46,7 @@ export class PushService {
       config.push.encryptionKey === null
         ? null
         : Buffer.from(config.push.encryptionKey, 'base64url');
+    this.maxSubscriptions = config.push.maxSubscriptionsPerUser;
   }
 
   /** Registers the delivery worker when an encryption key is configured. */
@@ -64,7 +67,8 @@ export class PushService {
   }
 
   /**
-   * Registers a new HTTPS endpoint or refreshes its keys for the same owner.
+   * Registers a new HTTPS endpoint or refreshes its keys for the same owner,
+   * and drops the user's oldest subscriptions beyond `ORCH_PUSH_SUBSCRIPTIONS_PER_USER`.
    * @param userId - Authenticated subscriber.
    * @param token - Current login cookie for revalidation under the user lock.
    * @param input - Validated browser subscription DTO.
@@ -107,7 +111,7 @@ export class PushService {
         .where('expires_at', '>', sql<Date>`clock_timestamp()`)
         .executeTakeFirst();
       if (session === undefined) throw new UnauthorizedException();
-      return tx
+      const registered = await tx
         .insertInto('push_subscriptions')
         .values({ id: randomUUID(), user_id: userId, endpoint, ...update })
         .onConflict((conflict) =>
@@ -118,6 +122,11 @@ export class PushService {
         )
         .returning(['id', 'created_at'])
         .executeTakeFirst();
+      if (registered !== undefined) {
+        // SEC-09: keep this one and the newest others, up to the cap.
+        await prunePushSubscriptions(tx, userId, this.maxSubscriptions, registered.id);
+      }
+      return registered;
     });
     if (row === undefined) throw new ConflictException('Push endpoint is already registered');
     return { id: row.id, createdAt: row.created_at.toISOString() };

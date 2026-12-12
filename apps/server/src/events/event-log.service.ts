@@ -29,7 +29,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
-import { pendingSessionPermissions } from './pending-permissions.js';
+import { openSessionPermissions } from './pending-permissions.js';
 
 const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
 
@@ -147,6 +147,12 @@ export class EventLogService {
   /**
    * Stores a batch of events sent by a runner, idempotently.
    *
+   * @remarks
+   * A batch with a blob reference is refused whole (`rejected`, nothing
+   * stored). An event over the history budget, or stamped more than
+   * `runnerClockSkewSeconds` ahead of the server clock, fails the session
+   * after the events before it (`rejected` and `closedReason`).
+   *
    * @param sandboxId - Sandbox of the sending runner (authenticated).
    * @param sessionId - Session the events belong to.
    * @param events - Validated events, in seq order.
@@ -178,6 +184,13 @@ export class EventLogService {
         superseded: false,
       };
     }
+    // SEC-09: a runner's `ts` becomes the stored event time, `last_activity_at`
+    // and the order of usage readings. An event stamped beyond the allowed
+    // skew fails the session, as the history budget does: clamping would
+    // store a `ts` an identical resend no longer matches, and a refusal that
+    // only closed the connection would be resent at every reconnection.
+    const skewSeconds = this.config.runnerClockSkewSeconds;
+    const latest = Date.now() + skewSeconds * 1000;
     const nothing = {
       gap: false,
       changed: false,
@@ -265,11 +278,14 @@ export class EventLogService {
         let stopRequested = false;
         // Only a batch with a permission resolution needs the prefix's open requests.
         // Requests alone move the status to waiting regardless of the previous set.
-        const pending = clean.some(
+        // With the seq that opened each request, for the notification projection.
+        const open = clean.some(
           (event) => event.seq > lastSeq && event.type === 'permission.resolved',
         )
-          ? await pendingSessionPermissions(tx, sessionId, lastSeq)
-          : new Set<string>();
+          ? await openSessionPermissions(tx, sessionId, lastSeq)
+          : new Map<string, number>();
+        const pending = new Set(open.keys());
+        let stopReason: 'history_budget' | 'clock_skew' = 'history_budget';
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
           if (event.seq !== lastSeq + 1) {
@@ -283,6 +299,11 @@ export class EventLogService {
               seq: event.seq,
             });
             gap = true;
+            break;
+          }
+          if (Date.parse(event.ts) > latest) {
+            rejected = `Event ${String(event.seq)} is stamped more than ${String(skewSeconds)} s ahead of the server clock.`;
+            stopReason = 'clock_skew';
             break;
           }
           // Offloaded only now: the sandbox owns the session, the session is
@@ -361,18 +382,27 @@ export class EventLogService {
             lastActivityAt: event.ts,
           };
           trackSessionPermissions(pending, event);
+          if (event.type === 'permission.requested') {
+            open.set(JSON.stringify([event.payload.turnId, event.payload.requestId]), event.seq);
+          }
+          for (const key of open.keys()) if (!pending.has(key)) open.delete(key);
           const status = nextSessionStatus(previous.status, event.type, pending.size > 0);
           projection = {
             status,
             activity: nextSessionActivity(previous.activity, status, event),
             lastActivityAt: event.ts,
           };
-          if (await this.notifications.projectSessionEvent(tx, session, event, projection)) {
+          if (await this.notifications.projectSessionEvent(tx, session, event, projection, open)) {
             notificationOwner = session.owner_id;
           }
         }
         if (projection !== null) {
-          await projectUsageReports(tx, session, usageEvents);
+          await projectUsageReports(
+            tx,
+            session,
+            usageEvents,
+            this.config.usage.maxAccountsPerDriver,
+          );
           await this.advance(tx, session, lastSeq, historyBytes, projection);
         }
         if (rejected !== null) {
@@ -385,8 +415,11 @@ export class EventLogService {
           await this.commands.cancelPendingForSession(tx, sessionId);
           await this.jobs.send(
             'sandbox.stop',
-            { sandboxId, sessionId, reason: 'history_budget' },
-            { db: tx, singletonKey: `history-budget:${sessionId}` },
+            { sandboxId, sessionId, reason: stopReason },
+            {
+              db: tx,
+              singletonKey: `${stopReason === 'history_budget' ? 'history-budget' : 'clock-skew'}:${sessionId}`,
+            },
           );
           notificationOwner = session.owner_id;
         }

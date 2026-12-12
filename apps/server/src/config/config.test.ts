@@ -109,6 +109,48 @@ describe('config', () => {
     );
   });
 
+  it('SEC-09: allows runner clocks 5 minutes ahead by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).runnerClockSkewSeconds).toBe(300);
+    expect(Number(example.ORCH_RUNNER_CLOCK_SKEW_SECONDS)).toBe(300);
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '30' }).runnerClockSkewSeconds,
+    ).toBe(30);
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '0' })).toThrow(
+      /ORCH_RUNNER_CLOCK_SKEW_SECONDS/,
+    );
+  });
+
+  it('SEC-09: keeps 10 usage accounts per user and driver by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).usage.maxAccountsPerDriver).toBe(10);
+    expect(Number(example.ORCH_USAGE_ACCOUNTS_PER_DRIVER)).toBe(10);
+    expect(
+      loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '3' }).usage.maxAccountsPerDriver,
+    ).toBe(3);
+    expect(() => loadConfig({ ...base, ORCH_USAGE_ACCOUNTS_PER_DRIVER: '0' })).toThrow(
+      /ORCH_USAGE_ACCOUNTS_PER_DRIVER/,
+    );
+  });
+
+  it('SEC-09: keeps 10 push subscriptions per user by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).push.maxSubscriptionsPerUser).toBe(10);
+    expect(Number(example.ORCH_PUSH_SUBSCRIPTIONS_PER_USER)).toBe(10);
+    expect(
+      loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '2' }).push.maxSubscriptionsPerUser,
+    ).toBe(2);
+    expect(() => loadConfig({ ...base, ORCH_PUSH_SUBSCRIPTIONS_PER_USER: '0' })).toThrow(
+      /ORCH_PUSH_SUBSCRIPTIONS_PER_USER/,
+    );
+  });
+
   it('lists every invalid variable', () => {
     expect(() =>
       loadConfig({ ORCH_ADMIN_EMAIL: 'not-an-email', ORCH_ADMIN_PASSWORD: 'short' }),

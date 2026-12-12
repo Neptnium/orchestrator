@@ -28,6 +28,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { WorkerPermissionWait } from '../orchestrator/worker-notifications.js';
 import type { NotificationTables } from './notification-tables.js';
+import { prunePushSubscriptions } from './push-subscriptions.js';
 
 type NotificationRow = Selectable<NotificationTables['notifications']>;
 type NotificationSession = Pick<SessionRow, 'id' | 'owner_id' | 'name' | 'title' | 'project_id'> & {
@@ -40,6 +41,8 @@ export interface RaiseNotification {
   /** Stable identifier of the occurrence, scoped to the recipient and type. */
   dedupeKey: string;
   subject: Exclude<NotificationSubject, { type: 'needs_input' }> | { type: 'needs_input' };
+  /** For `needs_input`: seq of the `permission.requested` that raises it (the alert's anchor). */
+  requestSeq?: number;
   pullRequest?: NonNullable<Notification['pullRequest']>;
 }
 
@@ -104,10 +107,21 @@ export class NotificationsService {
 
   /**
    * Projects permission requests and their resolution in the event log transaction.
+   *
+   * @remarks
+   * A session has at most one unread `needs_input` notification (SEC-09). It
+   * stands for the requests made since the one that raised it: requests
+   * already waiting then were covered by an alert the owner had read. A
+   * resolution leaves it unread while one of those it stands for still
+   * waits; otherwise an automatic resolution of the request that raised it
+   * deletes it (no push), and any other resolution marks it read.
+   *
    * @param tx - Transaction holding the owning session row.
    * @param session - Session the event belongs to.
    * @param event - Newly appended event.
    * @param projection - Status and activity after the change.
+   * @param openRequests - For a resolution: the requests still open after it
+   *   (identity → seq that opened it), as ingest folded them.
    * @returns Whether visible notifications changed.
    */
   async projectSessionEvent(
@@ -115,6 +129,7 @@ export class NotificationsService {
     session: SessionRow,
     event: SessionEvent,
     projection: { status: SessionStatus; activity: SessionActivity },
+    openRequests?: ReadonlyMap<string, number>,
   ): Promise<boolean> {
     if (event.type === 'permission.requested' && projection.activity === 'needs_input') {
       if (await this.commands.findDetach(tx, session.id)) return false;
@@ -124,34 +139,36 @@ export class NotificationsService {
           sessionId: session.id,
           dedupeKey: permissionKey(session.id, event.payload.turnId, event.payload.requestId),
           subject: { type: 'needs_input' },
+          requestSeq: event.seq,
         },
         tx,
       );
       return row !== null;
     }
-    if (event.type === 'permission.resolved' && event.payload.source === 'approval_mode') {
-      // The resolution also covers requests whose approval context was incomplete.
-      const result = await tx
-        .deleteFrom('notifications')
-        .where('session_id', '=', session.id)
-        .where('type', '=', 'needs_input')
-        .where(
-          'dedupe_key',
-          '=',
-          permissionKey(session.id, event.payload.turnId, event.payload.requestId),
-        )
-        .executeTakeFirst();
-      return result.numDeletedRows > 0n;
-    }
     if (event.type === 'permission.resolved') {
-      const result = await this.unreadPermissions(tx, session.id)
-        .where(
-          'dedupe_key',
-          '=',
-          permissionKey(session.id, event.payload.turnId, event.payload.requestId),
-        )
-        .executeTakeFirst();
-      return result.numUpdatedRows > 0n;
+      // SEC-09: the session's one unread `needs_input` stays while a request
+      // it stands for still waits.
+      if (
+        projection.activity === 'needs_input' &&
+        (await this.alertCoversOpenRequest(tx, session.id, openRequests))
+      ) {
+        return false;
+      }
+      if (event.payload.source === 'approval_mode') {
+        // The resolution also covers requests whose approval context was incomplete.
+        const result = await tx
+          .deleteFrom('notifications')
+          .where('session_id', '=', session.id)
+          .where('type', '=', 'needs_input')
+          .where(
+            'dedupe_key',
+            '=',
+            permissionKey(session.id, event.payload.turnId, event.payload.requestId),
+          )
+          .executeTakeFirst();
+        if (result.numDeletedRows > 0n) return true;
+      }
+      return this.clearSessionPermissions(tx, session.id);
     }
     if (
       event.type === 'turn.completed' ||
@@ -210,20 +227,28 @@ export class NotificationsService {
 
   /**
    * Finds the user's notification for the permission request a worker is waiting on.
+   *
+   * @remarks
+   * A request made while the worker's `needs_input` notification was unread
+   * has no row of its own (SEC-09): the unread one stands for it.
+   *
    * @param tx - Transaction queuing the worker's notice.
    * @param wait - Worker and permission request identifiers.
    * @returns The notification ID, or null if there is no visible row.
    */
   async needsInputNotificationId(tx: Tx, wait: WorkerPermissionWait): Promise<string | null> {
-    const row = await tx
+    const rows = tx
       .selectFrom('notifications')
       .select('id')
       .where('user_id', '=', wait.ownerId)
       .where('session_id', '=', wait.workerSessionId)
-      .where('type', '=', 'needs_input')
+      .where('type', '=', 'needs_input');
+    const own = await rows
       .where('dedupe_key', '=', permissionKey(wait.workerSessionId, wait.turnId, wait.requestId))
       .executeTakeFirst();
-    return row?.id ?? null;
+    if (own !== undefined) return own.id;
+    const unread = await rows.where('read_at', 'is', null).executeTakeFirst();
+    return unread?.id ?? null;
   }
 
   /**
@@ -347,6 +372,40 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * Tells whether the session's unread `needs_input` notification still
+   * stands for an open request: one opened at or after the request that
+   * raised it (its `request_seq`).
+   *
+   * @remarks
+   * One indexed read of the alert; the open requests come from ingest, so
+   * no history is read under the session lock.
+   *
+   * @param tx - Transaction holding the session row.
+   * @param sessionId - Session.
+   * @param openRequests - Requests still open (identity → seq that opened
+   *   it); absent, the alert is kept while any request waits.
+   * @returns False when there is no unread alert, or only older requests wait.
+   */
+  private async alertCoversOpenRequest(
+    tx: Tx,
+    sessionId: string,
+    openRequests: ReadonlyMap<string, number> | undefined,
+  ): Promise<boolean> {
+    if (openRequests === undefined) return true;
+    const alert = await tx
+      .selectFrom('notifications')
+      .select('request_seq')
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'needs_input')
+      .where('read_at', 'is', null)
+      .executeTakeFirst();
+    if (alert === undefined) return false;
+    // An alert from before its anchor was recorded stands for every open request.
+    const anchor = alert.request_seq ?? 0;
+    return [...openRequests.values()].some((seq) => seq >= anchor);
+  }
+
   private async isAutomaticallyAllowed(
     tx: Tx,
     sessionId: string,
@@ -396,9 +455,29 @@ export class NotificationsService {
     const userId = session.owner_id;
     // Serialize inserts for one user so simultaneous sources cannot exceed the cap.
     await tx.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().execute();
+    if (input.subject.type === 'needs_input') {
+      // SEC-09: one unread `needs_input` per session. While the owner has not
+      // read it, the session is already known to wait: a further request adds
+      // no row, receipt or push.
+      const unread = await tx
+        .selectFrom('notifications')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .where('type', '=', 'needs_input')
+        .where('read_at', 'is', null)
+        .executeTakeFirst();
+      if (unread !== undefined) return null;
+    }
     const receipt = await tx
       .insertInto('notification_receipts')
-      .values({ user_id: userId, type: input.subject.type, dedupe_key: input.dedupeKey })
+      .values({
+        user_id: userId,
+        type: input.subject.type,
+        dedupe_key: input.dedupeKey,
+        // Pull request sync dedupes CI failures by repository, PR and head
+        // across sessions: their receipts outlive the session.
+        session_id: input.subject.type === 'ci_failed' ? null : session.id,
+      })
       .onConflict((conflict) => conflict.doNothing())
       .returning('user_id')
       .executeTakeFirst();
@@ -428,6 +507,7 @@ export class NotificationsService {
         pull_request_url: input.pullRequest?.url ?? null,
         read_at: null,
         dedupe_key: input.dedupeKey,
+        request_seq: input.requestSeq ?? null,
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -445,6 +525,8 @@ export class NotificationsService {
       )
       .execute();
     if (this.config.push.encryptionKey !== null) {
+      // SEC-09: a user still above the cap (an upgrade, a lowered setting).
+      await prunePushSubscriptions(tx, userId, this.config.push.maxSubscriptionsPerUser);
       const subscriptions = await tx
         .selectFrom('push_subscriptions')
         .select(['id', 'revision'])
