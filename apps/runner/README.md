@@ -129,6 +129,67 @@ of the runner has a deadline (30 s local, 2 min network, 5 min clone), runs
 without a shell, without hooks or a file system monitor, and with
 `safe.directory=*` (the workspace may belong to another uid).
 
+## Reviews
+
+Announced with the capability `reviews`. A review turn is the turn of a
+prompt whose source is `review_request` (`reviewId`, `pullRequestNumber`,
+`headCommit`), which the server sends only to reviewer sessions. The
+protocol gives the runner no session role: a session with a `branch` (a
+worker) never runs a review turn.
+
+**Before the turn.** The runner fetches `headCommit` from `origin` when the
+clone does not have it (50 commits deep in a shallow clone; git asks the
+credential helper, and a session without a branch only gets a `fetch`
+credential), deepens the history of that commit and of the default branch
+(`origin/HEAD`) until they have a merge base (by 50 commits, up to 4 times,
+then the whole history), so `git diff origin/<default>...HEAD`, `git show`
+and `git log` show the pull request's change, checks it out detached,
+forced, and runs `git clean -ffd`, so nothing of an earlier review checkout
+stays. The whole checkout has a 5 minute deadline.
+Every git call has a deadline and cannot prompt. If this fails (commit not
+on the remote, fetch refused, deadline), the turn ends with a non-fatal
+`agent.error` (`review_checkout_failed`) and `turn.completed` with `error`,
+without running the agent: no submission, so the server fails the run.
+
+**Submitting.** `submit_review --file <review.json | ->` is on the agent's
+`PATH` (`${ORCH_DATA_DIR}/runner/bin`). It reads one JSON document:
+
+```json
+{
+  "verdict": "changes_requested",
+  "summary": "Works, but the retry loop never stops.",
+  "comments": [
+    {
+      "path": "src/retry.ts",
+      "line": 12,
+      "severity": "blocking",
+      "body": "Stop after 3 attempts."
+    },
+    { "path": "README.md", "line": null, "severity": "nit", "body": "Mention the option." }
+  ]
+}
+```
+
+`summary`, `comments` and a comment's `line` may be left out; unknown
+fields are refused. The document may take up to `MAX_REVIEW_DOCUMENT_BYTES` (about 5.4 MB, enough for the largest valid review written with the most JSON escaping); a larger one is refused, never cut. A review whose `review.submitted` event would exceed what the runner can record and deliver (the smaller of its event budget, below the server's chunk limit `ORCH_RUNNER_CHUNK_MAX_BYTES`, and one line of the event log, `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`) is refused too (exit 2), and the turn goes on, so the agent can shorten it. `submit_review --help` prints the format and an example.
+The command relays the document over the tool socket; the runner, not the
+caller, checks it: the protocol's schemas and limits (`reviews.ts`), an
+approval without a blocking comment, each `path` a file of `headCommit` and
+each `line` within it (read from the commit, not the working tree). It then
+writes `review.submitted` with the turn's `reviewId` and `turnId`. Exit 0:
+submitted; 1: refused (no review turn running, a session with a branch,
+already submitted, a submission in progress); 2: wrong usage or an invalid
+review, with the problems listed. A review is submitted once per turn: the
+turns with a `review.submitted` are read back from the log, and a runner
+restart closes a running turn (`runner_restarted`), so a submission is
+never written twice.
+
+A reviewer session can read the repository and check out any commit; it
+cannot push (its credential is read-only) and never creates or moves a
+branch. The fake driver runs a scripted review for a `review_request`
+prompt (reads `README.md` when it is a regular file of the reviewed commit, else the first regular file, from git's objects and bounded, never through the checkout; then submits `changes_requested` with two comments),
+or ends without submitting when the prompt contains `[fake:no-submit]`.
+
 ## Agent drivers
 
 `src/drivers/agent-driver.ts` defines the `AgentDriver` interface (one of the
@@ -211,6 +272,7 @@ ${ORCH_DATA_DIR}/
                                  checkpoint, when present
   runner/tools.sock              the tool socket (git's credential helper, orch-pr), mode 0600
   runner/bin/orch-pr             the pull request command, on the agents' PATH
+  runner/bin/submit_review       the review submission command, on the agents' PATH
 ```
 
 `state.json` is replaced atomically (temporary file, fsync, rename). On load,

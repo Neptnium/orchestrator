@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { errorMessage } from '../log.js';
+import { runFakeReview } from '../reviews/fake-reviewer.js';
 import { withoutSecrets } from '../secrets.js';
 import { PULL_REQUEST_TOOL_NAME } from '../tools/tool-protocol.js';
 import type {
@@ -140,6 +141,9 @@ class FakeAgentSession implements AgentSession {
    * @throws AbortError when the turn is cancelled; Error when a fake tool fails unexpectedly.
    */
   async runTurn(turn: TurnContext): Promise<TurnResult> {
+    if (turn.source?.kind === 'review_request') {
+      return runFakeReview(turn, { workdir: this.workdir, env: this.env, speed: this.speed });
+    }
     if (turn.text.includes(FAKE_GIT_FLOW_MARKER)) return this.runGitFlow(turn);
     const { turnId, signal } = turn;
     const wait = (ms: number): Promise<void> => sleep(ms * this.speed, undefined, { signal });

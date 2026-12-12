@@ -7,6 +7,8 @@ import { errorMessage, type Logger } from '../log.js';
 import { GIT_CREDENTIAL_ACTIONS } from '../git/credential-broker.js';
 import {
   MAX_CREDENTIAL_INPUT_BYTES,
+  MAX_REVIEW_DOCUMENT_BYTES,
+  MAX_TOOL_LINE_BYTES,
   MAX_TOOL_REQUEST_BYTES,
   TOOL_EXIT_USAGE,
   TOOL_PROTOCOL_VERSION,
@@ -34,6 +36,13 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     title: z.string().max(100_000),
     body: z.string().max(MAX_TOOL_REQUEST_BYTES),
     draft: z.boolean(),
+  }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('submit-review'),
+    sessionId: IdSchema,
+    // The session parses the document and says what is wrong with it.
+    document: z.string().max(MAX_REVIEW_DOCUMENT_BYTES),
   }),
 ]);
 
@@ -132,7 +141,7 @@ export class ToolServer {
       const newline = chunk.indexOf(0x0a);
       const part = newline === -1 ? chunk : chunk.subarray(0, newline);
       size += part.length;
-      if (size > MAX_TOOL_REQUEST_BYTES) {
+      if (size > MAX_TOOL_LINE_BYTES) {
         done = true;
         reply({ exitCode: TOOL_EXIT_USAGE, stdout: '', stderr: 'Request too large\n' });
         return;

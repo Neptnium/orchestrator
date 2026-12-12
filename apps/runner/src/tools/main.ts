@@ -10,6 +10,8 @@
  * - `pr --title <title> [--body <text> | --body-file <path|->] [--draft]`:
  *   asks the server, through the runner, to open the session's pull request
  *   (`orch-pr` on the agent's `PATH`), and prints the outcome.
+ * - `submit-review --file <path|->`: submits the review of a review turn
+ *   (`submit_review` on the agent's `PATH`, see `submit-review.ts`).
  *
  * Only Node built-ins: the bundle stays small and starts fast.
  *
@@ -27,7 +29,8 @@ import {
   TOOL_EXIT_USAGE,
   TOOL_PROTOCOL_VERSION,
 } from './tool-protocol.js';
-import { ask } from './tool-client.js';
+import { submitReview } from './submit-review.js';
+import { ask, readStdin } from './tool-client.js';
 
 /** How long the credential helper waits for the runner (its own wait is 30 s). */
 const CREDENTIAL_WAIT_MS = 40_000;
@@ -40,23 +43,6 @@ is already open) and this command prints the outcome. Commit and push the
 branch first (git push). Exit codes: 0 opened or linked, 1 refused,
 2 wrong usage, 3 no answer yet (the request stays open).
 `;
-
-/**
- * Reads standard input to its end, up to a limit.
- *
- * @param limit - Most bytes kept.
- * @returns The text read.
- */
-async function readStdin(limit: number): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of process.stdin) {
-    const buffer = chunk as Buffer;
-    if (size < limit) chunks.push(buffer.subarray(0, limit - size));
-    size += buffer.length;
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 /**
  * Git's credential helper. Prints the runner's answer; any failure prints
@@ -192,8 +178,11 @@ switch (tool) {
   case 'pr':
     exitCode = await pullRequest(rest);
     break;
+  case 'submit-review':
+    exitCode = await submitReview(rest);
+    break;
   default:
-    process.stderr.write('Usage: tools.mjs git-credential|pr …\n');
+    process.stderr.write('Usage: tools.mjs git-credential|pr|submit-review …\n');
     exitCode = TOOL_EXIT_USAGE;
 }
 process.exitCode = exitCode;

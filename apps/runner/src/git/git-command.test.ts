@@ -69,6 +69,19 @@ describe('runGit', () => {
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
+  it('streams standard output to onStdout, and stops git once it read enough', async () => {
+    const chunks: Buffer[] = [];
+    const result = await runGit(['help', '--all'], {
+      cwd: tmpdir(),
+      onStdout: (chunk) => {
+        chunks.push(chunk);
+        return true;
+      },
+    });
+    expect(result).toEqual({ code: 0, stdout: '', stderr: expect.any(String) as string });
+    expect(chunks).toHaveLength(1);
+  });
+
   it('returns the output and exit code of a command that succeeds', async () => {
     const result = await runGit(['--version'], { cwd: tmpdir() });
     expect(result.code).toBe(0);

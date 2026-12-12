@@ -23,8 +23,13 @@ import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime, type SessionGitDeps } from './session/session-runtime.js';
 import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
 import { CompactedHistoryError, SessionStore, sessionsRoot } from './store/session-store.js';
-import { installPullRequestCommand, toolPaths, type ToolPaths } from './tools/install.js';
-import type { ToolResponse } from './tools/tool-protocol.js';
+import {
+  installPullRequestCommand,
+  installToolCommand,
+  toolPaths,
+  type ToolPaths,
+} from './tools/install.js';
+import { SUBMIT_REVIEW_TOOL_NAME, type ToolResponse } from './tools/tool-protocol.js';
 import { ToolServer, type ParsedToolRequest } from './tools/tool-server.js';
 import { RUNNER_VERSION } from './version.js';
 import { secrets } from './secrets.js';
@@ -53,6 +58,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'git.branches',
   'pull_requests',
   'prompt.source',
+  'reviews',
 ];
 
 /**
@@ -245,6 +251,7 @@ export class Runner {
     }
     try {
       await installPullRequestCommand(tools);
+      await installToolCommand(tools, SUBMIT_REVIEW_TOOL_NAME, 'submit-review');
       this.toolServer = await ToolServer.listen(
         tools.socketPath,
         (request, progress) => this.handleTool(request, progress),
@@ -275,6 +282,7 @@ export class Runner {
       return runtime.gitCredential(request.action, request.input);
     }
     if (!usable) return { exitCode: 1, stdout: '', stderr: 'Unknown session\n' };
+    if (request.tool === 'submit-review') return runtime.submitReview(request.document);
     return runtime.requestPullRequest(request, () => {
       progress('recorded');
     });

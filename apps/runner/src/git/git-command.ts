@@ -76,6 +76,12 @@ export interface GitRunOptions {
   okCodes?: readonly number[];
   /** Additional `git -c` configuration for this command only. */
   config?: readonly (readonly [string, string])[];
+  /**
+   * Receives standard output as it comes, instead of buffering it (no size
+   * cap; `stdout` of the result is then empty). Returning true means it has
+   * read enough: git is stopped and the command counts as successful.
+   */
+  onStdout?: (chunk: Buffer) => boolean;
 }
 
 /** Outcome of {@link runGit}. */
@@ -159,6 +165,8 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     let stdoutBytes = 0;
     let stderr = '';
     let failure: GitCommandError | null = null;
+    /** Set when `onStdout` read enough and git was stopped on purpose. */
+    let enough = false;
     let release: NodeJS.Timeout | undefined;
     const killGroup = (): void => {
       const { pid } = child;
@@ -188,6 +196,13 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     };
     options.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.on('data', (chunk: Buffer) => {
+      if (options.onStdout !== undefined) {
+        if (!enough && failure === null && options.onStdout(chunk)) {
+          enough = true;
+          killGroup();
+        }
+        return;
+      }
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_GIT_OUTPUT_BYTES) {
         stop(new GitCommandError(`git ${command} printed more than the runner reads`, null));
@@ -212,6 +227,10 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
       const trimmedStderr = stderr.slice(0, MAX_GIT_STDERR_CHARS).trim();
       if (failure !== null) {
         reject(failure);
+        return;
+      }
+      if (enough) {
+        resolve({ code: 0, stdout: '', stderr: trimmedStderr });
         return;
       }
       if (code === null || !okCodes.includes(code)) {
