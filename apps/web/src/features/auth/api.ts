@@ -1,5 +1,6 @@
 import { MeSchema, type LoginRequest, type Me } from '@app/protocol';
 import { apiJson, apiVoid, type ResponseSchema } from '../../lib/http';
+import { runLogoutCleanup } from './before-logout';
 
 /*
  * Auth routes of the REST API (see docs/protocol.md, "REST API"). Responses
@@ -33,8 +34,9 @@ export function login(credentials: LoginRequest): Promise<Me> {
  * @returns Resolves once logged out.
  * @throws ApiRequestError when the request fails.
  */
-export function logout(): Promise<void> {
-  return apiVoid('POST', '/api/auth/logout');
+export async function logout(): Promise<void> {
+  await runLogoutCleanup();
+  await apiVoid('POST', '/api/auth/logout');
 }
 
 /**

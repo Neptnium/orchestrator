@@ -76,6 +76,10 @@ function SidebarButton() {
 export function TopBar({ page, children, leading, end }: TopBarProps) {
   const { isMobile } = useShellLayout();
   const { topBarActions } = useShellExtensions();
+  const before = isMobile
+    ? topBarActions
+    : topBarActions.filter(({ placement }) => placement !== 'after-end');
+  const after = isMobile ? [] : topBarActions.filter(({ placement }) => placement === 'after-end');
   return (
     <header
       className={cx(
@@ -87,15 +91,23 @@ export function TopBar({ page, children, leading, end }: TopBarProps) {
     >
       {leading ?? <SidebarButton />}
       <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
-      <div className={cx('flex flex-none items-center', isMobile ? 'gap-1 pr-1' : 'gap-4')}>
-        {topBarActions.length > 0 && (
+      <div
+        className={cx(
+          'flex flex-none items-center',
+          isMobile ? 'gap-1 pr-1' : end === undefined ? 'gap-2' : 'gap-4',
+        )}
+      >
+        {before.length > 0 && (
           <div className="flex items-center gap-1">
-            {topBarActions.map(({ id, Component }) => (
+            {before.map(({ id, Component }) => (
               <Component key={id} page={page} compact={isMobile} />
             ))}
           </div>
         )}
         {end}
+        {after.map(({ id, Component }) => (
+          <Component key={id} page={page} compact={isMobile} />
+        ))}
       </div>
     </header>
   );

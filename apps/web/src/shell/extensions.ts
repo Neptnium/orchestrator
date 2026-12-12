@@ -63,6 +63,8 @@ export interface TopBarAction {
   id: string;
   /** The control. */
   Component: ComponentType<TopBarActionProps>;
+  /** Place the desktop action after the page's right-end controls. Phones use the registered order. */
+  placement?: 'after-end';
 }
 
 /** Props of a {@link SidePanelTab} component. */
@@ -125,7 +127,7 @@ export interface ShellExtensions {
   sidebarSections: readonly SidebarSection[];
   /** Sidebar footer entries, in order. */
   sidebarFooter: readonly SidebarFooterItem[];
-  /** Top-bar right group, in order (before the side panel switches). */
+  /** Top-bar actions in order within their placement. */
   topBarActions: readonly TopBarAction[];
   /** Side panel tabs, in order; the first is the default. */
   sidePanelTabs: readonly SidePanelTab[];

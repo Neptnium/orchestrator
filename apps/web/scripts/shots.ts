@@ -28,6 +28,8 @@ export interface Shot {
   mock?: Partial<MockApiOptions>;
   /** CSS selector to wait for before shooting, when network idle is not enough. */
   waitFor?: string;
+  /** CSS selector to wait for after the shot's interactions. */
+  waitForAfter?: string;
   /**
    * Design file this screen implements, in {@link MOCKUP_DIR} (for example
    * `V2Board.html`). The harness shoots it too, named after the shot, at its
@@ -36,6 +38,8 @@ export interface Shot {
   mockup?: string;
   /** `localStorage` entries set before the page loads (layout preferences, JSON values). */
   storage?: Readonly<Record<string, string>>;
+  /** Self-contained browser setup run before the app loads (e.g. browser capability mocks). */
+  initScript?: () => void;
   /** Playwright selectors clicked in order before shooting (open a dialog, a drawer). */
   clicks?: readonly string[];
   /** Playwright selector hovered after the clicks (a row's hover state and hover card). */

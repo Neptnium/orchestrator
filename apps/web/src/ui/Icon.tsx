@@ -111,6 +111,14 @@ const ICONS = {
   'chevron-right': { body: <path d="m9 6 6 6-6 6" /> },
   'chevron-up': { body: <path d="m6 15 6-6 6 6" /> },
   x: { body: <path d="M6 6l12 12M18 6 6 18" /> },
+  'circle-x': {
+    body: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="m9 9 6 6M15 9l-6 6" />
+      </>
+    ),
+  },
   pin: { body: <path d="M12 17v5M9 3h6l-1 6 4 4H6l4-4z" /> },
   archive: {
     body: (

@@ -43,7 +43,7 @@ const repoRoot = path.resolve(appDir, '../..');
 const configFile = path.join(appDir, 'vite.config.ts');
 
 const { MOCKUP_DIR, SHOTS, VIEWPORTS } = (await importAppModule('scripts/shots.ts')).module;
-const { FIXTURE_NOW, mockApiResponse, projectStreams, sessionStreams } = (
+const { FIXTURE_NOW, eventStreams, mockApiResponse, projectStreams, sessionStreams } = (
   await importAppModule('test/fixtures/v2/index.ts')
 ).module;
 
@@ -183,10 +183,10 @@ function freePort() {
  * self-contained.
  *
  * @param fixtures - `sessions`: status snapshot and events per session id;
- *   `projects`: snapshot frame per project scope.
+ *   `projects`: snapshot frame per project scope; `events`: feature-specific streams.
  */
 function installMockEventSource(fixtures) {
-  const { sessions: streams, projects } = fixtures;
+  const { sessions: streams, projects, events } = fixtures;
   class MockEventSource extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -204,9 +204,18 @@ function installMockEventSource(fixtures) {
       const stream = id === undefined ? undefined : streams[decodeURIComponent(id)];
       const scope = /^\/api\/projects\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
       const snapshot = scope === undefined ? undefined : projects[decodeURIComponent(scope)];
+      const frames = events[parsed.pathname];
       const after = Number(parsed.searchParams.get('after') ?? '0');
       setTimeout(() => {
         if (this.readyState === MockEventSource.CLOSED) return;
+        if (frames !== undefined) {
+          this.readyState = MockEventSource.OPEN;
+          this.emit(new Event('open'));
+          for (const { event, data } of frames) {
+            this.emit(new MessageEvent(event, { data: JSON.stringify(data) }));
+          }
+          return;
+        }
         if (snapshot !== undefined) {
           this.readyState = MockEventSource.OPEN;
           this.emit(new Event('open'));
@@ -306,8 +315,13 @@ async function shootApp(browser, baseUrl, options) {
     );
     for (const viewportName of viewports) {
       const context = await newContext(browser, viewportName, options.scale);
-      await context.addInitScript(installMockEventSource, streams);
       const authenticated = shot.authenticated ?? shot.mock?.authenticated ?? true;
+      const scenario = { ...shot.mock, authenticated };
+      await context.addInitScript(installMockEventSource, {
+        ...streams,
+        events: eventStreams(scenario),
+      });
+      if (shot.initScript !== undefined) await context.addInitScript(shot.initScript);
       await context.route(`${baseUrl}/api/**`, (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -318,7 +332,7 @@ async function shootApp(browser, baseUrl, options) {
             searchParams: url.searchParams,
             body: request.postData() === null ? undefined : request.postDataJSON(),
           },
-          { ...shot.mock, authenticated },
+          scenario,
         );
         return route.fulfill({
           status: answer.status,
@@ -359,6 +373,7 @@ async function shootApp(browser, baseUrl, options) {
         await page.waitForTimeout(800);
         await settle(page, undefined);
       }
+      if (shot.waitForAfter !== undefined) await settle(page, shot.waitForAfter);
       const { width } = VIEWPORTS[viewportName];
       const file = path.join(options.out, `${shot.name}-${viewportName}-${width}-app.png`);
       await page.screenshot({

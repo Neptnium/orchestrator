@@ -8,6 +8,7 @@ import { createAppQueryClient, createAppRouter, type AppRouter } from '../src/ro
 import { ShellExtensionsContext, type ShellExtensions } from '../src/shell/extensions';
 import { render } from './dom';
 import {
+  eventStreams,
   mockApiResponse,
   projectStreams,
   sessionStreams,
@@ -17,6 +18,7 @@ import {
   type MockResponse,
   type SessionStreamFixture,
 } from './fixtures/v2';
+import type { StreamFrame } from './fixtures/v2/contracts';
 
 /*
  * Renders the whole app (real routes, shell and features) in jsdom against
@@ -46,6 +48,8 @@ export interface FakeStream {
   send: (event: string, data: unknown) => void;
   /** The browser gives up on the stream (a non-200 answer): closed, then an `error` event. */
   fail: () => void;
+  /** Simulates a dropped connection that the browser will reconnect automatically. */
+  disconnect: () => void;
   /** Whether the app closed it. */
   closed: () => boolean;
 }
@@ -85,6 +89,8 @@ export interface RenderedApp {
   streams: FakeStream[];
   /** Every project stream (`/api/projects/:scope/stream`) opened, in order. */
   projectStreams: FakeStream[];
+  /** Additional feature streams, keyed by pathname. */
+  eventStreams: Record<string, FakeStream>;
   /** Changes the window width the `matchMedia` stub answers with, and notifies its listeners. */
   resize: (width: number) => void;
 }
@@ -96,12 +102,14 @@ export interface RenderedApp {
  * @param snapshots - First frame of each project stream, by scope.
  * @param opened - Receives each opened session stream.
  * @param openedProjects - Receives each opened project stream.
+ * @param events - Named feature streams and the corresponding opened streams.
  */
 function installEventSource(
   fixtures: Record<string, SessionStreamFixture>,
   snapshots: Record<string, ProjectSnapshot>,
   opened: FakeStream[],
   openedProjects: FakeStream[],
+  events: { fixtures: Record<string, readonly StreamFrame[]>; opened: Record<string, FakeStream> },
 ): void {
   class FakeEventSource extends EventTarget {
     static readonly CONNECTING = 0;
@@ -118,8 +126,9 @@ function installEventSource(
       const fixture = id === undefined ? undefined : fixtures[decodeURIComponent(id)];
       const scope = /^\/api\/projects\/([^/]+)\/stream$/.exec(parsed.pathname)?.[1];
       const snapshot = scope === undefined ? undefined : snapshots[decodeURIComponent(scope)];
+      const frames = events.fixtures[parsed.pathname];
       const after = Number(parsed.searchParams.get('after') ?? '0');
-      (scope === undefined ? opened : openedProjects).push({
+      const recorded: FakeStream = {
         url,
         emit: (event) => {
           this.dispatchEvent(
@@ -136,10 +145,22 @@ function installEventSource(
           this.readyState = FakeEventSource.CLOSED;
           this.dispatchEvent(new Event('error'));
         },
+        disconnect: () => {
+          this.readyState = FakeEventSource.CONNECTING;
+          this.dispatchEvent(new Event('error'));
+        },
         closed: () => this.readyState === FakeEventSource.CLOSED,
-      });
+      };
+      if (frames !== undefined) events.opened[parsed.pathname] = recorded;
+      else (scope === undefined ? opened : openedProjects).push(recorded);
       setTimeout(() => {
         if (this.readyState === FakeEventSource.CLOSED) return;
+        if (frames !== undefined) {
+          this.readyState = FakeEventSource.OPEN;
+          this.dispatchEvent(new Event('open'));
+          for (const { event, data } of frames) recorded.send(event, data);
+          return;
+        }
         if (scope !== undefined) {
           if (snapshot === undefined) {
             this.readyState = FakeEventSource.CLOSED;
@@ -204,6 +225,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   const requests: RecordedRequest[] = [];
   const streams: FakeStream[] = [];
   const openedProjects: FakeStream[] = [];
+  const openedEvents: Record<string, FakeStream> = {};
   let scenario: MockApiOptions = {
     ...options.mock,
     authenticated: options.authenticated ?? options.mock?.authenticated ?? true,
@@ -259,6 +281,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
     options.projectStreams ?? projectStreams(),
     streams,
     openedProjects,
+    { fixtures: eventStreams(scenario), opened: openedEvents },
   );
   // jsdom has no layout: the router's scroll reset would only log "not implemented".
   vi.stubGlobal('scrollTo', () => undefined);
@@ -277,7 +300,14 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   );
   await waitFor(() => router.state.status === 'idle' && !router.state.isLoading);
   await settle();
-  return { router, requests, streams, projectStreams: openedProjects, resize };
+  return {
+    router,
+    requests,
+    streams,
+    projectStreams: openedProjects,
+    eventStreams: openedEvents,
+    resize,
+  };
 }
 
 /** Lets pending timers, fetches and renders run. */

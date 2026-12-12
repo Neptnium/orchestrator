@@ -64,6 +64,14 @@ export interface FixtureSample {
   value: unknown;
 }
 
+/** A named server-sent frame from a feature's mock stream. */
+export interface StreamFrame {
+  /** SSE event name. */
+  event: string;
+  /** Protocol payload for the event. */
+  data: unknown;
+}
+
 /** The default export of a feature's `fixtures.ts`. */
 export interface FixtureContribution {
   /** REST endpoints this feature serves. */
@@ -74,4 +82,6 @@ export interface FixtureContribution {
   sessionStreams?: () => Record<string, SessionStreamFixture>;
   /** Snapshots replayed by the mock EventSource, keyed by project scope. */
   projectStreams?: () => Record<string, ProjectSnapshot>;
+  /** Additional streams, keyed by exact request path. */
+  eventStreams?: (options: Readonly<MockApiOptions>) => Record<string, readonly StreamFrame[]>;
 }
