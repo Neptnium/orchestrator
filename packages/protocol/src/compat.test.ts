@@ -2,14 +2,27 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   activeAutoFix,
+  BrowserApiErrorSchema,
+  BrowserCommandSchema,
+  BrowserFrameMetaSchema,
+  browserState,
+  BrowserViewerMessageSchema,
+  CLOSED_BROWSER_STATE,
   CreateSessionRequestSchema,
+  decodeBrowserFrame,
   DEFAULT_APPROVAL_MODE,
+  DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   deriveBoardPlacement,
   DriverInfoSchema,
+  encodeBrowserFrame,
+  EnsureOrchestratorRequestSchema,
   foldSessionActivity,
   GitCredentialErrorSchema,
   GitCredentialRequestSchema,
+  nextSessionStatus,
   NotificationSchema,
+  ORCHESTRATOR_PROMPT_SOURCE_KINDS,
+  OrchestratorHomeSchema,
   parseRunnerMessage,
   parseServerMessage,
   parseSessionEvent,
@@ -19,15 +32,20 @@ import {
   PullRequestDetailSchema,
   PushMessageSchema,
   queuedPrompts,
+  recentWorkerOutput,
+  REDACTED,
   ReviewRunSchema,
   runningTasks,
   SecretRedactor,
   SESSION_AUTOMATION_OFF,
   SESSION_EVENT_TYPES,
+  SESSION_STATUSES,
   SessionAutomationSchema,
   sessionActivityEntries,
   SessionDetailSchema,
   type SessionEvent,
+  type SessionEventType,
+  spawnGroups,
   toPushMessage,
   toSessionPullRequest,
   UpdateSessionRequestSchema,
@@ -64,6 +82,36 @@ const legacy = fixture('legacy-wire-v1.json') as {
   sessionDetail: unknown;
   drivers: unknown[];
 };
+const orchestratorBrowser = fixture('orchestrator-browser-v1.json') as {
+  logs: Record<string, unknown[]>;
+  commands: unknown[];
+  runnerMessages: unknown[];
+  serverMessages: unknown[];
+  bodies: Record<string, unknown>;
+  browserFrame: { meta: unknown; imageHex: string; frameHex: string };
+};
+
+/** How the server reads a worker whose runner redacts its text as a stream. */
+const streamRedacted = { redactor: new SecretRedactor(), streamRedacted: true };
+
+/** Event types of the git, pull request, review and notification additions. */
+const GIT_REVIEW_EVENT_TYPES: readonly string[] = [
+  'branch.created',
+  'branch.pushed',
+  'pull_request.requested',
+  'pull_request.linked',
+  'pull_request.failed',
+  'review.submitted',
+];
+
+/** Event types of the orchestrator agent and live browser additions. */
+const ORCHESTRATOR_BROWSER_EVENT_TYPES: readonly string[] = [
+  'worker.spawned',
+  'browser.opened',
+  'browser.navigated',
+  'browser.agent_browsing',
+  'browser.closed',
+];
 
 describe('stored events written before the projects/board/composer additions', () => {
   const logs = Object.entries(stored.logs);
@@ -266,14 +314,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
 
   it('cover every event type that existed, and none of the new ones', () => {
     const types = new Set(parsed.flat().map((event) => event.type));
-    const added = [
-      'branch.created',
-      'branch.pushed',
-      'pull_request.requested',
-      'pull_request.linked',
-      'pull_request.failed',
-      'review.submitted',
-    ];
+    const added = [...GIT_REVIEW_EVENT_TYPES, ...ORCHESTRATOR_BROWSER_EVENT_TYPES];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
       SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),
@@ -341,24 +382,18 @@ describe('events, commands and bodies of the git, pull request, review and notif
     parseSessionEvent(e),
   );
 
-  it('cover every event type they added, and every prompt source', () => {
+  it('cover every event type they added, and every prompt source that existed then', () => {
     const types = new Set(events.map((e) => (e as SessionEvent).type));
-    for (const type of [
-      'branch.created',
-      'branch.pushed',
-      'pull_request.requested',
-      'pull_request.linked',
-      'pull_request.failed',
-      'review.submitted',
-    ]) {
-      expect(types).toContain(type);
-    }
+    for (const type of GIT_REVIEW_EVENT_TYPES) expect(types).toContain(type);
     const sources = [...worker, ...reviewer].flatMap((event) =>
       event.type === 'user.message' && event.payload.source !== undefined
         ? [event.payload.source.kind]
         : [],
     );
-    expect([...new Set(sources)].sort()).toEqual([...PROMPT_SOURCE_KINDS].sort());
+    const later: readonly string[] = ORCHESTRATOR_PROMPT_SOURCE_KINDS;
+    expect([...new Set(sources)].sort()).toEqual(
+      PROMPT_SOURCE_KINDS.filter((kind) => !later.includes(kind)).sort(),
+    );
   });
 
   it('still parse, and parsing adds no field', () => {
@@ -486,5 +521,316 @@ describe('events, commands and bodies of the git, pull request, review and notif
     expect(
       deriveBoardPlacement({ role: 'worker', archived: false, activity: 'idle', pullRequest }),
     ).toEqual({ stage: 'in_review', state: 'fixing_review' });
+  });
+});
+
+describe("today's events, commands and bodies, before the orchestrator agent and live browser additions", () => {
+  const logs = [
+    ...Object.values(stored.logs),
+    ...Object.values(timeline.logs),
+    ...Object.values(composer.logs),
+    ...Object.values(gitReviews.logs),
+  ];
+  const parsed = logs.map((events) => events.map((e) => parseSessionEvent(e)));
+
+  it('still parse, and parsing adds no field (resends of them stay identical)', () => {
+    expect(logs.flat().length).toBeGreaterThan(70);
+    for (const event of logs.flat()) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('cover every event type that existed, and none of the new ones', () => {
+    const types = new Set(parsed.flat().map((event) => event.type));
+    for (const type of ORCHESTRATOR_BROWSER_EVENT_TYPES) expect(types).not.toContain(type);
+    expect([...types].sort()).toEqual(
+      SESSION_EVENT_TYPES.filter((type) => !ORCHESTRATOR_BROWSER_EVENT_TYPES.includes(type)).sort(),
+    );
+  });
+
+  it('fold to no spawned worker and to a session without browser', () => {
+    for (const events of parsed) {
+      expect(spawnGroups(events)).toEqual([]);
+      for (let end = 0; end <= events.length; end++) {
+        expect(browserState(events.slice(0, end))).toEqual(CLOSED_BROWSER_STATE);
+      }
+    }
+  });
+
+  it('have no prompt of an orchestrator, and none about a waiting worker', () => {
+    const later: readonly string[] = ORCHESTRATOR_PROMPT_SOURCE_KINDS;
+    const prompts = parsed.flat().filter((event) => event.type === 'user.message');
+    expect(prompts.length).toBeGreaterThan(5);
+    for (const prompt of prompts) {
+      expect(later).not.toContain(prompt.payload.source?.kind);
+    }
+  });
+
+  it('give the same output for an orchestrator to read as before a source could be its own', () => {
+    const worker = (gitReviews.logs['worker-branch-push-pull-request-and-fixes'] ?? []).map((e) =>
+      parseSessionEvent(e),
+    );
+    const kinds = new Set(
+      recentWorkerOutput(worker, streamRedacted).entries.map((entry) => entry.kind),
+    );
+    expect(kinds).not.toContain('orchestrator_prompt');
+    expect(kinds).toContain('automatic_prompt');
+  });
+
+  it('parse stored commands unchanged: an attach without role', () => {
+    const commands = [...legacy.runnerCommands, ...timeline.commands, ...gitReviews.commands];
+    expect(commands.length).toBeGreaterThan(8);
+    for (const command of commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+      expect(command).not.toHaveProperty('role');
+    }
+  });
+
+  it('parse the messages of a runner and a server that know none of the additions', () => {
+    expect(parseRunnerMessage(JSON.stringify(legacy.hello))).toEqual(legacy.hello);
+    for (const message of timeline.serverMessages) {
+      expect(parseServerMessage(JSON.stringify(message))).toEqual(message);
+    }
+    for (const message of timeline.runnerMessages) {
+      expect(parseRunnerMessage(JSON.stringify(message))).toEqual(message);
+    }
+  });
+});
+
+describe('events, messages and bodies of the orchestrator agent and live browser additions', () => {
+  const log = (name: string): SessionEvent[] =>
+    (orchestratorBrowser.logs[name] ?? []).map((e) => parseSessionEvent(e));
+  const events = Object.values(orchestratorBrowser.logs).flat();
+  const orchestrator = log('orchestrator-spawns-two-workers-and-hears-that-they-wait');
+  const worker = log('worker-is-created-and-messaged-by-the-orchestrator');
+  const browsing = log('worker-browses-then-the-user-navigates');
+  const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
+  const WORKER_1 = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71';
+  const WORKER_2 = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72';
+
+  it('cover every event type they added, and both new prompt sources', () => {
+    expect(orchestrator.length + worker.length + browsing.length).toBe(events.length);
+    const types = new Set(events.map((e) => (e as SessionEvent).type));
+    for (const type of ORCHESTRATOR_BROWSER_EVENT_TYPES) expect(types).toContain(type);
+    const sources = [...orchestrator, ...worker].flatMap((event) =>
+      event.type === 'user.message' && event.payload.source !== undefined
+        ? [event.payload.source.kind]
+        : [],
+    );
+    expect([...new Set(sources)].sort()).toEqual([...ORCHESTRATOR_PROMPT_SOURCE_KINDS].sort());
+  });
+
+  it('still parse, and parsing adds no field', () => {
+    for (const event of events) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('never change the session status', () => {
+    for (const type of ORCHESTRATOR_BROWSER_EVENT_TYPES) {
+      for (const status of SESSION_STATUSES) {
+        expect(nextSessionStatus(status, type as SessionEventType)).toBe(status);
+      }
+    }
+    for (const events of [orchestrator, worker, browsing]) {
+      expect(foldSessionActivity(events)).toEqual({ status: 'ready', activity: 'idle' });
+    }
+  });
+
+  it('survive redaction of values they hold as known secrets, still valid', () => {
+    const redactor = new SecretRedactor();
+    for (const value of [
+      'localhost:8080',
+      'orch/speed-trap/root',
+      'OSINT multi',
+      'Scoreboard',
+      'claude-code',
+      'needs_input',
+      'orchestrator',
+      WORKER_1,
+      '2026-12-12T09:01:07.000Z',
+    ]) {
+      redactor.add(value);
+    }
+    for (const event of [...orchestrator, ...worker, ...browsing]) {
+      const payload = redactor.redactEventPayload(event.type, event.payload);
+      expect(parseSessionEvent({ ...event, payload })).toBeTruthy();
+    }
+    const spawned = orchestrator.find((event) => event.type === 'worker.spawned');
+    expect(
+      spawned?.type === 'worker.spawned'
+        ? redactor.redactEventPayload('worker.spawned', spawned.payload)
+        : null,
+    ).toMatchObject({
+      workerSessionId: WORKER_1,
+      title: `${REDACTED} : radar et plaque floutée (speed-trap)`,
+      driver: 'claude-code',
+      branch: REDACTED,
+    });
+    const navigated = browsing.find((event) => event.type === 'browser.navigated');
+    expect(
+      navigated?.type === 'browser.navigated'
+        ? redactor.redactEventPayload('browser.navigated', navigated.payload)
+        : null,
+    ).toMatchObject({ url: `http://${REDACTED}/challenges/speed-trap`, source: 'agent' });
+    const waiting = orchestrator.find(
+      (event) => event.type === 'user.message' && event.payload.source !== undefined,
+    );
+    expect(
+      waiting?.type === 'user.message'
+        ? redactor.redactEventPayload('user.message', waiting.payload).source
+        : null,
+    ).toMatchObject({ kind: 'worker_waiting', sessionId: WORKER_1, reason: 'needs_input' });
+  });
+
+  it('fold to one block of two spawned workers', () => {
+    const groups = spawnGroups(orchestrator);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ turnId: 't-1', seq: 8 });
+    expect(
+      groups[0]?.workers.map((spawned) => [spawned.workerSessionId, spawned.approvalMode]),
+    ).toEqual([
+      [WORKER_1, 'auto'],
+      [WORKER_2, 'approve_for_me'],
+    ]);
+    expect(spawnGroups(worker)).toEqual([]);
+  });
+
+  it('queue the notice about a waiting worker like any prompt, with its source', () => {
+    expect(queuedPrompts(orchestrator).map((prompt) => prompt.source)).toEqual([
+      {
+        kind: 'worker_waiting',
+        sessionId: WORKER_2,
+        title: "OSINT easy : footing de l'elfe en GPX (elf-run)",
+        reason: 'idle',
+        notificationId: null,
+      },
+    ]);
+    expect(activeAutoFix(orchestrator)).toBeNull();
+    expect(activeAutoFix(worker)).toBeNull();
+  });
+
+  it('give the orchestrator the worker output the read tool answered', () => {
+    const answer = orchestratorBrowser.serverMessages
+      .map((message) => parseServerMessage(JSON.stringify(message)))
+      .flatMap((message) =>
+        message.type === 'orchestrator.response' &&
+        message.result.status === 'ok' &&
+        message.result.response.op === 'read_worker_output'
+          ? [message.result.response]
+          : [],
+      );
+    expect(answer).toHaveLength(1);
+    // The tool read while the worker's permission request (seq 9) still waited.
+    expect(recentWorkerOutput(worker.slice(0, 9), streamRedacted)).toEqual({
+      entries: answer[0]?.entries,
+      truncated: false,
+      textOmitted: false,
+    });
+    expect(answer[0]).toMatchObject({ truncated: false, textOmitted: false });
+    expect(recentWorkerOutput(worker, streamRedacted).entries.map((entry) => entry.kind)).toEqual([
+      'orchestrator_prompt',
+      'assistant',
+      'tool',
+      'assistant',
+      'orchestrator_prompt',
+      'assistant',
+    ]);
+  });
+
+  it('show no activity row for what an orchestrator says', () => {
+    expect(sessionActivityEntries(worker).map((entry) => entry.kind)).toEqual([
+      'branch_created',
+      'workspace_created',
+    ]);
+    expect(sessionActivityEntries(orchestrator).map((entry) => entry.kind)).toEqual([
+      'workspace_created',
+    ]);
+  });
+
+  it('fold to the expected browser state', () => {
+    const page = 'http://localhost:8080/challenges/speed-trap';
+    expect(browserState(browsing.slice(0, 5))).toEqual(CLOSED_BROWSER_STATE);
+    expect(browserState(browsing.slice(0, 8))).toEqual({
+      open: true,
+      url: page,
+      title: 'cctf-2 · Challenges',
+      canGoBack: false,
+      canGoForward: false,
+      agentBrowsing: true,
+      viewport: { width: 1280, height: 800 },
+      seq: 8,
+    });
+    expect(browserState(browsing.slice(0, 13))).toMatchObject({
+      url: `${page}/2`,
+      canGoBack: true,
+      agentBrowsing: false,
+      seq: 13,
+    });
+    expect(browserState(browsing.slice(0, 15))).toMatchObject({
+      open: true,
+      url: 'http://localhost:8080/scoreboard',
+      title: 'Scoreboard',
+      agentBrowsing: false,
+    });
+    expect(browserState(browsing)).toEqual({ ...CLOSED_BROWSER_STATE, seq: 16 });
+  });
+
+  it('parse the commands unchanged', () => {
+    expect(orchestratorBrowser.commands).toHaveLength(3);
+    for (const command of orchestratorBrowser.commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+    }
+    expect(orchestratorBrowser.commands[0]).toMatchObject({
+      kind: 'session.attach',
+      role: 'orchestrator',
+    });
+  });
+
+  it('parse the runner and server messages unchanged', () => {
+    expect(orchestratorBrowser.runnerMessages).toHaveLength(8);
+    for (const message of orchestratorBrowser.runnerMessages) {
+      expect(parseRunnerMessage(JSON.stringify(message))).toEqual(message);
+    }
+    expect(orchestratorBrowser.serverMessages).toHaveLength(12);
+    for (const message of orchestratorBrowser.serverMessages) {
+      expect(parseServerMessage(JSON.stringify(message))).toEqual(message);
+    }
+  });
+
+  it('parse the bodies unchanged', () => {
+    const { bodies } = orchestratorBrowser;
+    expect(OrchestratorHomeSchema.parse(bodies.orchestratorHomeEmpty)).toEqual(
+      bodies.orchestratorHomeEmpty,
+    );
+    expect(OrchestratorHomeSchema.parse(bodies.orchestratorHome)).toEqual(bodies.orchestratorHome);
+    expect(OrchestratorHomeSchema.parse(bodies.orchestratorHomeEmpty).suggestions).toEqual(
+      DEFAULT_ORCHESTRATOR_SUGGESTIONS,
+    );
+    expect(EnsureOrchestratorRequestSchema.parse(bodies.ensureOrchestratorRequest)).toEqual(
+      bodies.ensureOrchestratorRequest,
+    );
+    expect(BrowserCommandSchema.parse(bodies.browserCommand)).toEqual(bodies.browserCommand);
+    expect(BrowserApiErrorSchema.parse(bodies.browserApiError)).toEqual(bodies.browserApiError);
+    expect(BrowserViewerMessageSchema.parse(bodies.browserViewerReady)).toEqual(
+      bodies.browserViewerReady,
+    );
+    expect(BrowserViewerMessageSchema.parse(bodies.browserViewerError)).toEqual(
+      bodies.browserViewerError,
+    );
+  });
+
+  it('read and write the binary browser frame byte for byte', () => {
+    const { meta, imageHex, frameHex } = orchestratorBrowser.browserFrame;
+    const decoded = decodeBrowserFrame(Buffer.from(frameHex, 'hex'));
+    expect(decoded.meta).toEqual(meta);
+    expect(hex(decoded.image)).toBe(imageHex);
+    expect(hex(encodeBrowserFrame(BrowserFrameMetaSchema.parse(meta), decoded.image))).toBe(
+      frameHex,
+    );
+    // Kind 1, version 1, then the length of the metadata on two bytes.
+    expect(frameHex.slice(0, 8)).toBe('01010121');
   });
 });

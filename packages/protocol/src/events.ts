@@ -9,9 +9,17 @@ import {
 import { AttachmentListSchema } from './attachments.js';
 import { PromptSourceSchema } from './automation.js';
 import {
+  BrowserCloseReasonSchema,
+  BrowserNavigationSourceSchema,
+  BrowserViewportSchema,
+  MAX_BROWSER_TITLE_LENGTH,
+  MAX_BROWSER_URL_LENGTH,
+} from './browser.js';
+import {
   AgentDriverIdSchema,
   IdSchema,
   LocalIdSchema,
+  MAX_SESSION_TITLE_LENGTH,
   SeqSchema,
   TimestampSchema,
 } from './common.js';
@@ -62,7 +70,8 @@ import { usageSnapshotShape } from './usage.js';
  * known secret in its free-form text. So a string with a format (a URL, a
  * strict branch name) does not belong in a payload unless the redactor
  * keeps it as an identifier: branch names here are plain text
- * (`GitRefTextSchema`), and no payload carries a URL.
+ * (`GitRefTextSchema`), and no payload carries a checked URL (the address of
+ * a page the browser shows is plain bounded text, `browser.navigated`).
  */
 
 /**
@@ -428,6 +437,80 @@ export const EventPayloadSchemas = {
       ...reviewResultShape,
     })
     .refine(consistentReviewResult, 'An approval has no blocking comment'),
+  /**
+   * Written by the runner of an orchestrator session when the server
+   * created the worker its agent asked for (the `create_worker` tool, see
+   * `orchestrator.ts`). The record of the timeline only ("Spawned N
+   * agents"): the worker's parent link and its state live in the server's
+   * rows, and the worker's state now is read from its session, not from
+   * this event.
+   */
+  'worker.spawned': z.object({
+    /** The `orchestrator.request` that created the worker. */
+    requestId: IdSchema,
+    /** Turn the agent asked in, or null. */
+    turnId: LocalIdSchema.nullable(),
+    /** Tool call that asked, or null when the runner cannot tell. */
+    toolCallId: LocalIdSchema.nullable(),
+    /** The worker session. */
+    workerSessionId: IdSchema,
+    /** The worker's title when it was created. */
+    title: z.string().min(1).max(MAX_SESSION_TITLE_LENGTH),
+    driver: AgentDriverIdSchema,
+    /** Model the worker starts with; null: the driver's default. */
+    model: ModelIdSchema.nullable(),
+    /** Effort the worker starts with; null: the default. */
+    effort: AgentEffortSchema.nullable(),
+    /** Approval mode the server gave the worker (see `capWorkerApprovalMode`). */
+    approvalMode: ApprovalModeSchema,
+    /** The worker's branch, or null when it has none. */
+    branch: GitRefTextSchema.nullable(),
+  }),
+  /**
+   * Written by the runner when it started the session's browser: on the
+   * agent's first use of its browser tool, or on a user's `navigate`
+   * command. One browser per session at a time. It stays open until
+   * `browser.closed`, or until the session is detached or ends.
+   */
+  'browser.opened': z.object({
+    /** Viewport of the page, in CSS pixels. */
+    viewport: BrowserViewportSchema,
+  }),
+  /**
+   * Written by the runner when the page the browser shows changed: a
+   * navigation committed (the history API included), the agent moved to
+   * another page of the browser, or the page's title changed. At most one
+   * per `BROWSER_NAVIGATED_MIN_INTERVAL_MS`, with the latest state.
+   */
+  'browser.navigated': z.object({
+    /**
+     * Address of the page: plain text, cut to its maximum, not a checked
+     * URL, so the event stays valid once a known secret in it is replaced.
+     */
+    url: z.string().min(1).max(MAX_BROWSER_URL_LENGTH),
+    /** Title of the page; empty when it has none. */
+    title: z.string().max(MAX_BROWSER_TITLE_LENGTH),
+    /** Whether the page's history has an entry before this one. */
+    canGoBack: z.boolean(),
+    /** Whether the page's history has an entry after this one. */
+    canGoForward: z.boolean(),
+    /** `user`: a command of the Browser panel; `agent`: anything else. */
+    source: BrowserNavigationSourceSchema,
+  }),
+  /**
+   * Written by the runner when the agent starts driving the browser
+   * (`active: true`, at a browser tool call while it was not) and when it
+   * stopped (`active: false`, `BROWSER_AGENT_IDLE_MS` after its last
+   * browser tool call, or before `turn.completed`). The "Agent is browsing"
+   * indicator; closing the browser ends it without an event.
+   */
+  'browser.agent_browsing': z.object({
+    active: z.boolean(),
+    /** Turn the agent browses in, or null. */
+    turnId: LocalIdSchema.nullable(),
+  }),
+  /** Written by the runner when the session's browser closed while the session goes on. */
+  'browser.closed': z.object({ reason: BrowserCloseReasonSchema }),
   /** The agent asks the user for permission. The turn waits for `permission.resolved`. */
   'permission.requested': z.object({
     turnId: LocalIdSchema,

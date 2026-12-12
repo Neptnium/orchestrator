@@ -102,6 +102,21 @@ export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
  */
 export const DEFAULT_APPROVAL_MODE: ApprovalMode = 'approve_for_me';
 
+/**
+ * Ranks an approval mode by how much it lets through without asking.
+ *
+ * @remarks
+ * {@link APPROVAL_MODES} is in that order: every mode allows what the one
+ * before it allows, and more. Used to compare two modes, for example so a
+ * session never hands another one a more permissive mode than its own.
+ *
+ * @param mode - An approval mode.
+ * @returns 0 for the most cautious mode, growing with what the mode allows.
+ */
+export function approvalModeRank(mode: ApprovalMode): number {
+  return APPROVAL_MODES.indexOf(mode);
+}
+
 /** Label and one-line description of each approval mode, as the composer menu shows them. */
 export const APPROVAL_MODE_INFO: Readonly<
   Record<ApprovalMode, { label: string; description: string }>

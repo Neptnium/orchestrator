@@ -25,6 +25,18 @@ export const SessionRoleSchema = z.enum(SESSION_ROLES);
 export type SessionRole = z.infer<typeof SessionRoleSchema>;
 
 /**
+ * Labels of the session roles, as chat authors and badges show them.
+ *
+ * @remarks
+ * Role names, not the product name: they never change with a rename.
+ */
+export const SESSION_ROLE_LABELS: Readonly<Record<SessionRole, string>> = {
+  worker: 'Worker',
+  orchestrator: 'Orchestrator',
+  reviewer: 'Reviewer',
+};
+
+/**
  * Activity states shown by the sidebar, derived from the status and the
  * events ({@link nextSessionActivity}).
  *

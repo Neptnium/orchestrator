@@ -1,12 +1,15 @@
 # Protocol reference
 
 The source of truth is `packages/protocol/src` (zod schemas); this document
-mirrors it. Every frame and body is JSON. Identifiers named `*Id` that are
-entity ids (`sessionId`, `sandboxId`, `commandId`, `reviewId`) are UUIDs; ids
+mirrors it. Every frame and body is JSON, except the pictures of the live
+browser, which are binary frames with a JSON header (see "Live browser").
+Identifiers named `*Id` that are entity ids (`sessionId`, `sandboxId`,
+`commandId`, `reviewId`, `workerSessionId`, `streamId`) are UUIDs; ids
 chosen by a runner or driver (`turnId`, `messageId`, `toolCallId`,
 `requestId`, `optionId`, `planId`, `taskId`, `meterId`) are opaque non-empty
 strings. The `requestId` that correlates a request with its answer outside
-the event log (workspace RPC, git credential) is a UUID.
+the event log (workspace RPC, git credential, orchestrator tools, browser
+RPC) is a UUID, also where an event records it (`worker.spawned`).
 
 Protocol version: `1` (`PROTOCOL_VERSION`).
 
@@ -36,13 +39,15 @@ sandboxes can run different versions, so the protocol only grows:
 earlier shape; `compat.test.ts` checks that they keep parsing, and that
 parsing an earlier event adds nothing to it. Every event type has a stored
 example there (`stored-events-v1.json`, `composer-events-v1.json`,
-`timeline-v1.json`, `git-reviews-v1.json`).
+`timeline-v1.json`, `git-reviews-v1.json`, `orchestrator-browser-v1.json`).
+The last one also holds one binary browser frame, byte for byte.
 
 A payload must also stay valid after redaction (see `agent.error` below).
 So a string with a format (a URL, a strict branch name) does not go into an
 event payload unless the redactor keeps it as an identifier: branch names in
 events are plain bounded text, commit ids are identifiers, and no payload
-carries a URL.
+carries a checked URL: the address of the page a browser shows
+(`browser.navigated`) is plain bounded text.
 
 ## Session events
 
@@ -94,6 +99,11 @@ A session's history is an append-only list of events, stored in
 | `pull_request.linked`        | runner | unchanged                              |
 | `pull_request.failed`        | runner | unchanged                              |
 | `review.submitted`           | runner | unchanged                              |
+| `worker.spawned`             | runner | unchanged                              |
+| `browser.opened`             | runner | unchanged                              |
+| `browser.navigated`          | runner | unchanged                              |
+| `browser.agent_browsing`     | runner | unchanged                              |
+| `browser.closed`             | runner | unchanged                              |
 | `permission.requested`       | runner | waiting_permission                     |
 | `permission.resolved`        | runner | running                                |
 | `turn.completed`             | runner | ready                                  |
@@ -117,8 +127,9 @@ decides during a session reaches the log through the runner: the server
 stores a command, the runner writes the event and numbers it. That is how a
 prompt has always worked (`session.prompt` gives `user.message`), and how the
 pull request and review events work (see "Branches, pushes and pull
-requests"). What the server learns about a session that ended is kept in its
-own rows only: nothing is appended after a terminal event.
+requests"). The orchestrator's events follow the same rule (see
+"Orchestrator agent"). What the server learns about a session that ended is
+kept in its own rows only: nothing is appended after a terminal event.
 
 ### Payload examples
 
@@ -196,7 +207,9 @@ the `POST /api/sessions/:id/prompts` response. The prompt is now **queued**
 the files attached to the prompt, copied from the command; absent: none.
 `source` (optional, added with session automation) says where the prompt
 comes from when the user did not type it, copied from the command; absent:
-the user typed it (see "Prompt sources").
+the user typed it (see "Prompt sources"). A message of an orchestrator to a
+worker, and the notice that tells an orchestrator that a worker waits, are
+prompts with a source too.
 
 ```json
 { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "Add a health check" }
@@ -204,6 +217,10 @@ the user typed it (see "Prompt sources").
   "attachments": [ { "id": "5d1e…", "name": "trace.csv", "mediaType": "text/csv", "size": 2048 } ] }
 { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "The checks of pull request #95 failed on 0a1b2c3: build. Fix them and push.",
   "source": { "kind": "ci_failure", "pullRequestNumber": 95, "headCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", "attempt": 1, "checks": ["build"] } }
+{ "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f12", "text": "Oui : limite le flag de la vitesse à 3 essais.",
+  "source": { "kind": "orchestrator", "sessionId": "0190…2e70" } }
+{ "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f02", "text": "The worker \"speed-trap\" waits for your answer to a permission request.",
+  "source": { "kind": "worker_waiting", "sessionId": "0190…2e71", "title": "speed-trap", "reason": "needs_input", "notificationId": "9e6b…0001" } }
 ```
 
 `prompt.cancelled` (runner, seq from the runner): a queued prompt was
@@ -494,6 +511,47 @@ a `severity` (`blocking`, `suggestion`, `nit`). An approval has no
 }
 ```
 
+`worker.spawned` (runner of an orchestrator session): the server created the
+worker the agent asked for with its `create_worker` tool (see "Orchestrator
+agent"). `requestId` is the id of that `orchestrator.request`; `turnId` and
+`toolCallId` are `null` outside a turn or when the runner cannot tell the
+tool call. `title` is the worker's title then (1 to 200 characters);
+`model` and `effort` are `null` for the driver's defaults; `approvalMode` is
+what the server gave the worker; `branch` is `null` when it has none. The
+event records the creation; the worker's state now is read from its
+session.
+
+```json
+{
+  "requestId": "5d1e6a1d-0000-4000-8000-0000000000a1",
+  "turnId": "t-1",
+  "toolCallId": "c-1",
+  "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+  "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+  "driver": "claude-code",
+  "model": "opus",
+  "effort": "xhigh",
+  "approvalMode": "auto",
+  "branch": "orch/speed-trap/root"
+}
+```
+
+`browser.opened` / `browser.navigated` / `browser.agent_browsing` /
+`browser.closed` (runner): the state of the session's browser (see "Live
+browser"). `viewport` is in CSS pixels. `url` is plain text of 1 to 2,048
+characters, not a checked URL, and `title` at most 512 characters, empty
+when the page has none; the runner cuts longer ones. `source` is `user` for
+a command of the Browser panel and `agent` for anything else. `reason` is
+`agent` (its tool closed the browser), `idle` (the runner closed it after a
+time without use) or `crashed`.
+
+```json
+{ "viewport": { "width": 1280, "height": 800 } }
+{ "url": "http://localhost:8080/challenges/speed-trap", "title": "cctf-2 · Challenges", "canGoBack": false, "canGoForward": false, "source": "agent" }
+{ "active": true, "turnId": "t-1" }
+{ "reason": "idle" }
+```
+
 `permission.requested` / `permission.resolved`: the turn blocks until the user
 answers. Option `kind` is one of `allow_once`, `allow_always`, `reject_once`,
 `reject_always`. `source` is `user`, `approval_mode` (allowed by the
@@ -584,7 +642,10 @@ written.
 
 The runner connects to `ws(s)://<server>/api/runner` with
 `Authorization: Bearer <runner token>` (one token per sandbox). Text frames,
-one JSON message each, discriminated by `type`.
+one JSON message each, discriminated by `type`. The only binary frames are
+browser frames, from the runner to the server, and only while the server
+has a frame stream started (see "Live browser"): a server that never
+started one treats a binary frame as a protocol error.
 
 ### Runner → server
 
@@ -679,6 +740,37 @@ or `{ status: "error", error: { code, message } }`.
 }
 ```
 
+`orchestrator.request`: a tool call of an orchestrator's agent (see
+"Orchestrator agent"). `requestId` is a UUID the runner chooses, one per
+tool call. Sent only for a session the server attached with the
+`orchestrator` role.
+
+```json
+{
+  "type": "orchestrator.request",
+  "requestId": "5d1e…00a3",
+  "sessionId": "0190…2e70",
+  "request": {
+    "op": "message_worker",
+    "workerSessionId": "0190…2e71",
+    "text": "Oui : limite le flag de la vitesse à 3 essais."
+  }
+}
+```
+
+`browser.response`: the answer to a `browser.request` (see "Live browser"),
+echoing its `requestId`: `result` is `{ status: "ok" }` or
+`{ status: "error", error: { code, message } }`.
+
+```json
+{
+  "type": "browser.response",
+  "requestId": "5d1e…00b1",
+  "sessionId": "0190…2e72",
+  "result": { "status": "ok" }
+}
+```
+
 ### Server → runner
 
 `welcome`: answer to `hello`. `acked` gives the highest stored seq per session
@@ -728,6 +820,38 @@ runner that announced `workspace.rpc`; never stored nor resent.
 }
 ```
 
+`orchestrator.response`: the answer to an `orchestrator.request`, echoing
+its `requestId`: `result` is `{ status: "ok", response }` (the body of the
+request's `op`) or `{ status: "error", error: { code, message } }`.
+
+```json
+{
+  "type": "orchestrator.response",
+  "requestId": "5d1e…00a6",
+  "sessionId": "0190…2e70",
+  "result": {
+    "status": "error",
+    "error": {
+      "code": "limit_reached",
+      "message": "This orchestrator already has 16 workers alive."
+    }
+  }
+}
+```
+
+`browser.request`: a command of the Browser panel, or the start or stop of
+the frame stream (see "Live browser"). Sent only to a runner that announced
+`browser`; never stored nor resent.
+
+```json
+{
+  "type": "browser.request",
+  "requestId": "5d1e…00b1",
+  "sessionId": "0190…2e72",
+  "request": { "op": "navigate", "url": "http://localhost:8080/scoreboard" }
+}
+```
+
 ### Runner commands
 
 Every command has `commandId`, `sessionId` and `kind`.
@@ -751,6 +875,14 @@ strict `GitBranchNameSchema`); `baseBranch` the branch to start it from
 git could read as an option or a revision expression is refused); absent:
 the repository's default branch. A runner without `git.branches` ignores
 both and stays on the cloned branch.
+
+`session.attach` also takes an optional `role`, the session's role
+(`worker`, `orchestrator`, `reviewer`); absent: `worker`. The server sends it
+to every runner. A runner
+that announced `orchestrator.tools` gives the agent of an `orchestrator`
+session the orchestrator tools; an older runner ignores the field, and the
+session is then a chat without tools. The role only says which tools to
+offer: the server authorizes every tool request from its own rows.
 
 When a `session.cancel` exceeds the runner's cancellation grace period,
 the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
@@ -815,6 +947,10 @@ resent on every connection):
 | `pull_requests`         | writes `pull_request.requested`, handles `session.link_pull_request` and `session.fail_pull_request`             |
 | `prompt.source`         | copies the `source` of `session.prompt` into `user.message`, and always writes `turn.started.commandId`          |
 | `reviews`               | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`          |
+| `orchestrator.tools`    | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`              |
+| `orchestrator.prompts`  | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                |
+| `browser`               | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started         |
+| `redaction.stream`      | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")          |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`. It rejects
@@ -832,7 +968,25 @@ fix, review comments, a review request) to a runner without it, so the log
 never shows as the user's a prompt the user did not write; it starts a
 review only with a reviewer runner that announced `reviews`; and without
 `pull_requests` the pull request it opened or found is still linked in its
-own rows, only the timeline has no line for it.
+own rows, only the timeline has no line for it. It sends a prompt whose
+source is `orchestrator` or `worker_waiting` only to a runner that announced
+`orchestrator.prompts`. Without it, `message_worker` answers `unsupported`
+and no notice is sent to a waiting worker's parent. For a first prompt,
+`create_worker` checks the selected runner before provisioning and the
+server checks its announcement again before dispatch (see "Worker start").
+It answers `unsupported` to a browser command or viewer when the session's
+runner did not announce `browser`. It
+returns the agent's own text of a worker to an orchestrator
+(`read_worker_output`) only when the worker's runner announced
+`redaction.stream`, and leaves it out otherwise.
+
+Two additions go from the runner to the server, so the rule is the other
+way round: a runner sends them only once the server showed that it knows
+them. A runner sends `orchestrator.request` only for a session whose
+`session.attach` carried the `orchestrator` role, which an older server never
+sends. It sends a binary frame only for a stream a `browser.request` started.
+As for every event type, the server is deployed before any runner writes
+`worker.spawned` or a `browser.*` event.
 
 ### Resend rules
 
@@ -945,26 +1099,30 @@ Bodies extended with the projects, board and composer contracts:
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                                          | Body                             | Response                                                  |
-| -------------------------------------------------------- | -------------------------------- | --------------------------------------------------------- |
-| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                   |
-| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                           |
-| `GET /api/sessions/:id/workspace/git`                    |                                  | `WorkspaceGitSummary`                                     |
-| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below |
-| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments") | the attachment's bytes, for runners only                  |
-| `GET /api/sessions/:id/pull-request`                     |                                  | `PullRequestDetail`; 404 when the session has none        |
-| `GET /api/sessions/:id/reviews`                          |                                  | `SessionReviews`, see "Review"                            |
-| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                     |
-| `POST /api/reviews/:id/cancel`                           |                                  | `ReviewRun` (cancelled); 409 `already_finished`           |
-| `POST /api/reviews/:id/deliver`                          |                                  | 202 `{ commandId }`: its comments sent to the worker; 409 |
-| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                           |
-| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                   |
-| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`   | `NotificationCounts`                                      |
-| `DELETE /api/notifications`                              |                                  | 204: "Clear all"                                          |
-| `GET /api/notifications/stream`                          |                                  | SSE, see "Notification stream"                            |
-| `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                        |
-| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                |
-| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                       |
+| Method and path                                          | Body                             | Response                                                                 |
+| -------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------ |
+| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                                  |
+| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                                          |
+| `GET /api/sessions/:id/workspace/git`                    |                                  | `WorkspaceGitSummary`                                                    |
+| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below                |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments") | the attachment's bytes, for runners only                                 |
+| `GET /api/sessions/:id/pull-request`                     |                                  | `PullRequestDetail`; 404 when the session has none                       |
+| `GET /api/sessions/:id/reviews`                          |                                  | `SessionReviews`, see "Review"                                           |
+| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                                    |
+| `POST /api/reviews/:id/cancel`                           |                                  | `ReviewRun` (cancelled); 409 `already_finished`                          |
+| `POST /api/reviews/:id/deliver`                          |                                  | 202 `{ commandId }`: its comments sent to the worker; 409                |
+| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                                          |
+| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                                  |
+| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`   | `NotificationCounts`                                                     |
+| `DELETE /api/notifications`                              |                                  | 204: "Clear all"                                                         |
+| `GET /api/notifications/stream`                          |                                  | SSE, see "Notification stream"                                           |
+| `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                                       |
+| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                               |
+| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                                      |
+| `GET /api/projects/:id/orchestrator`                     |                                  | `OrchestratorHome`, see "Orchestrator agent"                             |
+| `POST /api/projects/:id/orchestrator`                    | `EnsureOrchestratorRequest`      | 201 `OrchestratorHome` when the session was created, 200 when it existed |
+| `POST /api/sessions/:id/browser/commands`                | `BrowserCommand`                 | 204; `BrowserApiError`, see "Live browser"                               |
+| `GET /api/sessions/:id/browser/stream`                   | WebSocket upgrade                | the viewer stream (`browserStreamPath`), see "Live browser"              |
 
 Example `SessionDetail`:
 
@@ -2061,12 +2219,18 @@ source means the user typed the prompt.
 | `merge_conflict`  | `pullRequestNumber`, `baseRef`, `attempt` (1 to 3)              | by the same toggle, when the pull request conflicts with its base        |
 | `review_comments` | `pullRequestNumber`, `origin`, `reviewId`, `commentCount`       | the comments of a review that asked for changes (see "Review")           |
 | `review_request`  | `reviewId`, `pullRequestNumber`, `headCommit`                   | to a reviewer session, to start a review run                             |
+| `orchestrator`    | `sessionId` (the orchestrator session)                          | to a worker: its first prompt, and each `message_worker`                 |
+| `worker_waiting`  | `sessionId` (the worker), `title`, `reason`, `notificationId`   | to an orchestrator session, when a worker it created waits               |
 
 `review_comments.origin` is `built_in` for a review run (`reviewId` names
 it) or `host` for reviews written on the git host (`reviewId` is null). A
-runner that announced `prompt.source` must know every kind above; a later
-kind needs its own capability, since a runner cannot parse a command whose
-source it does not know.
+runner that announced `prompt.source` must know the first four kinds; a
+later kind needs its own capability, since a runner cannot parse a command
+whose source it does not know: the last two need `orchestrator.prompts`
+(`ORCHESTRATOR_PROMPT_SOURCE_KINDS`). `promptSourceLabel` gives
+"Orchestrator" for the first, the author's name before the message, and a
+line such as "speed-trap needs your input" for the second. Neither is an
+automatic fix, and neither is a row of the Activity section.
 
 **Automatic fix in progress.** `SessionPullRequest.autoFixInProgress` is true
 from the `user.message` of a prompt whose source is `ci_failure`,
@@ -2383,3 +2547,603 @@ service worker shows it, sets the app badge to `unreadCount`, and on click
 opens the app on the session (on the notifications when `sessionId` is
 null). A push service that answers 404 or 410 means the subscription is
 gone: the server deletes it.
+
+## Orchestrator agent
+
+A project has one orchestrator: a session with the `orchestrator` role, whose
+agent creates worker sessions and talks to them
+(`packages/protocol/src/orchestrator.ts`). It is an ordinary session (same
+events, same composer, same stream) with three additions: a home, tools for
+its agent, and a few lines in two timelines.
+
+### Home
+
+| Route                                 | Effect                                                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `GET /api/projects/:id/orchestrator`  | `OrchestratorHome`: the project's orchestrator session, or `null`, and the suggestions      |
+| `POST /api/projects/:id/orchestrator` | returns that session, creating it when there is none: 201 when created, 200 when it existed |
+
+```json
+{
+  "projectId": "7c1d…",
+  "session": null,
+  "suggestions": [
+    {
+      "id": "add-tests",
+      "label": "Add tests",
+      "prompt": "Find the parts of this project that lack tests and add tests for them."
+    }
+  ]
+}
+```
+
+- **The project's orchestrator session** is the one session with the
+  `orchestrator` role, of the project and of the signed-in user, that has not
+  ended and is not archived. There is at most one, and two `POST` at once
+  create one. Earlier orchestrator sessions stay ordinary sessions of the
+  project. The server refuses a second one through `POST /api/sessions`.
+- **`session: null`** shows the home ("What do you want to work on?"). The
+  app creates the session with `POST` when the user sends the first prompt,
+  then posts the prompt as to any session, so opening the view starts no
+  sandbox.
+- **`EnsureOrchestratorRequest`**: `driver` (default `fake`), `model` and
+  `effort` (null or absent: defaults) and `approvalMode` (default
+  `approve_for_me`), as for any session. They apply only to a session the
+  call creates; an existing one is returned as it is.
+- **Suggestions** are static: the server returns
+  `DEFAULT_ORCHESTRATOR_SUGGESTIONS` ("Review my changes", "Add tests",
+  "Trace a request", "Simplify my code") for every project, at most 8. A
+  suggestion has an `id`, a `label` (60 characters) and a `prompt`; choosing
+  one puts the prompt in the composer, where the user can still change it.
+  They travel in the response so that a project's own list can come later
+  without a change of contract.
+- The "Orchestrator" button's activity dot needs no route: the orchestrator
+  session is one of the sessions of the project stream.
+
+### Tools
+
+The tools run in the sandbox, next to the agent (for example an MCP server
+the runner starts). Each call is one `orchestrator.request` on the runner
+WebSocket, answered by one `orchestrator.response` with the same
+`requestId`. They are not events and not stored commands.
+
+| `op`                 | Request                                                                | Response (`status: "ok"`)                                                   |
+| -------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `list_workers`       | `includeArchived`                                                      | `workers` (newest first, at most 200), `truncated`                          |
+| `create_worker`      | `title`, `name`, `prompt`, `driver`, `model`, `effort`, `approvalMode` | `worker`                                                                    |
+| `message_worker`     | `workerSessionId`, `text`                                              | `worker`, `commandId` (the prompt queued for the worker)                    |
+| `stop_worker`        | `workerSessionId`                                                      | `worker` (`stopping`, or already ended)                                     |
+| `read_worker_output` | `workerSessionId`, `maxChars` (1 to 50,000)                            | `worker`, `entries` (oldest first, at most 200), `truncated`, `textOmitted` |
+
+- **A worker** (`OrchestratorWorker`, `toOrchestratorWorker`) is what the
+  agent needs to follow it: `sessionId`, `name`, `title`, `driver`, `model`,
+  `effort`, `approvalMode`, `status`, `activity`, `branch`, `pullRequest`
+  (number, link, state, checks, review, mergeability), `spawnedByCaller`,
+  `archived`, `createdAt`, `lastActivityAt`. Nothing about the sandbox, the
+  repository's address or the owner.
+- **`create_worker`** starts a worker session of the project, on its own
+  branch, with the orchestrator session as its parent, and queues `prompt`
+  as its first prompt. `title` is 1 to 200 characters. Every other setting
+  may be `null`: `name` (the source of the branch's slug; null: from the
+  title), `driver` (null: the project's worker agent once project settings
+  define one; until then the orchestrator session's own driver), `model` and
+  `effort` (null: the driver's defaults), `approvalMode` (null: the
+  orchestrator session's own).
+- **`message_worker`** sends the worker a prompt. It is queued like any
+  prompt when the worker is busy.
+- **`stop_worker`** stops the worker session, as the user's "Stop" does.
+  Stopping a worker that is stopping or ended is not an error.
+- **`read_worker_output`** returns the end of the worker's conversation
+  (`recentWorkerOutput`, which the server applies to the worker's last 2,000
+  stored events): one entry per prompt (`user_prompt`,
+  `orchestrator_prompt`, `automatic_prompt`), per run of the agent's text
+  (`assistant`), per tool call (`tool`: its latest title, followed by
+  ` (failed)` when it failed), per permission request that still waits
+  (`permission`) and per error (`error`). Reasoning, tool inputs and tool
+  outputs are left out. The newest entries are kept within `maxChars`; an
+  entry longer than 8,000 characters keeps its end (`truncated: true` on the
+  entry).
+- **Partial output.** `truncated` is true when the entries are not all of
+  the worker's output: older ones did not fit, or events were missing from
+  what the fold was given. The fold is given consecutive events (the whole
+  log, or its last 2,000) and sees the second case by itself, since `seq`
+  starts at 1 and has no gaps: no caller has to pass a flag, and none can
+  forget to.
+- **The agent's text needs its runner's guarantee.** The output leaves the
+  worker's sandbox for the orchestrator's, which holds less: a worker may
+  push to the repository, an orchestrator may not. Stored events are
+  redacted one at a time, and a secret that spans two chunks is in neither
+  of them: joining the chunks would rebuild it. Only the runner that wrote
+  the text can prevent that for good, by never writing a secret it holds in
+  two pieces of a turn, including across tool events and message IDs
+  (see "Text redacted as a stream"). The server cannot: its
+  registry lives in memory, and after a restart it no longer knows a token
+  it issued, which is still valid and still in the log in two pieces. So
+  `recentWorkerOutput` returns the agent's text only when the server says
+  that every event it passes was written by a runner that announced
+  `redaction.stream` (`streamRedacted`; when in doubt, false). Otherwise the
+  `assistant` entries are left out and `textOmitted` is true. Prompts, tool
+  titles, permission requests and errors are single events, redacted whole
+  when they were stored: they stay.
+- **Secrets in the output, second line.** For what the server knows and the
+  runner did not, `recentWorkerOutput` also takes the server's secret
+  registry as a required argument. Its unit is the text of a turn, in the
+  order the agent wrote it, whatever lies between two runs of it (a prompt
+  queued meanwhile, a tool call, a new message id):
+  - every text is joined first, redacted next and cut last (a cut made
+    first could leave half of a secret);
+  - text that may have stopped in the middle of a secret loses an ending
+    that is the start of one (`redactPartialTail`): the last run of text of
+    a turn, unless the agent ended the turn itself (`end_turn`). It may
+    still be written, or its turn was cancelled, failed or cut off, or the
+    session was detached or ended, or the events after it are missing;
+  - text whose beginning may be missing loses a beginning that is the end
+    of a secret (`redactPartialHead`): the first run of text after missing
+    events (the start of a log the fold was given the end of), unless the
+    `turn.started` of its turn comes after them and before it;
+  - when a secret, or such a beginning or ending, spans the gap between two
+    runs of a turn's text, the runs go out as one entry, at the first of
+    them. Otherwise they stay apart, in the order of the conversation.
+- **Texts.** A first prompt and a message are 1 to 20,000 characters after
+  trimming (`MAX_ORCHESTRATOR_MESSAGE_LENGTH`, the limit of a prompt of the
+  user).
+
+**Idempotent by `requestId`.** A request is lost with its connection, and
+its answer can be lost after the server acted. So for `create_worker`,
+`message_worker` and `stop_worker`, the same `requestId` from the same
+session has the effect of the first request once and gets its answer again,
+for at least 10 minutes (`ORCHESTRATOR_REQUEST_REPLAY_MS`). The server looks
+for a stored outcome first and answers it as it is, before the rules of
+"What an orchestrator may do": replaying an answer changes nothing. A runner waits
+30 s for an answer (`ORCHESTRATOR_REQUEST_TIMEOUT_MS`), then may repeat the
+request with the same id; it never asks again under a new id for one tool
+call. The server keeps what this needs in Postgres, not in memory.
+
+**Limits.** An orchestrator session has at most 16 workers alive among
+those it created (`MAX_ORCHESTRATOR_LIVE_WORKERS`; a server may enforce
+fewer); the server handles at most 8 requests at once per runner connection
+(`busy` beyond).
+
+#### Worker start
+
+Before creating a worker, queuing its first prompt or provisioning its
+sandbox, the server calls `decideWorkerPromptSupport` with capabilities
+established by its own configuration for the selected runner. Missing or
+unknown support answers `unsupported` and uses no worker slot. A successful
+response confirms the worker and initial prompt were recorded. The runner
+may still be starting.
+
+The server checks the connected runner's `orchestrator.prompts` announcement
+before dispatch, even if the configured runner passed the first check. If
+the capability is absent or the runner rejects the first prompt, the server
+settles that prompt as rejected and persists a terminal failed start with a
+reason. It releases the worker's sandbox slot, exposes the failed state in
+worker reads and the project stream, and queues a `worker_waiting` prompt with
+`reason: "failed"` for its parent according to the notice rules below. The
+notice identifies the worker and states that its initial prompt failed.
+The server uses the failure cleanup path to end runner ownership before
+appending `session.failed` (`protocol_error`). Reconnection, duplicate
+rejection and tool replay must not repeat this transition or its notice.
+A replay returns the original tool result.
+
+### What an orchestrator may do
+
+The server decides, from its own rows, after it checked that the asking
+session is attached to the sandbox of the runner connection
+(`decideOrchestratorTool`). Nothing a runner sends is trusted: a request
+names no project, no owner and no role, and such fields are dropped.
+
+1. A session that ended gets nothing, and one that is stopping can only
+   read (`session_closed`). Once the user asked to stop the orchestrator, its
+   agent creates, messages and stops no worker, although its runner stays
+   attached until it detaches (`ORCHESTRATOR_MUTATING_TOOL_OPS`).
+2. Only a session with the `orchestrator` role, in a project, may ask
+   (`forbidden`). A worker or a reviewer that sends the message gets no
+   tool, whatever its runner claims.
+3. A request reaches only a session that is a **worker**, of the **same
+   project** and of the **same owner**. Anything else answers `not_found`,
+   with no detail: another project, another user, an orchestrator or a
+   reviewer session (so never the asking session itself), an unknown id.
+4. A worker that is stopping or ended takes no message (`worker_closed`).
+5. No more workers alive than the limit (`limit_reached`).
+
+What an orchestrator has no tool for, and so cannot do: read or change a
+project or its settings; see or reach sessions of another project or of
+another user; answer a permission request of a worker (only the user does);
+change a worker's model, effort or approval mode after its creation;
+archive or delete a session; open, merge or close a pull request; write to
+the repository (it gets a `fetch` credential only, see "Git credentials");
+read notifications or credentials.
+
+**Approval.** Each tool has the most cautious approval mode in which it runs
+without asking the user (`ORCHESTRATOR_TOOL_MIN_APPROVAL_MODE`):
+
+| Tool                                 | `approve_for_me` | `auto` | `auto_approve` |
+| ------------------------------------ | ---------------- | ------ | -------------- |
+| `list_workers`, `read_worker_output` | runs             | runs   | runs           |
+| `create_worker`, `message_worker`    | asks             | runs   | runs           |
+| `stop_worker`                        | asks             | asks   | runs           |
+
+A permission request about an orchestrator tool call is decided by
+`decideOrchestratorToolApproval`, not by the kind of the tool call (an agent
+reports a tool it does not know as `other`, which every mode but
+`auto_approve` would ask about, before each worker). The rest is the usual
+rule: an allowed request is resolved with its one-time option only, and
+recorded as `permission.requested` then `permission.resolved` with source
+`approval_mode`.
+
+**A worker never gets more freedom than its orchestrator has**
+(`capWorkerApprovalMode`, with `approvalModeRank`): the server gives the
+worker the mode asked for, or the orchestrator session's own mode at that
+moment when the one asked for is more permissive or `null`. An agent cannot
+hand a worker a freedom the user did not give the agent itself.
+
+**Known limits.** What a worker wrote reaches the orchestrator's agent
+through `read_worker_output`, and a worker reads files and pages nobody
+checked. Text there can try to steer the orchestrator. The rules above
+bound what that can do: workers of the same project and owner, up to the
+limit, under the session's approval mode.
+
+A redactor only knows the values it holds. A secret that the worker's
+runner did not hold when it wrote the text, and that the server does not
+hold when it answers, is not recognised: for example one the agent read
+from a file. At either end of a text, a part of a secret shorter than four
+characters is not recognised.
+
+### Text redacted as a stream
+
+A runner that announces `redaction.stream` keeps a `SecretStream` for each
+ordered writer and text kind (`assistant.delta` or `reasoning.delta`) within
+a turn. It carries the state across tool events and message IDs. The Claude
+adapter can change its fallback message ID at a tool call while the agent
+continues the same text.
+
+| Call          | When                                             | Returns                                                       |
+| ------------- | ------------------------------------------------ | ------------------------------------------------------------- |
+| `push(chunk)` | a piece of the text arrives                      | redacted text to write under its message ID                   |
+| `pause()`     | an intervening event or a message-ID change      | a replacement under the previous ID if text was still pending |
+| `end()`       | the turn completes with `end_turn`               | remaining text with any previously masked prefix still masked |
+| `cut()`       | the turn is cancelled, failed or cut off, detach | remaining text with suspicious prefixes masked                |
+
+Write each nonempty result in order. `pause` masks every pending prefix,
+including one character, before forwarding the intervening event. The
+stream remembers the original prefix, so it can also mask the continuation
+if it completes a registered secret. A pause can therefore mask harmless
+text that happens to start like a secret. For example, a token split
+after `ghp` by a tool call produces a replacement on each side of the event.
+
+A secret registered while text arrives is known from the next piece on.
+When writers interleave, the runner must be able to identify each logical
+writer and keep its state independently of synthetic IDs. If the runner
+cannot guarantee this behavior for every driver it can attach on the
+connection, it omits the capability and worker assistant text is withheld
+from the orchestrator.
+
+The server keeps, per session, whether its runner announced the capability
+on every connection since the session was attached, and passes that to
+`recentWorkerOutput`. The current runner does not announce it: until it
+does, `read_worker_output` returns no text of the agent.
+
+### Errors
+
+`{ status: "error", error: { code, message } }`; the message is for the
+agent.
+
+| Code                 | From   | Meaning                                                                         |
+| -------------------- | ------ | ------------------------------------------------------------------------------- |
+| `forbidden`          | server | the asking session is not an orchestrator, or belongs to no project             |
+| `not_found`          | server | the session named is not a worker of the orchestrator's project and owner       |
+| `session_closed`     | server | the asking session ended, or is stopping and the request would change something |
+| `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
+| `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |
+| `driver_unavailable` | server | the server cannot start a session with the driver asked for                     |
+| `unsupported`        | server | worker runner capabilities are unknown or lack `orchestrator.prompts`           |
+| `invalid_request`    | server | the request cannot be served as asked                                           |
+| `busy`               | server | already 8 requests in progress for this connection                              |
+| `internal`           | server | anything else                                                                   |
+| `server_unavailable` | runner | no connection to the server; never sent, the tool reports it                    |
+| `timeout`            | runner | no answer within 30 s; never sent, the tool reports it                          |
+
+A runner treats a response whose `op` differs from the request's as
+`internal`, and ignores one it no longer waits for.
+
+### In the timelines
+
+Every line is an event of the session whose timeline shows it, written and
+numbered by that session's runner, as always:
+
+| What the chat shows                                    | Event                                       | Log                | Written when                                                              |
+| ------------------------------------------------------ | ------------------------------------------- | ------------------ | ------------------------------------------------------------------------- |
+| "Spawned N agents", with a row per worker              | `worker.spawned`                            | the orchestrator's | its runner got the `ok` answer of a `create_worker`                       |
+| A message with the orchestrator as author, in a worker | `user.message` with source `orchestrator`   | the worker's       | the worker's runner accepted the `session.prompt` the server stored       |
+| A line that says a worker waits, linking to the worker | `user.message` with source `worker_waiting` | the orchestrator's | the orchestrator's runner accepted the `session.prompt` the server stored |
+
+The server writes none of them itself: it appends to a log only while no
+runner owns the session. Its part travels as a prompt command, which is
+stored, resent until acked and applied once. As for pull requests, the rows
+are the truth and the events the record: a worker's parent
+(`parentSessionId`) and its state live in the server's rows. A worker that
+exists without a `worker.spawned` (the runner stopped between the answer and
+the event) is still in the sidebar and on the board; only the block lacks
+its row.
+
+**Spawned agents.** `spawnGroups(events)` groups the `worker.spawned` events
+of an orchestrator's log: a block is a run of them in one turn. The agent's
+text or reasoning, a prompt, an error, the turn's boundaries and the end of
+the session end a run; tool calls, permission requests and every other
+event do not, so five workers created by five approved tool calls are one
+block.
+
+**The state of a row is not in the event**, since it changes afterwards.
+The web app resolves it live without a new stream: it looks each
+`workerSessionId` up in the sessions of the project stream, which the server
+keeps current (at most one frame per session per second), and shows
+`spawnedWorkerStatus(session)`: the state of the worker's board card
+("Working", "Awaiting review", "Needs your input"). A worker missing from
+the stream's list is archived, deleted, or older than the sessions the
+stream lists (it is bounded to the newest 500): the app asks
+`GET /api/sessions/:id` once and shows that state, "Archived", or "Removed"
+after a 404. Such a row is not live.
+
+**A message of the orchestrator** is a prompt whose source names the
+orchestrator session. The worker's first prompt has it too. The chat shows
+the orchestrator as its author (`SESSION_ROLE_LABELS.orchestrator`), never
+a bubble of the user.
+
+**A worker waits.** The server tells an orchestrator session about a worker
+it created (the worker's `parentSessionId`) that no longer goes on by
+itself, with a prompt whose source is `worker_waiting`. `reason` is the
+worker's activity then:
+
+| `reason`      | Sent when the worker's activity becomes                               |
+| ------------- | --------------------------------------------------------------------- |
+| `needs_input` | `needs_input`: a permission request waits for the user                |
+| `idle`        | `idle` after a turn, with no prompt queued: it waits for instructions |
+| `failed`      | `failed`: its first prompt, a turn or the session failed              |
+
+Once per change, only while the orchestrator session has not ended and its
+runner announced `orchestrator.prompts`, and not while a notice about the
+same worker is still queued there. The prompt's text is what the agent
+reads; `title` is the worker's title then, so the line reads without a
+lookup; the line links to the worker (`sessionId`). For `needs_input` the
+server also creates the user's `needs_input` notification (see
+"Notifications"), as for any session; `notificationId` names it, so the app
+can mark it read when the user follows the line. It is `null` for the other
+reasons, which have no notification.
+
+## Live browser
+
+A session's agent can drive a browser inside its sandbox, and the Browser
+panel shows it live (`packages/protocol/src/browser.ts`). Three channels, by
+what each carries:
+
+| Channel  | Carries                                         | Stored              | Transport                                                        |
+| -------- | ----------------------------------------------- | ------------------- | ---------------------------------------------------------------- |
+| State    | opened, navigated, agent browsing, closed       | yes, session events | the event log                                                    |
+| Commands | navigate, back, forward, reload; stream control | no                  | `browser.request` and `browser.response` on the runner WebSocket |
+| Frames   | the pictures                                    | never               | binary frames: runner to server, then server to each viewer      |
+
+How the agent drives the browser (its tool, the DevTools protocol) is the
+runner's business and not part of the protocol.
+
+### State
+
+Four runner events, small and durable, so the URL bar, the navigation
+buttons and the "Agent is browsing" indicator work without a live viewer:
+
+| Event                    | Written when                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `browser.opened`         | the runner started the session's browser: the agent's first use of its tool, or a user's `navigate`   |
+| `browser.navigated`      | the page shown changed: a navigation committed, the agent moved to another page, or the title changed |
+| `browser.agent_browsing` | the agent started driving the browser (`active: true`), or stopped (`false`)                          |
+| `browser.closed`         | the browser closed while the session goes on                                                          |
+
+- One browser per session at a time. It shows one page: the one the agent
+  last acted on.
+- `browser.navigated` is written at most once per second
+  (`BROWSER_NAVIGATED_MIN_INTERVAL_MS`), with the latest state: a chain of
+  redirects or a title that animates costs one event. None is written after
+  `browser.closed`.
+- `browser.agent_browsing` turns on at a browser tool call of the agent while
+  it was off, and off 10 s after the last one (`BROWSER_AGENT_IDLE_MS`) or
+  before `turn.completed`.
+- `url` and `title` are free-form text for the redactor: a known secret in
+  them is replaced, then they are cut back to their limits, and the event
+  stays valid. That is why `url` is not a checked URL.
+
+`browserState(events)` folds a log into `{ open, url, title, canGoBack,
+canGoForward, agentBrowsing, viewport, seq }`. `session.detached` and the
+terminal events close the browser too, and `turn.completed` clears the
+indicator, so a missing "off" event never leaves it on. Events of a browser
+that is not open are ignored. `browserUrlLabel` gives the address as the
+URL bar and the timeline show it (`localhost:8080/challenges/speed-trap`),
+`browserUrlHost` the host of the status line (`localhost:8080`).
+
+The agent's own actions ("Opened …", "Clicked …") are its tool calls, as for
+any tool: `tool.call` and `tool.result`.
+
+### Commands
+
+`POST /api/sessions/:id/browser/commands` with a `BrowserCommand`; 204 when
+the runner did it. What it changed arrives as events, for every client of
+the session.
+
+| `op`       | Body  | Effect                                                                    |
+| ---------- | ----- | ------------------------------------------------------------------------- |
+| `navigate` | `url` | opens the address in the page shown; opens the browser first when none is |
+| `back`     |       | goes back in the page's history                                           |
+| `forward`  |       | goes forward                                                              |
+| `reload`   |       | reloads the page                                                          |
+
+The last three need an open browser (`no_browser`). There is no command to
+click or type in the page, and none to take control: the agent drives the
+browser, and the design shows no such control. A user's command may arrive
+while the agent browses; the page then changes under the agent, as it would
+for two people sharing a screen.
+
+**Addresses** (`BrowserNavigateUrlSchema`, `isBrowserNavigateUrl`): `http`
+or `https` only (`BROWSER_URL_SCHEMES`), written out with `//` and a host,
+at most 2,048 characters, without whitespace, control characters or
+backslashes, and without credentials. Refused, never repaired: `file:`
+(the sandbox's disk), `javascript:` and `data:` (text run in the open
+page), `about:`, `chrome:`, `view-source:`, `blob:`, `ws:`, `ftp:`. Any host
+is allowed, `localhost` and private addresses included: the request runs in
+the sandbox's browser, with the reach the agent's tools already have, and
+the server never fetches the address itself.
+`normalizeBrowserUrlInput(text)` turns what a user typed into such an
+address or null: it keeps a full `http` or `https` URL, adds `http://` to
+`localhost`, an IP address or a single name with a port (`web:3000`), adds
+`https://` to a name with a dot, and gives null for another scheme or for
+words (the app decides what a search is).
+
+The server forwards a command as one `browser.request`, which the runner
+answers with one `browser.response`, as for the workspace RPC: not stored,
+not resent, lost with its connection. So a "Back" is never applied minutes
+later. The server waits 15 s (`BROWSER_RPC_TIMEOUT_MS`); the runner gives a
+navigation 10 s to commit (`BROWSER_NAVIGATION_TIMEOUT_MS`) and then answers
+`navigation_failed`. At most 8 requests wait per runner connection.
+
+**Errors.** `{ status: "error", error: { code, message } }`. The REST route
+answers the usual error body plus `code` (`BrowserApiError`) with the status
+of `BROWSER_ERROR_HTTP_STATUS`; the viewer stream uses the same codes.
+
+| Code                  | From   | HTTP | Meaning                                                             |
+| --------------------- | ------ | ---- | ------------------------------------------------------------------- |
+| `invalid_request`     | runner | 400  | the runner cannot handle the request                                |
+| `no_browser`          | runner | 409  | `back`, `forward` or `reload` without an open browser               |
+| `navigation_failed`   | runner | 422  | the page did not answer in time, or the browser refused the address |
+| `browser_unavailable` | runner | 409  | the session is not attached, or its browser cannot start            |
+| `internal`            | both   | 500  | anything else                                                       |
+| `unsupported`         | server | 501  | the runner did not announce `browser`                               |
+| `runner_unavailable`  | server | 503  | no runner connection on this server instance                        |
+| `timeout`             | server | 504  | no answer within 15 s                                               |
+| `busy`                | server | 429  | already 8 requests waiting on this runner connection                |
+| `too_many_viewers`    | server | 429  | the session's browser already has 4 viewers                         |
+| `session_closed`      | server | 410  | the session ended                                                   |
+
+### Frames
+
+A frame is one picture of the page, in a binary WebSocket frame
+(`encodeBrowserFrame`, `decodeBrowserFrame`). Integers are in network byte
+order:
+
+| Bytes        | Content                                                        |
+| ------------ | -------------------------------------------------------------- |
+| 0            | kind: `0x01`, a browser frame (`BROWSER_FRAME_KIND`)           |
+| 1            | version of the layout: `1` (`BROWSER_FRAME_VERSION`)           |
+| 2 to 3       | length `n` of the metadata, unsigned 16 bits                   |
+| 4 to 3 + `n` | the metadata: `BrowserFrameMeta` as UTF-8 JSON, at most 16 KiB |
+| the rest     | the picture, exactly `size` bytes                              |
+
+```json
+{
+  "sessionId": "0190…2e72",
+  "streamId": "9e6b…00b1",
+  "seq": 7,
+  "ts": "2026-12-12T10:02:02.000Z",
+  "format": "jpeg",
+  "size": 48213,
+  "viewport": { "width": 1280, "height": 800 },
+  "url": "http://localhost:8080/challenges/speed-trap",
+  "title": "cctf-2 · Challenges"
+}
+```
+
+`streamId` is the stream the frame belongs to. `seq` grows with every frame
+the runner sends on a stream, from 1; a gap is a dropped frame. `ts` is when
+the browser produced the picture. `format` is `jpeg` or `png`
+(`BROWSER_FRAME_MEDIA_TYPES`). `viewport` is the page's, in CSS pixels; the
+picture may be scaled down. `url` and `title` are plain text, as in the
+events, redacted by the runner. A receiver ignores metadata fields it does
+not know, so a later version can add optional ones; it drops a frame of a
+kind or version it does not know (`BrowserFrameError`).
+
+**Start and stop.** Frames flow only while somebody watches:
+
+1. A viewer opens the viewer stream (below). For the first viewer of a
+   session, the server sends the runner `browser.request` with
+   `{ "op": "screencast_start", "streamId": … }`, a UUID it chooses.
+2. The runner answers, then sends frames of the session's browser under
+   that stream id, the current picture first. With no browser open it sends
+   none, and begins when one opens.
+3. When the last viewer leaves, the server sends
+   `{ "op": "screencast_stop", "streamId": … }`.
+
+A `screencast_start` replaces a stream already started for the session. A
+runner also stops a stream when its connection to the server closes and
+when the session is detached; the server starts a new one when the runner
+is back and viewers remain. A runner never sends a binary frame without a
+started stream.
+
+**Latest frame only.** No hop queues frames (`canSendBrowserFrame`):
+
+- A sender sends a frame only while its socket has at most 256 KiB waiting
+  (`BROWSER_FRAME_BACKPRESSURE_BYTES`), and a runner at most 10 a second per
+  stream (`MAX_BROWSER_FRAME_RATE`). A frame that may not be sent is
+  dropped, or kept as the single latest one and replaced by the next.
+- The server relays the bytes it checked, unchanged, to each viewer whose
+  socket is free, and skips the frame for the others. It keeps the latest
+  frame of a session in memory while the session has a viewer, to show a
+  viewer who joins a page that does not change. It handles frames outside
+  the queue that orders a runner's events.
+- A receiver drops a frame whose `streamId` is not the current stream's or
+  whose `seq` is not greater than the last one it showed.
+
+**Nothing is stored.** A frame never enters `session_events`, Postgres, the
+BlobStore or the EventBus, and is in no log line. The bus keeps carrying
+signals only.
+
+**Limits.** A picture is at most 512 KiB (`MAX_BROWSER_FRAME_BYTES`); a
+runner lowers the quality or the size of one that does not fit. A session's
+browser has at most 4 viewers (`MAX_BROWSER_VIEWERS_PER_SESSION`).
+
+**What the server checks** on a binary frame from a runner: the layout and
+the metadata; that `sessionId` is a session attached to the sandbox of that
+connection; that `streamId` is the stream it started for that session.
+Anything else is dropped, so a sandbox cannot show its pictures to the
+viewers of another session.
+
+**Why the existing connection.** A second connection per sandbox would need
+its own authentication, its own reconnection and its own place in the
+writer fence, and with several server instances the two could land on
+different ones. The existing rules already make room: runners plan frames
+by size (about 1 MiB) and a browser frame, prefix and metadata included,
+stays under that; a runner pauses its event frames at 4 MiB in the socket's
+write queue, and browser frames stop at 256 KiB, so they yield long before
+events would wait and can delay an event by half a planned frame at most.
+Attachments went over HTTP for the opposite reasons: up to 250 MiB, as
+base64, that must all arrive. Frames are binary, small and droppable.
+
+**Not covered.** The picture cannot be redacted: a secret a page displays
+is visible to the viewers, which is one reason frames are shown and never
+stored. With several server instances, frames are relayed by the instance
+that holds the runner's socket, and a viewer connected to another one gets
+`runner_unavailable`; routing a viewer to that instance, or relaying
+between instances over a direct connection, is future work, and not over
+the EventBus.
+
+### Viewer stream
+
+`GET /api/sessions/:id/browser/stream` (`browserStreamPath`) is a WebSocket,
+opened by the web app with the login cookie. A WebSocket and not
+server-sent events: pictures are binary (as text they would grow by a third
+and be parsed as strings), and the server needs each viewer's send buffer
+to drop frames for a slow one.
+
+- The server accepts the upgrade only for the owner of the session, and
+  only from its own origin: a WebSocket upgrade is not subject to the
+  same-origin policy, so the server checks `Origin` itself, as for a
+  mutating request. It revalidates the login session while the stream is
+  open, as for the session stream, and closes it on revocation or expiry.
+- Text frames from the server are `BrowserViewerMessage`s:
+  `{ "type": "ready", "sessionId": …, "streamId": … }` once the runner
+  accepted the stream (a later `ready` names a stream that replaces the
+  previous one), and `{ "type": "error", "code": …, "message": … }` when the
+  stream cannot start or ended, after which the server closes the socket.
+  `runner_unavailable`, `timeout` and `busy` are worth trying again later.
+- Binary frames from the server are browser frames, in the layout above.
+- The client sends nothing. It draws a frame as a picture (a `Blob` with
+  the media type of its `format`), never as markup.
+- Whether a browser is open, its address and the indicator come from the
+  session's events (`browserState`), which the app already holds; the
+  stream only adds the pictures.

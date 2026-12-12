@@ -1,0 +1,1196 @@
+{
+  "description": "Events, commands, runner and server messages and bodies in the shape the orchestrator agent and live browser additions defined them (protocol version 1, December 2026). Payloads are as the server stores them: parsed, defaults included. `browserFrame.frameHex` is one binary browser frame, byte for byte. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
+  "logs": {
+    "orchestrator-spawns-two-workers-and-hears-that-they-wait": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "orchestrator",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-00000000000a",
+          "model": "opus",
+          "effort": "xhigh",
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-12T09:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "workspace.ready",
+        "payload": {
+          "path": "/data/workspace/cctf-2",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-12T09:00:20.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/cctf-2",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-12T09:00:22.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f01",
+          "text": "radar, le footing de l'elfe"
+        },
+        "ts": "2026-12-12T09:01:00.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f01"
+        },
+        "ts": "2026-12-12T09:01:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-1",
+          "messageId": "m-1",
+          "text": "Je lance les deux workers : radar et footing de l'elfe."
+        },
+        "ts": "2026-12-12T09:01:05.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "name": "create_worker",
+          "title": "Create worker speed-trap",
+          "kind": "other",
+          "input": {
+            "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+            "name": "speed-trap",
+            "prompt": "Crée le challenge Speed Trap."
+          }
+        },
+        "ts": "2026-12-12T09:01:06.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "worker.spawned",
+        "payload": {
+          "requestId": "5d1e6a1d-0000-4000-8000-0000000000a1",
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+          "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+          "driver": "claude-code",
+          "model": "opus",
+          "effort": "xhigh",
+          "approvalMode": "auto",
+          "branch": "orch/speed-trap/root"
+        },
+        "ts": "2026-12-12T09:01:07.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "status": "completed",
+          "output": "Created worker speed-trap on orch/speed-trap/root.",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T09:01:07.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "name": "create_worker",
+          "title": "Create worker elf-run",
+          "kind": "other",
+          "input": {
+            "title": "OSINT easy : footing de l'elfe en GPX (elf-run)",
+            "name": "elf-run",
+            "prompt": "Crée le challenge du footing de l'elfe.",
+            "driver": "codex",
+            "approvalMode": "approve_for_me"
+          }
+        },
+        "ts": "2026-12-12T09:01:08.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "worker.spawned",
+        "payload": {
+          "requestId": "5d1e6a1d-0000-4000-8000-0000000000a2",
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+          "title": "OSINT easy : footing de l'elfe en GPX (elf-run)",
+          "driver": "codex",
+          "model": null,
+          "effort": null,
+          "approvalMode": "approve_for_me",
+          "branch": "orch/elf-run/root"
+        },
+        "ts": "2026-12-12T09:01:09.000Z"
+      },
+      {
+        "seq": 12,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "status": "completed",
+          "output": "Created worker elf-run on orch/elf-run/root.",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T09:01:09.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-1",
+          "messageId": "m-2",
+          "text": "Les deux workers tournent, chacun sur sa propre branche."
+        },
+        "ts": "2026-12-12T09:01:12.000Z"
+      },
+      {
+        "seq": 14,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-12T09:01:13.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f02",
+          "text": "The worker \"OSINT multi : radar et plaque floutée (speed-trap)\" waits for your answer to a permission request.",
+          "source": {
+            "kind": "worker_waiting",
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+            "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+            "reason": "needs_input",
+            "notificationId": "9e6b6a1d-0000-4000-8000-000000000001"
+          }
+        },
+        "ts": "2026-12-12T09:05:00.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-2",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f02"
+        },
+        "ts": "2026-12-12T09:05:00.000Z"
+      },
+      {
+        "seq": 17,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-2",
+          "toolCallId": "c-3",
+          "name": "read_worker_output",
+          "title": "Read the output of speed-trap",
+          "kind": "read",
+          "input": {
+            "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+            "maxChars": 12000
+          }
+        },
+        "ts": "2026-12-12T09:05:02.000Z"
+      },
+      {
+        "seq": 18,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-2",
+          "toolCallId": "c-3",
+          "status": "completed",
+          "output": "[permission] Run `docker compose up -d`",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T09:05:02.000Z"
+      },
+      {
+        "seq": 19,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-2",
+          "messageId": "m-3",
+          "text": "Le worker du radar attend ton accord pour lancer la plateforme."
+        },
+        "ts": "2026-12-12T09:05:05.000Z"
+      },
+      {
+        "seq": 20,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-2",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-12T09:05:06.000Z"
+      },
+      {
+        "seq": 21,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f03",
+          "text": "The worker \"OSINT easy : footing de l'elfe en GPX (elf-run)\" finished its turn and waits for instructions.",
+          "source": {
+            "kind": "worker_waiting",
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+            "title": "OSINT easy : footing de l'elfe en GPX (elf-run)",
+            "reason": "idle",
+            "notificationId": null
+          }
+        },
+        "ts": "2026-12-12T09:20:00.000Z"
+      }
+    ],
+    "worker-is-created-and-messaged-by-the-orchestrator": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "speed-trap",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-00000000000b",
+          "model": "opus",
+          "effort": "xhigh",
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-12T09:01:07.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "workspace.ready",
+        "payload": {
+          "path": "/data/workspace/cctf-2",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-12T09:01:30.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "branch.created",
+        "payload": {
+          "branch": "orch/speed-trap/root",
+          "baseBranch": "main",
+          "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+        },
+        "ts": "2026-12-12T09:01:31.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/cctf-2",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-12T09:01:32.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f11",
+          "text": "Crée le challenge Speed Trap.",
+          "source": {
+            "kind": "orchestrator",
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70"
+          }
+        },
+        "ts": "2026-12-12T09:01:32.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f11"
+        },
+        "ts": "2026-12-12T09:01:33.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-1",
+          "messageId": "m-1",
+          "text": "Je lance la plateforme en local."
+        },
+        "ts": "2026-12-12T09:02:00.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "name": "Bash",
+          "title": "docker compose up -d",
+          "kind": "execute",
+          "input": {
+            "command": "docker compose up -d"
+          },
+          "command": "docker compose up -d"
+        },
+        "ts": "2026-12-12T09:04:58.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "permission.requested",
+        "payload": {
+          "turnId": "t-1",
+          "requestId": "p-1",
+          "toolCallId": "c-1",
+          "title": "Run `docker compose up -d`",
+          "description": null,
+          "options": [
+            {
+              "optionId": "allow",
+              "label": "Allow",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "deny",
+              "label": "Deny",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "ts": "2026-12-12T09:04:59.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "permission.resolved",
+        "payload": {
+          "turnId": "t-1",
+          "requestId": "p-1",
+          "decision": "allow",
+          "optionId": "allow",
+          "source": "user"
+        },
+        "ts": "2026-12-12T09:06:00.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "status": "completed",
+          "output": "Container cctf-2-web-1 Started",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T09:06:04.000Z"
+      },
+      {
+        "seq": 12,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-1",
+          "messageId": "m-2",
+          "text": "La plateforme tourne. Faut-il limiter le nombre d'essais sur la vitesse ?"
+        },
+        "ts": "2026-12-12T09:06:10.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-12T09:06:11.000Z"
+      },
+      {
+        "seq": 14,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f12",
+          "text": "Oui : limite le flag de la vitesse à 3 essais.",
+          "source": {
+            "kind": "orchestrator",
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70"
+          }
+        },
+        "ts": "2026-12-12T09:07:00.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-2",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f12"
+        },
+        "ts": "2026-12-12T09:07:00.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "assistant.delta",
+        "payload": {
+          "turnId": "t-2",
+          "messageId": "m-3",
+          "text": "C'est fait : 3 essais."
+        },
+        "ts": "2026-12-12T09:07:30.000Z"
+      },
+      {
+        "seq": 17,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-2",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-12T09:07:31.000Z"
+      }
+    ],
+    "worker-browses-then-the-user-navigates": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "challenge-ideas",
+          "repoUrl": "https://github.com/example/cctf-2.git",
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-00000000000c",
+          "model": "opus",
+          "effort": "xhigh",
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-12T10:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace/cctf-2",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-12T10:00:20.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f21",
+          "text": "Cherche des idées de challenges à ajouter"
+        },
+        "ts": "2026-12-12T10:01:00.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f21"
+        },
+        "ts": "2026-12-12T10:01:00.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "name": "browser_navigate",
+          "title": "Opened localhost:8080/challenges/speed-trap",
+          "kind": "fetch",
+          "input": {
+            "url": "http://localhost:8080/challenges/speed-trap"
+          }
+        },
+        "ts": "2026-12-12T10:02:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "browser.opened",
+        "payload": {
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          }
+        },
+        "ts": "2026-12-12T10:02:01.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "browser.agent_browsing",
+        "payload": {
+          "active": true,
+          "turnId": "t-1"
+        },
+        "ts": "2026-12-12T10:02:01.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "browser.navigated",
+        "payload": {
+          "url": "http://localhost:8080/challenges/speed-trap",
+          "title": "cctf-2 · Challenges",
+          "canGoBack": false,
+          "canGoForward": false,
+          "source": "agent"
+        },
+        "ts": "2026-12-12T10:02:02.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-1",
+          "status": "completed",
+          "output": "Opened the page.",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T10:02:02.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "tool.call",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "name": "browser_click",
+          "title": "Clicked Speed Trap 2/3: The Speed",
+          "kind": "other",
+          "input": {
+            "text": "Speed Trap 2/3: The Speed"
+          }
+        },
+        "ts": "2026-12-12T10:02:10.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "browser.navigated",
+        "payload": {
+          "url": "http://localhost:8080/challenges/speed-trap/2",
+          "title": "Speed Trap 2/3: The Speed",
+          "canGoBack": true,
+          "canGoForward": false,
+          "source": "agent"
+        },
+        "ts": "2026-12-12T10:02:11.000Z"
+      },
+      {
+        "seq": 12,
+        "type": "tool.result",
+        "payload": {
+          "turnId": "t-1",
+          "toolCallId": "c-2",
+          "status": "completed",
+          "output": "Clicked.",
+          "truncated": false,
+          "blobKey": null
+        },
+        "ts": "2026-12-12T10:02:11.000Z"
+      },
+      {
+        "seq": 13,
+        "type": "browser.agent_browsing",
+        "payload": {
+          "active": false,
+          "turnId": "t-1"
+        },
+        "ts": "2026-12-12T10:02:40.000Z"
+      },
+      {
+        "seq": 14,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": null
+        },
+        "ts": "2026-12-12T10:02:41.000Z"
+      },
+      {
+        "seq": 15,
+        "type": "browser.navigated",
+        "payload": {
+          "url": "http://localhost:8080/scoreboard",
+          "title": "Scoreboard",
+          "canGoBack": true,
+          "canGoForward": false,
+          "source": "user"
+        },
+        "ts": "2026-12-12T10:03:00.000Z"
+      },
+      {
+        "seq": 16,
+        "type": "browser.closed",
+        "payload": {
+          "reason": "idle"
+        },
+        "ts": "2026-12-12T10:20:00.000Z"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "kind": "session.attach",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f31",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "name": "orchestrator",
+      "driver": "claude-code",
+      "repoUrl": "https://github.com/example/cctf-2.git",
+      "nextSeq": 2,
+      "model": "opus",
+      "effort": "xhigh",
+      "approvalMode": "auto",
+      "role": "orchestrator"
+    },
+    {
+      "kind": "session.prompt",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f11",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+      "text": "Crée le challenge Speed Trap.",
+      "source": {
+        "kind": "orchestrator",
+        "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70"
+      }
+    },
+    {
+      "kind": "session.prompt",
+      "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f02",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "text": "The worker \"OSINT multi : radar et plaque floutée (speed-trap)\" waits for your answer to a permission request.",
+      "source": {
+        "kind": "worker_waiting",
+        "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+        "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+        "reason": "needs_input",
+        "notificationId": "9e6b6a1d-0000-4000-8000-000000000001"
+      }
+    }
+  ],
+  "runnerMessages": [
+    {
+      "type": "hello",
+      "protocolVersion": 1,
+      "sandboxId": "3b4f6a1d-0000-4000-8000-00000000000a",
+      "runnerVersion": "0.0.0",
+      "sessions": [
+        {
+          "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+          "lastSeq": 0
+        }
+      ],
+      "capabilities": [
+        "prompt.source",
+        "orchestrator.tools",
+        "orchestrator.prompts",
+        "browser",
+        "redaction.stream"
+      ]
+    },
+    {
+      "type": "orchestrator.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a0",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "request": {
+        "op": "list_workers",
+        "includeArchived": false
+      }
+    },
+    {
+      "type": "orchestrator.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a1",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "request": {
+        "op": "create_worker",
+        "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+        "name": "speed-trap",
+        "prompt": "Crée le challenge Speed Trap.",
+        "driver": null,
+        "model": null,
+        "effort": null,
+        "approvalMode": null
+      }
+    },
+    {
+      "type": "orchestrator.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a3",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "request": {
+        "op": "message_worker",
+        "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+        "text": "Oui : limite le flag de la vitesse à 3 essais."
+      }
+    },
+    {
+      "type": "orchestrator.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a4",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "request": {
+        "op": "stop_worker",
+        "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72"
+      }
+    },
+    {
+      "type": "orchestrator.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a5",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "request": {
+        "op": "read_worker_output",
+        "workerSessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+        "maxChars": 12000
+      }
+    },
+    {
+      "type": "browser.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b1",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "result": {
+        "status": "ok"
+      }
+    },
+    {
+      "type": "browser.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b2",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "result": {
+        "status": "error",
+        "error": {
+          "code": "navigation_failed",
+          "message": "The page did not answer within 10 s."
+        }
+      }
+    }
+  ],
+  "serverMessages": [
+    {
+      "type": "orchestrator.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a0",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "list_workers",
+          "workers": [
+            {
+              "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+              "name": "elf-run",
+              "title": "OSINT easy : footing de l'elfe en GPX (elf-run)",
+              "driver": "codex",
+              "model": null,
+              "effort": null,
+              "approvalMode": "approve_for_me",
+              "status": "ready",
+              "activity": "idle",
+              "branch": "orch/elf-run/root",
+              "pullRequest": {
+                "number": 96,
+                "url": "https://github.com/example/cctf-2/pull/96",
+                "state": "open",
+                "checks": "passing",
+                "review": "required",
+                "mergeable": "mergeable",
+                "autoFixInProgress": false
+              },
+              "spawnedByCaller": true,
+              "archived": false,
+              "createdAt": "2026-12-12T09:01:09.000Z",
+              "lastActivityAt": "2026-12-12T09:19:59.000Z"
+            },
+            {
+              "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+              "name": "speed-trap",
+              "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+              "driver": "claude-code",
+              "model": "opus",
+              "effort": "xhigh",
+              "approvalMode": "auto",
+              "status": "running",
+              "activity": "working",
+              "branch": "orch/speed-trap/root",
+              "pullRequest": null,
+              "spawnedByCaller": true,
+              "archived": false,
+              "createdAt": "2026-12-12T09:01:07.000Z",
+              "lastActivityAt": "2026-12-12T09:04:58.000Z"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "orchestrator.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a1",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "create_worker",
+          "worker": {
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+            "name": "speed-trap",
+            "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+            "driver": "claude-code",
+            "model": "opus",
+            "effort": "xhigh",
+            "approvalMode": "auto",
+            "status": "provisioning",
+            "activity": "starting",
+            "branch": "orch/speed-trap/root",
+            "pullRequest": null,
+            "spawnedByCaller": true,
+            "archived": false,
+            "createdAt": "2026-12-12T09:01:07.000Z",
+            "lastActivityAt": "2026-12-12T09:01:07.000Z"
+          }
+        }
+      }
+    },
+    {
+      "type": "orchestrator.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a3",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "message_worker",
+          "worker": {
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+            "name": "speed-trap",
+            "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+            "driver": "claude-code",
+            "model": "opus",
+            "effort": "xhigh",
+            "approvalMode": "auto",
+            "status": "running",
+            "activity": "working",
+            "branch": "orch/speed-trap/root",
+            "pullRequest": null,
+            "spawnedByCaller": true,
+            "archived": false,
+            "createdAt": "2026-12-12T09:01:07.000Z",
+            "lastActivityAt": "2026-12-12T09:04:58.000Z"
+          },
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f12"
+        }
+      }
+    },
+    {
+      "type": "orchestrator.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a4",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "stop_worker",
+          "worker": {
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+            "name": "elf-run",
+            "title": "OSINT easy : footing de l'elfe en GPX (elf-run)",
+            "driver": "codex",
+            "model": null,
+            "effort": null,
+            "approvalMode": "approve_for_me",
+            "status": "stopping",
+            "activity": "stopping",
+            "branch": "orch/elf-run/root",
+            "pullRequest": {
+              "number": 96,
+              "url": "https://github.com/example/cctf-2/pull/96",
+              "state": "open",
+              "checks": "passing",
+              "review": "required",
+              "mergeable": "mergeable",
+              "autoFixInProgress": false
+            },
+            "spawnedByCaller": true,
+            "archived": false,
+            "createdAt": "2026-12-12T09:01:09.000Z",
+            "lastActivityAt": "2026-12-12T09:19:59.000Z"
+          }
+        }
+      }
+    },
+    {
+      "type": "orchestrator.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a5",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "result": {
+        "status": "ok",
+        "response": {
+          "op": "read_worker_output",
+          "worker": {
+            "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e71",
+            "name": "speed-trap",
+            "title": "OSINT multi : radar et plaque floutée (speed-trap)",
+            "driver": "claude-code",
+            "model": "opus",
+            "effort": "xhigh",
+            "approvalMode": "auto",
+            "status": "running",
+            "activity": "working",
+            "branch": "orch/speed-trap/root",
+            "pullRequest": null,
+            "spawnedByCaller": true,
+            "archived": false,
+            "createdAt": "2026-12-12T09:01:07.000Z",
+            "lastActivityAt": "2026-12-12T09:04:58.000Z"
+          },
+          "entries": [
+            {
+              "seq": 5,
+              "ts": "2026-12-12T09:01:32.000Z",
+              "kind": "orchestrator_prompt",
+              "text": "Crée le challenge Speed Trap.",
+              "truncated": false
+            },
+            {
+              "seq": 7,
+              "ts": "2026-12-12T09:02:00.000Z",
+              "kind": "assistant",
+              "text": "Je lance la plateforme en local.",
+              "truncated": false
+            },
+            {
+              "seq": 8,
+              "ts": "2026-12-12T09:04:58.000Z",
+              "kind": "tool",
+              "text": "docker compose up -d",
+              "truncated": false
+            },
+            {
+              "seq": 9,
+              "ts": "2026-12-12T09:04:59.000Z",
+              "kind": "permission",
+              "text": "Run `docker compose up -d`",
+              "truncated": false
+            }
+          ],
+          "truncated": false,
+          "textOmitted": false
+        }
+      }
+    },
+    {
+      "type": "orchestrator.response",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000a6",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+      "result": {
+        "status": "error",
+        "error": {
+          "code": "limit_reached",
+          "message": "This orchestrator already has 16 workers alive."
+        }
+      }
+    },
+    {
+      "type": "browser.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b1",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "request": {
+        "op": "navigate",
+        "url": "http://localhost:8080/scoreboard"
+      }
+    },
+    {
+      "type": "browser.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b2",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "request": {
+        "op": "back"
+      }
+    },
+    {
+      "type": "browser.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b3",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "request": {
+        "op": "forward"
+      }
+    },
+    {
+      "type": "browser.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b4",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "request": {
+        "op": "reload"
+      }
+    },
+    {
+      "type": "browser.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b5",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "request": {
+        "op": "screencast_start",
+        "streamId": "9e6b6a1d-0000-4000-8000-0000000000b1"
+      }
+    },
+    {
+      "type": "browser.request",
+      "requestId": "5d1e6a1d-0000-4000-8000-0000000000b6",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "request": {
+        "op": "screencast_stop",
+        "streamId": "9e6b6a1d-0000-4000-8000-0000000000b1"
+      }
+    }
+  ],
+  "bodies": {
+    "orchestratorHomeEmpty": {
+      "projectId": "7c1d6a1d-0000-4000-8000-000000000001",
+      "session": null,
+      "suggestions": [
+        {
+          "id": "review-changes",
+          "label": "Review my changes",
+          "prompt": "Review the changes on the open pull requests of this project and tell me what to fix before merging."
+        },
+        {
+          "id": "add-tests",
+          "label": "Add tests",
+          "prompt": "Find the parts of this project that lack tests and add tests for them."
+        },
+        {
+          "id": "trace-request",
+          "label": "Trace a request",
+          "prompt": "Trace how a request travels through this project, from its entry point to its response, and explain each step."
+        },
+        {
+          "id": "simplify-code",
+          "label": "Simplify my code",
+          "prompt": "Find code in this project that can be made simpler without changing what it does, and simplify it."
+        }
+      ]
+    },
+    "orchestratorHome": {
+      "projectId": "7c1d6a1d-0000-4000-8000-000000000001",
+      "session": {
+        "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e70",
+        "name": "orchestrator",
+        "status": "running",
+        "driver": "claude-code",
+        "repoUrl": "https://github.com/example/cctf-2.git",
+        "sandboxId": "3b4f6a1d-0000-4000-8000-00000000000a",
+        "lastSeq": 12,
+        "createdAt": "2026-12-12T09:00:00.000Z",
+        "updatedAt": "2026-12-12T09:01:09.000Z",
+        "projectId": "7c1d6a1d-0000-4000-8000-000000000001",
+        "role": "orchestrator",
+        "title": null,
+        "branch": null,
+        "parentSessionId": null,
+        "pinnedAt": null,
+        "archivedAt": null,
+        "model": "opus",
+        "effort": "xhigh",
+        "approvalMode": "auto",
+        "activity": "working",
+        "lastActivityAt": "2026-12-12T09:01:09.000Z",
+        "pullRequest": null,
+        "automation": {
+          "fixCiFailures": false,
+          "fixReviewComments": false,
+          "archiveOnMerge": false,
+          "autoReview": false
+        }
+      },
+      "suggestions": [
+        {
+          "id": "review-changes",
+          "label": "Review my changes",
+          "prompt": "Review the changes on the open pull requests of this project and tell me what to fix before merging."
+        },
+        {
+          "id": "add-tests",
+          "label": "Add tests",
+          "prompt": "Find the parts of this project that lack tests and add tests for them."
+        },
+        {
+          "id": "trace-request",
+          "label": "Trace a request",
+          "prompt": "Trace how a request travels through this project, from its entry point to its response, and explain each step."
+        },
+        {
+          "id": "simplify-code",
+          "label": "Simplify my code",
+          "prompt": "Find code in this project that can be made simpler without changing what it does, and simplify it."
+        }
+      ]
+    },
+    "ensureOrchestratorRequest": {
+      "driver": "claude-code",
+      "model": "opus",
+      "effort": "xhigh",
+      "approvalMode": "auto"
+    },
+    "browserCommand": {
+      "op": "navigate",
+      "url": "http://localhost:8080/scoreboard"
+    },
+    "browserApiError": {
+      "statusCode": 409,
+      "error": "Conflict",
+      "message": "The session has no browser open.",
+      "code": "no_browser"
+    },
+    "browserViewerReady": {
+      "type": "ready",
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "streamId": "9e6b6a1d-0000-4000-8000-0000000000b1"
+    },
+    "browserViewerError": {
+      "type": "error",
+      "code": "runner_unavailable",
+      "message": "The sandbox is not connected."
+    }
+  },
+  "browserFrame": {
+    "meta": {
+      "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e72",
+      "streamId": "9e6b6a1d-0000-4000-8000-0000000000b1",
+      "seq": 7,
+      "ts": "2026-12-12T10:02:02.000Z",
+      "format": "jpeg",
+      "size": 4,
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "url": "http://localhost:8080/challenges/speed-trap",
+      "title": "cctf-2 · Challenges"
+    },
+    "imageHex": "ffd8ffd9",
+    "frameHex": "010101217b2273657373696f6e4964223a2230313930633662322d376533612d376363312d396433652d336234663661316432653732222c2273747265616d4964223a2239653662366131642d303030302d343030302d383030302d303030303030303030306231222c22736571223a372c227473223a22323032362d31322d31325431303a30323a30322e3030305a222c22666f726d6174223a226a706567222c2273697a65223a342c2276696577706f7274223a7b227769647468223a313238302c22686569676874223a3830307d2c2275726c223a22687474703a2f2f6c6f63616c686f73743a383038302f6368616c6c656e6765732f73706565642d74726170222c227469746c65223a22636374662d3220c2b7204368616c6c656e676573227dffd8ffd9"
+  }
+}

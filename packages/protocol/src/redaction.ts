@@ -155,6 +155,102 @@ export class SecretRedactor {
   }
 
   /**
+   * Splits text that may go on into what can be written now and what must
+   * wait: the longest ending that is the start of a registered secret (one
+   * character or more) is held back, since the text that follows may
+   * complete the secret.
+   *
+   * @remarks
+   * Whole secrets in the ready text are replaced. The held suffix uses the
+   * original text, so an overlapping secret can still match in the next
+   * chunk. Use {@link SecretStream} to track which part of that suffix a
+   * replacement has already covered.
+   *
+   * @param text - Text that may be followed by more.
+   * @returns Redacted `ready` text and the original `held` suffix.
+   */
+  splitPartialTail(text: string): { ready: string; held: string } {
+    const { ready, held } = this.redactStreamPart(text, 0);
+    return { ready, held };
+  }
+
+  /**
+   * Redacts the next part of a {@link SecretStream} in original text offsets.
+   *
+   * @param text - The held suffix followed by the new chunk.
+   * @param handled - Characters at the start already covered by a replacement.
+   * @param ended - Whether the writer completed this text.
+   * @returns Ready text, the undecided suffix, and how much of that suffix
+   *   a replacement already covered.
+   */
+  redactStreamPart(
+    text: string,
+    handled: number,
+    ended = false,
+  ): { ready: string; held: string; handled: number } {
+    let hold = 0;
+    if (!ended) {
+      for (const value of this.values) {
+        for (let length = Math.min(value.length - 1, text.length); length > hold; length -= 1) {
+          if (text.endsWith(value.slice(0, length))) {
+            hold = length;
+            break;
+          }
+        }
+      }
+    }
+    const cut = text.length - hold;
+    const matches: { start: number; end: number }[] = [];
+    for (const value of this.values) {
+      for (
+        let start = text.indexOf(value);
+        start !== -1 && start < cut;
+        start = text.indexOf(value, start + 1)
+      ) {
+        matches.push({ start, end: start + value.length });
+      }
+    }
+    matches.sort((a, b) => a.start - b.start);
+
+    let cursor = handled;
+    let ready = '';
+    for (const { start, end } of matches) {
+      if (end <= cursor) continue;
+      if (start >= cursor) {
+        ready += text.slice(cursor, start) + REDACTED;
+      } else if (cursor === handled) {
+        // A match starting in previously masked text still has new characters.
+        ready += REDACTED;
+      }
+      cursor = end;
+    }
+    if (cursor < cut) ready += text.slice(cursor, cut);
+    return { ready, held: text.slice(cut), handled: Math.max(0, cursor - cut) };
+  }
+
+  /**
+   * Like {@link SecretRedactor.redact}, for text whose beginning may be
+   * missing (the end of a message whose first part is not at hand): a head
+   * that is the end of a registered secret (4 characters or more) is
+   * replaced too, since the rest of the secret would be in what came before.
+   * The mirror of {@link SecretRedactor.redactPartialTail}.
+   *
+   * @param text - Text that may begin in the middle of a secret.
+   * @returns The text with whole secrets and a partial leading one replaced.
+   */
+  redactPartialHead(text: string): string {
+    const result = this.redact(text);
+    for (const value of this.values) {
+      for (let length = Math.min(value.length - 1, result.length); length >= 4; length -= 1) {
+        if (result.startsWith(value.slice(value.length - length))) {
+          return `${REDACTED}${result.slice(length)}`;
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
    * Returns a copy of a JSON-like value with every string redacted, property
    * names included: in data without a schema (a tool's arguments) a key is
    * as free-form as a value.
@@ -293,5 +389,101 @@ export class SecretRedactor {
         this.redact(item) !== item
       );
     });
+  }
+}
+
+/**
+ * Redacts an agent's text across chunks, tool events and message IDs.
+ *
+ * @remarks
+ * A runner advertising `redaction.stream` uses one stream for each
+ * ordered writer and text kind (`assistant.delta` or `reasoning.delta`)
+ * within a turn. In particular, a driver's synthetic message ID can
+ * change at a tool call while the writer continues the same text.
+ *
+ * Write nonempty results of {@link SecretStream.push} under the incoming
+ * chunk's message ID. Before an intervening event or a message-ID change,
+ * write {@link SecretStream.pause} under the preceding message ID. The
+ * stream masks any pending prefix and keeps its matching state for the
+ * next chunk. Even a single pending character is masked at a pause.
+ * Call {@link SecretStream.end} only for an `end_turn` completion and
+ * {@link SecretStream.cut} for cancellation, failure, truncation or detach.
+ *
+ * Drivers with interleaved writers must identify each writer independently
+ * of synthetic IDs. If the runner cannot guarantee this for every driver
+ * it can attach on the connection, it withholds `redaction.stream`.
+ *
+ * A secret registered during the stream is known from the next chunk on.
+ * Text already written cannot be recalled.
+ */
+export class SecretStream {
+  private held = '';
+  /** Raw characters at the start of `held` already covered by a replacement. */
+  private handled = 0;
+
+  /**
+   * Creates the stream of one text.
+   *
+   * @param redactor - The registry of the process that writes the text.
+   */
+  constructor(private readonly redactor: SecretRedactor) {}
+
+  /**
+   * Adds the next piece of the text.
+   *
+   * @param chunk - The piece.
+   * @returns The text to write now, redacted; empty when all of it must wait.
+   */
+  push(chunk: string): string {
+    const { ready, held, handled } = this.redactor.redactStreamPart(
+      this.held + chunk,
+      this.handled,
+    );
+    this.held = held;
+    this.handled = handled;
+    return ready;
+  }
+
+  /**
+   * Masks pending text before an intervening event or message-ID change.
+   *
+   * @returns A replacement for newly masked text, or an empty string. The
+   *   original suffix stays in memory for matching the continuation.
+   */
+  pause(): string {
+    if (this.handled === this.held.length) return '';
+    this.handled = this.held.length;
+    return REDACTED;
+  }
+
+  /**
+   * Ends a text its writer completed.
+   *
+   * @returns Pending text with complete secrets and any continuation of a
+   *   previously masked prefix replaced.
+   */
+  end(): string {
+    const ready =
+      this.handled === 0 ? this.redactor.redactStreamPart(this.held, 0, true).ready : this.pause();
+    this.reset();
+    return ready;
+  }
+
+  /**
+   * Ends a text that was cut short.
+   *
+   * @returns Newly held text, with a potential secret prefix of at least
+   *   four characters masked. A prefix already partially masked stays masked.
+   */
+  cut(): string {
+    const ready =
+      this.held.length < MIN_SECRET_LENGTH && this.handled === 0 ? this.held : this.pause();
+    this.reset();
+    return ready;
+  }
+
+  private reset(): void {
+    this.held = '';
+    this.handled = 0;
   }
 }
