@@ -10,7 +10,7 @@ import * as blobDeletions from './migrations/0006-blob-deletions.js';
 import * as setup from './migrations/0007-setup.js';
 import * as usage from './migrations/0008-usage.js';
 import * as notifications from './migrations/0009-notifications.js';
-import * as reviews from './migrations/0094-reviews.js';
+import * as reviews from './migrations/0010-reviews.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -42,7 +42,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0007-setup': setup,
   '0008-usage': usage,
   '0009-notifications': notifications,
-  '0094-reviews': reviews,
+  '0010-reviews': reviews,
 };
 
 /** Receives errors of idle pooled connections. */
