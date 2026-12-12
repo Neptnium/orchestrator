@@ -8,7 +8,7 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ApprovalMenu } from '../session/composer/ApprovalMenu';
@@ -22,6 +22,7 @@ import { useAttachmentDrafts } from '../session/composer/use-attachment-drafts';
 import { driversQuery } from '../session/queries';
 import { ensureOrchestrator, isNotFound } from './api';
 import { orchestratorKeys } from './queries';
+import { RunnerWaitError, waitForRunner } from './wait-for-runner';
 
 /** Placeholder of the home's composer (V2OrchestratorHome.html). */
 export const HOME_PLACEHOLDER = 'Ask anything about this project';
@@ -52,15 +53,16 @@ export function defaultSelection(drivers: readonly DriverInfo[] | undefined): Mo
   return { driver: driver?.id ?? 'fake', model: null, effort: null };
 }
 
-/** Which request of the first prompt failed. */
-type StartStage = 'start' | 'send';
+/** Which step of the first prompt failed. */
+type StartStage = 'start' | 'wait' | 'send';
 
 /** Failure of the first prompt, with the request that failed. */
 class StartFailure extends Error {
   /**
    * Wraps the error of one of the two requests.
    *
-   * @param stage - `start`: creating the session; `send`: posting the prompt.
+   * @param stage - `start`: creating the session; `wait`: waiting for its
+   *   runner (a prompt with files); `send`: posting the prompt.
    * @param cause - The request's error.
    */
   constructor(
@@ -80,7 +82,8 @@ class StartFailure extends Error {
 function failureText(error: unknown): string {
   if (!(error instanceof StartFailure))
     return `The orchestrator did not start: ${errorMessage(error)}`;
-  if (error.stage === 'send') {
+  if (error.stage === 'wait' && error.cause instanceof RunnerWaitError) return error.message;
+  if (error.stage !== 'start') {
     return `The orchestrator started, but your message was not sent: ${error.message}`;
   }
   return isNotFound(error.cause)
@@ -117,8 +120,10 @@ export interface OrchestratorHomeProps {
  * Opening the home starts nothing. Sending creates the session
  * (`POST /api/projects/:id/orchestrator`, which returns the existing one
  * when there is one) and then posts the prompt to it, as to any session. A
- * suggestion only fills the composer. When the prompt fails after the
- * session was created, the home stays with the text: sending again finds
+ * suggestion only fills the composer. A prompt with files waits for the
+ * session's runner first: the server takes attachments only once the runner
+ * announced it handles them. When the prompt fails after the session was
+ * created, the home stays with the text and the files: sending again finds
  * that session and posts the prompt once more.
  *
  * @param props - Project, home and the callback for the started session.
@@ -134,6 +139,17 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
   const composerRef = useRef<HTMLDivElement>(null);
   const selection = chosen ?? defaultSelection(drivers.data);
 
+  // Waiting for a runner stops when the home goes away (created here: StrictMode remounts).
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => {
+      controller.abort();
+    };
+  }, []);
+  const [waitingForRunner, setWaitingForRunner] = useState(false);
+
   const start = useMutation({
     mutationFn: async (prompt: FirstPrompt) => {
       let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
@@ -141,6 +157,16 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
         started = await ensureOrchestrator(projectId, { ...selection, approvalMode });
       } catch (error) {
         throw new StartFailure('start', error);
+      }
+      if (prompt.attachmentIds.length > 0) {
+        setWaitingForRunner(true);
+        try {
+          await waitForRunner(started.session.id, leaving.current?.signal);
+        } catch (error) {
+          throw new StartFailure('wait', error);
+        } finally {
+          setWaitingForRunner(false);
+        }
       }
       try {
         await sendComposedPrompt(started.session.id, prompt.text, prompt.attachmentIds);
@@ -266,6 +292,9 @@ export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHom
             if (start.isError) start.reset();
           }}
         />
+        <p role="status" className="m-0 mt-2 text-center text-secondary text-ink-3">
+          {waitingForRunner ? 'Starting the orchestrator before sending your files…' : ''}
+        </p>
       </div>
     </div>
   );
