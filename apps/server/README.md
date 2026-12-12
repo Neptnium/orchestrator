@@ -418,6 +418,7 @@ and times a runner's events produce. Compose exposes the same settings.
 | Variable                         | Default | Scope                                                            |
 | -------------------------------- | ------: | ---------------------------------------------------------------- |
 | `ORCH_RUNNER_CLOCK_SKEW_SECONDS` |   `300` | How far ahead of the server's clock a runner event's `ts` may be |
+| `ORCH_USAGE_ACCOUNTS_PER_DRIVER` |    `10` | Usage readings (account labels) kept per user and driver         |
 
 A batch with an event stamped later than that is refused whole, as a protocol
 error that closes the connection: the event time, `last_activity_at` and the
@@ -428,6 +429,13 @@ clock is within the allowance. Migration `0090-sandbox-volume-caps` deletes
 usage readings stamped more than 5 minutes in the future and brings such a
 `last_activity_at` back to the migration time; the stored events keep their
 `ts`.
+
+A runner names the account of each usage reading, so the usage projection
+keeps the newest readings of at most `ORCH_USAGE_ACCOUNTS_PER_DRIVER` accounts
+per user and driver, in the order that replaces a snapshot (event time, seq,
+session), in the transaction that stores them. A flood of invented accounts can
+push an honest one out until it reports again; it cannot grow the table.
+Existing rows over the limit go at the user's next reading for that driver.
 
 ## Pull requests
 

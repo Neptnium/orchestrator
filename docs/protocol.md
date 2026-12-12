@@ -1943,7 +1943,8 @@ reported), `planLabel` its plan.
 
 `GET /api/usage` returns the signed-in user's last whole snapshot for each
 driver and exact account label. Each driver also has one slot for snapshots
-with a null label. The source session and event timestamp are returned as
+with a null label. The server keeps the newest snapshots of at most
+`ORCH_USAGE_ACCOUNTS_PER_DRIVER` (10 by default) labels per driver. The source session and event timestamp are returned as
 `sessionId` and `reportedAt`. Expired windows stay in the response. A user
 with no usage reports receives `[]`. A client can refetch when
 `usage.updated` arrives in a `session-event` frame on the session stream.

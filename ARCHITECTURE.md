@@ -399,7 +399,9 @@ session and eight requests waiting per runner connection.
   page, with a marker for any event too large to show. A batch with an event
   stamped more than 5 minutes ahead of the server's clock
   (`ORCH_RUNNER_CLOCK_SKEW_SECONDS`) is refused, so a sandbox cannot pin
-  `last_activity_at` or a usage reading in the future.
+  `last_activity_at` or a usage reading in the future, and the usage
+  projection keeps 10 accounts per user and driver
+  (`ORCH_USAGE_ACCOUNTS_PER_DRIVER`).
 - **Orchestrator tools**: the runner only carries the calls. The server
   believes a request only for a session attached to the sandbox of the
   runner's token, serves it only when that session is an orchestrator

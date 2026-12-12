@@ -394,7 +394,12 @@ export class EventLogService {
           }
         }
         if (projection !== null) {
-          await projectUsageReports(tx, session, usageEvents);
+          await projectUsageReports(
+            tx,
+            session,
+            usageEvents,
+            this.config.usage.maxAccountsPerDriver,
+          );
           await this.advance(tx, session, lastSeq, historyBytes, projection);
         }
         if (rejected !== null) {
