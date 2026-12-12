@@ -312,6 +312,70 @@ describe('SessionStore', () => {
     }
   });
 
+  it('F21: waits for a substantial acknowledged prefix before rewriting a full log', async () => {
+    const store = await newStore(2, 1024);
+    const eventFile = join(store.dir, EVENTS_FILE);
+    try {
+      await store.append(delta('a'));
+      await store.append(delta('b'.repeat(200)));
+      const pending = await store.append(delta('c'.repeat(390)));
+      const original = await readFile(eventFile, 'utf8');
+      const replayOffset = store.logEnd;
+
+      store.ack(2);
+      await expect(store.append(delta('d'))).rejects.toThrow(/log.*limit/i);
+      expect(await readFile(eventFile, 'utf8')).toBe(original);
+      expect(store.lastSeq).toBe(pending.seq);
+
+      store.ack(3);
+      const appended = await store.append(delta('d'));
+      expect(appended.seq).toBe(pending.seq + 1);
+      expect(await readBufferedEvents(store)).toEqual([pending, appended]);
+      expect((await store.readPage(replayOffset, log)).events).toEqual([appended]);
+      expect(store.state.checkpoint?.throughSeq).toBe(3);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('F21: persists an ack when an oversized legacy log has too little prefix to compact', async () => {
+    const store = await newStore(2, 2048);
+    const eventFile = join(store.dir, EVENTS_FILE);
+    await store.append(delta('a'));
+    await store.append(delta('b'.repeat(950)));
+    await store.close();
+    const original = await readFile(eventFile, 'utf8');
+
+    const loaded = await SessionStore.load(store.dir, log, 1024);
+    try {
+      loaded.ack(2);
+      await loaded.save();
+      const saved = JSON.parse(await readFile(join(store.dir, STATE_FILE), 'utf8')) as {
+        ackedSeq: number;
+        checkpoint?: unknown;
+      };
+      expect(saved.ackedSeq).toBe(2);
+      expect(saved.checkpoint).toBeUndefined();
+      expect(await readFile(eventFile, 'utf8')).toBe(original);
+    } finally {
+      await loaded.close();
+    }
+  });
+
+  it('F21: clears a fully acknowledged small log to admit a large event', async () => {
+    const store = await newStore(2, 1024);
+    try {
+      await store.append(delta('a'));
+      store.ack(2);
+      const appended = await store.append(delta('b'.repeat(850)));
+      expect(appended.seq).toBe(3);
+      expect(await readBufferedEvents(store)).toEqual([appended]);
+      expect(store.state.checkpoint?.throughSeq).toBe(2);
+    } finally {
+      await store.close();
+    }
+  });
+
   it('F21: refuses a write beyond the unacknowledged log budget without losing the backlog', async () => {
     const store = await newStore(2, 1024);
     const pending = await store.append(delta('a'.repeat(650)));
