@@ -179,7 +179,7 @@ export class SessionsController {
     await this.sessions.get(user, sessionId);
     const lastEventId = request.headers['last-event-id'];
     const from = parseInput(AfterSchema, typeof lastEventId === 'string' ? lastEventId : after);
-    await this.stream.serve(request, response, sessionId, from);
+    await this.stream.serve(request, response, sessionId, from, user);
   }
 
   /**

@@ -42,8 +42,7 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  * @remarks
  * `activity` and `lastActivityAt` are the stored projection (see
  * `EventLogService`). Pull requests are not synchronised yet: `pullRequest`
- * is null until the sync joins them in `selectSessions`. Automation toggles
- * are not stored yet: `automation` is all off.
+ * is null until the sync joins them in `selectSessions`.
  *
  * @param row - Row read by `selectSessions`.
  * @returns The API representation.
@@ -72,7 +71,7 @@ export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
     activity: row.activity,
     lastActivityAt: row.last_activity_at.toISOString(),
     pullRequest: null,
-    automation: { ...SESSION_AUTOMATION_OFF },
+    automation: { ...SESSION_AUTOMATION_OFF, ...row.automation },
   };
 }
 

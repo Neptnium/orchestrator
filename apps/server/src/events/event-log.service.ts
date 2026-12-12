@@ -19,6 +19,7 @@ import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
+import { ReviewProjection } from '../reviews/review-projection.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -72,6 +73,7 @@ export class EventLogService {
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(ReviewProjection) private readonly reviews: ReviewProjection,
   ) {
     this.logger = logger.child('event-log');
   }
@@ -108,6 +110,7 @@ export class EventLogService {
       ts: new Date().toISOString(),
     });
     await this.insert(tx, sessionId, event);
+    await this.reviews.apply(tx, session, event);
     const status = nextSessionStatus(session.status, event.type);
     const projection = {
       status,
@@ -178,6 +181,7 @@ export class EventLogService {
     const nothing = {
       gap: false,
       changed: false,
+      reviewWorkerId: null as string | null,
       conflictSeq: null,
       superseded: false,
       notificationOwner: null as string | null,
@@ -221,6 +225,7 @@ export class EventLogService {
         const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];
         let gap = false;
         let notificationOwner: string | null = null;
+        let reviewWorkerId: string | null = null;
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
           if (event.seq !== lastSeq + 1) {
@@ -242,6 +247,7 @@ export class EventLogService {
           const stored = await this.offloadLargePayloads(prefix, event);
           await this.insert(tx, sessionId, stored.event, stored.discardedOutputDigest);
           if (event.type === 'usage.updated') usageEvents.push(event);
+          reviewWorkerId = (await this.reviews.apply(tx, session, stored.event)) ?? reviewWorkerId;
           if (event.type === 'session.configured') {
             const { model, effort, approvalMode } = event.payload;
             await tx
@@ -299,6 +305,7 @@ export class EventLogService {
           gap,
           changed,
           notificationOwner,
+          reviewWorkerId,
         };
       });
     const writing = needsBlobs ? this.blobCleanup.stage(sessionId, write) : write(null);
@@ -307,6 +314,10 @@ export class EventLogService {
       throw error;
     });
     if (result.changed) this.notifyAppended(sessionId, result.notificationOwner);
+    if (result.reviewWorkerId !== null) {
+      this.bus.publish('session.reviews', { sessionId: result.reviewWorkerId });
+      this.bus.publish('session.reviews', { sessionId });
+    }
     return {
       upToSeq: result.upToSeq,
       closedReason: result.closedReason,

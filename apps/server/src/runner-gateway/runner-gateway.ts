@@ -24,6 +24,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
+import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { WorkspaceRequests } from './workspace-requests.js';
 
@@ -88,6 +89,7 @@ export class RunnerGateway {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(ReviewsService) private readonly reviews: ReviewsService,
   ) {
     this.logger = logger.child('runner-gateway');
   }
@@ -452,7 +454,7 @@ export class RunnerGateway {
     if (!this.isCurrent(connection)) return;
     const sessions = await this.db
       .selectFrom('sessions')
-      .select(['id', 'status', 'last_seq'])
+      .select(['id', 'status', 'last_seq', 'role'])
       .where('sandbox_id', '=', connection.sandboxId)
       .execute();
     const live = sessions.filter((session) => !isTerminalSessionStatus(session.status));
@@ -469,6 +471,13 @@ export class RunnerGateway {
     );
     if (!this.isCurrent(connection)) return;
     connection.capabilities = new Set(capabilities);
+    if (!connection.capabilities.has('reviews') && live.some(({ role }) => role === 'reviewer')) {
+      await this.trackWrite(
+        connection.sandboxId,
+        this.reviews.runnerLacksReviews(connection.sandboxId, () => this.isCurrent(connection)),
+      );
+      if (!this.isCurrent(connection)) return;
+    }
     this.send(connection, {
       type: 'welcome',
       protocolVersion: PROTOCOL_VERSION,
@@ -524,6 +533,38 @@ export class RunnerGateway {
               'Runner does not support attachments',
             );
             continue;
+          }
+          if (command.source !== undefined) {
+            const review = command.source.kind === 'review_request';
+            const capability = review ? 'reviews' : 'prompt.source';
+            if (!supports(capability) && (review || !supports('reviews'))) {
+              if (!this.isCurrent(connection)) return;
+              await this.commands.settle(
+                connection.sandboxId,
+                command.commandId,
+                `The runner does not support ${capability}.`,
+              );
+              continue;
+            }
+            if (review || command.source.kind === 'review_comments') {
+              const dispatched = await this.reviews.dispatchPrompt(
+                command,
+                connection.sandboxId,
+                () => {
+                  if (this.isCurrent(connection))
+                    this.send(connection, { type: 'command', command });
+                },
+              );
+              if (!this.isCurrent(connection)) return;
+              if (!dispatched) {
+                await this.commands.settle(
+                  connection.sandboxId,
+                  command.commandId,
+                  'The review or session is closed.',
+                );
+              }
+              continue;
+            }
           }
           break;
         case 'session.attach':

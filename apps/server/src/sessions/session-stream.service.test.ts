@@ -1,3 +1,4 @@
+import type { ReviewsService } from '../reviews/reviews.service.js';
 import { PassThrough } from 'node:stream';
 import { SessionDetailSchema, type SessionEvent } from '@app/protocol';
 import type { Request, Response } from 'express';
@@ -51,6 +52,7 @@ function fixture() {
       userForToken: () => Promise.resolve({ id: sessionId, email: 'reader@example.test' }),
     } as unknown as AuthService,
     logger,
+    { read: () => Promise.resolve(null) } as unknown as ReviewsService,
   );
   // Use Node's real writable queue and drain semantics with a reader that can be paused.
   const response = Object.assign(new PassThrough({ highWaterMark: 4 * 1024 }), {
@@ -59,7 +61,8 @@ function fixture() {
     flushHeaders: vi.fn(),
   });
   const request = { cookies: { [SESSION_COOKIE]: 'test' } } as unknown as Request;
-  const serve = () => service.serve(request, response as unknown as Response, sessionId, 0);
+  const serve = () =>
+    service.serve(request, response as unknown as Response, sessionId, 0, { id: sessionId });
   return { bus, listEvents, detailById, response, serve };
 }
 
