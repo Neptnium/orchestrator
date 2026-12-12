@@ -607,6 +607,10 @@ export class SessionsService {
     // The use marks commit with the command or not at all. The row locks make
     // the retention job either delete one first (the prompt then fails) or keep them.
     const command = await this.db.transaction().execute(async (tx) => {
+      // As in send(): a stop requested since the entry checks wins.
+      if (await this.commands.findDetach(tx, sessionId)) {
+        throw new ConflictException('Session is stopping');
+      }
       const used = await tx
         .updateTable('attachments')
         .set({ referenced_at: sql<Date>`now()` })
