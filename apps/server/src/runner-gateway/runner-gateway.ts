@@ -70,6 +70,8 @@ interface Connection {
   inbox: Set<HeldFrame>;
   /** What this connection holds of the inbound budget (waiting frames and the one in progress). */
   held: InboundHold;
+  /** Not read until the writes of the connections it replaced settle (see `gate`). */
+  gated: boolean;
   /** Reassembles events sent as `event.chunk` parts. */
   chunks: EventChunkAssembler;
   /** UTF-8 bytes reserved by the current unfinished event. */
@@ -100,6 +102,8 @@ export class RunnerGateway {
   private readonly inbound: InboundBudget;
   /** Connections not read until their frames, and all frames, fit the inbound budget again. */
   private readonly paused = new Set<Connection>();
+  /** Sandboxes waiting for their writes to settle to read their gated connection: one wake-up each. */
+  private readonly wakeups = new Set<string>();
   private readonly logger: JsonLogger;
   private pingTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: (() => void)[] = [];
@@ -257,12 +261,16 @@ export class RunnerGateway {
       queue: Promise.resolve(),
       inbox: new Set(),
       held: this.inbound.open(),
+      gated: false,
       chunks: new EventChunkAssembler(),
       chunkBytes: 0,
       lastChunkCodeUnit: 0,
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
+    // Nothing a new connection sends may get around the inbound budget.
+    if (this.writes.has(sandboxId)) this.gate(connection);
+    else if (!this.inbound.totalAllows()) this.pause(connection);
 
     const helloTimer = setTimeout(() => {
       if (!connection.ready) this.closeWithError(connection, 'hello_timeout', 'No hello received');
@@ -345,10 +353,48 @@ export class RunnerGateway {
     }
   }
 
-  /** Reads again every paused connection that fits the inbound budget. */
+  /** Reads again every paused connection that fits the inbound budget and is not gated. */
   private unthrottle(): void {
     for (const connection of this.paused) {
-      if (this.inbound.allows(connection.held)) this.resume(connection);
+      if (!connection.gated && this.inbound.allows(connection.held)) this.resume(connection);
+    }
+  }
+
+  /**
+   * Does not read a replacement connection until the writes of the
+   * connections it replaced settle. Its `hello` would wait for them anyway,
+   * charged to the inbound budget, and that charge would outlive the socket
+   * if it were replaced in turn: replacing it again and again would spend
+   * the server-wide budget and stop every runner from being read. One
+   * wake-up per sandbox reads whichever connection is current then.
+   *
+   * @param connection - The new, current connection of a sandbox with writes in progress.
+   */
+  private gate(connection: Connection): void {
+    connection.gated = true;
+    this.pause(connection);
+    const { sandboxId } = connection;
+    if (this.wakeups.has(sandboxId)) return;
+    this.wakeups.add(sandboxId);
+    void this.writesSettled(sandboxId).then(() => {
+      this.wakeups.delete(sandboxId);
+      const current = this.connections.get(sandboxId);
+      if (current?.gated !== true) return;
+      current.gated = false;
+      if (this.inbound.allows(current.held)) this.resume(current);
+    });
+  }
+
+  /**
+   * Waits until a sandbox has no write in progress.
+   *
+   * @param sandboxId - The sandbox.
+   */
+  private async writesSettled(sandboxId: string): Promise<void> {
+    for (;;) {
+      const pending = this.writes.get(sandboxId);
+      if (pending === undefined) return;
+      await Promise.allSettled([...pending]);
     }
   }
 
