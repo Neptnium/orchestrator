@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  hasText,
+  named,
+  renderApp,
+  typeInto,
+  waitFor,
+  type RenderAppOptions,
+} from '../../../test/app';
+import { cleanup, click, focused, press } from '../../../test/dom';
+import { settingsUrl } from '../../../test/fixtures/v2/project-settings/data.ts';
+import { settingsServer } from '../../../test/fixtures/v2/project-settings/server.ts';
+import { error } from '../../../test/fixtures/v2/responses.ts';
+import { project } from '../../../test/fixtures/v2/shared/project.ts';
+import { tabbableElements } from '../../ui/focus';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+/**
+ * Renders the app with a stateful project server.
+ *
+ * @param options - Route and other options.
+ * @returns The app and the server.
+ */
+async function open(options: RenderAppOptions) {
+  const server = settingsServer();
+  const app = await renderApp({ respond: server.respond, ...options });
+  return { ...app, server };
+}
+
+/**
+ * The settings dialog.
+ *
+ * @returns The dialog, or null when closed.
+ */
+function dialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[role="dialog"][aria-label="Project settings"]');
+}
+
+/**
+ * The tab title of the dialog.
+ *
+ * @returns Its text.
+ */
+function title(): string {
+  return dialog()?.querySelector('h2')?.textContent ?? '';
+}
+
+/**
+ * A navigation link of the dialog.
+ *
+ * @param label - Tab name.
+ * @returns The link.
+ */
+function navLink(label: string): HTMLAnchorElement {
+  const link = Array.from(
+    dialog()?.querySelectorAll<HTMLAnchorElement>(
+      'nav[aria-label="Project settings sections"] a',
+    ) ?? [],
+  ).find((candidate) => candidate.textContent.trim() === label);
+  if (link === undefined) throw new Error(`No settings link "${label}"`);
+  return link;
+}
+
+describe('project settings modal', () => {
+  it('opens from the project menu, and Escape gives focus back to the menu button', async () => {
+    const app = await open({ route: `/projects/${project.id}` });
+    const trigger = named<HTMLButtonElement>('button', 'cctf-2 actions');
+    click(trigger!);
+    const entry = await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (item) => item.textContent.trim() === 'Project settings',
+      ),
+    );
+    click(entry);
+    await waitFor(() => dialog() !== null && title() === 'General');
+    expect(app.router.state.location.search).toMatchObject({ settings: project.id });
+    expect(focused()).toBe(navLink('General'));
+    expect(navLink('General').getAttribute('aria-current')).toBe('page');
+
+    press(focused()!, 'Escape');
+    await waitFor(() => dialog() === null);
+    expect(app.router.state.location.search).not.toHaveProperty('settings');
+    expect(focused()).toBe(trigger);
+  });
+
+  it('opens from the sidebar gear on a project page, and only there', async () => {
+    await open({ route: '/' });
+    expect(named('button', 'Project settings')).toBeNull();
+    cleanup();
+    await open({ route: `/projects/${project.id}` });
+    const gear = await waitFor(() => named<HTMLButtonElement>('button', 'Project settings'));
+    click(gear);
+    await waitFor(() => title() === 'General');
+    click(named<HTMLButtonElement>('button', 'Close settings')!);
+    await waitFor(() => dialog() === null);
+    expect(focused()).toBe(gear);
+  });
+
+  it('gives each tab a URL, so a link or a reload opens it', async () => {
+    const app = await open({ route: settingsUrl('scripts', '/') });
+    await waitFor(() => title() === 'Scripts');
+    expect(navLink('Agents').getAttribute('href')).toBe(
+      `/?settings=${project.id}&settingsTab=agents`,
+    );
+    click(navLink('Agents'));
+    await waitFor(() => title() === 'Agents');
+    expect(app.router.state.location.search).toMatchObject({
+      settings: project.id,
+      settingsTab: 'agents',
+    });
+    // Without a history entry of its own, closing drops the parameters.
+    click(named<HTMLButtonElement>('button', 'Close settings')!);
+    await waitFor(() => dialog() === null);
+    expect(app.router.state.location.pathname).toBe('/');
+  });
+
+  it('keeps Tab and Shift+Tab inside the dialog', async () => {
+    await open({ route: settingsUrl('general', '/') });
+    await waitFor(() => title() === 'General');
+    const surface = dialog()!;
+    const elements = tabbableElements(surface);
+    elements.at(-1)!.focus();
+    press(focused()!, 'Tab');
+    expect(focused()).toBe(elements[0]);
+    press(focused()!, 'Tab', { shiftKey: true });
+    expect(focused()).toBe(elements.at(-1));
+  });
+
+  it('asks before closing or leaving a tab with unsaved changes', async () => {
+    await open({ route: settingsUrl('general', '/') });
+    await waitFor(() => title() === 'General');
+    click(named<HTMLButtonElement>('button', 'Rename project')!);
+    const input = await waitFor(() => dialog()?.querySelector<HTMLInputElement>('form input'));
+    typeInto(input, 'cctf-3');
+
+    click(named<HTMLButtonElement>('button', 'Close settings')!);
+    await waitFor(() => hasText('Discard unsaved changes?'));
+    expect(hasText('Your changes to the project name are not saved.')).toBe(true);
+    click(named<HTMLButtonElement>('button', 'Keep editing')!);
+    await waitFor(() => !hasText('Discard unsaved changes?'));
+    expect(dialog()).not.toBeNull();
+    expect(dialog()?.querySelector<HTMLInputElement>('form input')?.value).toBe('cctf-3');
+
+    click(navLink('Cues'));
+    await waitFor(() => hasText('Discard unsaved changes?'));
+    click(named<HTMLButtonElement>('button', 'Discard changes')!);
+    await waitFor(() => title() === 'Cues');
+  });
+
+  it('closes at once when nothing is pending, and Escape in an editor only cancels it', async () => {
+    await open({ route: settingsUrl('general', '/') });
+    await waitFor(() => title() === 'General');
+    click(named<HTMLButtonElement>('button', 'Rename project')!);
+    const input = await waitFor(() => dialog()?.querySelector<HTMLInputElement>('form input'));
+    press(input, 'Escape');
+    expect(dialog()).not.toBeNull();
+    expect(focused()).toBe(named('button', 'Rename project'));
+    press(focused()!, 'Escape');
+    await waitFor(() => dialog() === null);
+  });
+
+  it('is a full-screen page on phones, the navigation first', async () => {
+    await open({ route: settingsUrl(undefined, '/'), mobile: true });
+    await waitFor(() => dialog() !== null);
+    expect(dialog()?.querySelector('h2')?.textContent).toBe('Project settings');
+    expect(hasText('cctf-2', dialog()!)).toBe(true);
+    click(navLink('Agents'));
+    await waitFor(() => title() === 'Agents');
+    expect(focused()?.textContent).toBe('Agents');
+    click(named<HTMLButtonElement>('button', 'All settings')!);
+    await waitFor(() => title() === 'Project settings');
+    expect(focused()).toBe(navLink('Agents'));
+  });
+
+  it('says when the project does not exist', async () => {
+    await renderApp({
+      route: settingsUrl('general', '/'),
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `/api/projects/${project.id}`
+          ? error(404, 'Not Found', 'No such project')
+          : undefined,
+    });
+    await waitFor(() => hasText('This project does not exist.'));
+  });
+});

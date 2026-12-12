@@ -1,0 +1,438 @@
+import {
+  BranchPrefixSchema,
+  GitBranchNameSchema,
+  ProjectNameSchema,
+  workerBranchName,
+  type Project,
+  type UpdateProjectRequest,
+} from '@app/protocol';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { errorMessage } from '../../../lib/http';
+import { Button } from '../../../ui/Button';
+import { Spinner } from '../../../ui/Spinner';
+import { TextField } from '../../../ui/TextField';
+import { Toggle } from '../../../ui/Toggle';
+import { InlineEditor, PencilButton, SettingRow } from '../controls';
+import { FieldMessage, SectionTitle, TabScroll } from '../layout';
+import { useProjectPatch } from '../project-patch';
+import { useUnsavedChanges } from '../unsaved-changes';
+import { schemaError } from '../validation';
+
+/*
+ * The General tab (docs/protocol.md "Project settings", General): the rows
+ * the protocol maps to fields. Each row saves itself (the mockup's pencils
+ * and toggle): the new value shows at once and goes back if the server
+ * refuses it, with the reason under the row. The mockup's "Project folder"
+ * and "Workers request a built-in review" are not modelled by the protocol
+ * and are left out.
+ */
+
+/** Props of a General row. */
+interface RowProps {
+  /** The project. */
+  project: Project;
+}
+
+/** A refused attempt to show in the reopened editor. */
+interface Refused {
+  /** What the user tried to save. */
+  draft: string;
+  /** Why it was refused. */
+  error: string;
+}
+
+/**
+ * State of a row edited with a pencil: closed, open on a draft, or reopened
+ * after a refusal. Focus goes back to the pencil when the editor closes.
+ *
+ * @returns The state, its setters and the pencil's ref.
+ */
+function useRowEditor() {
+  const [editing, setEditing] = useState<Refused | 'open' | null>(null);
+  const pencil = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && editing === null) pencil.current?.focus();
+    wasEditing.current = editing !== null;
+  }, [editing]);
+  return { editing, setEditing, pencil };
+}
+
+/**
+ * Saving indicator after a row's value while its change is sent.
+ *
+ * @param props - Whether a save runs.
+ * @returns The spinner, or nothing.
+ */
+function Saving({ pending }: { pending: boolean }) {
+  return pending ? <Spinner size={12} tone="idle" label="Saving" className="mx-1" /> : null;
+}
+
+/**
+ * "Project name": the name, renamed in place.
+ *
+ * @param props - The project.
+ * @returns The row.
+ */
+function NameRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const { editing, setEditing, pencil } = useRowEditor();
+  const save = (name: string): void => {
+    setEditing(null);
+    patch.mutate(
+      { name },
+      {
+        onError: (error) => {
+          setEditing({ draft: name, error: errorMessage(error) });
+        },
+      },
+    );
+  };
+  return (
+    <SettingRow label="Project name">
+      {editing === null ? (
+        <span className="inline-flex min-w-0 items-center gap-1 text-ink-2">
+          <span className="clip">{project.name}</span>
+          <Saving pending={patch.isPending} />
+          <PencilButton
+            ref={pencil}
+            label="Rename project"
+            onClick={() => {
+              setEditing('open');
+            }}
+          />
+        </span>
+      ) : (
+        <InlineEditor
+          label="Project name"
+          unsavedKey="general.name"
+          unsavedLabel="the project name"
+          saved={project.name}
+          initial={editing === 'open' ? project.name : editing.draft}
+          initialError={editing === 'open' ? null : editing.error}
+          validate={(value) => schemaError(ProjectNameSchema, value, 'a name')}
+          onSubmit={save}
+          onCancel={() => {
+            setEditing(null);
+          }}
+        />
+      )}
+    </SettingRow>
+  );
+}
+
+/**
+ * "Repository": the URL every session clones; read-only (another
+ * repository is another project).
+ *
+ * @param props - The project.
+ * @returns The row.
+ */
+function RepositoryRow({ project }: RowProps) {
+  return (
+    <SettingRow label="Repository">
+      <span title={project.repoUrl} className="mono clip pr-8 text-[13px] text-ink-2 mobile:pr-0">
+        {project.repoUrl}
+      </span>
+    </SettingRow>
+  );
+}
+
+/** Draft of the default branch editor. */
+interface BranchDraft {
+  /** Follow the remote's default branch. */
+  auto: boolean;
+  /** Branch typed, used when not `auto`. */
+  branch: string;
+}
+
+/** Props of {@link BranchEditor}. */
+interface BranchEditorProps {
+  /** The project. */
+  project: Project;
+  /** Draft to start from. */
+  initial: BranchDraft;
+  /** Error of a refused attempt, or null. */
+  initialError: string | null;
+  /** Saves the draft. */
+  onSubmit: (draft: BranchDraft) => void;
+  /** Leaves without saving. */
+  onCancel: () => void;
+}
+
+/**
+ * Editor of the default branch: "Auto" (follow the remote's default branch)
+ * or a branch name.
+ *
+ * @param props - Project, draft, error and handlers.
+ * @returns The form.
+ */
+function BranchEditor({ project, initial, initialError, onSubmit, onCancel }: BranchEditorProps) {
+  const [draft, setDraft] = useState(initial);
+  const [error, setError] = useState(initialError);
+  const autoLabelId = useId();
+  const changed = draft.auto
+    ? !project.defaultBranchAuto
+    : project.defaultBranchAuto || draft.branch !== project.defaultBranch;
+  useUnsavedChanges('general.branch', 'the default branch', changed);
+  const onKeyDown = (event: KeyboardEvent<HTMLFormElement>): void => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onCancel();
+  };
+  return (
+    <form
+      noValidate
+      onKeyDown={onKeyDown}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!changed) {
+          onCancel();
+          return;
+        }
+        const message = draft.auto
+          ? null
+          : schemaError(GitBranchNameSchema, draft.branch, 'a branch');
+        if (message !== null) {
+          setError(message);
+          return;
+        }
+        onSubmit(draft);
+      }}
+      className="flex w-[min(460px,100%)] flex-wrap items-start gap-2"
+    >
+      <span className="inline-flex h-[34px] items-center gap-2 mobile:h-10">
+        <Toggle
+          size="sm"
+          checked={draft.auto}
+          aria-labelledby={autoLabelId}
+          onCheckedChange={(auto) => {
+            setDraft({ ...draft, auto });
+            setError(null);
+          }}
+        />
+        <span id={autoLabelId} className="text-secondary text-ink-2">
+          Auto
+        </span>
+      </span>
+      <TextField
+        label="Default branch"
+        hideLabel
+        value={draft.auto ? project.defaultBranch : draft.branch}
+        disabled={draft.auto}
+        error={error}
+        autoFocus
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => {
+          setDraft({ ...draft, branch: event.target.value });
+          setError(null);
+        }}
+        className="min-w-[140px] flex-1 [&_input]:font-code [&_input]:text-mono mobile:[&_input]:h-10"
+      />
+      <Button variant="primary" type="submit" className="h-[34px] mobile:h-10">
+        Save
+      </Button>
+      <Button onClick={onCancel} className="h-[34px] mobile:h-10">
+        Cancel
+      </Button>
+    </form>
+  );
+}
+
+/**
+ * "Default branch": a branch, or "auto" (the remote's default branch, shown
+ * after the word).
+ *
+ * @param props - The project.
+ * @returns The row.
+ */
+function DefaultBranchRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const [editing, setEditing] = useState<{ draft: BranchDraft; error: string | null } | null>(null);
+  const pencil = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && editing === null) pencil.current?.focus();
+    wasEditing.current = editing !== null;
+  }, [editing]);
+  const save = (draft: BranchDraft): void => {
+    setEditing(null);
+    const request: UpdateProjectRequest = draft.auto
+      ? { defaultBranchAuto: true }
+      : { defaultBranch: draft.branch };
+    patch.mutate(request, {
+      onError: (error) => {
+        setEditing({ draft, error: errorMessage(error) });
+      },
+    });
+  };
+  return (
+    <SettingRow
+      label="Default branch"
+      description="New worktrees branch from it. Auto follows the remote's default branch."
+    >
+      {editing === null ? (
+        <span className="inline-flex min-w-0 items-center gap-1 text-ink-2">
+          {project.defaultBranchAuto ? (
+            <>
+              auto
+              <span className="mono clip text-[13px] text-ink-3">({project.defaultBranch})</span>
+            </>
+          ) : (
+            <span className="mono clip text-[13px]">{project.defaultBranch}</span>
+          )}
+          <Saving pending={patch.isPending} />
+          <PencilButton
+            ref={pencil}
+            label="Edit default branch"
+            onClick={() => {
+              setEditing({
+                draft: { auto: project.defaultBranchAuto, branch: project.defaultBranch },
+                error: null,
+              });
+            }}
+          />
+        </span>
+      ) : (
+        <BranchEditor
+          project={project}
+          initial={editing.draft}
+          initialError={editing.error}
+          onSubmit={save}
+          onCancel={() => {
+            setEditing(null);
+          }}
+        />
+      )}
+    </SettingRow>
+  );
+}
+
+/**
+ * "Session prefix": the first part of worker branch names.
+ *
+ * @param props - The project.
+ * @returns The row.
+ */
+function PrefixRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const { editing, setEditing, pencil } = useRowEditor();
+  const save = (branchPrefix: string): void => {
+    setEditing(null);
+    patch.mutate(
+      { branchPrefix },
+      {
+        onError: (error) => {
+          setEditing({ draft: branchPrefix, error: errorMessage(error) });
+        },
+      },
+    );
+  };
+  return (
+    <SettingRow
+      label="Session prefix"
+      description={
+        <>
+          Branches are named{' '}
+          <span className="mono text-meta">
+            {workerBranchName(project.branchPrefix, '<session>')}
+          </span>
+          .
+        </>
+      }
+    >
+      {editing === null ? (
+        <span className="inline-flex min-w-0 items-center gap-1 text-ink-2">
+          <span className="mono clip text-[13px]">{project.branchPrefix}</span>
+          <Saving pending={patch.isPending} />
+          <PencilButton
+            ref={pencil}
+            label="Edit session prefix"
+            onClick={() => {
+              setEditing('open');
+            }}
+          />
+        </span>
+      ) : (
+        <InlineEditor
+          label="Session prefix"
+          unsavedKey="general.prefix"
+          unsavedLabel="the session prefix"
+          saved={project.branchPrefix}
+          initial={editing === 'open' ? project.branchPrefix : editing.draft}
+          initialError={editing === 'open' ? null : editing.error}
+          validate={(value) => schemaError(BranchPrefixSchema, value, 'a prefix')}
+          onSubmit={save}
+          onCancel={() => {
+            setEditing(null);
+          }}
+          mono
+        />
+      )}
+    </SettingRow>
+  );
+}
+
+/**
+ * "Auto review PRs": whether new workers start with auto review on
+ * (`settings.workerAutomation.autoReview`).
+ *
+ * @param props - The project.
+ * @returns The row.
+ */
+function AutoReviewRow({ project }: RowProps) {
+  const patch = useProjectPatch(project.id);
+  const labelId = useId();
+  return (
+    <SettingRow
+      roomy
+      label="Auto review PRs"
+      labelId={labelId}
+      description="When enabled, new worker sessions automatically review their pull requests. You can still toggle it per session after spawn."
+      message={
+        patch.isError ? (
+          <FieldMessage>Could not change auto review: {errorMessage(patch.error)}</FieldMessage>
+        ) : undefined
+      }
+    >
+      <Toggle
+        checked={project.settings.workerAutomation.autoReview}
+        aria-labelledby={labelId}
+        disabled={patch.isPending}
+        onCheckedChange={(autoReview) => {
+          patch.mutate({ settings: { workerAutomation: { autoReview } } });
+        }}
+        className="relative before:absolute before:-inset-2 before:content-['']"
+      />
+    </SettingRow>
+  );
+}
+
+/**
+ * The General tab.
+ *
+ * @param props - The project.
+ * @returns The tab's content.
+ */
+export function GeneralTab({ project }: RowProps) {
+  return (
+    <TabScroll>
+      <section aria-label="Project details">
+        <SectionTitle first>Project details</SectionTitle>
+        <NameRow project={project} />
+        <RepositoryRow project={project} />
+      </section>
+      <section aria-label="Worktrees">
+        <SectionTitle>Worktrees</SectionTitle>
+        <DefaultBranchRow project={project} />
+        <PrefixRow project={project} />
+      </section>
+      <section aria-label="Pull requests">
+        <SectionTitle>Pull requests</SectionTitle>
+        <AutoReviewRow project={project} />
+      </section>
+    </TabScroll>
+  );
+}

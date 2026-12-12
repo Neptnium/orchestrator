@@ -1,0 +1,320 @@
+import type { Project } from '@app/protocol';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
+import { ApiRequestError, errorMessage } from '../../lib/http';
+import { Button } from '../../ui/Button';
+import { cx } from '../../ui/cx';
+import { focusFirst, trapTab } from '../../ui/focus';
+import { Icon } from '../../ui/Icon';
+import { IconButton } from '../../ui/IconButton';
+import { ModalSurface } from '../../ui/ModalSurface';
+import { LAYER_ATTRIBUTE, Portal } from '../../ui/Portal';
+import { Spinner } from '../../ui/Spinner';
+import { useDismiss } from '../../ui/use-dismiss';
+import { useFocusReturn } from '../../ui/use-focus-return';
+import { projectQuery } from '../projects/queries';
+import { SettingsIcon } from './SettingsIcon';
+import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from './settings-url';
+import { AgentsTab } from './tabs/AgentsTab';
+import { CuesTab } from './tabs/CuesTab';
+import { EnvironmentTab } from './tabs/EnvironmentTab';
+import { GeneralTab } from './tabs/GeneralTab';
+import { ScriptsTab } from './tabs/ScriptsTab';
+
+/** Icon of each tab in the navigation, as the mockups draw them. */
+const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
+  general: <Icon name="gear" />,
+  agents: <SettingsIcon name="bot" />,
+  scripts: <Icon name="wrench" />,
+  environment: <Icon name="key" />,
+  cues: <Icon name="cue" />,
+};
+
+/** Props of {@link SettingsModal}. */
+export interface SettingsModalProps {
+  /** Project whose settings are shown. */
+  projectId: string;
+  /** Tab shown; null shows the navigation alone (phones). */
+  tab: SettingsTab | null;
+  /** Phone layout: a full-screen page, the navigation as its first screen. */
+  mobile: boolean;
+  /** URL of a tab, for the navigation's links. */
+  tabHref: (tab: SettingsTab | null) => string;
+  /** Shows a tab (null: back to the navigation on phones). */
+  onSelectTab: (tab: SettingsTab | null) => void;
+  /** Closes the settings (the close button, Escape, the veil). */
+  onClose: () => void;
+}
+
+/**
+ * Tells whether a click asks the browser for a new tab or window, which a
+ * link should then be left to do.
+ *
+ * @param event - The click.
+ * @returns True with a modifier key or another button than the main one.
+ */
+function opensElsewhere(event: MouseEvent): boolean {
+  return event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+}
+
+/**
+ * The project settings modal of SPEC.md ("Modal (project settings)"): over
+ * the page, the veil, then the frosted dialog with the navigation on the
+ * left (230px) and the tab on the right (title, close button, scrolling
+ * content). On phones it is a full-screen page whose first screen is the
+ * navigation. Focus is trapped inside, Escape and the close button close it,
+ * and focus goes back to the element that opened it.
+ *
+ * @param props - Project, tab, layout and navigation handlers.
+ * @returns The modal.
+ */
+export function SettingsModal({
+  projectId,
+  tab,
+  mobile,
+  tabHref,
+  onSelectTab,
+  onClose,
+}: SettingsModalProps) {
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const navLinks = useRef(new Map<SettingsTab, HTMLAnchorElement>());
+  const shownTab = useRef(tab);
+  const descriptionId = useId();
+  const projectState = useQuery(projectQuery(projectId));
+  const project = projectState.data;
+
+  // Declared first: it records where focus was before the modal takes it.
+  useFocusReturn(true, surfaceRef);
+  useDismiss({ open: true, onDismiss: onClose, floatingRef: surfaceRef, outsidePress: false });
+
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (surface === null) return;
+    // The current tab's entry, else the first entry (the phone's navigation
+    // screen), else the first control (a phone tab: its back button).
+    const entry =
+      surface.querySelector<HTMLElement>('nav [aria-current="page"]') ??
+      surface.querySelector<HTMLElement>('nav a');
+    if (entry === null) focusFirst(surface);
+    else entry.focus();
+    // Focus that lands on the page behind comes back in; overlays opened from
+    // the modal (menus, the confirmation) live in their own layer and keep it.
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Element) || surface.contains(target)) return;
+      const layer = target.closest(`[${LAYER_ATTRIBUTE}]`);
+      if (layer !== null && !layer.contains(surface)) return;
+      focusFirst(surface);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      trapTab(event, surface);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    surface.addEventListener('keydown', onKeyDown);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      surface.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = overflow;
+    };
+  }, []);
+
+  // On phones one screen replaces the other: focus follows to the tab's
+  // title, or back to the navigation entry of the tab that was shown.
+  useEffect(() => {
+    const previous = shownTab.current;
+    shownTab.current = tab;
+    if (!mobile || previous === tab) return;
+    if (tab !== null) titleRef.current?.focus();
+    else if (previous !== null) navLinks.current.get(previous)?.focus();
+  }, [tab, mobile]);
+
+  const showNav = !mobile || tab === null;
+  const showTab = tab !== null;
+
+  return (
+    <Portal>
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-6 mobile:p-0">
+        <div aria-hidden="true" className="veil absolute inset-0 bg-veil" onClick={onClose} />
+        <ModalSurface
+          ref={surfaceRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Project settings"
+          aria-describedby={descriptionId}
+          tabIndex={-1}
+          className="relative flex h-[620px] max-h-full w-[min(1000px,100%)] overflow-hidden outline-none mobile:h-full mobile:w-full mobile:rounded-none mobile:border-0"
+        >
+          <p id={descriptionId} className="v2-sr-only">
+            {project?.name ?? 'Loading project'}
+          </p>
+          {showNav && (
+            <nav
+              aria-label="Project settings sections"
+              className="flex w-[230px] flex-none flex-col gap-0.5 border-r border-line bg-white/2 px-2.5 py-3.5 mobile:w-full mobile:border-r-0 mobile:bg-transparent mobile:px-2 mobile:py-2"
+            >
+              {mobile ? (
+                <div className="flex items-center gap-1 pb-3">
+                  <div className="flex min-w-0 flex-1 flex-col px-2">
+                    <h2 className="m-0 text-[20px]/7 font-semibold">Project settings</h2>
+                    {project !== undefined && (
+                      <span className="clip text-secondary text-ink-3">{project.name}</span>
+                    )}
+                  </div>
+                  <IconButton
+                    icon="x"
+                    label="Close settings"
+                    className="size-11! flex-none"
+                    onClick={onClose}
+                  />
+                </div>
+              ) : (
+                <div className="px-2.5 pt-0.5 pb-2 text-meta text-ink-3">Project settings</div>
+              )}
+              {SETTINGS_TABS.map((entry) => {
+                const selected = entry === tab;
+                return (
+                  <a
+                    key={entry}
+                    ref={(node) => {
+                      if (node === null) navLinks.current.delete(entry);
+                      else navLinks.current.set(entry, node);
+                    }}
+                    href={tabHref(entry)}
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={(event) => {
+                      if (opensElsewhere(event)) return;
+                      event.preventDefault();
+                      if (!selected) onSelectTab(entry);
+                    }}
+                    className={cx(
+                      'hov flex h-[34px] w-full items-center gap-2.5 rounded-nav px-2.5 text-ui no-underline mobile:h-11',
+                      selected ? 'bg-selected text-ink' : 'text-ink-2 hover:text-ink-2',
+                    )}
+                  >
+                    {TAB_ICONS[entry]}
+                    <span className="flex-1">{SETTINGS_TAB_LABELS[entry]}</span>
+                    {mobile && <Icon name="chevron-right" size={14} className="text-ink-3" />}
+                  </a>
+                );
+              })}
+            </nav>
+          )}
+          {showTab && (
+            <div className="relative flex min-w-0 flex-1 flex-col">
+              <div className="flex flex-none items-center gap-1 pt-[22px] pr-[22px] pb-1.5 pl-7 mobile:gap-2 mobile:px-2 mobile:pt-2 mobile:pb-1">
+                {mobile && (
+                  <IconButton
+                    icon="arrow-left"
+                    label="All settings"
+                    className="size-11! flex-none"
+                    onClick={() => {
+                      onSelectTab(null);
+                    }}
+                  />
+                )}
+                <h2
+                  ref={titleRef}
+                  tabIndex={-1}
+                  className="m-0 min-w-0 flex-1 text-[20px]/7 font-semibold outline-none"
+                >
+                  {SETTINGS_TAB_LABELS[tab]}
+                </h2>
+                <IconButton
+                  icon="x"
+                  label="Close settings"
+                  className="flex-none mobile:size-11!"
+                  onClick={onClose}
+                />
+              </div>
+              {project === undefined ? (
+                <ProjectState
+                  error={projectState.error}
+                  retrying={projectState.isFetching}
+                  onRetry={() => {
+                    void projectState.refetch();
+                  }}
+                />
+              ) : (
+                <TabContent tab={tab} project={project} />
+              )}
+            </div>
+          )}
+        </ModalSurface>
+      </div>
+    </Portal>
+  );
+}
+
+/** Props of {@link TabContent}. */
+interface TabContentProps {
+  /** The tab. */
+  tab: SettingsTab;
+  /** The project, loaded. */
+  project: Project;
+}
+
+/**
+ * The content of a tab.
+ *
+ * @param props - Tab and project.
+ * @returns The tab's component.
+ */
+function TabContent({ tab, project }: TabContentProps) {
+  switch (tab) {
+    case 'general':
+      return <GeneralTab project={project} />;
+    case 'agents':
+      return <AgentsTab project={project} />;
+    case 'scripts':
+      return <ScriptsTab project={project} />;
+    case 'environment':
+      return <EnvironmentTab project={project} />;
+    case 'cues':
+      return <CuesTab project={project} />;
+  }
+}
+
+/** Props of {@link ProjectState}. */
+interface ProjectStateProps {
+  /** Why the project could not be loaded, or null while it loads. */
+  error: Error | null;
+  /** Whether a new attempt runs. */
+  retrying: boolean;
+  /** Loads it again. */
+  onRetry: () => void;
+}
+
+/**
+ * What a tab shows before its project is loaded: a spinner, or why it
+ * could not be (with Retry, unless the project does not exist).
+ *
+ * @param props - Error, retry state and handler.
+ * @returns The state.
+ */
+function ProjectState({ error, retrying, onRetry }: ProjectStateProps) {
+  if (error === null) {
+    return (
+      <div className="flex flex-1 items-center justify-center">
+        <Spinner size={18} tone="idle" label="Loading project" />
+      </div>
+    );
+  }
+  const missing = error instanceof ApiRequestError && error.status === 404;
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-7 text-center">
+      <p role="alert" className="m-0 text-ink-2">
+        {missing
+          ? 'This project does not exist.'
+          : `Could not load the project: ${errorMessage(error)}`}
+      </p>
+      {!missing && (
+        <Button onClick={onRetry} disabled={retrying} icon="refresh">
+          {retrying ? 'Retrying…' : 'Retry'}
+        </Button>
+      )}
+    </div>
+  );
+}
