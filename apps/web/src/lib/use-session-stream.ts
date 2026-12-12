@@ -9,6 +9,7 @@ import {
 import { useEffect, useEffectEvent, useState } from 'react';
 import { mergeEvents } from './event-log';
 import { publishSessionEvents } from './session-event-signal';
+import { SESSION_SNAPSHOT_FRAMES, publishSessionFrame } from './session-frame-signal';
 
 /**
  * State of the SSE connection: `connecting` before the first open,
@@ -138,6 +139,13 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
       });
       stream.addEventListener(SSE_EVENT_NAMES.sessionEvent, onSessionEvent);
       stream.addEventListener(SSE_EVENT_NAMES.status, onStatusFrame);
+      // Pull request and review snapshots go to the side panel views that follow them.
+      for (const frame of SESSION_SNAPSHOT_FRAMES) {
+        stream.addEventListener(frame, (message: MessageEvent<string>) => {
+          const data = decode(message);
+          if (data !== undefined) publishSessionFrame(sessionId, frame, data);
+        });
+      }
       stream.addEventListener('error', () => {
         if (ended) return;
         setState('reconnecting');
