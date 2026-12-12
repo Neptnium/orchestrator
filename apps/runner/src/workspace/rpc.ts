@@ -13,9 +13,10 @@ import {
 } from '@app/protocol';
 import { secrets } from '../secrets.js';
 import { workspaceRoot } from '../session/workspace.js';
-import { inspectGit } from './git.js';
+import { inspectGit, type GitMarks } from './git.js';
 
 const REQUEST_DEADLINE_MS = 5_000;
+const GIT_MARKS_DEADLINE_MS = 2_000;
 const MAX_SCANNED_ENTRIES = 10_000;
 const BINARY_SAMPLE_BYTES = 8_000;
 const DIRECTORY = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -130,6 +131,29 @@ function entryType(entry: Dirent | Stats): WorkspaceEntry['type'] {
   return 'other';
 }
 
+async function optionalGitMarks(
+  cwd: string,
+  signal: AbortSignal,
+  listingPath?: string,
+): Promise<GitMarks | null> {
+  const work = new AbortController();
+  const deadline = AbortSignal.any([
+    signal,
+    work.signal,
+    AbortSignal.timeout(GIT_MARKS_DEADLINE_MS),
+  ]);
+  try {
+    deadline.throwIfAborted();
+    return await inspectGit(cwd, deadline, true, listingPath);
+  } catch {
+    // Serve filesystem data even if Git cannot produce marks within its budget.
+    return null;
+  } finally {
+    // If one Git command failed, stop its sibling as well.
+    work.abort();
+  }
+}
+
 async function list(
   cwd: string,
   directory: string,
@@ -159,7 +183,6 @@ async function list(
     return typeOrder || (left.name < right.name ? -1 : Number(left.name > right.name));
   });
 
-  const git = await inspectGit(cwd, signal, true, canonical);
   const entries: WorkspaceEntry[] = [];
   for (const candidate of candidates.slice(0, MAX_WORKSPACE_LIST_ENTRIES)) {
     signal.throwIfAborted();
@@ -173,8 +196,14 @@ async function list(
       name: candidate.name,
       type,
       size: meta.isFile() ? meta.size : null,
-      git: git.state(join(canonical, candidate.name), type === 'directory'),
+      git: null,
     });
+  }
+  const git = await optionalGitMarks(cwd, signal, canonical);
+  if (git) {
+    for (const entry of entries) {
+      entry.git = git.state(join(canonical, entry.name), entry.type === 'directory');
+    }
   }
   return { status: 'ok', response: { op: 'list', path, entries, truncated } };
 }
@@ -187,7 +216,6 @@ async function read(
 ): Promise<WorkspaceRpcResult> {
   const { path, maxBytes } = request;
   const { size } = await file.stat();
-  const git = await inspectGit(cwd, signal, true);
   const bytes = Buffer.alloc(Math.max(maxBytes, BINARY_SAMPLE_BYTES));
   let length = 0;
   while (length < bytes.length) {
@@ -198,7 +226,8 @@ async function read(
   }
 
   const prefix = bytes.subarray(0, length);
-  const gitState = git.state(path, false);
+  const git = await optionalGitMarks(cwd, signal);
+  const gitState = git?.state(path, false) ?? null;
   let text: string;
   try {
     if (prefix.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) throw new Error('NUL byte');

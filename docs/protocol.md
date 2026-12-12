@@ -1233,7 +1233,10 @@ workdir)` maps a tool call's absolute or relative path to a workspace path
 
 Entry `type` is `file`, `directory`, `symlink` (not followed) or `other`.
 `git` is `clean`, `modified`, `new` (untracked or added), `conflicted` or
-`ignored`, `null` outside a repository; a directory is `ignored`, `new`
+`ignored`, or `null` when Git marks are unavailable. A failed or slow Git
+inspection leaves the tree and file preview available with null marks. The
+runner gives optional marks up to two seconds within the request deadline.
+A directory is `ignored`, `new`
 (nothing in it tracked), `modified` (something below it changed) or
 `clean`. `ahead` and `behind` are `null` without an upstream; `branch` is
 `null` on a detached HEAD; `changedFiles` is the sum of `changes`.

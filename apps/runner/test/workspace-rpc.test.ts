@@ -158,6 +158,41 @@ describe('workspace RPC', () => {
     });
   });
 
+  it.each(['invalid index', 'oversized output'])(
+    'serves the tree and file preview when Git has %s',
+    async (failure) => {
+      initRepo();
+      await writeFile(join(root, 'visible'), 'preview');
+      git('add', 'visible');
+
+      if (failure === 'invalid index') {
+        await writeFile(join(root, '.git', 'index'), 'invalid');
+      } else {
+        const blob = git('hash-object', 'visible');
+        const index = Array.from(
+          { length: 17_000 },
+          (_, i) => `100644 ${blob}\tbulk/${'x'.repeat(245)}${i.toString().padStart(5, '0')}\0`,
+        ).join('');
+        // Populate only the index. Git emits over 4 MiB of paths without
+        // requiring the test to create thousands of files.
+        execFileSync('git', ['update-index', '-z', '--index-info'], { cwd: root, input: index });
+      }
+
+      expect(await rpc({ op: 'list', path: '' })).toMatchObject({
+        status: 'ok',
+        response: { entries: [{ name: 'visible', type: 'file', size: 7, git: null }] },
+      });
+      expect(await file('visible')).toMatchObject({
+        status: 'ok',
+        response: { kind: 'text', content: 'preview', git: null },
+      });
+      expect(await rpc({ op: 'git_summary' })).toMatchObject({
+        status: 'error',
+        error: { code: 'internal' },
+      });
+    },
+  );
+
   it('lists symbolic links but only opens targets inside the readable workspace', async () => {
     initRepo();
     await mkdir(join(data, 'runner'));
