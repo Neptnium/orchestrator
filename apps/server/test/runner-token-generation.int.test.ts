@@ -711,6 +711,44 @@ describe('writes and sends check the generation under the token lock', () => {
     expect(types.map(({ type }) => type)).toEqual(['session.failed']);
   });
 
+  it("a batch naming another sandbox's session neither waits for it nor holds up its own sandbox's end", async () => {
+    const sender = await started('sender');
+    const other = await started('other sandbox');
+    // A long transaction (a slow batch) holds the other sandbox's session.
+    const blocker = new pg.Client({ connectionString: database.url });
+    await blocker.connect();
+    cleanups.push(async () => {
+      await blocker.end().catch(() => undefined);
+    });
+    await blocker.query('begin');
+    await blocker.query('select id from sessions where id = $1 for update', [other.sessionId]);
+    const before = await lastSeq(other.sessionId);
+    const batch = server.app
+      .get(EventLogService)
+      .ingestRunnerEvents(
+        sender.sandboxId,
+        other.sessionId,
+        [turnStarted(before + 1)],
+        () => true,
+        { sandboxId: sender.sandboxId, generation: 1 },
+      );
+    const answered = await Promise.race([
+      batch.then((result) => result.closedReason),
+      sleep(3_000).then(() => 'still waiting'),
+    ]);
+    // The sender's sandbox ends meanwhile.
+    const ending = sandboxes.fail(sender.sandboxId, 'provision_failed', 'Ended during a batch');
+    const first = await Promise.race([
+      ending.then(() => 'ended' as const),
+      sleep(3_000).then(() => 'still waiting' as const),
+    ]);
+    await blocker.query('rollback');
+    await Promise.all([batch, ending]);
+    expect(answered).toBe('unknown session');
+    expect(first).toBe('ended');
+    expect(await lastSeq(other.sessionId)).toBe(before);
+  });
+
   it('a current grant writes as before', async () => {
     const { sessionId, sandboxId } = await started('current');
     const before = await lastSeq(sessionId);

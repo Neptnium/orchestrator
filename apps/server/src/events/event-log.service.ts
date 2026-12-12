@@ -246,7 +246,9 @@ export class EventLogService {
           if (refused !== null) return { ...nothing, upToSeq: 0, closedReason: null, refused };
         }
         if (prefix !== null) await this.blobCleanup.keepOnCommit(tx, prefix);
-        const session = await this.lockSession(tx, sessionId);
+        // Only a session of the sender's sandbox is locked: another sandbox's
+        // row is neither locked nor waited for, under this sandbox's token lock.
+        const session = await this.lockSession(tx, sessionId, sandboxId);
         // Checked under the lock: a connection replaced while this batch waited
         // must not write (F10).
         if (!isCurrentWriter()) return superseded;
@@ -746,13 +748,14 @@ export class EventLogService {
       .execute();
   }
 
-  private lockSession(tx: Tx, sessionId: string): Promise<SessionRow | undefined> {
-    return tx
-      .selectFrom('sessions')
-      .selectAll()
-      .where('id', '=', sessionId)
-      .forUpdate()
-      .executeTakeFirst();
+  private lockSession(
+    tx: Tx,
+    sessionId: string,
+    sandboxId?: string,
+  ): Promise<SessionRow | undefined> {
+    let query = tx.selectFrom('sessions').selectAll().where('id', '=', sessionId);
+    if (sandboxId !== undefined) query = query.where('sandbox_id', '=', sandboxId);
+    return query.forUpdate().executeTakeFirst();
   }
 
   private async insert(
