@@ -628,7 +628,7 @@ export class SessionsService {
       });
     });
     this.commands.notify(sandboxId);
-    return { commandId: command.commandId };
+    return { commandId: command.commandId, mayBeCancelledOnStop: true };
   }
 
   /**
