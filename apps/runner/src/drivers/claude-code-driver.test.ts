@@ -346,7 +346,7 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
       await expect(session.configure?.({ model: 'reasoning', effort: 'low' })).rejects.toThrow(
         'thought_level',
       );
-      expect(session.modelCatalog?.().currentModelId).toBe('default');
+      expect(session.modelCatalog?.()?.currentModelId).toBe('default');
       await session.configure?.({ model: 'reasoning', effort: 'high' });
       expect(agent.seen.settings).toEqual([
         'model=reasoning',
@@ -354,9 +354,9 @@ describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
         'model=reasoning',
         'effort=high',
       ]);
-      expect(session.modelCatalog?.().models[1]?.supportedEfforts).toEqual(['high']);
+      expect(session.modelCatalog?.()?.models[1]?.supportedEfforts).toEqual(['high']);
       await session.configure?.({ model: null, effort: null });
-      expect(session.modelCatalog?.().currentModelId).toBe('default');
+      expect(session.modelCatalog?.()?.currentModelId).toBe('default');
       expect(agent.seen.modes).toEqual(['default']);
     } finally {
       await session.close();

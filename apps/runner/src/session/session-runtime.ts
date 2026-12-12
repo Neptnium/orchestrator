@@ -623,7 +623,9 @@ export class SessionRuntime {
   /** Publishes a new catalog or a change to the active model. */
   private async reportModels(): Promise<void> {
     if (this.agent === null) return;
-    const catalog = this.agent.modelCatalog?.() ?? { models: [], currentModelId: null };
+    const reported = this.agent.modelCatalog?.();
+    if (reported === null) return;
+    const catalog = reported ?? { models: [], currentModelId: null };
     if (isDeepStrictEqual(catalog, this.lastModelReport)) return;
     this.lastModelReport = structuredClone(catalog);
     await this.emit({
