@@ -12,11 +12,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The app's extensions plus a Review side panel tab. */
-const withReview: ShellExtensions = {
+/** The app's extensions without the registered Review tab. */
+const withoutReview: ShellExtensions = {
   ...shellExtensions,
+  sidePanelTabs: shellExtensions.sidePanelTabs.filter((tab) => tab.id !== 'review'),
+};
+
+/** The app's extensions with a stand-in Review side panel tab. */
+const withReview: ShellExtensions = {
+  ...withoutReview,
   sidePanelTabs: [
-    ...shellExtensions.sidePanelTabs,
+    ...withoutReview.sidePanelTabs,
     {
       id: 'review',
       label: 'Review',
@@ -42,7 +48,7 @@ function filesCard(): Promise<HTMLElement> {
 
 describe('files changed card: Review link', () => {
   it('is absent while no Review panel exists', async () => {
-    await renderApp({ route });
+    await renderApp({ route, extensions: withoutReview });
     const card = await filesCard();
     expect(card.querySelector('button')).toBeNull();
   });

@@ -114,7 +114,7 @@ describe('screen shell', () => {
     const group = document.querySelector('[role="group"][aria-label="Side panel view"]')!;
     expect(
       Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label')),
-    ).toEqual(['Info', expect.stringMatching(/^Files/), 'Example, 3 new']);
+    ).toEqual(['Info', expect.stringMatching(/^Files/), 'Review', 'Example, 3 new']);
     expect(document.querySelector('[aria-label^="Example toolbar"]')).toBeNull();
     click(named<HTMLButtonElement>('button', 'Example, 3 new')!);
     const aside = await waitFor(() => document.querySelector('aside'));
