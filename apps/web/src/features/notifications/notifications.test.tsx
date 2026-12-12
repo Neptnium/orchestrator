@@ -215,6 +215,44 @@ describe('notification centre', () => {
     await waitFor(() => hasText(needsInputNotification.title));
   });
 
+  it('recovers from a transient first load failure with the bell closed', async () => {
+    let failFirstLoad: (() => void) | undefined;
+    let attempts = 0;
+    const { eventStreams } = await renderApp({
+      route,
+      respond: ({ pathname }) => {
+        if (pathname !== '/api/notifications' || ++attempts > 1) return undefined;
+        return new Promise((resolve) => {
+          failFirstLoad = () => {
+            resolve(error(503, 'Unavailable', 'Temporary failure'));
+          };
+        });
+      },
+    });
+    expect(failFirstLoad).toBeDefined();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(() => {
+        failFirstLoad?.();
+        return Promise.resolve();
+      });
+      expect(eventStreams[NOTIFICATION_STREAM]).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_001);
+      });
+      expect(attempts).toBe(2);
+      expect(dialog()).toBeNull();
+      expect(bell().getAttribute('aria-label')).toBe('Notifications, 2 unread');
+
+      const stream = eventStreams[NOTIFICATION_STREAM];
+      expect(stream).toBeDefined();
+      act(() => stream?.send('notification', incoming));
+      expect(bell().getAttribute('aria-label')).toBe('Notifications, 3 unread');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens a modal sheet on a phone and closes it from the keyboard', async () => {
     await renderApp({ route: '/', mobile: true });
     const trigger = bell();

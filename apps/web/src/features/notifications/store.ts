@@ -118,7 +118,7 @@ function createCentre() {
         error: unavailable ? null : 'Could not load notifications.',
         retry: 'refresh',
       });
-      if (!unavailable && previous !== null && source === undefined) {
+      if (!unavailable && source === undefined) {
         fallback = setTimeout(() => {
           void refresh();
         }, 15_000);
