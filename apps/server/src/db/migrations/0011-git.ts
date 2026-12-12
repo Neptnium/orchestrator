@@ -3,7 +3,8 @@ import { type Kysely, sql } from 'kysely';
 /**
  * Git in sandboxes: the record of every repository credential asked for a
  * sandbox, what runners report about their session's branch, the pull
- * request linked to a session, and one answer per pull request request.
+ * request linked to a session, the requests for one that were let through,
+ * and one answer per request.
  *
  * @remarks
  * - `git_credential_issuances` is the audit record: who (sandbox, session,
@@ -21,6 +22,11 @@ import { type Kysely, sql } from 'kysely';
  *   session: one per session. It holds the link only; the state of the
  *   pull request (checks, reviews, mergeability) is the pull request sync's
  *   to store, in tables of its own that can adopt these rows.
+ * - `session_pull_request_admissions` holds one row per request of a
+ *   session's agent that the server let through to the git host, written
+ *   before the host is asked. The rows of the last minutes are the quota of
+ *   the session: a request that is retried keeps its row, and a request
+ *   that was refused has none.
  * - The unique index on `runner_commands` allows one answer
  *   (`session.link_pull_request` or `session.fail_pull_request`) per
  *   session and `requestId`: an agent's request is answered once, whatever
@@ -76,6 +82,15 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       linked_at timestamptz not null default now()
     );
 
+    create table session_pull_request_admissions (
+      session_id uuid not null references sessions (id) on delete cascade,
+      request_id text not null,
+      admitted_at timestamptz not null default now(),
+      primary key (session_id, request_id)
+    );
+    create index session_pull_request_admissions_recent_idx
+      on session_pull_request_admissions (session_id, admitted_at);
+
     create unique index runner_commands_pull_request_answer_idx
       on runner_commands (session_id, (command->>'requestId'))
       where kind in ('session.link_pull_request', 'session.fail_pull_request')
@@ -84,14 +99,15 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 }
 
 /**
- * Removes the credential record, the branch reports, the pull request links
- * and the answer index.
+ * Removes the credential record, the branch reports, the pull request links,
+ * the admissions and the answer index.
  *
  * @param db - Database to migrate.
  */
 export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
     drop index runner_commands_pull_request_answer_idx;
+    drop table session_pull_request_admissions;
     drop table session_pull_request_links;
     drop table session_branches;
     drop table git_credential_issuances;

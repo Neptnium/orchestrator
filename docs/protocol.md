@@ -1856,9 +1856,11 @@ new: asking again for the same pull request writes no second
 
 An agent's `pull_request.requested` is handled only for a live session
 whose runner announced `pull_requests`, and at most 10 of a session are
-answered in any 10 minutes: the next ones get `session.fail_pull_request`
-with `rate_limited` and, in the message, the time to ask again. A sandbox
-writes these events, and each one makes the server ask the git host.
+sent to the git host in any 10 minutes: the next ones get
+`session.fail_pull_request` with `rate_limited` and, in the message, the
+time to ask again, which is when a place is free. A request that the server
+retries counts once. A sandbox writes these events, and each one makes the
+server ask the git host.
 
 Errors are `PullRequestApiError` bodies (the API error plus `code`); the
 same codes are the `code` of `session.fail_pull_request` and

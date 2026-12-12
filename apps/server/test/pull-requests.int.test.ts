@@ -236,6 +236,47 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     );
   }
 
+  /** The code of each answer stored for a session's requests, oldest first (`linked` for a link). */
+  async function codes(sessionId: string): Promise<string[]> {
+    return (await answers(sessionId)).map(({ command }) =>
+      'code' in command ? command.code : 'linked',
+    );
+  }
+
+  /**
+   * Stores an agent's request as its event would be, without the job the
+   * ingest enqueues for it: the test runs the handler itself.
+   */
+  async function storeRequest(sessionId: string, seq: number, requestId: string): Promise<void> {
+    await query(
+      database.url,
+      `insert into session_events (session_id, seq, type, payload, created_at)
+       values ($1, $2, 'pull_request.requested', $3, now())`,
+      [
+        sessionId,
+        seq,
+        JSON.stringify({
+          requestId,
+          turnId: null,
+          toolCallId: null,
+          title: 'feat: the task',
+          body: '',
+          draft: false,
+        }),
+      ],
+    );
+  }
+
+  /** Makes what the quota of a session counts older, as if that time had passed. */
+  async function age(sessionId: string, seconds: number): Promise<void> {
+    await query(
+      database.url,
+      `update session_pull_request_admissions
+       set admitted_at = admitted_at - make_interval(secs => $2) where session_id = $1`,
+      [sessionId, seconds],
+    );
+  }
+
   function link(sessionId: string): Promise<Record<string, unknown>[]> {
     return query(database.url, 'select * from session_pull_request_links where session_id = $1', [
       sessionId,
@@ -988,11 +1029,10 @@ describe('branches and pull requests on a server with a GitHub App', () => {
         code: 'no_branch',
       });
     }
-    // The oldest of those answers (the session's attach command is older, and is not one).
+    // The oldest request that was let through.
     const [{ oldest } = { oldest: new Date(Number.NaN) }] = await query<{ oldest: Date }>(
       database.url,
-      `select min(created_at) as oldest from runner_commands
-       where session_id = $1 and kind = 'session.fail_pull_request'`,
+      'select min(admitted_at) as oldest from session_pull_request_admissions where session_id = $1',
       [from.id],
     );
 
@@ -1001,7 +1041,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     await from.request('one-too-many');
     const limited = await from.runner.nextCommand('session.fail_pull_request');
     expect(limited).toMatchObject({ requestId: 'one-too-many', code: 'rate_limited' });
-    // It says when the oldest answer leaves the window.
+    // It says when the oldest request that was let through leaves the window.
     expect(limited.message).toBe(
       `Too many pull requests asked for this session; ask again after ${new Date(
         oldest.getTime() + PULL_REQUEST_REQUEST_WINDOW_MS,
@@ -1019,18 +1059,102 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     expect((await open(from.id, { title: 'feat: by the user' })).status).toBe(409);
     expect(fake.requests.length).toBeGreaterThan(asked);
 
-    // Once the window has passed (the answers are ten minutes older), it is handled again.
-    await query(
-      database.url,
-      `update runner_commands set created_at = created_at - make_interval(secs => $2)
-       where session_id = $1`,
-      [from.id, PULL_REQUEST_REQUEST_WINDOW_MS / 1000 + 1],
-    );
+    // Once the window has passed (its requests are ten minutes older), it is handled again.
+    await age(from.id, PULL_REQUEST_REQUEST_WINDOW_MS / 1000 + 1);
     await from.request('later');
     expect(await from.runner.nextCommand('session.fail_pull_request')).toMatchObject({
       requestId: 'later',
       code: 'no_branch',
     });
+  });
+
+  it('reserves a place in the quota before the git host is asked, and keeps it over retries', async () => {
+    const from = await worker('host fails in a loop');
+    const pullRequests = server.app.get(PullRequestsService);
+    const all = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT + 1 }, (_, index) => index);
+    for (const index of all) await storeRequest(from.id, 2 + index, `failing-${index}`);
+    // The host refuses the server's token: an attempt fails, and the job will try again.
+    fake.failNext({ method: 'GET', path: /\/pulls$/, status: 401, times: 10_000 });
+    try {
+      for (const index of all.slice(0, PULL_REQUEST_REQUEST_LIMIT)) {
+        await expect(
+          pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0)),
+        ).rejects.toMatchObject({ code: 'host_unavailable' });
+      }
+      // None has an answer yet, and every one of them was sent to the host:
+      // the next request is refused without asking it.
+      expect(await answers(from.id)).toEqual([]);
+      const asked = fake.requests.length;
+      await pullRequests.answerRequest(
+        { sessionId: from.id, seq: 2 + PULL_REQUEST_REQUEST_LIMIT },
+        attempt(0),
+      );
+      expect(fake.requests).toHaveLength(asked);
+      expect(await codes(from.id)).toEqual(['rate_limited']);
+
+      // A retry of an admitted request keeps its place: it reaches the host again.
+      await expect(
+        pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(1)),
+      ).rejects.toMatchObject({ code: 'host_unavailable' });
+      expect(fake.requests.length).toBeGreaterThan(asked);
+    } finally {
+      fake.clearFaults();
+    }
+    // Its last attempt, the host being back, answers it.
+    await pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(3));
+    expect(await codes(from.id)).toEqual(['rate_limited', 'no_branch']);
+  });
+
+  it('admits exactly the quota when requests are handled at the same moment', async () => {
+    // Two server instances, or two workers of one, taking jobs together.
+    const from = await worker('asks from everywhere');
+    const pullRequests = server.app.get(PullRequestsService);
+    const all = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT + 5 }, (_, index) => index);
+    for (const index of all) await storeRequest(from.id, 2 + index, `together-${index}`);
+    await Promise.all(
+      all.map((index) =>
+        pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0)),
+      ),
+    );
+    const answered = await codes(from.id);
+    expect(answered.filter((code) => code === 'no_branch')).toHaveLength(
+      PULL_REQUEST_REQUEST_LIMIT,
+    );
+    expect(answered.filter((code) => code === 'rate_limited')).toHaveLength(5);
+  });
+
+  it('serves the agent again at the time it was told, whatever it asked meanwhile', async () => {
+    const from = await worker('asks far too often');
+    const pullRequests = server.app.get(PullRequestsService);
+    const handle = async (index: number): Promise<void> => {
+      await storeRequest(from.id, 2 + index, `burst-${index}`);
+      await pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0));
+    };
+    for (let index = 0; index < PULL_REQUEST_REQUEST_LIMIT; index++) await handle(index);
+    // It keeps asking, well after the requests that were served.
+    await sleep(1500);
+    for (let index = 10; index < 30; index++) await handle(index);
+    const stored = await answers(from.id);
+    expect(await codes(from.id)).toEqual([
+      ...Array.from({ length: PULL_REQUEST_REQUEST_LIMIT }, () => 'no_branch'),
+      ...Array.from({ length: 20 }, () => 'rate_limited'),
+    ]);
+    // Every refusal names the same time: when the oldest served request leaves the window.
+    const told = new Set(
+      stored.flatMap(({ command }) =>
+        'code' in command && command.code === 'rate_limited'
+          ? [/ask again after (\S+)$/.exec(command.message)?.[1] ?? '']
+          : [],
+      ),
+    );
+    expect(told.size).toBe(1);
+    const retryAt = Date.parse([...told][0] ?? '');
+    expect(retryAt).toBeGreaterThan(Date.now() + PULL_REQUEST_REQUEST_WINDOW_MS - 60_000);
+
+    // That time comes (everything the session did is that much older).
+    await age(from.id, (retryAt - Date.now()) / 1000 + 1);
+    await handle(30);
+    expect((await codes(from.id)).at(-1)).toBe('no_branch');
   });
 
   it('lets the database refuse a second answer to the same request', async () => {

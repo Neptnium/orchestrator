@@ -245,12 +245,19 @@ Code: `apps/server/src/pull-requests/`.
 - **Bounded.** A sandbox writes `pull_request.requested` events, and each
   one makes the server ask GitHub. So a request is handled only for a live
   session whose runner announced `pull_requests` (any other is dropped
-  before GitHub is asked), and at most 10 requests of a session are answered
-  in any 10 minutes (`PULL_REQUEST_REQUEST_LIMIT`): the next ones are
+  before GitHub is asked), and at most 10 requests of a session are sent to
+  GitHub in any 10 minutes (`PULL_REQUEST_REQUEST_LIMIT`): the next ones are
   answered `rate_limited`, with the time to ask again, without a call to
-  GitHub. The count is of the answers stored, dated by the database, not of
-  what events say. The user's route has no such limit, and still opens the
-  pull request of a session that ended or whose runner is older.
+  GitHub. A request takes its place before GitHub is asked: a row of
+  `session_pull_request_admissions`, written in one transaction under a lock
+  of the session, so two requests handled at the same moment cannot both
+  take the last place. It keeps that row when the job retries it, so a
+  failing GitHub costs one place per request, not none and not one per
+  attempt. A refused request has no row: the time a refusal names is the
+  time a place is free again, whatever was asked meanwhile. Rows are dated
+  by the database, not by what events say. The user's route has no such
+  limit, and still opens the pull request of a session that ended or whose
+  runner is older.
 - **The link only.** `session_pull_request_links` says which pull request
   belongs to a session (one per session), and how it came to be linked. The
   state of the pull request is not stored: that is the pull request sync's.

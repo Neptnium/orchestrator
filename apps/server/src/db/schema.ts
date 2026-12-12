@@ -277,6 +277,22 @@ export interface SessionPullRequestLinksTable {
   linked_at: GeneratedTimestamp;
 }
 
+/**
+ * Table `session_pull_request_admissions`: the requests of a session's agent
+ * for a pull request that the server let through to the git host.
+ *
+ * @remarks
+ * Written before the git host is asked, one row per session and request id:
+ * the rows of the last minutes are the session's quota. A retried request
+ * finds its row and keeps its place; a refused request has none.
+ */
+export interface SessionPullRequestAdmissionsTable {
+  session_id: string;
+  /** The agent's request id, from its `pull_request.requested` event. */
+  request_id: string;
+  admitted_at: GeneratedTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   users: UsersTable;
@@ -296,6 +312,7 @@ export interface Database extends NotificationTables {
   git_credential_issuances: GitCredentialIssuancesTable;
   session_branches: SessionBranchesTable;
   session_pull_request_links: SessionPullRequestLinksTable;
+  session_pull_request_admissions: SessionPullRequestAdmissionsTable;
 }
 
 /** A selected `sessions` row. */

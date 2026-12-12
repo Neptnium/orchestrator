@@ -38,15 +38,16 @@ import { openedPullRequestDetail } from './pull-request-detail.js';
 export const PULL_REQUEST_OPEN_TIMEOUT_MS = 45_000;
 
 /**
- * Most requests of one session's agent the server answers within
- * {@link PULL_REQUEST_REQUEST_WINDOW_MS}.
+ * Most requests of one session's agent the server sends to the git host
+ * within {@link PULL_REQUEST_REQUEST_WINDOW_MS}.
  *
  * @remarks
  * A sandbox writes `pull_request.requested` events, and each one makes the
  * server ask the git host. A worker asks once, and again after a refusal it
  * can fix (nothing pushed yet, nothing to merge): ten in ten minutes is far
- * above that, and bounds what a sandbox can make the server ask. The user's
- * route has no such limit.
+ * above that, and bounds what a sandbox can make the server ask. A request
+ * counts once, from the moment it is let through, whatever the host answers
+ * and however often it is retried. The user's route has no such limit.
  */
 export const PULL_REQUEST_REQUEST_LIMIT = 10;
 
@@ -173,9 +174,10 @@ interface Opened {
  *   unique index allows one per session and `requestId`.
  * - **Bounded.** A sandbox writes those events. They are handled only for a
  *   live session whose runner announced `pull_requests`, and at most
- *   {@link PULL_REQUEST_REQUEST_LIMIT} per session in
+ *   {@link PULL_REQUEST_REQUEST_LIMIT} per session reach the git host in
  *   {@link PULL_REQUEST_REQUEST_WINDOW_MS}; the next ones are answered
- *   `rate_limited` without a call to the git host.
+ *   `rate_limited` without a call to it. A request reserves its place
+ *   before the host is asked, atomically, and keeps it when it is retried.
  * - **The link only.** `session_pull_request_links` says which pull request
  *   belongs to the session. Its state on the git host (checks, reviews,
  *   mergeability) is the pull request sync's to read and store.
@@ -266,10 +268,11 @@ export class PullRequestsService {
    * request is handled only for a live session whose runner announced
    * `pull_requests`: any other is dropped before the git host is asked (the
    * user's route still opens the pull request of such a session). And at
-   * most {@link PULL_REQUEST_REQUEST_LIMIT} requests of a session are
-   * answered in {@link PULL_REQUEST_REQUEST_WINDOW_MS}: the next ones are
-   * answered `rate_limited` without asking the git host. The count is of
-   * the answers stored, on the database's clock, never of what events say.
+   * most {@link PULL_REQUEST_REQUEST_LIMIT} requests of a session are sent
+   * to the git host in {@link PULL_REQUEST_REQUEST_WINDOW_MS}: the next
+   * ones are answered `rate_limited` without asking it. A request takes its
+   * place in that quota before the host is asked and keeps it over the
+   * job's retries (`session_pull_request_admissions`).
    *
    * @param data - Session and seq of the event.
    * @param job - Claimed pg-boss attempt.
@@ -289,7 +292,7 @@ export class PullRequestsService {
       .where('id', '=', data.sessionId)
       .executeTakeFirst();
     if (session === undefined) return;
-    const admitted = await this.admit(session.id);
+    const admitted = await this.admit(session.id, requestId);
     if (admitted !== true) {
       this.logger.warn('pull request request not handled', {
         sessionId: session.id,
@@ -560,41 +563,66 @@ export class PullRequestsService {
   }
 
   /**
-   * Decides whether an agent's request is handled now.
+   * Decides whether an agent's request is sent to the git host, and reserves
+   * its place in the session's quota when it is.
    *
    * @remarks
-   * Every handled request ends with one stored answer (the session is live
-   * and its runner takes the command), so the answers of the last minutes
-   * are the count of what the session made the server ask. They are dated
-   * by the database; the `ts` of an event is the sandbox's.
+   * The place is taken here, before the git host is asked, in one
+   * transaction under a lock of the session: two requests handled at the
+   * same moment cannot both take the last one. It is taken once per request:
+   * an attempt that fails and is retried finds its row and goes on, so a
+   * failing host costs the quota one place per request, not none. Only
+   * these rows are counted, on the database's clock: a request that was
+   * refused has none, so the time a refusal names is the time a place is
+   * free again, whatever was asked meanwhile.
    *
    * @param sessionId - Session.
+   * @param requestId - The agent's request.
    * @returns True to handle it; false to drop it (no live runner that
    *   announced `pull_requests`); or the `rate_limited` failure to answer.
    */
-  private async admit(sessionId: string): Promise<boolean | PullRequestFailure> {
-    const sandboxId = await this.db.transaction().execute((tx) => this.runnerOf(tx, sessionId));
-    if (sandboxId === null) return false;
-    const recent = await this.db
-      .selectFrom('runner_commands')
-      .select((eb) => [eb.fn.countAll<string>().as('count'), eb.fn.min('created_at').as('oldest')])
-      .where('session_id', '=', sessionId)
-      .where('kind', 'in', ANSWER_KINDS)
-      // The answers to requests: not the link the user's route stores.
-      .where(sql<string>`command->>'requestId'`, 'is not', null)
-      .where(
-        'created_at',
-        '>',
-        sql<Date>`now() - make_interval(secs => ${PULL_REQUEST_REQUEST_WINDOW_MS / 1000})`,
-      )
-      .executeTakeFirstOrThrow();
-    if (Number(recent.count) < PULL_REQUEST_REQUEST_LIMIT) return true;
-    // When the oldest answer of the window leaves it.
-    const retryAt = new Date(new Date(recent.oldest).getTime() + PULL_REQUEST_REQUEST_WINDOW_MS);
-    return new PullRequestFailure(
-      'rate_limited',
-      `Too many pull requests asked for this session; ask again after ${retryAt.toISOString()}`,
-    );
+  private admit(sessionId: string, requestId: string): Promise<boolean | PullRequestFailure> {
+    return this.db.transaction().execute(async (tx) => {
+      if ((await this.runnerOf(tx, sessionId)) === null) return false;
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.pull_request.${sessionId}`}, 0))`.execute(
+        tx,
+      );
+      const held = await tx
+        .selectFrom('session_pull_request_admissions')
+        .select('request_id')
+        .where('session_id', '=', sessionId)
+        .where('request_id', '=', requestId)
+        .executeTakeFirst();
+      if (held !== undefined) return true;
+      const recent = await tx
+        .selectFrom('session_pull_request_admissions')
+        .select((eb) => [
+          eb.fn.countAll<string>().as('count'),
+          eb.fn.min('admitted_at').as('oldest'),
+        ])
+        .where('session_id', '=', sessionId)
+        .where(
+          'admitted_at',
+          '>',
+          sql<Date>`now() - make_interval(secs => ${PULL_REQUEST_REQUEST_WINDOW_MS / 1000})`,
+        )
+        .executeTakeFirstOrThrow();
+      if (Number(recent.count) >= PULL_REQUEST_REQUEST_LIMIT) {
+        // When the oldest admitted request of the window leaves it.
+        const retryAt = new Date(
+          new Date(recent.oldest).getTime() + PULL_REQUEST_REQUEST_WINDOW_MS,
+        );
+        return new PullRequestFailure(
+          'rate_limited',
+          `Too many pull requests asked for this session; ask again after ${retryAt.toISOString()}`,
+        );
+      }
+      await tx
+        .insertInto('session_pull_request_admissions')
+        .values({ session_id: sessionId, request_id: requestId })
+        .execute();
+      return true;
+    });
   }
 
   /**
