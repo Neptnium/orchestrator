@@ -32,8 +32,9 @@ const DRAIN_TIMEOUT_MS = 30_000;
  * connect (`null` when the session has none) and whenever the stored pull
  * request differs from the one last sent. A reconnecting client can catch
  * up with `Last-Event-ID`.
- * One page is replayed at a time. When the response buffer fills, all writes
- * and further replay reads wait for drain, with a deadline for slow readers.
+ * One byte-bounded page is replayed at a time. When the response buffer
+ * fills, all writes and further replay reads wait for drain, with a deadline
+ * for slow readers.
  * Postgres also revalidates the login session before data writes and once
  * per second while idle. The stream closes if that check fails or stalls.
  */
@@ -182,7 +183,7 @@ export class SessionStreamService {
           }
           if (isClosed() || !state.eventsPending) continue;
           state.eventsPending = false;
-          const events = await this.eventLog.listEvents(sessionId, cursor, PAGE);
+          const { events, hasMore } = await this.eventLog.listEvents(sessionId, cursor, PAGE);
           if (events.length > 0 && !(await checkAuth())) return;
           for (const event of events) {
             if (isClosed()) return;
@@ -191,7 +192,7 @@ export class SessionStreamService {
             );
             cursor = event.seq;
           }
-          if (events.length === PAGE) state.eventsPending = true;
+          if (hasMore) state.eventsPending = true;
         }
       } catch (error) {
         onError(error);

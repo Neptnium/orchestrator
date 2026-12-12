@@ -29,7 +29,8 @@ function fixture() {
         ts: timestamp,
       }),
     );
-    return Promise.resolve(events);
+    const nextAfter = events.at(-1)?.seq ?? after;
+    return Promise.resolve({ events, nextAfter, hasMore: nextAfter < historySize });
   });
   const detailById = vi.fn<SessionsService['detailById']>().mockResolvedValue(
     SessionDetailSchema.parse({

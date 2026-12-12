@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type EventBody,
+  type EventsPage,
   isServerEventType,
   isTerminalSessionStatus,
   nextSessionActivity,
@@ -24,6 +25,9 @@ import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { CommandsService } from '../sessions/commands.service.js';
+
+const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
 
 /** Result of ingesting a batch of runner events. */
 export interface IngestResult {
@@ -33,7 +37,7 @@ export interface IngestResult {
   closedReason: string | null;
   /** True when the batch skipped a seq: the runner must resynchronise. */
   gap: boolean;
-  /** Set when the batch breaks the protocol (nothing was stored): close the connection. */
+  /** Reason for a protocol error. A closed session may have stored a valid prefix. */
   rejected: string | null;
   /** Seq where the batch differs from the stored event (nothing was stored), or null. */
   conflictSeq: number | null;
@@ -49,6 +53,13 @@ interface SessionProjection {
   lastActivityAt: string;
 }
 
+interface StoredEvent {
+  seq: number;
+  type: string;
+  payload: unknown;
+  created_at: Date;
+}
+
 /**
  * The session event log: append-only, ordered by `seq`, idempotent on
  * `(session_id, seq)`.
@@ -56,9 +67,8 @@ interface SessionProjection {
  * @remarks
  * Every append locks the session row, applies the status and activity
  * projections ({@link nextSessionStatus}, {@link nextSessionActivity}),
- * moves `last_activity_at` to the event's `ts` and advances
- * `sessions.last_seq` in the same transaction, so the log, the status, the
- * activity and the high-water mark never disagree. A status the server sets
+ * moves `last_activity_at` to the event's `ts` and advances the seq and byte
+ * totals in the same transaction. A status the server sets
  * without an event goes through {@link EventLogService.setStatusWithoutEvent}:
  * this class is the only writer of the status and the activity.
  */
@@ -76,6 +86,7 @@ export class EventLogService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewProjection) private readonly reviews: ReviewProjection,
+    @Inject(CommandsService) private readonly commands: CommandsService,
   ) {
     this.logger = logger.child('event-log');
   }
@@ -111,7 +122,8 @@ export class EventLogService {
       payload: body.payload,
       ts: new Date().toISOString(),
     });
-    await this.insert(tx, sessionId, event);
+    const bytes = await this.insert(tx, sessionId, event);
+    if (bytes === null) throw new Error('Unconditional session event insert returned no row');
     await this.reviews.apply(tx, session, event);
     const status = nextSessionStatus(session.status, event.type);
     const projection = {
@@ -119,7 +131,13 @@ export class EventLogService {
       activity: nextSessionActivity(session.activity, status, event),
       lastActivityAt: event.ts,
     };
-    await this.advance(tx, session, event.seq, projection);
+    await this.advance(
+      tx,
+      session,
+      event.seq,
+      BigInt(session.history_bytes) + BigInt(bytes),
+      projection,
+    );
     await this.notifications.projectSessionEvent(tx, session, event, projection);
     return event;
   }
@@ -196,6 +214,7 @@ export class EventLogService {
       conflictSeq: null,
       superseded: false,
       notificationOwner: null as string | null,
+      rejected: null as string | null,
     };
     const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
     const clean = events.map(
@@ -232,11 +251,14 @@ export class EventLogService {
           return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
         }
         let lastSeq = session.last_seq;
+        const historyLimit = BigInt(this.config.history.maxSessionBytes);
+        let historyBytes = BigInt(session.history_bytes);
         let projection: SessionProjection | null = null;
         const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];
         let gap = false;
         let notificationOwner: string | null = null;
         let reviewWorkerId: string | null = null;
+        let rejected: string | null = null;
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
           if (event.seq !== lastSeq + 1) {
@@ -256,7 +278,25 @@ export class EventLogService {
           // live and this seq is new, so no rejected or duplicate event can
           // replace the bytes of a committed one.
           const stored = await this.offloadLargePayloads(prefix, event);
-          await this.insert(tx, sessionId, stored.event, stored.discardedOutputDigest);
+          const bytes = await this.insert(
+            tx,
+            sessionId,
+            stored.event,
+            stored.discardedOutputDigest,
+            historyLimit - historyBytes,
+          );
+          if (bytes === null) {
+            if (
+              prefix !== null &&
+              stored.event.type === 'tool.result' &&
+              stored.event.payload.blobKey !== null
+            ) {
+              await this.blobCleanup.enqueue(tx, `${prefix}/${event.seq.toString()}`);
+            }
+            rejected = HISTORY_BUDGET_EXCEEDED;
+            break;
+          }
+          historyBytes += BigInt(bytes);
           if (event.type === 'usage.updated') usageEvents.push(event);
           reviewWorkerId = (await this.reviews.apply(tx, session, stored.event)) ?? reviewWorkerId;
           if (event.type === 'session.configured') {
@@ -309,10 +349,27 @@ export class EventLogService {
             notificationOwner = session.owner_id;
           }
         }
-        const changed = projection !== null;
         if (projection !== null) {
           await projectUsageReports(tx, session, usageEvents);
-          await this.advance(tx, session, lastSeq, projection);
+          await this.advance(tx, session, lastSeq, historyBytes, projection);
+        }
+        if (rejected !== null) {
+          // Leave room for one server-owned termination marker even when the
+          // runner spent the entire allowance. It occupies the rejected seq.
+          await this.appendServerEvent(tx, sessionId, {
+            type: 'session.failed',
+            payload: { reason: 'protocol_error', message: rejected },
+          });
+          await this.commands.cancelPendingForSession(tx, sessionId);
+          await this.jobs.send(
+            'sandbox.stop',
+            { sandboxId, sessionId, reason: 'history_budget' },
+            { db: tx, singletonKey: `history-budget:${sessionId}` },
+          );
+          notificationOwner = session.owner_id;
+        }
+        const changed = projection !== null || rejected !== null;
+        if (changed) {
           // Checked again just before commit: a connection replaced while this
           // batch was being written (a blob, the rows) rolls it back. A
           // replacement registered during the commit itself waits for it
@@ -322,7 +379,8 @@ export class EventLogService {
         return {
           ...nothing,
           upToSeq: lastSeq,
-          closedReason: null,
+          closedReason: rejected,
+          rejected,
           gap,
           changed,
           notificationOwner,
@@ -343,7 +401,7 @@ export class EventLogService {
       upToSeq: result.upToSeq,
       closedReason: result.closedReason,
       gap: result.gap,
-      rejected: null,
+      rejected: result.rejected,
       conflictSeq: result.conflictSeq,
       superseded: result.superseded,
     };
@@ -363,37 +421,65 @@ export class EventLogService {
   }
 
   /**
-   * Reads events after a seq.
+   * Reads a contiguous byte- and count-bounded page after a seq.
    *
    * @param sessionId - Session.
    * @param after - Exclusive lower bound (0 for the beginning).
    * @param limit - Maximum number of events.
    * @param db - Connection or transaction to read with.
-   * @returns Events in seq order.
+   * @returns The page and its continuation cursor. A first event too large for
+   *   the page is represented by a small error event at the same sequence.
    */
   async listEvents(
     sessionId: string,
     after: number,
     limit: number,
     db: DbOrTx = this.db,
-  ): Promise<SessionEvent[]> {
-    const rows = await db
-      .selectFrom('session_events')
-      .select(['seq', 'type', 'payload', 'created_at'])
-      .where('session_id', '=', sessionId)
-      .where('seq', '>', after)
-      .orderBy('seq')
-      .limit(limit)
-      .execute();
-    return rows.map(
-      (row) =>
-        ({
-          seq: row.seq,
-          type: row.type,
-          payload: row.payload,
-          ts: row.created_at.toISOString(),
-        }) as SessionEvent,
-    );
+  ): Promise<EventsPage> {
+    const maxBytes = this.config.history.maxPageBytes;
+    // Rank sizes only, with one extra row to establish whether replay should
+    // continue. The oversized head never sends its original payload to pg.
+    const { rows } = await sql<StoredEvent & { omitted: boolean; has_more: boolean }>`
+      with candidates as (
+        select seq, event_bytes from session_events
+        where session_id = ${sessionId} and seq > ${after}
+        order by seq limit ${limit + 1}
+      ), ranked as (
+        select seq, event_bytes,
+          sum(event_bytes) over (order by seq rows unbounded preceding) as page_bytes,
+          row_number() over (order by seq) as position,
+          count(*) over () as candidate_count
+        from candidates
+      )
+      select event.seq, event.type, event.created_at,
+        case when ranked.event_bytes <= ${maxBytes} then event.payload end as payload,
+        ranked.event_bytes > ${maxBytes} as omitted,
+        ranked.position < ranked.candidate_count as has_more
+      from ranked join session_events event on event.session_id = ${sessionId} and event.seq = ranked.seq
+      where ranked.position <= ${limit} and (ranked.page_bytes <= ${maxBytes} or ranked.position = 1)
+      order by event.seq
+    `.execute(db);
+    const last = rows.at(-1);
+    return {
+      events: rows.map((row) =>
+        row.omitted
+          ? {
+              seq: row.seq,
+              ts: row.created_at.toISOString(),
+              type: 'agent.error',
+              payload: {
+                turnId: null,
+                code: 'history_event_too_large',
+                message:
+                  'A stored event was omitted because it exceeds the history page byte limit.',
+                fatal: false,
+              },
+            }
+          : toSessionEvent(row),
+      ),
+      nextAfter: last?.seq ?? after,
+      hasMore: last?.has_more ?? false,
+    };
   }
 
   /**
@@ -404,8 +490,13 @@ export class EventLogService {
    * @returns The event, or null.
    */
   async getEvent(sessionId: string, seq: number): Promise<SessionEvent | null> {
-    const [event] = await this.listEvents(sessionId, seq - 1, 1);
-    return event?.seq === seq ? event : null;
+    const row = await this.db
+      .selectFrom('session_events')
+      .select(['seq', 'type', 'payload', 'created_at'])
+      .where('session_id', '=', sessionId)
+      .where('seq', '=', seq)
+      .executeTakeFirst();
+    return row === undefined ? null : toSessionEvent(row);
   }
 
   /**
@@ -578,25 +669,30 @@ export class EventLogService {
     sessionId: string,
     event: SessionEvent,
     discardedOutputDigest: string | null = null,
-  ): Promise<void> {
-    await tx
-      .insertInto('session_events')
-      .values({
-        session_id: sessionId,
-        seq: event.seq,
-        type: event.type,
-        payload: JSON.stringify(event.payload),
-        discarded_output_digest: discardedOutputDigest,
-        created_at: event.ts,
-      })
-      .onConflict((oc) => oc.columns(['session_id', 'seq']).doNothing())
-      .execute();
+    byteAllowance: bigint | null = null,
+  ): Promise<number | null> {
+    // Use the same byte measurement as the generated column and check it
+    // before inserting. All writers hold the session row lock.
+    const fits =
+      byteAllowance === null
+        ? sql`true`
+        : sql`session_event_bytes(candidate.payload) <= ${byteAllowance.toString()}::bigint`;
+    const { rows } = await sql<{ event_bytes: number }>`
+      insert into session_events (session_id, seq, type, payload, discarded_output_digest, created_at)
+      select ${sessionId}, ${event.seq}, ${event.type}, candidate.payload, ${discardedOutputDigest}, ${event.ts}
+      from (select ${JSON.stringify(event.payload)}::jsonb as payload) candidate
+      where ${fits}
+      on conflict (session_id, seq) do nothing
+      returning event_bytes
+    `.execute(tx);
+    return rows[0]?.event_bytes ?? null;
   }
 
   private async advance(
     tx: Tx,
     session: SessionRow,
     lastSeq: number,
+    historyBytes: bigint,
     projection: SessionProjection,
   ): Promise<void> {
     const { status } = projection;
@@ -604,6 +700,7 @@ export class EventLogService {
       .updateTable('sessions')
       .set({
         last_seq: lastSeq,
+        history_bytes: historyBytes.toString(),
         status,
         activity: projection.activity,
         last_activity_at: projection.lastActivityAt,
@@ -653,6 +750,15 @@ export class EventLogService {
       };
     }
   }
+}
+
+function toSessionEvent(row: StoredEvent): SessionEvent {
+  return {
+    seq: row.seq,
+    type: row.type,
+    payload: row.payload,
+    ts: row.created_at.toISOString(),
+  } as SessionEvent;
 }
 
 /**

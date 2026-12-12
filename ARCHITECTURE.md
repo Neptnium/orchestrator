@@ -331,7 +331,10 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   `/api/runner`. Docker authentication also checks the direct TCP peer
   against the running container's current address on the sandbox network.
   A runner can only write to sessions attached to its sandbox, and only ask
-  git credentials for them.
+  git credentials for them. A session has a Postgres history budget (64 MiB by
+  default). A runner event that exceeds the remaining budget fails that session
+  with a recorded reason. REST history and SSE replay also limit the bytes per
+  page, with a marker for any event too large to show.
 - **Orchestrator tools**: the runner only carries the calls. The server
   believes a request only for a session attached to the sandbox of the
   runner's token, serves it only when that session is an orchestrator

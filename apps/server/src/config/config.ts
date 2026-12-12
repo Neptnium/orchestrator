@@ -112,6 +112,17 @@ const ConfigSchema = z.object({
   ORCH_AGENT_DETACH_GRACE_MS: z.string().optional(),
   ORCH_AGENT_STOP_GRACE_MS: z.string().optional(),
   ORCH_EVENT_BUS: z.enum(['memory']).default('memory'),
+  ORCH_SESSION_HISTORY_PAGE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .max(4 * 1024 ** 2)
+    .default(4 * 1024 ** 2),
+  ORCH_SESSION_HISTORY_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(64 * 1024 ** 2),
   ORCH_BLOB_STORE: z.enum(['local']).default('local'),
   ORCH_BLOB_DIR: z.string().default('/var/lib/orch/blobs'),
   ORCH_BLOB_MAX_OBJECT_BYTES: z.coerce
@@ -271,6 +282,8 @@ export interface AppConfig {
   agentCredentials: { claudeCodeOauthToken: string | null };
   /** Event bus implementation. */
   eventBus: 'memory';
+  /** Byte limits for stored session history and each page sent to a reader. */
+  history: { maxSessionBytes: number; maxPageBytes: number };
   /** Blob store settings. */
   blob: {
     store: 'local';
@@ -376,6 +389,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     },
     agentCredentials: { claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null },
     eventBus: c.ORCH_EVENT_BUS,
+    history: {
+      maxSessionBytes: c.ORCH_SESSION_HISTORY_MAX_BYTES,
+      maxPageBytes: c.ORCH_SESSION_HISTORY_PAGE_MAX_BYTES,
+    },
     blob: {
       store: c.ORCH_BLOB_STORE,
       dir: c.ORCH_BLOB_DIR,

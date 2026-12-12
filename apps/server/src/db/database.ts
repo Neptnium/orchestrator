@@ -14,6 +14,7 @@ import * as reviews from './migrations/0010-reviews.js';
 import * as git from './migrations/0011-git.js';
 import * as orchestrator from './migrations/0012-orchestrator.js';
 import * as pullRequests from './migrations/0013-pull-requests.js';
+import * as historyBudget from './migrations/0014-history-budget.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -49,6 +50,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0011-git': git,
   '0012-orchestrator': orchestrator,
   '0013-pull-requests': pullRequests,
+  '0014-history-budget': historyBudget,
 };
 
 /** Receives errors of idle pooled connections. */

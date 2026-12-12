@@ -13,8 +13,8 @@ export interface JobPayloads {
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
   'sandbox.provision': { sandboxId: string };
-  /** Stop a session's sandbox after a stop request. */
-  'sandbox.stop': { sandboxId: string; sessionId: string; reason: 'user' };
+  /** Stop an unused sandbox after a stop request or history budget exhaustion. */
+  'sandbox.stop': { sandboxId: string; sessionId: string; reason: 'user' | 'history_budget' };
   /** Reconcile a finished review or scan for incomplete lifecycle work. */
   'reviews.reconcile': { stage: 'scan' } | { stage: 'recover' | 'effects' | 'stop'; runId: string };
   /** Open the pull request an agent asked for: the `pull_request.requested` event at `seq`. */
