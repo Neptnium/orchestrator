@@ -1,4 +1,4 @@
-import { fixtureId } from './ids.ts';
+import { fixtureId } from '../../shared/ids.ts';
 
 /*
  * Rich-timeline histories (docs/protocol.md, "Rich timeline") of two SPEC

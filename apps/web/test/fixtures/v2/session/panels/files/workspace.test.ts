@@ -16,7 +16,7 @@ import {
   sessionDetail,
   workerBySlug,
   type MockResponse,
-} from './index';
+} from '../../../index';
 
 /**
  * Calls a workspace route of the mock API.

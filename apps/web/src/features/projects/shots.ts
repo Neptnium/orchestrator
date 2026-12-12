@@ -1,0 +1,81 @@
+import type { ShotGroup } from '../../../scripts/shots';
+import { fixtureSessionPath } from '../../../test/fixtures/v2/shared/sessions.ts';
+import { project } from '../../../test/fixtures/v2/shared/project.ts';
+
+/**
+ * Selector of a sidebar session row's link.
+ *
+ * @param slug - Fixture slug (`elf-run`).
+ * @returns The selector.
+ */
+function sidebarRow(slug: string): string {
+  return `nav[aria-label="Main"] a[href="${fixtureSessionPath(slug)}"]`;
+}
+
+/** Layout preference showing every session of cctf-2 in the sidebar (no "Show more"). */
+const ALL_CCTF_SESSIONS = { [`shell.sessions.${project.id}.showAll`]: 'true' };
+
+export default [
+  {
+    order: 50,
+    shots: [
+      // Projects in the sidebar: SPEC's ten sessions (one selected, one hovered with its card).
+      {
+        name: 'projects-sidebar',
+        mockup: 'V2Navigation.html',
+        route: fixtureSessionPath('star-trails'),
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: ALL_CCTF_SESSIONS,
+        hover: sidebarRow('santa-badge'),
+      },
+      {
+        name: 'projects-hover-card',
+        mockup: 'V2Navigation.html',
+        route: `/projects/${project.id}`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: ALL_CCTF_SESSIONS,
+        hover: sidebarRow('star-trails'),
+      },
+      {
+        name: 'projects-collapsed',
+        mockup: 'V2Navigation.html',
+        route: `/projects/${project.id}`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { [`shell.project.${project.id}.open`]: 'false' },
+      },
+      {
+        name: 'projects-sidebar-hidden',
+        route: `/projects/${project.id}`,
+        viewports: ['desktop'],
+        fullPage: false,
+        storage: { 'shell.sidebarOpen': 'false' },
+      },
+      { name: 'project-page', route: `/projects/${project.id}`, fullPage: false },
+      { name: 'archived-sessions', route: '/archived', fullPage: false },
+      {
+        name: 'create-project',
+        route: '/',
+        fullPage: false,
+        clicks: ['button[aria-label="Add project"]'],
+        viewports: ['desktop'],
+      },
+      {
+        name: 'new-project-task',
+        route: `/projects/${project.id}`,
+        fullPage: false,
+        clicks: ['header button[aria-label="New task"]'],
+      },
+      {
+        name: 'projects-mobile-drawer',
+        mockup: 'V2MobileBoard.html',
+        route: '/',
+        viewports: ['mobile'],
+        fullPage: false,
+        clicks: ['button[aria-label="Open navigation"]'],
+      },
+    ],
+  },
+] satisfies readonly ShotGroup[];

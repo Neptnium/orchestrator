@@ -12,8 +12,8 @@ import {
   type WorkspaceGitSummary,
   type WorkspaceListing,
 } from '@app/protocol';
-import type { MockResponse } from './mock-api.ts';
-import { workerBySlug } from './sessions.ts';
+import type { MockResponse } from '../../../contracts.ts';
+import { workerBySlug } from '../../../shared/sessions.ts';
 
 /*
  * The workspace of the cctf-2 sessions, as the runner would list it

@@ -1,13 +1,9 @@
 /*
- * V2 sample content (docs/design/v2/SPEC.md): the account, the cctf-2 project
- * and its board, the worker sessions of SPEC's table and their events, an
- * archived session, the project stream snapshots, and a mock of the API
- * built on them. Every object goes through its protocol
- * schema, so defaults apply and a protocol change that breaks them fails at
- * load. The screenshot harness (scripts/screenshots.mjs) loads them with
- * Vite's module runner, which resolves `@app/protocol` like the app does.
+ * Compatibility exports for existing fixture consumers. New consumers can
+ * import data from its owner. The harness discovers routes and stream fixtures
+ * independently of these exports.
  */
-export { account } from './account.ts';
+export { account } from './auth/account.ts';
 export {
   LONG_TITLE,
   boardProjectStreams,
@@ -15,39 +11,25 @@ export {
   emptyProject,
   stateWorkers,
   statesProject,
-} from './board.ts';
-export type { StateWorkerFixture } from './board.ts';
-export { composerSessionBySlug, composerSessions, queuedAttachment } from './composer.ts';
-export type { ComposerSessionFixture } from './composer.ts';
-export { FIXTURE_NOW, fixtureId, fixtureTime } from './ids.ts';
-export {
-  CREATED_PROJECT_ID,
-  CREATED_SESSION_ID,
-  createdProject,
-  createdSession,
-  drivers,
-  mockApiResponse,
-  sessionStreams,
-  uploadedAttachment,
-} from './mock-api.ts';
+} from './board/data.ts';
+export type { StateWorkerFixture } from './board/data.ts';
 export type {
   MockApiOptions,
   MockRequest,
   MockResponse,
   SessionStreamFixture,
-} from './mock-api.ts';
-export { project, projectRecord } from './project.ts';
-export { projectSnapshot, projectStreams } from './project-streams.ts';
-export type { V2ProjectFixture } from './project.ts';
+} from './contracts.ts';
+export { mockApiResponse, updateMockScenario } from './mock-api.ts';
+export { CREATED_PROJECT_ID, createdProject } from './projects/mutations.ts';
+export { projectSnapshot } from './projects/project-streams.ts';
+export { drivers, uploadedAttachment } from './session/composer/catalog.ts';
 export {
-  archivedWorkers,
-  board,
-  sessionDetail,
-  sessionEvents,
-  workerBySlug,
-  workers,
-} from './sessions.ts';
-export type { V2Stage, V2WorkerFixture } from './sessions.ts';
+  composerSessionBySlug,
+  composerSessions,
+  queuedAttachment,
+} from './session/composer/data.ts';
+export type { ComposerSessionFixture } from './session/composer/data.ts';
+export { CREATED_SESSION_ID, createdSession } from './session/mutations.ts';
 export {
   BINARY_FILE,
   MODIFIED_FILE,
@@ -58,4 +40,17 @@ export {
   workspaceGitSummary,
   workspaceListing,
   workspaceResponse,
-} from './workspace.ts';
+} from './session/panels/files/workspace.ts';
+export { FIXTURE_NOW, fixtureId, fixtureTime } from './shared/ids.ts';
+export { project, projectRecord } from './shared/project.ts';
+export type { V2ProjectFixture } from './shared/project.ts';
+export {
+  archivedWorkers,
+  board,
+  sessionDetail,
+  sessionEvents,
+  workerBySlug,
+  workers,
+} from './shared/sessions.ts';
+export type { V2Stage, V2WorkerFixture } from './shared/sessions.ts';
+export { projectStreams, sessionStreams } from './streams.ts';

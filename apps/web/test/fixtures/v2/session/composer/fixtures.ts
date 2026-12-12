@@ -1,0 +1,45 @@
+import {
+  AttachmentRefSchema,
+  DriverInfoSchema,
+  queuedPrompts,
+  type CommandAccepted,
+} from '@app/protocol';
+import type { FixtureContribution } from '../../contracts.ts';
+import { error, json } from '../../responses.ts';
+import { fixtureId } from '../../shared/ids.ts';
+import { sessionEndpoint } from '../route.ts';
+import { drivers, uploadedAttachment } from './catalog.ts';
+import { composerSessions, queuedAttachment } from './data.ts';
+
+export default {
+  samples: [
+    { name: 'drivers', schema: DriverInfoSchema.array(), value: drivers },
+    { name: 'queued attachment', schema: AttachmentRefSchema, value: queuedAttachment },
+    { name: 'uploaded attachment', schema: AttachmentRefSchema, value: uploadedAttachment },
+  ],
+  sessionStreams: () =>
+    Object.fromEntries(
+      composerSessions.map(({ detail, events }) => [
+        detail.id,
+        { status: detail, events: [...events] },
+      ]),
+    ),
+  routes: [
+    { method: 'GET', path: '/api/drivers', respond: () => json(200, drivers) },
+    { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },
+    sessionEndpoint('POST', /\/(?:prompts|cancel)/, () =>
+      json(202, { commandId: fixtureId(4, 99) } satisfies CommandAccepted),
+    ),
+    sessionEndpoint('POST', /\/config/, () =>
+      json(202, { commandId: fixtureId(4, 97) } satisfies CommandAccepted),
+    ),
+    sessionEndpoint('DELETE', /\/prompts\/(.*)/, (session, _request, match) => {
+      // Like the server: 409 when the event log shows the prompt is not queued.
+      const commandId = decodeURIComponent(match[2]!);
+      if (!queuedPrompts(session.events).some((prompt) => prompt.commandId === commandId)) {
+        return error(409, 'Conflict', 'Prompt is not queued');
+      }
+      return json(202, { commandId: fixtureId(4, 96) } satisfies CommandAccepted);
+    }),
+  ],
+} satisfies FixtureContribution;

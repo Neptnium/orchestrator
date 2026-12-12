@@ -17,10 +17,10 @@ import {
   type SessionStatus,
   type SessionSummary,
 } from '@app/protocol';
-import type { StatusTone } from '../../../src/ui/tone.ts';
+import type { StatusTone } from '../../../../src/ui/tone.ts';
 import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
 import { project } from './project.ts';
-import { RICH_HISTORIES } from './timeline.ts';
+import { RICH_HISTORIES } from '../session/timeline/data.ts';
 
 /*
  * Every object here goes through its protocol schema (`parse`), so the
@@ -575,4 +575,14 @@ export function sessionDetail(fixture: V2WorkerFixture): SessionDetail {
  */
 export function sessionEvents(fixture: V2WorkerFixture): SessionEvent[] {
   return [...fixture.events];
+}
+
+/**
+ * Route of a fixture session's page.
+ *
+ * @param slug - Fixture slug (`elf-run`).
+ * @returns The path.
+ */
+export function fixtureSessionPath(slug: string): string {
+  return `/sessions/${workerBySlug(slug).summary.id}`;
 }

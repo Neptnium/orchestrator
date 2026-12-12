@@ -1,0 +1,25 @@
+import type { ProjectSnapshot } from '@app/protocol';
+import type { SessionStreamFixture } from './contracts.ts';
+import { fixtureContributions } from './discovery.ts';
+
+/**
+ * Session status snapshots and events for the mock EventSource, by session id.
+ *
+ * @returns Streams contributed by the discovered fixture modules.
+ */
+export function sessionStreams(): Record<string, SessionStreamFixture> {
+  const streams: Record<string, SessionStreamFixture> = {};
+  for (const fixture of fixtureContributions) Object.assign(streams, fixture.sessionStreams?.());
+  return streams;
+}
+
+/**
+ * Project snapshots for the mock EventSource, by scope.
+ *
+ * @returns Snapshots contributed by the discovered fixture modules.
+ */
+export function projectStreams(): Record<string, ProjectSnapshot> {
+  const snapshots: Record<string, ProjectSnapshot> = {};
+  for (const fixture of fixtureContributions) Object.assign(snapshots, fixture.projectStreams?.());
+  return snapshots;
+}

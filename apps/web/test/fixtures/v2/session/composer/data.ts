@@ -13,8 +13,8 @@ import {
   type SessionEvent,
   type SessionStatus,
 } from '@app/protocol';
-import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from './ids.ts';
-import { project } from './project.ts';
+import { FIXTURE_NOW_MINUTES, fixtureId, fixtureTime } from '../../shared/ids.ts';
+import { project } from '../../shared/project.ts';
 
 /*
  * Sessions drawn by the composer's screenshots and tests (V2Composer.html):

@@ -1,0 +1,70 @@
+import { SessionSummarySchema, type EventsPage } from '@app/protocol';
+import type { FixtureContribution } from '../contracts.ts';
+import { error, json, noContent, noRoute } from '../responses.ts';
+import { archivedWorkers, sessionDetail, sessionEvents, workers } from '../shared/sessions.ts';
+import { createdSession, patchedSession } from './mutations.ts';
+import { sessionEndpoint } from './route.ts';
+
+/** All workers and the archived session, in fixture order. */
+const sampleWorkers = [...workers, ...archivedWorkers];
+
+export default {
+  samples: [
+    {
+      name: 'worker summaries',
+      schema: SessionSummarySchema.array(),
+      value: sampleWorkers.map(({ summary }) => summary),
+    },
+  ],
+  sessionStreams: () =>
+    Object.fromEntries(
+      sampleWorkers.map((fixture) => [
+        fixture.summary.id,
+        { status: sessionDetail(fixture), events: sessionEvents(fixture) },
+      ]),
+    ),
+  routes: [
+    {
+      method: 'POST',
+      path: '/api/sessions',
+      respond: ({ body }) => json(201, createdSession(body)),
+    },
+    {
+      method: 'GET',
+      path: '/api/sessions',
+      respond: ({ searchParams }) => {
+        // `projectId` is a project id or `none` (project-less sessions); newest first.
+        const scope = searchParams.get('projectId');
+        const archived = searchParams.get('archived') === 'true';
+        const summaries = (archived ? archivedWorkers : workers)
+          .map((fixture) => fixture.summary)
+          .filter((summary) => scope === null || (summary.projectId ?? 'none') === scope)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        return json(200, summaries);
+      },
+    },
+    sessionEndpoint('GET', '', ({ status }) => json(200, status)),
+    sessionEndpoint('PATCH', '', ({ status }, { body }) => json(200, patchedSession(status, body))),
+    sessionEndpoint('GET', /\/events/, (session, { searchParams }) => {
+      const after = Number(searchParams.get('after') ?? '0');
+      const limit = Number(searchParams.get('limit') ?? '500');
+      const rest = session.events.filter((event) => event.seq > after);
+      const events = rest.slice(0, limit);
+      const page: EventsPage = {
+        events,
+        nextAfter: events.at(-1)?.seq ?? after,
+        hasMore: rest.length > events.length,
+      };
+      return json(200, page);
+    }),
+    sessionEndpoint('POST', /\/stop/, ({ status }) =>
+      json(202, { ...status, status: 'stopping', activity: 'stopping' }),
+    ),
+    sessionEndpoint('DELETE', '', ({ status }) =>
+      ['stopped', 'crashed', 'failed'].includes(status.status)
+        ? noContent()
+        : error(409, 'Conflict', 'Stop the session before deleting it'),
+    ),
+    sessionEndpoint(undefined, /(?:\/.*)?/, (_session, request) => noRoute(request)),
+  ],
+} satisfies FixtureContribution;
