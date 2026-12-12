@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type { SessionDetail, SessionEvent } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -73,6 +74,18 @@ function output(size: number, seq = 2): Extract<SessionEvent, { type: 'tool.resu
     },
   };
 }
+
+it('F21: registers blob cleanup in the next sequential migration slot', async () => {
+  const db = server.app.get<Db>(DATABASE);
+  const { rows } = await sql<{
+    name: string;
+  }>`select name from kysely_migration order by name`.execute(db);
+  const index = rows.findIndex(({ name }) => name.endsWith('-blob-deletions'));
+  expect(index).toBeGreaterThan(0);
+  const previous = Number.parseInt(rows[index - 1]!.name, 10);
+  const next = String(previous + 1).padStart(4, '0');
+  expect(rows[index]?.name).toBe(`${next}-blob-deletions`);
+});
 
 it('F21: rejects a chunked event above the UTF-8 byte budget before ingest', async () => {
   const { sessionId, runner } = await attached();
