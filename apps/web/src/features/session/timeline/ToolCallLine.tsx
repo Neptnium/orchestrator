@@ -7,7 +7,7 @@ import { Spinner } from '../../../ui/Spinner';
 import { toolOutputPath } from './api';
 import { CollapsedLine } from './CollapsedLine';
 import type { ToolCallItem } from './items';
-import { lineCounts, toolInputText, toolLabel, touchedPaths } from './labels';
+import { inputRepeatsPaths, lineCounts, toolInputText, toolLabel, touchedPaths } from './labels';
 import { LineCounts } from './LineCounts';
 
 /** Leading icon of each tool kind. */
@@ -76,7 +76,8 @@ function OutputPart({ output, below }: { output: string; below: boolean }) {
 
 /**
  * The files a call touches, as the head rows of its block (the "Wrote
- * r5.md" form): file icon, full path, lines written.
+ * r5.md" form): file icon, full path (with the line it reported), lines
+ * written.
  *
  * @param props - The call.
  * @returns The rows, or nothing when no path is known.
@@ -88,14 +89,16 @@ function FileRows({ call }: { call: ToolCallItem }) {
     <ul className="m-0 list-none border-b border-line p-0">
       {paths.map((path) => {
         const counts = lineCounts({ files: call.files.filter((file) => file.path === path) });
+        const line = call.paths.find((entry) => entry.path === path)?.line ?? null;
+        const where = line === null ? path : `${path}:${line}`;
         return (
           <li
             key={path}
-            title={path}
+            title={where}
             className="mono flex min-h-[34px] items-center gap-2 px-4 text-code text-ink-3 [&+&]:border-t [&+&]:border-line"
           >
             <Icon name={KIND_ICONS[call.toolKind]} size={13} className="flex-none" />
-            <span className="clip min-w-0">{path}</span>
+            <span className="clip min-w-0">{where}</span>
             {counts !== null && (
               <LineCounts added={counts.added} removed={counts.removed} className="ml-auto" />
             )}
@@ -108,16 +111,19 @@ function FileRows({ call }: { call: ToolCallItem }) {
 
 /**
  * The expanded block of a tool call: the files it touches (file kinds), its
- * command or input, its output (cut when long), and a footer with the exit
- * code, the duration and the link to a truncated output's full text.
+ * command or input (left out when it only names the files above), its
+ * output (cut when long), and a footer with the exit code, the duration and
+ * the link to a truncated output's full text.
  *
  * @param props - Session id and call.
  * @returns The block.
  */
 export function CommandBlock({ sessionId, call }: { sessionId: string; call: ToolCallItem }) {
-  const fileHead = FILE_KINDS.has(call.toolKind) && touchedPaths(call).length > 0;
-  // With the files shown, a read, move or delete's input only repeats the path.
-  const input = !fileHead || call.toolKind === 'edit' ? toolInputText(call) : '';
+  const paths = touchedPaths(call);
+  const fileHead = FILE_KINDS.has(call.toolKind) && paths.length > 0;
+  // A read, move or delete whose input only names the files shown above leaves it out.
+  const repeats = fileHead && call.toolKind !== 'edit' && inputRepeatsPaths(call.input, paths);
+  const input = repeats ? '' : toolInputText(call);
   const duration = call.endedAt === null ? null : Date.parse(call.endedAt) - Date.parse(call.ts);
   const facts: { text: string; failed: boolean }[] = [];
   if (call.exitCode !== null)

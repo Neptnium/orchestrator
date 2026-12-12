@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ToolCallItem } from './items';
 import {
   fileName,
+  inputRepeatsPaths,
   isFilePath,
   lineCounts,
   splitPath,
@@ -190,6 +191,22 @@ describe('toolInputText', () => {
     ],
   ])('shows %s', (_name, overrides, expected) => {
     expect(toolInputText(call(overrides))).toBe(expected);
+  });
+});
+
+describe('inputRepeatsPaths', () => {
+  it.each<[string, unknown, string[], boolean]>([
+    ['no input', undefined, ['a.md'], true],
+    ['the path as a string', 'a.md', ['a.md'], true],
+    ['only the path', { file_path: 'a.md' }, ['a.md'], true],
+    ['both paths of a move', { source: 'a.md', destination: 'b.md' }, ['a.md', 'b.md'], true],
+    ['a read range', { file_path: 'a.md', offset: 42, limit: 3 }, ['a.md'], false],
+    ['another path', { file_path: 'b.md' }, ['a.md'], false],
+    ['another string', { file_path: 'a.md', pattern: 'TODO' }, ['a.md'], false],
+    ['a nested value', { file_path: 'a.md', options: { recursive: true } }, ['a.md'], false],
+    ['an array', ['a.md'], ['a.md'], false],
+  ])('%s: %s', (_name, input, paths, expected) => {
+    expect(inputRepeatsPaths(input, paths)).toBe(expected);
   });
 });
 

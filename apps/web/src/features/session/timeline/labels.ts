@@ -159,6 +159,23 @@ export function toolInputText(
   return formatToolInput(input);
 }
 
+/**
+ * Tells whether a tool input says nothing beyond the paths its file rows
+ * show (`{ file_path }`, a move's two paths), so the block can leave it out.
+ * Anything else (a read range, a pattern, a nested option) keeps the input.
+ *
+ * @param input - The call's input.
+ * @param paths - The paths shown in the file rows.
+ * @returns True when the input is empty, one of the paths, or an object
+ *   whose every value is one of them.
+ */
+export function inputRepeatsPaths(input: unknown, paths: readonly string[]): boolean {
+  if (input === undefined || input === null) return true;
+  if (typeof input === 'string') return paths.includes(input);
+  if (typeof input !== 'object' || Array.isArray(input)) return false;
+  return Object.values(input).every((value) => typeof value === 'string' && paths.includes(value));
+}
+
 /** File extensions an inline code span may end with to be drawn as a file chip. */
 const FILE_EXTENSIONS = new Set(
   (

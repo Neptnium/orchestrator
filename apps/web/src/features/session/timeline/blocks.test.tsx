@@ -161,6 +161,45 @@ describe('ToolGroup', () => {
     expect(controlled(line).hidden).toBe(true);
   });
 
+  it('keeps a read range visible, and drops an input that only repeats the path', () => {
+    const read = (key: string, input: unknown) =>
+      toolCall({
+        key,
+        toolCallId: key,
+        name: 'Read',
+        title: 'Read solve.py',
+        toolKind: 'read',
+        input,
+        command: null,
+        paths: [{ path: 'challenges/solve.py', line: 42 }],
+        output: 'def latitude(trail_deg, minutes):',
+        exitCode: null,
+      });
+    show(
+      <>
+        <ToolGroup
+          sessionId={SESSION_ID}
+          item={group([read('e1', { file_path: 'challenges/solve.py', offset: 42, limit: 3 })])}
+        />
+        <ToolGroup
+          sessionId={SESSION_ID}
+          item={group([read('e2', { file_path: 'challenges/solve.py' })])}
+        />
+      </>,
+    );
+    const [ranged, whole] = Array.from(document.querySelectorAll('button')).filter((b) =>
+      b.textContent.includes('Read solve.py'),
+    );
+    click(ranged!);
+    click(whole!);
+    const rangedBlock = controlled(ranged!);
+    expect(rangedBlock.querySelector('li')?.textContent).toBe('challenges/solve.py:42');
+    expect(rangedBlock.querySelector('pre[aria-label="Read input"]')?.textContent).toBe(
+      '{\n  "file_path": "challenges/solve.py",\n  "offset": 42,\n  "limit": 3\n}',
+    );
+    expect(controlled(whole!).querySelector('pre[aria-label="Read input"]')).toBeNull();
+  });
+
   it('shows a single call as its own line, with a spinner while it runs', () => {
     show(
       <ToolGroup
