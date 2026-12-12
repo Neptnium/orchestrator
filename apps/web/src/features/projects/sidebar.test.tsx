@@ -18,8 +18,10 @@ import {
   CREATED_SESSION_ID,
   FIXTURE_NOW,
   createdSession,
+  fixtureTime,
   project,
   projectRecord,
+  projectSnapshot,
   workerBySlug,
   workers,
   type MockRequest,
@@ -477,6 +479,36 @@ describe('project page', () => {
     expect(main.querySelectorAll('li')).toHaveLength(9);
     expect(hasText('https://git.example.com/you/cctf-2.git', main)).toBe(true);
     expect(document.title).toContain('cctf-2');
+  });
+
+  it('shows a restore at once, even while the project stream reconnects', async () => {
+    const archived = { ...projectRecord(), archivedAt: fixtureTime(60) };
+    const snapshot = projectSnapshot(project.id)!;
+    const app = await renderApp({
+      route: PROJECT_ROUTE,
+      projectStreams: { [project.id]: { ...snapshot, project: archived } },
+      respond: (request) => {
+        if (request.method !== 'GET') return undefined;
+        if (request.pathname === `/api/projects/${project.id}`) return json(archived);
+        if (request.pathname === '/api/projects') return json([archived]);
+        return undefined;
+      },
+    });
+    const main = document.querySelector('main')!;
+    await waitFor(() => hasText('This project is archived', main));
+    expect(named<HTMLButtonElement>('header button', 'New task')?.disabled).toBe(true);
+    // The stream drops; REST still works and the restore answers (newer record).
+    act(() => {
+      projectStream(app, project.id).fail();
+    });
+    click(named<HTMLButtonElement>('main button', 'Restore project')!);
+    await waitFor(() => !hasText('This project is archived', main));
+    expect(named<HTMLButtonElement>('header button', 'New task')?.disabled).toBe(false);
+    // The reconnection's snapshot is older than the restore: it does not undo it.
+    await waitFor(() => app.projectStreams.length === 2, 3000);
+    await settle();
+    expect(hasText('This project is archived', main)).toBe(false);
+    expect(named('nav a', 'cctf-2')).not.toBeNull();
   });
 
   it('says when the project does not exist', async () => {

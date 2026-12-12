@@ -1,10 +1,5 @@
-import {
-  APP_DISPLAY_NAME,
-  sessionDisplayTitle,
-  type Project,
-  type SessionSummary,
-} from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { APP_DISPLAY_NAME, sessionDisplayTitle, type SessionSummary } from '@app/protocol';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { formatAge, formatDateTime } from '../../lib/format';
@@ -13,14 +8,13 @@ import { useNow } from '../../lib/use-now';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
-import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
-import { setProjectArchived } from './api';
+import { ArchivedBanner } from './ArchivedBanner';
 import { ProjectAvatar } from './ProjectAvatar';
 import { ProjectTaskButton } from './ProjectTaskButton';
-import { projectKeys, projectQuery } from './queries';
+import { projectQuery } from './queries';
 import { sessionDisplayState, sidebarOrder } from './session-state';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { useProjectStream } from './use-project-stream';
@@ -85,45 +79,6 @@ function ProjectSessionRow({ session, now }: { session: SessionSummary; now: num
   );
 }
 
-/**
- * Banner of an archived project, with the button restoring it.
- *
- * @param props - The project.
- * @returns The banner.
- */
-function ArchivedBanner({ project }: { project: Project }) {
-  const queryClient = useQueryClient();
-  const restore = useMutation({
-    mutationFn: () => setProjectArchived(project.id, false),
-    onSuccess: (restored) => {
-      queryClient.setQueryData(projectKeys.project(restored.id), restored);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list });
-    },
-  });
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded-card border border-line bg-surface px-4 py-3">
-      <Icon name="archive" className="flex-none text-ink-3" />
-      <p className="m-0 min-w-0 flex-1 text-ui text-ink-2">
-        This project is archived: it is hidden from the sidebar and takes no new tasks.
-      </p>
-      <Button
-        icon="undo"
-        disabled={restore.isPending}
-        onClick={() => {
-          restore.mutate();
-        }}
-      >
-        Restore project
-      </Button>
-      {restore.isError && (
-        <p role="alert" className="m-0 w-full text-secondary text-red">
-          {errorMessage(restore.error)}
-        </p>
-      )}
-    </div>
-  );
-}
-
 /** Props of {@link ProjectPage}. */
 export interface ProjectPageProps {
   /** Project to show. */
@@ -142,7 +97,10 @@ export function ProjectPage({ projectId }: ProjectPageProps) {
   const stream = useProjectStream(projectId);
   const query = useQuery(projectQuery(projectId));
   const now = useNow(AGE_RESOLUTION_MS);
-  const project = stream?.data?.project ?? query.data;
+  // The detail query first: it keeps the newer copy (by `updatedAt`) of the
+  // stream's frames and of answers such as a restore, which the stream's own
+  // snapshot misses while it reconnects.
+  const project = query.data ?? stream?.data?.project ?? undefined;
   const sessions = stream?.data?.sessions;
   const name = project?.name;
 
