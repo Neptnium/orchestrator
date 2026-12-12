@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { SessionDetail, SessionEvent } from '@app/protocol';
 import { onlineManager } from '@tanstack/react-query';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, settle, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, press } from '../../../test/dom';
@@ -14,6 +15,7 @@ import {
   type MockResponse,
   type SessionStreamFixture,
 } from '../../../test/fixtures/v2';
+import { error } from '../../../test/fixtures/v2/responses';
 
 afterEach(() => {
   cleanup();
@@ -92,6 +94,21 @@ function messageBox(): HTMLTextAreaElement {
   const box = document.querySelector<HTMLTextAreaElement>('form textarea');
   if (box === null) throw new Error('No composer');
   return box;
+}
+
+/**
+ * A button of the side panel, by its text.
+ *
+ * @param panel - The side panel.
+ * @param text - Button text.
+ * @returns The button.
+ */
+function panelButton(panel: Element, text: string): HTMLButtonElement {
+  const found = Array.from(panel.querySelectorAll('button')).find(
+    (button) => button.textContent === text,
+  );
+  if (found === undefined) throw new Error(`No panel button "${text}"`);
+  return found;
 }
 
 describe('session page', () => {
@@ -349,6 +366,88 @@ describe('session page', () => {
     expect(named<HTMLButtonElement>('button', 'Cancel')?.disabled).toBe(false);
     press(dialog, 'Escape');
     await waitFor(() => document.querySelector('[role="dialog"]') === null);
+  });
+
+  it('shows a requested stop on Stop, the composer and the task strip before the status does', async () => {
+    const fixture = workerBySlug('santa-badge');
+    const detail = sessionDetail(fixture);
+    const path = `/api/sessions/${detail.id}`;
+    // Snapshot and reopened streams (the Info tab follows an ended session) show the last status sent.
+    const stream: SessionStreamFixture = { status: detail, events: sessionEvents(fixture) };
+    let answer!: (response: MockResponse) => void;
+    const { streams } = await renderApp({
+      route: routeOf('santa-badge'),
+      streams: { [detail.id]: stream },
+      respond: ({ method, pathname }) => {
+        if (method === 'GET' && pathname === path) return json(200, stream.status);
+        if (method !== 'POST' || pathname !== `${path}/stop`) return undefined;
+        return new Promise<MockResponse>((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    const showStatus = (status: 'stopping' | 'stopped') => {
+      stream.status = { ...detail, status, activity: status };
+      act(() => {
+        streams[0]?.send('status', stream.status);
+      });
+    };
+    click(named<HTMLButtonElement>('button', 'Info')!);
+    const panel = await waitFor(() => document.querySelector('aside'));
+    await waitFor(() => named('button', 'Stop task'));
+    expect(messageBox().disabled).toBe(false);
+    click(panelButton(panel, 'Stop'));
+    await waitFor(() => document.querySelector('[role="dialog"]'));
+    click(named<HTMLButtonElement>('button', 'Stop session')!);
+
+    // From the click, while the request is on its way.
+    await waitFor(() => messageBox().disabled);
+    expect(messageBox().placeholder).toBe('The session is stopping…');
+    expect(named('button', 'Stop task')).toBeNull();
+
+    // The server answers with the status from before the runner detaches.
+    answer(json(202, detail));
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    await settle();
+    const stop = panelButton(panel, 'Stopping…');
+    expect(stop.disabled).toBe(true);
+    expect(stop.getAttribute('aria-busy')).toBe('true');
+    expect(hasText('Stopping the agent, then removing the sandbox.', panel)).toBe(true);
+    expect(messageBox().disabled).toBe(true);
+    expect(messageBox().placeholder).toBe('The session is stopping…');
+    expect(named('button', 'Stop task')).toBeNull();
+
+    showStatus('stopping');
+    await settle();
+    expect(panelButton(panel, 'Stopping…').disabled).toBe(true);
+    expect(messageBox().disabled).toBe(true);
+    showStatus('stopped');
+    await waitFor(() => panelButton(panel, 'Stop').disabled);
+    expect(messageBox().placeholder).toBe('This session has ended.');
+  });
+
+  it('restores Stop, the composer and the task strip when the stop request fails', async () => {
+    const detail = sessionDetail(workerBySlug('santa-badge'));
+    await renderApp({
+      route: routeOf('santa-badge'),
+      respond: ({ method, pathname }) =>
+        method === 'POST' && pathname === `/api/sessions/${detail.id}/stop`
+          ? error(503, 'Service Unavailable', 'The server is shutting down')
+          : undefined,
+    });
+    click(named<HTMLButtonElement>('button', 'Info')!);
+    const panel = await waitFor(() => document.querySelector('aside'));
+    await waitFor(() => named('button', 'Stop task'));
+    click(panelButton(panel, 'Stop'));
+    const dialog = await waitFor(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    click(named<HTMLButtonElement>('button', 'Stop session')!);
+
+    await waitFor(() => hasText('The server is shutting down', dialog));
+    const stop = panelButton(panel, 'Stop');
+    expect(stop.disabled).toBe(false);
+    expect(stop.hasAttribute('aria-busy')).toBe(false);
+    expect(messageBox().disabled).toBe(false);
+    expect(named('button', 'Stop task')).not.toBeNull();
   });
 
   it('links a truncated tool output to its full text', async () => {
