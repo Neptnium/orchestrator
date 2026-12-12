@@ -254,7 +254,8 @@ export class SessionStore {
     /** Bytes of `events.jsonl` known to hold complete, durable lines. */
     private fileSize: number,
     private oldestSeq: number,
-    private readonly maxLogBytes: number,
+    /** Byte budget of `events.jsonl`: no event line larger than this can be appended. */
+    readonly maxLogBytes: number,
     private readonly log: Logger,
   ) {
     this.processed = new Set(state.processedCommandIds);

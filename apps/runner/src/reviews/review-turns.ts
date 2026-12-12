@@ -25,8 +25,9 @@ export interface ReviewTurnsDeps {
   /** Turns whose `review.submitted` is in the session's log (kept current by the store). */
   submittedTurnIds: ReadonlySet<string>;
   /**
-   * Largest serialized event payload the runner can deliver, in UTF-8 bytes
-   * (the session's event budget, below the server's chunk limit).
+   * Largest serialized event payload the runner can record and deliver, in
+   * UTF-8 bytes: the smaller of the session's event budget (below the
+   * server's chunk limit) and what one line of the event log can hold.
    */
   payloadBudget: number;
   /** Logger bound to the session. */

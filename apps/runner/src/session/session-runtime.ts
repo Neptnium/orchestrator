@@ -67,6 +67,9 @@ export const RESTARTED_DURING_TURN = 'runner restarted during the turn';
 /** Longest error message copied into an event (git can be verbose). */
 const MAX_ERROR_MESSAGE_LENGTH = 2000;
 
+/** Room left for an event line's envelope (seq, type, ts) around its payload, in bytes. */
+const EVENT_LINE_ENVELOPE_BYTES = 1024;
+
 /** Deadline of one push detection (local git reads), in milliseconds. */
 export const PUSH_DETECTION_TIMEOUT_MS = 30_000;
 
@@ -223,7 +226,12 @@ export class SessionRuntime {
       gitDir: () => this.gitDir,
       hasBranch: () => session.branch !== undefined,
       submittedTurnIds: deps.store.recovered.reviewSubmittedTurnIds,
-      payloadBudget: deps.eventPayloadBytes ?? MAX_EVENT_PAYLOAD_CHARS,
+      // What can be delivered and what fits the event log, whichever is
+      // smaller (the log line also holds seq, type and ts).
+      payloadBudget: Math.min(
+        deps.eventPayloadBytes ?? MAX_EVENT_PAYLOAD_CHARS,
+        deps.store.maxLogBytes - EVENT_LINE_ENVELOPE_BYTES,
+      ),
       log: deps.log,
     });
     this.credentials =

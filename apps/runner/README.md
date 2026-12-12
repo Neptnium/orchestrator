@@ -171,7 +171,7 @@ without running the agent: no submission, so the server fails the run.
 ```
 
 `summary`, `comments` and a comment's `line` may be left out; unknown
-fields are refused. The document may take up to `MAX_REVIEW_DOCUMENT_BYTES` (about 5.4 MB, enough for the largest valid review written with the most JSON escaping); a larger one is refused, never cut. A review whose `review.submitted` event would exceed the runner's event budget (below the server's chunk limit, `ORCH_RUNNER_CHUNK_MAX_BYTES`) is refused too (exit 2), so the agent can shorten it: the server could not take that event. `submit_review --help` prints the format and an example.
+fields are refused. The document may take up to `MAX_REVIEW_DOCUMENT_BYTES` (about 5.4 MB, enough for the largest valid review written with the most JSON escaping); a larger one is refused, never cut. A review whose `review.submitted` event would exceed what the runner can record and deliver (the smaller of its event budget, below the server's chunk limit `ORCH_RUNNER_CHUNK_MAX_BYTES`, and one line of the event log, `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`) is refused too (exit 2), and the turn goes on, so the agent can shorten it. `submit_review --help` prints the format and an example.
 The command relays the document over the tool socket; the runner, not the
 caller, checks it: the protocol's schemas and limits (`reviews.ts`), an
 approval without a blocking comment, each `path` a file of `headCommit` and
