@@ -21,6 +21,8 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   /** Look; `ghost` by default. */
   variant?: ButtonVariant;
+  /** Give a form action a minimum 40px target on phones. */
+  touchTarget?: boolean;
   /** Leading 16px icon. */
   icon?: IconName;
   /**
@@ -40,6 +42,7 @@ export interface ButtonProps extends ComponentPropsWithRef<'button'> {
  */
 export function Button({
   variant = 'ghost',
+  touchTarget = false,
   icon,
   iconDot,
   type = 'button',
@@ -53,6 +56,7 @@ export function Button({
       className={cx(
         'inline-flex h-[34px] flex-none items-center rounded-control text-ui whitespace-nowrap',
         VARIANT_CLASSES[variant],
+        touchTarget && 'mobile:min-h-10 mobile:min-w-10',
         className,
       )}
       {...rest}

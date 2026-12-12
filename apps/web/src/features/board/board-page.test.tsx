@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { BOARD_STATE_INFO, type SessionSummary } from '@app/protocol';
+import { act } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -27,6 +28,7 @@ import {
   type MockRequest,
   type MockResponse,
 } from '../../../test/fixtures/v2';
+import { json } from '../../../test/fixtures/v2/responses';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { boardStatePresentation } from './board-state';
 import { BoardColumn } from './BoardColumn';
@@ -148,6 +150,46 @@ async function renderBoard(options: { mobile?: boolean } = {}) {
 }
 
 describe('board page', () => {
+  it('switches by board width, keeps desktop search and restores the chosen stage', async () => {
+    let reportWidth: (() => void) | undefined;
+    let width = 460;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          this.callback = callback;
+        }
+        callback: () => void;
+        observe(element: HTMLElement) {
+          if (element.parentElement?.id !== 'main') return;
+          element.getBoundingClientRect = () => new DOMRect(0, 0, width, 460);
+          reportWidth = this.callback;
+        }
+        disconnect() {}
+      },
+    );
+    await renderBoard();
+    expect(columnNames()).toHaveLength(0);
+    const stage = await waitFor(() =>
+      document.querySelector<HTMLButtonElement>('[role="tab"][id$="-ready"]'),
+    );
+    click(stage);
+    typeInto(searchInput(), 'no matching session');
+    const panel = document.querySelector('[role="tabpanel"]');
+    expect(panel?.getAttribute('data-board-stage')).toBe('ready');
+    expect(panel?.textContent).toContain('No matches');
+
+    width = 960;
+    act(() => reportWidth?.());
+    expect(columnNames()).toHaveLength(4);
+    width = 959;
+    act(() => reportWidth?.());
+    expect(document.querySelector('[role="tab"][aria-selected="true"]')).toBe(
+      document.querySelector('[role="tab"][id$="-ready"]'),
+    );
+    expect(searchInput().value).toBe('no matching session');
+  });
+
   it('shows the cctf-2 workers in four columns, as V2Board.html', async () => {
     await renderBoard();
     expect(document.querySelector('h1')?.textContent).toBe('Board');
@@ -485,6 +527,23 @@ describe('board page on phones', () => {
     expect(selectedTab().textContent).toContain('Ready');
     press(selectedTab(), 'Home');
     expect(selectedTab().textContent).toContain('Building');
+  });
+
+  it('switches projects directly from the phone board header', async () => {
+    const { router } = await renderApp({
+      route: boardPath(project.id),
+      mobile: true,
+      respond: ({ pathname }) =>
+        pathname === '/api/projects' ? json(200, [projectRecord(), emptyProject]) : undefined,
+    });
+    const trigger = document.querySelector<HTMLButtonElement>('header [aria-haspopup="menu"]');
+    expect(trigger?.getAttribute('aria-label')).toBe('Switch project: cctf-2');
+    click(trigger!);
+    const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find(
+      (element) => element.textContent.includes(emptyProject.name),
+    );
+    click(item!);
+    await waitFor(() => router.state.location.pathname === boardPath(emptyProject.id));
   });
 
   it('gives focus to the selected tab when a focused card leaves its stage', async () => {

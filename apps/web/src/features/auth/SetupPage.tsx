@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
+import { flushSync } from 'react-dom';
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { APP_DISPLAY_NAME } from '@app/protocol';
 import { ApiRequestError, errorMessage } from '../../lib/http';
@@ -53,8 +54,14 @@ export function SetupPage() {
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setChecked(true);
-    if (password.length < MIN_PASSWORD_LENGTH || confirm !== password) return;
+    if (password.length < MIN_PASSWORD_LENGTH || confirm !== password) {
+      const form = event.currentTarget;
+      flushSync(() => {
+        setChecked(true);
+      });
+      form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      return;
+    }
     mutation.mutate({ token: token.trim(), email: email.trim(), password });
   };
 
@@ -139,10 +146,11 @@ export function SetupPage() {
             )}
           </p>
           <Button
+            touchTarget
             type="submit"
             variant="primary"
             disabled={mutation.isPending}
-            className="h-10 w-full justify-center"
+            className="w-full justify-center"
           >
             {mutation.isPending ? 'Creating the account…' : 'Create account'}
           </Button>

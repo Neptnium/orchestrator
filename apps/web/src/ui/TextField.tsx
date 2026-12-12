@@ -14,7 +14,7 @@ export interface TextFieldProps extends ComponentPropsWithRef<'input'> {
 }
 
 /**
- * Labelled text input of SPEC.md: surface fill, line-strong border, radius 8,
+ * Labelled text input of SPEC.md: surface fill, a high-contrast border, radius 8,
  * 34px, 14px text, ink-3 placeholder. Label, hint and error styles are derived.
  *
  * @param props - Native input props, label, hint and error.
@@ -48,7 +48,7 @@ export function TextField({
         aria-describedby={describedBy === '' ? undefined : describedBy}
         className={cx(
           'h-[34px] w-full min-w-0 rounded-control border bg-surface px-2.5 text-ui text-ink placeholder:text-ink-3 disabled:text-ink-4 disabled:opacity-60',
-          error === null ? 'border-line-strong' : 'border-red',
+          error === null ? 'border-input-stroke' : 'border-red',
         )}
         {...input}
       />

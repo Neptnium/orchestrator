@@ -66,17 +66,24 @@ export function ConfirmDialog({
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button ref={cancelRef} onClick={onClose} disabled={pending} className="h-10 px-3.5">
+          <Button
+            touchTarget
+            ref={cancelRef}
+            onClick={onClose}
+            disabled={pending}
+            className="px-3.5"
+          >
             Cancel
           </Button>
           <Button
+            touchTarget
             variant="primary"
             onClick={onConfirm}
             disabled={pending}
             className={
               destructive
-                ? 'h-10 border-transparent! bg-red! shadow-none! enabled:hover:brightness-110'
-                : 'h-10'
+                ? 'border-transparent! bg-red! shadow-none! enabled:hover:brightness-110'
+                : undefined
             }
           >
             {pending ? pendingLabel : confirmLabel}

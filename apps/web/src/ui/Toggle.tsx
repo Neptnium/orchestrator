@@ -24,6 +24,8 @@ export interface ToggleProps extends Omit<
    * label (a settings row does that).
    */
   label?: string;
+  /** Expand the phone target to 52 × 44 around the track. */
+  touchTarget?: boolean;
   /** Size; `md` by default. */
   size?: ToggleSize;
 }
@@ -42,6 +44,7 @@ export function Toggle({
   onCheckedChange,
   label,
   size = 'md',
+  touchTarget = false,
   type = 'button',
   className,
   onClick,
@@ -59,9 +62,8 @@ export function Toggle({
         if (!event.defaultPrevented) onCheckedChange(!checked);
       }}
       className={cx(
-        'inline-flex flex-none items-center rounded-pill border-0 p-0.5 transition-colors disabled:opacity-50 motion-reduce:transition-none',
-        dims.track,
-        checked ? 'bg-ink' : 'bg-control-off',
+        'inline-flex flex-none items-center justify-center rounded-pill border-0 bg-transparent p-0 disabled:opacity-50',
+        touchTarget && 'mobile:h-11 mobile:w-13',
         className,
       )}
       {...rest}
@@ -69,11 +71,19 @@ export function Toggle({
       <span
         aria-hidden="true"
         className={cx(
-          'block rounded-full transition-transform motion-reduce:transition-none',
-          dims.knob,
-          checked ? cx('bg-on-light', dims.on) : 'bg-ink',
+          'inline-flex flex-none items-center rounded-pill p-0.5 transition-colors motion-reduce:transition-none',
+          dims.track,
+          checked ? 'bg-ink' : 'bg-control-off',
         )}
-      />
+      >
+        <span
+          className={cx(
+            'block rounded-full transition-transform motion-reduce:transition-none',
+            dims.knob,
+            checked ? cx('bg-on-light', dims.on) : 'bg-ink',
+          )}
+        />
+      </span>
     </button>
   );
 }

@@ -18,7 +18,6 @@ import { Spinner } from '../../../../ui/Spinner';
 import { Toggle } from '../../../../ui/Toggle';
 import { Tooltip } from '../../../../ui/Tooltip';
 import { driversQuery } from '../../queries';
-import { PHONE_HIT_AREA } from './ReviewComments';
 import { FieldButton, InlineAlert, ReviewSection, RunStatus } from './ReviewParts';
 import { reviewErrorCode } from './api';
 import {
@@ -125,11 +124,12 @@ function AutoReviewRow({ session }: AutoReviewRowProps) {
               size={24}
               iconSize={14}
               muted
-              className={PHONE_HIT_AREA}
+              className="mobile:min-h-10 mobile:min-w-10"
             />
           )}
         </Tooltip>
         <Toggle
+          touchTarget
           label={info.label}
           checked={session.automation.autoReview}
           aria-disabled={autoReview.isPending ? true : undefined}
@@ -137,7 +137,7 @@ function AutoReviewRow({ session }: AutoReviewRowProps) {
             // Stays focusable while the change is on its way; a second press waits.
             if (!autoReview.isPending) autoReview.mutate(checked);
           }}
-          className={cx('ml-auto aria-disabled:opacity-50', PHONE_HIT_AREA)}
+          className="ml-auto aria-disabled:opacity-50"
         />
       </div>
       <InlineAlert

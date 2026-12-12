@@ -23,6 +23,8 @@
   --color-surface-2: #26272c;
   --color-surface-3: #2e3036;
   --color-line: rgba(255, 255, 255, 0.07);
+  /* A resting form control boundary needs at least 3:1 against its fill. */
+  --color-input-stroke: #72757d;
   --color-line-strong: rgba(255, 255, 255, 0.12);
   /* Derived: border of popovers, modals, dropdown triggers and plan cards. */
   --color-line-raised: rgba(255, 255, 255, 0.09);

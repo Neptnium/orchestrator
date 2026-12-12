@@ -8,17 +8,19 @@ import {
   type Project,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiRequestError, errorMessage } from '../../lib/http';
 import { ContentPanel } from '../../shell/ContentPanel';
 import type { TopBarPage } from '../../shell/extensions';
 import { useShellLayout } from '../../shell/layout';
 import { TopBar } from '../../shell/TopBar';
+import { Icon } from '../../ui/Icon';
+import { Menu } from '../../ui/Menu';
 import { Spinner } from '../../ui/Spinner';
 import { ArchivedBanner } from '../projects/ArchivedBanner';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
-import { projectQuery, scopeSessionsQuery } from '../projects/queries';
+import { projectQuery, projectsQuery, scopeSessionsQuery } from '../projects/queries';
 import { useProjectBoard } from '../projects/use-project-stream';
 import { handleCardNavigation, selectedStageTab, useKeepCardFocus } from './board-focus';
 import { filterBoard } from './board-filter';
@@ -53,19 +55,49 @@ interface PhoneTitleProps {
 }
 
 /**
- * The phone top bar's title (V2MobileBoard.html): the project's avatar and
- * name, for "Board" alone does not say which project.
+ * The phone board heading and project switcher (V2MobileBoard.html).
  *
  * @param props - The project.
- * @returns The `h1`.
+ * @returns The heading and the project menu.
  */
 function PhoneTitle({ project }: PhoneTitleProps) {
+  const navigate = useNavigate();
+  const { data: projects } = useQuery(projectsQuery());
+  if (project === null) return <h1 className="m-0 truncate px-2 text-section">Board</h1>;
+
+  const choices = (projects ?? []).filter(
+    (candidate) => candidate.id === project.id || candidate.archivedAt === null,
+  );
+  if (!choices.some((candidate) => candidate.id === project.id)) choices.unshift(project);
   return (
-    <h1 className="m-0 flex min-w-0 items-center gap-2 px-2 text-section">
-      {project !== null && <ProjectAvatar project={project} size={20} />}
-      <span className="truncate">{project?.name ?? 'Board'}</span>
-      {project !== null && <span className="sr-only"> board</span>}
-    </h1>
+    <div className="min-w-0">
+      <h1 className="sr-only">{project.name} board</h1>
+      <Menu
+        label="Projects"
+        value={project.id}
+        items={choices.map((candidate) => ({
+          value: candidate.id,
+          label: candidate.name,
+          leading: <ProjectAvatar project={candidate} size={20} />,
+        }))}
+        onSelect={(projectId) => {
+          if (projectId !== project.id)
+            void navigate({ to: '/projects/$projectId/board', params: { projectId } });
+        }}
+        renderTrigger={(trigger) => (
+          <button
+            {...trigger}
+            type="button"
+            aria-label={`Switch project: ${project.name}`}
+            className="hov flex h-11 max-w-full items-center gap-2 rounded-control border-0 bg-transparent px-2 text-section text-ink"
+          >
+            <ProjectAvatar project={project} size={20} />
+            <span className="truncate">{project.name}</span>
+            <Icon name="chevron-down" size={14} className="shrink-0 text-ink-3" />
+          </button>
+        )}
+      />
+    </div>
   );
 }
 
@@ -103,6 +135,9 @@ function isNotFound(error: unknown): boolean {
   return error instanceof ApiRequestError && error.status === 404;
 }
 
+/** Four columns need 240px each, including their card padding and divider. */
+const MIN_COLUMNS_WIDTH = 4 * 240;
+
 /** Props of {@link BoardPage}. */
 export interface BoardPageProps {
   /** Project id. */
@@ -112,8 +147,8 @@ export interface BoardPageProps {
 /**
  * The board of a project (`/projects/$projectId/board`): four columns of
  * worker sessions by stage, built from the project stream and kept live by
- * it, with a search field in the top bar. On phones a tab strip picks the
- * stage (V2MobileBoard.html).
+ * it, with a search field in the desktop top bar. A tab strip picks the
+ * stage on phones and whenever the board cannot fit all four columns.
  *
  * @remarks
  * Before the stream's first snapshot the columns show placeholders. If the
@@ -163,7 +198,25 @@ export function BoardPage({ projectId }: BoardPageProps) {
   );
   const announcement = useMoveAnnouncement(board);
   const containerRef = useRef<HTMLDivElement>(null);
-  useKeepCardFocus(containerRef, board, selectedStageTab);
+  const [narrow, setNarrow] = useState(false);
+  const staged = isMobile || narrow;
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (container === null) return;
+    const measure = (): void => {
+      const width = container.getBoundingClientRect().width;
+      setNarrow(width > 0 && width < MIN_COLUMNS_WIDTH);
+    };
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    measure();
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+  const focusVersion = useMemo(() => ({ board, staged }), [board, staged]);
+  useKeepCardFocus(containerRef, focusVersion, selectedStageTab);
 
   const projectName = project?.name ?? null;
   useEffect(() => {
@@ -207,10 +260,11 @@ export function BoardPage({ projectId }: BoardPageProps) {
         </p>
       </BoardMessage>
     );
-  } else if (isMobile) {
+  } else if (staged) {
     content = (
       <MobileBoard
         columns={view?.columns ?? null}
+        searching={view?.searching ?? false}
         selected={stage}
         onSelect={setStage}
         project={project}
@@ -221,7 +275,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
       <div
         aria-busy={loading}
         onKeyDown={handleCardNavigation}
-        className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(4,minmax(240px,1fr))] grid-rows-[minmax(0,1fr)] overflow-x-auto"
+        className="grid min-h-0 min-w-0 flex-1 grid-cols-4 grid-rows-[minmax(0,1fr)]"
       >
         {BOARD_STAGES.map((columnStage, index) => {
           const column = view?.columns.find((candidate) => candidate.stage === columnStage);

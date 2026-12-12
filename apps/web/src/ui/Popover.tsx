@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { cx } from './cx';
-import { focusFirst } from './focus';
+import { focusFirst, tabbableElements } from './focus';
 import { PopoverSurface } from './PopoverSurface';
 import { Portal } from './Portal';
 import { useAnchoredPosition, type Placement } from './use-anchored-position';
@@ -11,7 +11,7 @@ import { useFocusReturn } from './use-focus-return';
 export interface PopoverProps {
   /** Whether it is shown. */
   open: boolean;
-  /** Called when it should close (Escape, press outside). */
+  /** Called when it should close (Escape, press or focus outside). */
   onClose: () => void;
   /** Element it is anchored to (usually the button that opened it). */
   anchorRef: RefObject<HTMLElement | null>;
@@ -31,8 +31,8 @@ export interface PopoverProps {
 
 /**
  * Frosted, anchored, non-modal dialog (notifications, pickers). It moves focus
- * inside on open, closes on Escape and on a press outside, and gives focus back
- * to where it was (the anchor when nothing had focus). On a short window it is
+ * inside on open, closes on Escape or when focus or a press moves outside, and
+ * returns to the anchor when dismissed from inside. On a short window it is
  * capped to the room beside its anchor and its content scrolls; its children
  * are laid out in a column, so a list with `overflow-y-auto` can scroll under
  * a fixed header. Give such a list a minimum height of about one row (the
@@ -57,8 +57,14 @@ export function Popover({
 }: PopoverProps) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   useAnchoredPosition(open, anchorRef, surfaceRef, { placement, offset });
-  useDismiss({ open, onDismiss: onClose, floatingRef: surfaceRef, anchor: anchorRef });
-  useFocusReturn(open, surfaceRef, undefined, anchorRef);
+  useDismiss({
+    open,
+    onDismiss: onClose,
+    floatingRef: surfaceRef,
+    anchor: anchorRef,
+    outsideFocus: true,
+  });
+  useFocusReturn(open, surfaceRef, anchorRef);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +75,21 @@ export function Popover({
     else initial.focus();
   }, [open, initialFocusRef]);
 
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const surface = event.currentTarget;
+    const target = event.target as Node;
+    if (event.key !== 'Tab' || event.defaultPrevented || !surface.contains(target)) return;
+    const stops = tabbableElements(surface);
+    const boundary = event.shiftKey ? (stops[0] ?? surface) : (stops.at(-1) ?? surface);
+    if (target !== boundary && !(event.shiftKey && target === surface)) return;
+
+    // The portal sits at the end of the document. Resume the browser's
+    // sequential navigation at the opener, or land on it when going back.
+    if (event.shiftKey) event.preventDefault();
+    anchorRef.current?.focus();
+    onClose();
+  };
+
   if (!open) return null;
   return (
     <Portal>
@@ -77,6 +98,7 @@ export function Popover({
         role="dialog"
         aria-label={label}
         tabIndex={-1}
+        onKeyDown={onKeyDown}
         className={cx(
           // Capped to the room on its side (see useAnchoredPosition): content
           // scrolls inside; a child with min-h-0 can scroll alone.

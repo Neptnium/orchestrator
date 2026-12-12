@@ -33,7 +33,7 @@ export function ProjectTaskButton({ projectId }: ProjectTaskButtonProps) {
       onClick={() => {
         openProjectTask(projectId);
       }}
-      className="mobile:h-10"
+      className="mobile:h-11"
     >
       Task
     </Button>

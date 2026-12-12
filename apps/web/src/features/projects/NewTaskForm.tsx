@@ -212,10 +212,10 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
-        <Button onClick={onCancel} disabled={mutation.isPending} className="h-10 px-3.5">
+        <Button touchTarget onClick={onCancel} disabled={mutation.isPending} className="px-3.5">
           Cancel
         </Button>
-        <Button type="submit" variant="primary" disabled={mutation.isPending} className="h-10">
+        <Button touchTarget type="submit" variant="primary" disabled={mutation.isPending}>
           {mutation.isPending ? 'Starting…' : 'Start task'}
         </Button>
       </div>

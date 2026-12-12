@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, type RefObject } from 'react';
 import { resolveAnchor, type AnchorSource } from './use-anchored-position';
 
 /** Why an overlay asks to close. */
-export type DismissReason = 'escape' | 'outside';
+export type DismissReason = 'escape' | 'outside' | 'focus-outside';
 
 /** An open overlay: answers whether a node belongs to it (its surface or its anchor). */
 interface Layer {
@@ -28,12 +28,14 @@ export interface DismissOptions {
   anchor?: AnchorSource;
   /** Close on a pointer press outside; true by default (modals handle their veil themselves). */
   outsidePress?: boolean;
+  /** Close when focus moves outside this layer, its anchor and child layers. */
+  outsideFocus?: boolean;
 }
 
 /**
  * Closes an overlay on Escape and on a pointer press outside it, the way
  * menus, popovers, tooltips and modals expect. Nested overlays close one at a
- * time, top first. Escape is ignored when something already handled it
+ * time, top first. Opt in to focus dismissal for nonmodal dialogs. Escape is ignored when something already handled it
  * (`defaultPrevented`).
  *
  * @param options - Open state, close callback, refs and outside-press switch.
@@ -44,6 +46,7 @@ export function useDismiss({
   floatingRef,
   anchor,
   outsidePress = true,
+  outsideFocus = false,
 }: DismissOptions): void {
   const dismiss = useEffectEvent((reason: DismissReason) => {
     onDismiss(reason);
@@ -64,21 +67,27 @@ export function useDismiss({
       event.preventDefault();
       dismiss('escape');
     };
-    const onPointerDown = (event: Event): void => {
-      if (!outsidePress || !(event.target instanceof Node)) return;
-      const target = event.target;
+    const outside = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Node)) return false;
       const index = openLayers.indexOf(layer);
-      if (openLayers.slice(index).some((open) => open.contains(target))) return;
-      dismiss('outside');
+      return !openLayers.slice(index).some((open) => open.contains(target));
+    };
+    const onPointerDown = (event: Event): void => {
+      if (outsidePress && outside(event.target)) dismiss('outside');
+    };
+    const onFocusIn = (event: FocusEvent): void => {
+      if (outside(event.target)) dismiss('focus-outside');
     };
 
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('pointerdown', onPointerDown, true);
+    if (outsideFocus) document.addEventListener('focusin', onFocusIn);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('pointerdown', onPointerDown, true);
+      if (outsideFocus) document.removeEventListener('focusin', onFocusIn);
       const index = openLayers.indexOf(layer);
       if (index !== -1) openLayers.splice(index, 1);
     };
-  }, [open, outsidePress, floatingRef, anchor]);
+  }, [open, outsidePress, outsideFocus, floatingRef, anchor]);
 }

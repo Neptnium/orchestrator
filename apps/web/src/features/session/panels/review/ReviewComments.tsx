@@ -13,10 +13,6 @@ const LONG_BODY_CHARS = 480;
 /** Lines from which a comment body starts folded. */
 const LONG_BODY_LINES = 7;
 
-/** Classes widening a small control's hit area to 40px on phones, without moving it. */
-export const PHONE_HIT_AREA =
-  "mobile:relative mobile:before:absolute mobile:before:-inset-x-1 mobile:before:-inset-y-2.5 mobile:before:content-['']";
-
 /**
  * Tells whether a comment body starts folded.
  *
@@ -66,7 +62,7 @@ function FileLink({ path, onOpen }: FileLinkProps) {
       onClick={() => {
         onOpen(path);
       }}
-      className={cx(look, 'border-0 text-left hover:underline', PHONE_HIT_AREA)}
+      className={cx(look, 'border-0 text-left hover:underline mobile:min-h-10 mobile:min-w-10')}
     >
       {content}
     </button>
@@ -133,10 +129,7 @@ function CommentBody({ body }: CommentBodyProps) {
           onClick={() => {
             setOpen(!open);
           }}
-          className={cx(
-            'inline-flex items-center gap-1 rounded-control border-0 bg-transparent p-0 text-secondary text-ink-3 hover:text-ink-2',
-            PHONE_HIT_AREA,
-          )}
+          className="inline-flex items-center gap-1 rounded-control border-0 bg-transparent p-0 text-secondary text-ink-3 hover:text-ink-2 mobile:min-h-10 mobile:min-w-10"
         >
           {open ? 'Show less' : 'Show more'}
           <Icon name={open ? 'chevron-up' : 'chevron-down'} size={12} />

@@ -58,5 +58,9 @@ export function NotificationHost() {
       window.removeEventListener('online', sync);
     };
   }, [userId]);
-  return null;
+  return (
+    <p role="status" aria-label="Notification updates" aria-atomic="true" className="sr-only">
+      {state.announcement}
+    </p>
+  );
 }

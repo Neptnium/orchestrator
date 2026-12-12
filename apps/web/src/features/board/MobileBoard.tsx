@@ -1,17 +1,19 @@
 import { BOARD_STAGES, type BoardStage, type Project } from '@app/protocol';
-import { useEffect, useId, useRef, type KeyboardEvent } from 'react';
+import { useId, useRef, type KeyboardEvent } from 'react';
 import { cx } from '../../ui/cx';
 import { StatusDot } from '../../ui/StatusDot';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { handleCardNavigation } from './board-focus';
 import type { BoardColumnView } from './board-filter';
-import { STAGE_HUES, sessionCount, stageLabel } from './board-state';
-import { ColumnCards } from './BoardColumn';
+import { STAGE_HUES, stageLabel } from './board-state';
+import { ColumnCards, columnCount } from './BoardColumn';
 
 /** Props of {@link MobileBoard}. */
 export interface MobileBoardProps {
   /** The columns, or null while the board loads. */
   columns: readonly BoardColumnView[] | null;
+  /** Whether to show filtered counts and empty states. */
+  searching: boolean;
   /** The stage whose cards are shown. */
   selected: BoardStage;
   /** Shows another stage. */
@@ -40,18 +42,10 @@ const TAB_KEYS: Readonly<Record<string, (index: number, count: number) => number
  * @param props - Columns, selected stage and its setter, project.
  * @returns The tab strip and the panel.
  */
-export function MobileBoard({ columns, selected, onSelect, project }: MobileBoardProps) {
+export function MobileBoard({ columns, searching, selected, onSelect, project }: MobileBoardProps) {
   const id = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const column = columns?.find((candidate) => candidate.stage === selected);
-
-  // The strip scrolls sideways at 390px: keep the selected tab in view.
-  useEffect(() => {
-    tabs.current[BOARD_STAGES.indexOf(selected)]?.scrollIntoView({
-      block: 'nearest',
-      inline: 'nearest',
-    });
-  }, [selected]);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
     const next = TAB_KEYS[event.key]?.(index, BOARD_STAGES.length);
@@ -67,11 +61,17 @@ export function MobileBoard({ columns, selected, onSelect, project }: MobileBoar
       <div
         role="tablist"
         aria-label="Stages"
-        className="flex flex-none gap-0.5 overflow-x-auto border-b border-line px-2 [scrollbar-width:none]"
+        className="grid flex-none grid-cols-4 gap-0.5 border-b border-line px-1"
       >
         {BOARD_STAGES.map((stage, index) => {
           const isSelected = stage === selected;
-          const total = columns?.find((candidate) => candidate.stage === stage)?.total;
+          const track = columns?.find((candidate) => candidate.stage === stage);
+          const count = columnCount(
+            stage,
+            track?.cards.length ?? null,
+            track?.total ?? 0,
+            searching,
+          );
           return (
             <button
               key={stage}
@@ -83,11 +83,7 @@ export function MobileBoard({ columns, selected, onSelect, project }: MobileBoar
               id={`${id}-tab-${stage}`}
               aria-selected={isSelected}
               aria-controls={`${id}-panel`}
-              aria-label={
-                total === undefined
-                  ? stageLabel(stage)
-                  : `${stageLabel(stage)}, ${sessionCount(total)}`
-              }
+              aria-label={count.name}
               tabIndex={isSelected ? 0 : -1}
               onClick={() => {
                 onSelect(stage);
@@ -96,24 +92,24 @@ export function MobileBoard({ columns, selected, onSelect, project }: MobileBoar
                 onTabKeyDown(event, index);
               }}
               className={cx(
-                'inline-flex h-[46px] flex-none items-center gap-2 border-0 border-b-2 bg-transparent px-3 text-ui font-medium',
+                'flex min-h-[46px] min-w-0 flex-wrap items-center justify-center gap-x-1.5 border-0 border-b-2 bg-transparent px-0.5 text-secondary font-medium',
                 isSelected
                   ? cx('border-b-current', TONE_TEXT_CLASS[STAGE_HUES[stage]])
                   : 'border-b-transparent text-ink-2',
               )}
             >
-              <StatusDot tone={STAGE_HUES[stage]} />
-              {stageLabel(stage)}
-              {total !== undefined && (
+              <span>{stageLabel(stage)}</span>
+              <span aria-hidden className="inline-flex items-center gap-1">
+                <StatusDot tone={STAGE_HUES[stage]} size={6} />
                 <span
                   className={cx(
-                    'num text-secondary font-normal',
+                    'num text-meta font-normal',
                     isSelected ? 'text-ink-2' : 'text-ink-3',
                   )}
                 >
-                  {total}
+                  {count.visible}
                 </span>
-              )}
+              </span>
             </button>
           );
         })}
@@ -130,7 +126,7 @@ export function MobileBoard({ columns, selected, onSelect, project }: MobileBoar
         <ColumnCards
           stage={selected}
           cards={column?.cards ?? null}
-          searching={false}
+          searching={searching}
           project={project}
         />
       </div>

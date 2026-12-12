@@ -89,6 +89,37 @@ describe('notification centre', () => {
     expect(stream?.closed()).toBe(false);
   });
 
+  it('expands clipped notification text without opening or reading the notification', async () => {
+    try {
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.title.startsWith('This worker is waiting for your input on a long session')
+          ? 80
+          : 0;
+      });
+      const { requests, router } = await renderApp({
+        route,
+        mobile: true,
+        mock: { notifications: 'long' },
+      });
+      click(bell());
+      const expand = button('Show full text');
+      expect(expand.getAttribute('aria-expanded')).toBe('false');
+      click(expand);
+      expect(expand.getAttribute('aria-expanded')).toBe('true');
+      const row = document.getElementById(expand.getAttribute('aria-controls')!);
+      expect(row?.textContent).toContain('and a descriptive title.');
+      expect(row?.textContent).toContain('while leaving the other rows visible.');
+      expect(router.state.location.pathname).toBe(route);
+      expect(requests.some((request) => request.path === '/api/notifications/read')).toBe(false);
+      click(button('Show less'));
+      expect(expand.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('uses the pull request URL in a new tab', async () => {
     await renderApp({ route });
     click(bell());
@@ -104,8 +135,11 @@ describe('notification centre', () => {
     const { eventStreams } = await renderApp({ route });
     const stream = eventStreams[NOTIFICATION_STREAM];
     expect(stream).toBeDefined();
-    click(bell());
+    const status = document.querySelector('[role="status"][aria-label="Notification updates"]');
+    expect(status?.textContent).toBe('');
     act(() => stream?.send('notification', incoming));
+    expect(status?.textContent).toBe('New notifications. 3 unread, 11 total.');
+    click(bell());
     expect(bell().getAttribute('aria-label')).toBe('Notifications, 3 unread');
     expect(
       dialog()?.querySelector('[data-notification-row]')?.getAttribute('data-notification-row'),
@@ -131,6 +165,31 @@ describe('notification centre', () => {
     expect(button('Clear all').disabled).toBe(true);
   });
 
+  it('updates the live region for a second arrival with the same unread count', async () => {
+    const { eventStreams } = await renderApp({ route });
+    const stream = eventStreams[NOTIFICATION_STREAM];
+    const status = document.querySelector('[aria-label="Notification updates"]');
+    act(() => stream?.send('notification', incoming));
+    const first = status?.textContent;
+    act(() =>
+      stream?.send('notification', {
+        ...incoming,
+        unreadCount: 2,
+        notification: { ...incoming.notification, readAt: incoming.notification.createdAt },
+      }),
+    );
+    expect(status?.textContent).toBe(first);
+    act(() =>
+      stream?.send('notification', {
+        ...incoming,
+        total: incoming.total + 1,
+        notification: { ...incoming.notification, id: '0000000d-0000-4000-8000-0000000000ff' },
+      }),
+    );
+    expect(status?.textContent).not.toBe(first);
+    expect(status?.textContent).toContain('3 unread');
+  });
+
   it('loads older rows and clears the notifications in the centre', async () => {
     const cursors: string[] = [];
     const app = await renderApp({
@@ -149,8 +208,11 @@ describe('notification centre', () => {
     click(button('Load older notifications'));
     await waitFor(() => dialog()?.querySelectorAll('[data-notification-row]').length === 6);
     expect(cursors).toEqual([initialNotifications.notifications[2]?.id]);
+    const status = document.querySelector('[role="status"][aria-label="Notification updates"]');
+    expect(status?.textContent).toBe('');
     click(button('Clear all'));
     await waitFor(() => hasText('No notifications yet.'));
+    expect(status?.textContent).toBe('Notifications cleared.');
     expect(app.requests).toContainEqual({ method: 'DELETE', path: '/api/notifications', body: {} });
     expect(bell().getAttribute('aria-label')).toBe('Notifications');
   });

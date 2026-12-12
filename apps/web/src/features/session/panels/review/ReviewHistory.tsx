@@ -5,7 +5,6 @@ import { Icon } from '../../../../ui/Icon';
 import { Pill } from '../../../../ui/Pill';
 import { InlineAlert, ReviewSection, RunStatus } from './ReviewParts';
 import { ReviewRunDetails } from './ReviewRunDetails';
-import { PHONE_HIT_AREA } from './ReviewComments';
 import { runAgeLabel, runFacts } from './review-state';
 import type { HistoryArchive, RowArchive } from './use-history-archive';
 
@@ -131,7 +130,7 @@ export function ReviewHistory({
             onClick={() => {
               setShowArchived(!showArchived);
             }}
-            className={`mt-1 inline-flex items-center gap-1.5 self-start rounded-control border-0 bg-transparent p-0 text-secondary text-ink-3 hover:text-ink-2 ${PHONE_HIT_AREA}`}
+            className="mt-1 inline-flex items-center gap-1.5 self-start rounded-control border-0 bg-transparent p-0 text-secondary text-ink-3 hover:text-ink-2 mobile:min-h-10"
           >
             <Icon name="archive" size={14} />
             {showArchived

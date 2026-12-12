@@ -119,7 +119,7 @@ export function Modal({
               label="Close"
               muted
               disabled={!dismissible}
-              className="-mr-2 ml-auto"
+              className="-mr-2 ml-auto mobile:min-h-10 mobile:min-w-10"
               onClick={dismiss}
             />
           </div>

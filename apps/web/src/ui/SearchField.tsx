@@ -9,7 +9,7 @@ export interface SearchFieldProps extends Omit<ComponentPropsWithRef<'input'>, '
 }
 
 /**
- * Search field of SPEC.md's top bar: 280 × 34, 5% white fill, hairline
+ * Search field of SPEC.md's top bar: 280 × 34, 5% white fill, high-contrast
  * border, radius 9, search icon, 14px input. The whole field shows the focus
  * outline while the input has focus.
  *
@@ -21,7 +21,7 @@ export function SearchField({ label, className, ...input }: SearchFieldProps) {
   return (
     <label
       className={cx(
-        'flex h-[34px] w-[280px] min-w-0 items-center gap-2 rounded-[9px] border border-line bg-field px-2.5 text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
+        'flex h-[34px] w-[280px] min-w-0 items-center gap-2 rounded-[9px] border border-input-stroke bg-field px-2.5 text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
         className,
       )}
     >

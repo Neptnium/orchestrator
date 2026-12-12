@@ -2,7 +2,7 @@
 import { onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
-import { click, cleanup } from '../../../test/dom';
+import { click, cleanup, focused } from '../../../test/dom';
 import { workerBySlug, type MockResponse } from '../../../test/fixtures/v2';
 import { FIXTURE_SETUP_TOKEN } from '../../../test/fixtures/v2/auth/setup.ts';
 
@@ -127,11 +127,18 @@ describe('first-run setup', () => {
     });
     submitSetup({ password: 'short', confirm: 'short' });
     await waitFor(() => hasText('Use at least 8 characters.'));
-    expect(field<HTMLInputElement>('Password')!.getAttribute('aria-invalid')).toBe('true');
+    expect(field('Password')!.getAttribute('aria-invalid')).toBe('true');
+    expect(focused()).toBe(field('Password'));
 
     submitSetup({ password: 'a-strong-password', confirm: 'another-password' });
     await waitFor(() => hasText('The passwords do not match.'));
     expect(hasText('Use at least 8 characters.')).toBe(false);
+    const confirmation = field('Confirm password')!;
+    expect(focused()).toBe(confirmation);
+    expect(confirmation.getAttribute('aria-invalid')).toBe('true');
+    expect(
+      document.getElementById(confirmation.getAttribute('aria-describedby')!)?.textContent,
+    ).toBe('The passwords do not match.');
     expect(requests.some((request) => request.method === 'POST')).toBe(false);
   });
 

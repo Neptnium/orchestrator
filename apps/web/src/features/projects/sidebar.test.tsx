@@ -525,10 +525,25 @@ describe('creating', () => {
     expect(dialog.textContent).toContain('New project');
     expect(focused()).toBe(field('Name'));
 
+    typeInto(field('Repository')!, 'http://insecure.example.com/x.git');
+    const submit = named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!;
+    submit.focus();
+    click(submit);
+    await waitFor(() => field('Name')?.getAttribute('aria-invalid') === 'true');
+    expect(focused()).toBe(field('Name'));
+
     typeInto(field('Name')!, 'cctf-3');
     typeInto(field('Repository')!, 'http://insecure.example.com/x.git');
     click(named<HTMLButtonElement>('[role="dialog"] button', 'Create project')!);
     await waitFor(() => hasText('Enter a public https git URL without credentials.'));
+    const repository = field('Repository')!;
+    expect(focused()).toBe(repository);
+    expect(repository.getAttribute('aria-invalid')).toBe('true');
+    const descriptions = repository.getAttribute('aria-describedby')!.split(' ');
+    expect(descriptions.map((id) => document.getElementById(id)?.textContent)).toEqual([
+      'Public https URL. Every task clones it; it cannot change later.',
+      'Enter a public https git URL without credentials.',
+    ]);
     expect(app.requests.some((request) => request.method === 'POST')).toBe(false);
 
     typeInto(field('Repository')!, 'https://git.example.com/you/cctf-3.git');

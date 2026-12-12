@@ -23,6 +23,7 @@ interface CentreState {
   clearing: boolean;
   unavailable: boolean;
   error: string | null;
+  announcement: string;
   retry: 'refresh' | 'more' | 'clear' | 'read';
 }
 
@@ -33,6 +34,7 @@ const INITIAL_STATE: CentreState = {
   clearing: false,
   unavailable: false,
   error: null,
+  announcement: '',
   retry: 'refresh',
 };
 
@@ -55,10 +57,14 @@ function createCentre() {
     for (const listener of listeners) listener();
   };
   const publish = (change: NotificationChange): void => {
-    patch({
-      list: foldNotifications(state.list ?? EMPTY_NOTIFICATIONS, change),
-      unavailable: false,
-    });
+    const previous = state.list;
+    const list = foldNotifications(previous ?? EMPTY_NOTIFICATIONS, change);
+    const added = previous !== null && list.total > previous.total;
+    const announcement =
+      added && (change.kind === 'notification' || change.kind === 'snapshot')
+        ? `New notifications. ${list.unreadCount} unread, ${list.total} total.`
+        : state.announcement;
+    patch({ list, announcement, unavailable: false });
   };
 
   function connect(): void {
@@ -186,6 +192,7 @@ function createCentre() {
       if (signal.aborted) return;
       if (state.list === previous) publish({ kind: 'cleared' });
       else if (state.list?.total !== 0) void refresh();
+      patch({ announcement: 'Notifications cleared.' });
     } catch {
       if (!signal.aborted) patch({ error: 'Could not clear notifications.', retry: 'clear' });
     } finally {
