@@ -23,6 +23,8 @@ export interface SessionRowProps {
   now: number;
   /** Indented 14px more, under a project row. */
   nested?: boolean;
+  /** Has the pin and archive actions; false on a server without them. */
+  editable?: boolean;
 }
 
 /**
@@ -58,7 +60,7 @@ function neighbourLink(row: HTMLElement | null): HTMLElement | null {
  * @param props - Session, current time and nesting.
  * @returns The list item.
  */
-export function SessionRow({ session, now, nested = false }: SessionRowProps) {
+export function SessionRow({ session, now, nested = false, editable = true }: SessionRowProps) {
   const { isMobile } = useShellLayout();
   const update = useSessionUpdate(session.id);
   const rowRef = useRef<HTMLLIElement>(null);
@@ -105,9 +107,12 @@ export function SessionRow({ session, now, nested = false }: SessionRowProps) {
       className={cx(
         'flex min-w-0 items-center gap-2.5 rounded-nav text-ui text-ink-2 transition-colors motion-reduce:transition-none',
         // Phones: the actions menu button sits at the right; desktop: the hover buttons replace the time.
-        isMobile
-          ? 'h-11 pr-12'
-          : 'h-8 pr-2.5 group-focus-within/row:pr-[60px] group-hover/row:bg-hover group-hover/row:pr-[60px] group-hover/row:text-ink',
+        isMobile ? 'h-11' : 'h-8 group-hover/row:bg-hover group-hover/row:text-ink',
+        !editable && 'pr-2.5',
+        editable &&
+          (isMobile
+            ? 'pr-12'
+            : 'pr-2.5 group-focus-within/row:pr-[60px] group-hover/row:pr-[60px]'),
         nested ? 'pl-6' : 'pl-2.5',
       )}
       activeProps={{ className: 'bg-selected text-ink' }}
@@ -123,7 +128,7 @@ export function SessionRow({ session, now, nested = false }: SessionRowProps) {
       <span
         className={cx(
           'flex flex-none items-center gap-1.5 text-ink-3',
-          !isMobile && 'group-focus-within/row:hidden group-hover/row:hidden',
+          editable && !isMobile && 'group-focus-within/row:hidden group-hover/row:hidden',
         )}
       >
         {pinned && <Icon name="pin" size={12} />}
@@ -148,7 +153,7 @@ export function SessionRow({ session, now, nested = false }: SessionRowProps) {
           {(trigger) => link(trigger)}
         </HoverCard>
       )}
-      {isMobile ? (
+      {!editable ? null : isMobile ? (
         <div className="absolute top-0 right-0.5 flex h-11 items-center">
           <Menu
             label={`${title} actions`}

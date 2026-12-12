@@ -29,6 +29,8 @@ export interface ScopeSessionListProps {
   emptyLabel: string;
   /** Id of the list element (the project row's disclosure controls it). */
   listId?: string;
+  /** Rows have pin and archive; false when the server cannot change sessions yet. */
+  editable?: boolean;
 }
 
 /**
@@ -48,6 +50,7 @@ export function ScopeSessionList({
   nested = false,
   emptyLabel,
   listId,
+  editable = true,
 }: ScopeSessionListProps) {
   const now = useNow(AGE_RESOLUTION_MS);
   const [showAll, setShowAll] = usePersistentState(`sessions.${id}.showAll`, false, isBoolean);
@@ -85,7 +88,13 @@ export function ScopeSessionList({
     <>
       <ul id={listId} className="m-0 flex list-none flex-col gap-0.5 p-0">
         {visible.map((session) => (
-          <SessionRow key={session.id} session={session} now={now} nested={nested} />
+          <SessionRow
+            key={session.id}
+            session={session}
+            now={now}
+            nested={nested}
+            editable={editable}
+          />
         ))}
       </ul>
       {(hidden > 0 || (showAll && ordered.length > SESSION_ROWS_SHOWN)) && (

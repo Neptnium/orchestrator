@@ -20,6 +20,8 @@ import {
   project,
   projectRecord,
   workerBySlug,
+  workers,
+  type MockRequest,
   type MockResponse,
 } from '../../../test/fixtures/v2';
 import { shellRoutes } from '../../app/registry';
@@ -546,5 +548,50 @@ describe('creating', () => {
     expect(field<HTMLInputElement>('Task')?.value).toBe('Web easy : la hotte');
     click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
     await waitFor(() => app.router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+  });
+});
+
+describe('a server without the projects API (before #18)', () => {
+  /**
+   * Answers like the server before the projects routes: 404 for them and for
+   * `PATCH /api/sessions/:id`, and a session list that ignores its query (no
+   * projects, nothing archived).
+   *
+   * @param request - The request.
+   * @returns The old server's answer, or undefined for the mock's.
+   */
+  function oldServer(request: MockRequest): MockResponse | undefined {
+    const notFound: MockResponse = {
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'Cannot GET' }),
+    };
+    if (request.pathname.startsWith('/api/projects')) return notFound;
+    if (request.method === 'PATCH') return notFound;
+    if (request.method === 'GET' && request.pathname === '/api/sessions') {
+      return json(
+        workers.map((fixture) => ({ ...fixture.summary, projectId: null, archivedAt: null })),
+      );
+    }
+    return undefined;
+  }
+
+  it('keeps the flat session list, without projects, streams or edit controls', async () => {
+    const app = await renderApp({ route: '/', respond: oldServer, projectStreams: {} });
+    await waitFor(() => hasText('Show 4 more', nav()));
+    await settle();
+    expect(Array.from(nav().querySelectorAll('h2')).map((h) => h.textContent)).toEqual([
+      'Sessions',
+    ]);
+    expect(app.projectStreams).toHaveLength(0);
+    expect(nav().querySelector('a[href="/archived"]')).toBeNull();
+    expect(nav().querySelector('button[aria-label^="Pin "]')).toBeNull();
+    expect(nav().querySelector('button[aria-label^="Archive "]')).toBeNull();
+    expect(hasText('Could not load', nav())).toBe(false);
+  });
+
+  it('never shows ordinary sessions as archived', async () => {
+    await renderApp({ route: '/archived', respond: oldServer, projectStreams: {} });
+    await waitFor(() => hasText('No archived sessions.', document.querySelector('main')!));
   });
 });

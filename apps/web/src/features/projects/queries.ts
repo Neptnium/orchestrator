@@ -1,6 +1,7 @@
 import type { ProjectScope } from '@app/protocol';
 import { queryOptions } from '@tanstack/react-query';
 import { fetchDrivers, fetchProject, fetchProjects, fetchScopeSessions, fetchSession } from './api';
+import { sessionScope } from './project-stream';
 
 /**
  * Refresh interval of a project's session list while its stream is not
@@ -55,7 +56,9 @@ export function projectQuery(projectId: string) {
 export function scopeSessionsQuery(scope: ProjectScope) {
   return queryOptions({
     queryKey: projectKeys.sessions(scope),
-    queryFn: () => fetchScopeSessions(scope),
+    // A server without the projects API ignores `projectId`: keep the scope's own.
+    queryFn: async () =>
+      (await fetchScopeSessions(scope)).filter((session) => sessionScope(session) === scope),
     refetchInterval: SCOPE_SESSIONS_REFRESH_MS,
   });
 }
@@ -70,7 +73,9 @@ export function scopeSessionsQuery(scope: ProjectScope) {
 export function archivedSessionsQuery() {
   return queryOptions({
     queryKey: projectKeys.archived,
-    queryFn: () => fetchScopeSessions(null, true),
+    // A server without the projects API ignores `archived`: keep archived ones only.
+    queryFn: async () =>
+      (await fetchScopeSessions(null, true)).filter((session) => session.archivedAt !== null),
     refetchInterval: ARCHIVED_SESSIONS_REFRESH_MS,
   });
 }

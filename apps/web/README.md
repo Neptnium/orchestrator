@@ -175,6 +175,11 @@ drawer), and no second form can be opened meanwhile.
   `openCreateProject()` and `openProjectTask(projectId)`, so a creation
   outlives the row or button that opened it; neither closes while its
   request runs.
+- A server without the projects API (`GET /api/projects` answers 404) gets
+  the plain polled session list: no Projects group, no "Archived sessions",
+  no pin or archive, no project stream. Lists keep only what they asked for
+  (the scope's sessions, archived ones), since such a server ignores the
+  `projectId` and `archived` filters.
 - `/projects/:projectId` opens the board when a route is registered at
   `/projects/$projectId/board` (`paths.ts`), and lists the project's
   sessions otherwise. The orchestrator button of a project row appears once

@@ -1,7 +1,8 @@
 import type { ProjectScope, SessionSummary } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useParams, useRouter } from '@tanstack/react-router';
-import { scopeSessionsQuery, sessionProjectQuery } from './queries';
+import { ApiRequestError } from '../../lib/http';
+import { projectsQuery, scopeSessionsQuery, sessionProjectQuery } from './queries';
 import { useProjectStream } from './use-project-stream';
 
 /*
@@ -9,6 +10,27 @@ import { useProjectStream } from './use-project-stream';
  * the project-less sessions only (docs/protocol.md "Project stream": each
  * stream holds a connection); the other projects' lists are polled.
  */
+
+/**
+ * Whether the server has the projects API (`/api/projects`, the project
+ * streams, `PATCH /api/sessions/:id`): `unknown` until `GET /api/projects`
+ * answers, `missing` when it answers 404 (a server older than the projects
+ * routes), `available` once it lists projects.
+ */
+export type ProjectsApi = 'unknown' | 'available' | 'missing';
+
+/**
+ * Reads whether the server has the projects API, from the project list query
+ * (refetched on focus, so a server upgrade shows up without a reload).
+ *
+ * @returns The API's state.
+ */
+export function useProjectsApi(): ProjectsApi {
+  const { data, error } = useQuery(projectsQuery());
+  if (data !== undefined) return 'available';
+  if (error instanceof ApiRequestError && error.status === 404) return 'missing';
+  return 'unknown';
+}
 
 /** The route parameters the sidebar reads (absent on pages without them). */
 interface SidebarParams {

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { errorMessage } from '../../lib/http';
+import { ApiRequestError, errorMessage } from '../../lib/http';
 import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
@@ -16,7 +16,8 @@ const ADD_PROJECT_LABEL = 'Add project';
  * Sidebar section: the "Projects" group (SPEC.md "Sidebar") with its `+`
  * (new project) and each project that is not archived, with its sessions.
  * The selected project (the current page's, or the open session's) is
- * followed live over its project stream; the others are polled.
+ * followed live over its project stream; the others are polled. Nothing is
+ * drawn when the server has no projects API yet.
  *
  * @returns The section.
  */
@@ -25,6 +26,8 @@ export function ProjectsSection() {
   const { routeProjectId, sessionId, liveProjectId } = useSidebarSelection();
   const show = openCreateProject;
   const projects = data?.filter((project) => project.archivedAt === null) ?? [];
+  // A server without the projects API (404): no group at all, as before projects.
+  if (data === undefined && error instanceof ApiRequestError && error.status === 404) return null;
 
   let body;
   if (isPending) {

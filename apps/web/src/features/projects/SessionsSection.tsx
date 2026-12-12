@@ -7,7 +7,7 @@ import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Icon } from '../../ui/Icon';
 import { archivedSessionsQuery } from './queries';
 import { ScopeSessionList } from './ScopeSessionList';
-import { useScopeSessions, useSidebarSelection } from './use-sidebar';
+import { useProjectsApi, useScopeSessions, useSidebarSelection } from './use-sidebar';
 
 /**
  * The "Archived sessions" entry (navigation preview): a nav row to the
@@ -45,14 +45,16 @@ export interface SessionsSectionProps {
 /**
  * Sidebar section: the "Sessions" group, the sessions that belong to no
  * project (followed live over the `none` project stream), then the
- * "Archived sessions" entry.
+ * "Archived sessions" entry. On a server without the projects API it is the
+ * plain polled list of every session, without pin, archive or stream.
  *
  * @param props - The header's action.
  * @returns The section.
  */
 export function SessionsSection({ action }: SessionsSectionProps) {
   const { sessionId } = useSidebarSelection();
-  const { sessions, error } = useScopeSessions(NO_PROJECT, true);
+  const api = useProjectsApi();
+  const { sessions, error } = useScopeSessions(NO_PROJECT, api === 'available');
   return (
     <SidebarGroup id="sessions" title="Sessions" action={action}>
       <ScopeSessionList
@@ -60,9 +62,10 @@ export function SessionsSection({ action }: SessionsSectionProps) {
         sessions={sessions}
         error={error}
         selectedSessionId={sessionId}
-        emptyLabel="No sessions outside projects."
+        editable={api === 'available'}
+        emptyLabel={api === 'missing' ? 'No sessions yet.' : 'No sessions outside projects.'}
       />
-      <ArchivedSessionsLink />
+      {api === 'available' && <ArchivedSessionsLink />}
     </SidebarGroup>
   );
 }
