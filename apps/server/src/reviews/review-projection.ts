@@ -25,6 +25,12 @@ const EVENT_TYPES = new Set<SessionEvent['type']>([
   'session.stopped',
 ]);
 
+/**
+ * Why a review failed when its reviewer was stopped before it submitted:
+ * shown on the run, from the stop events or, in recovery, the stop request.
+ */
+export const REVIEWER_STOPPED_REASON = 'The reviewer session stopped without a submission.';
+
 /** Committed review changes the event log will signal after ingest. */
 export interface ReviewChange {
   /** Worker whose review changed. */
@@ -110,9 +116,7 @@ export class ReviewProjection {
         );
       case 'session.detached':
       case 'session.stopped':
-        return this.changed(
-          await this.fail(tx, run, 'The reviewer session stopped without a submission.'),
-        );
+        return this.changed(await this.fail(tx, run, REVIEWER_STOPPED_REASON));
       default:
         return null;
     }

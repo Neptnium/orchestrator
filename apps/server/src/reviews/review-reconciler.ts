@@ -7,7 +7,7 @@ import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
-import { ReviewProjection } from './review-projection.js';
+import { REVIEWER_STOPPED_REASON, ReviewProjection } from './review-projection.js';
 import { ACTIVE_REVIEW_STATUSES } from './review-row.js';
 import { ReviewsService } from './reviews.service.js';
 
@@ -190,7 +190,11 @@ export class ReviewReconciler {
       reviewer.status === 'stopping' ||
       ['failed', 'crashed', 'stopped'].includes(reviewer.sandbox_status)
     ) {
-      return 'The reviewer session is unavailable.';
+      // A stop request only explains the end. It never ends the run by itself:
+      // until the runner detaches or is fenced, it can still deliver a submission.
+      return reviewerId !== null && (await this.commands.findDetach(tx, reviewerId)) !== undefined
+        ? REVIEWER_STOPPED_REASON
+        : 'The reviewer session is unavailable.';
     }
     const prompt =
       promptId === null

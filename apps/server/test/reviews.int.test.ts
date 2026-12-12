@@ -783,6 +783,36 @@ it('fails a stopped review only once the forced stop fences its runner', async (
   }
 });
 
+it('explains a review whose reviewer ended after a stop request as stopped', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const reviewerPath = `/api/sessions/${reviewerId}`;
+  const runner = await begin(run);
+  const deferStop = deferCleanup(reviewerId);
+  try {
+    await api.json('POST', `${reviewerPath}/stop`);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    await recoverNow(run);
+    expect((await status(run, 'running')).reason).toBeNull();
+
+    // The sandbox ends before cleanup wrote the session's stop events: only
+    // recovery ends the run, and the stop request explains why.
+    const { sandboxId } = await api.json<SessionDetail>('GET', reviewerPath);
+    await db()
+      .updateTable('sandboxes')
+      .set({ status: 'stopped' })
+      .where('id', '=', sandboxId!)
+      .execute();
+    await recoverNow(run);
+    expect((await status(run, 'failed')).reason).toBe(
+      'The reviewer session stopped without a submission.',
+    );
+  } finally {
+    deferStop.mockRestore();
+  }
+});
+
 it.each(['running', 'completed'] as const)(
   'stops reviewers when deleting a worker with a %s review',
   async (reviewStatus) => {
