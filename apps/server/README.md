@@ -50,8 +50,13 @@ Migration `0090-runner-token-scopes` adds `sandboxes.generation` and
 `runner_tokens` (hash, sandbox, generation, scopes), and moves each existing
 token there with every scope. Provisioning issues a token for the sandbox's
 next generation; stopping, a crash and a failure move it on in the same
-update as the status, under a `FOR UPDATE` lock that waits for the runner's
-writes in progress (`src/sandboxes/runner-tokens.ts`, `checkRunnerGrant`).
+update as the status. Those transactions, and deleting a sandbox, lock its
+`runner_tokens` rows `FOR UPDATE` right after the sandbox row and before
+any session; the runner's writes and each command sent lock their own
+token rows `FOR SHARE` first (`src/sandboxes/runner-tokens.ts`,
+`checkRunnerGrant`, `lockRunnerTokens`). So the end waits for writes in
+progress and nothing is stored or sent after it, while the sandbox row
+keeps its usual `FOR NO KEY UPDATE`.
 `SandboxesService.authorizeRunner(request, scope)` is the check every runner
 route and the WebSocket upgrade call.
 

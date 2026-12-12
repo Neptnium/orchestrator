@@ -168,8 +168,8 @@ export class EventLogService {
    *   before commit; a connection superseded by then writes nothing (its transaction rolls back).
    * @param grant - The grant of the sending connection's token, or null for
    *   a caller that is no connection (tests). Checked in Postgres before
-   *   anything is written, with the sandbox row locked until commit
-   *   (`checkRunnerGrant`): a batch of a token whose sandbox moved to
+   *   anything is written, with the tokens of its generation locked until
+   *   commit (`checkRunnerGrant`): a batch of a token whose sandbox moved to
    *   another generation writes nothing (`refused`).
    * @returns What to ack and whether the session is closed for this runner.
    */
@@ -232,8 +232,8 @@ export class EventLogService {
     );
     const write = (prefix: string | null) =>
       this.db.transaction().execute(async (tx) => {
-        // First, before any session lock: lifecycle code locks the sandbox
-        // first. Held until commit, so the end of the sandbox waits for this batch.
+        // First, before any session lock, as lifecycle code locks the tokens
+        // before sessions. Held until commit: the end of the sandbox waits for this batch.
         if (grant !== null) {
           const refused = await checkRunnerGrant(tx, grant, true);
           if (refused !== null) return { ...nothing, upToSeq: 0, closedReason: null, refused };

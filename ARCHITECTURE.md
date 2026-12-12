@@ -399,10 +399,13 @@ session and eight requests waiting per runner connection.
   bound to its sandbox's generation, which provisioning and the sandbox's
   end (stopped, crashed, failed) move on: from then on the token is refused
   on every route and every server instance (`token_superseded`), and an
-  open connection is closed at its next frame. Events and acknowledgements
-  check the generation again under the sandbox row's lock (`FOR KEY SHARE`
-  against the end's `FOR UPDATE`), so none commits after the sandbox
-  ended. See docs/protocol.md, "Runner tokens".
+  open connection is closed at its next frame. Events, acknowledgements and
+  each command sent check the generation again with the tokens of that
+  generation locked (`FOR SHARE`); the end of the sandbox locks them
+  (`FOR UPDATE`) before any session: none is stored or sent after the sandbox
+  ended. The sandbox row itself keeps its usual locks, so liveness updates
+  and stored commands never wait for a runner. See docs/protocol.md,
+  "Runner tokens".
   A runner can only write to sessions attached to its sandbox, and only ask
   git credentials for them. A session has a Postgres history budget (64 MiB by
   default). A runner event that exceeds the remaining budget fails that session

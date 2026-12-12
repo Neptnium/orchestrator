@@ -24,7 +24,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
@@ -465,16 +465,19 @@ describe('the sandbox lifecycle starts a new generation', () => {
   });
 });
 
-describe('writes check the generation under the sandbox lock', () => {
+describe('writes and sends check the generation under the token lock', () => {
   /**
-   * Ends a sandbox in a transaction left open, locking its row as lifecycle
-   * code does (`FOR UPDATE`, first).
+   * Ends a sandbox in a transaction left open, locking as lifecycle code
+   * does: the sandbox row, then its runner tokens.
    */
   async function pendingBump(sandboxId: string) {
     const client = new pg.Client({ connectionString: database.url });
     await client.connect();
     await client.query('begin');
-    await client.query('select id from sandboxes where id = $1 for update', [sandboxId]);
+    await client.query('select id from sandboxes where id = $1 for no key update', [sandboxId]);
+    await client.query('select token_hash from runner_tokens where sandbox_id = $1 for update', [
+      sandboxId,
+    ]);
     await client.query(
       "update sandboxes set generation = generation + 1, status = 'stopped' where id = $1",
       [sandboxId],
@@ -529,7 +532,7 @@ describe('writes check the generation under the sandbox lock', () => {
 
   it('a liveness update does not wait for a write in progress', async () => {
     const { sessionId, sandboxId } = await started('liveness');
-    // An ingest holding the sandbox row's lock, stalled on its session row.
+    // An ingest holding its token lock, stalled on its session row.
     const blocker = new pg.Client({ connectionString: database.url });
     await blocker.connect();
     await blocker.query('begin');
@@ -552,6 +555,81 @@ describe('writes check the generation under the sandbox lock', () => {
     await sandboxes.runnerDisconnected(grant);
     await blocker.query('rollback');
     expect(await ingest).toMatchObject({ refused: null });
+  });
+
+  it('a command stored after its session was locked does not wait for a crash being recorded', async () => {
+    const { sessionId, sandboxId } = await started('cue crash');
+    // As a command cue does: the session first, then the command, whose
+    // foreign key reads the sandbox row (FOR KEY SHARE).
+    const cue = new pg.Client({ connectionString: database.url });
+    await cue.connect();
+    cleanups.push(async () => {
+      await cue.end().catch(() => undefined);
+    });
+    // Waiting for a lock at all fails the insert, instead of a deadlock later.
+    await cue.query("set lock_timeout = '300ms'");
+    await cue.query('begin');
+    await cue.query('select id from sessions where id = $1 for update', [sessionId]);
+    provider.states.set(sandboxId, {
+      status: 'exited',
+      exitCode: 1,
+      oomKilled: false,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+    // The monitor records the crash and waits for that session.
+    await waitFor(async () => {
+      const { rows } = await cue.query<{ waiting: number }>(
+        `select count(*)::int as waiting from pg_stat_activity
+         where wait_event_type = 'Lock' and datname = current_database()`,
+      );
+      return (rows[0]?.waiting ?? 0) > 0 ? true : undefined;
+    }, 'the crash to wait for the session');
+    const commandId = randomUUID();
+    await cue.query(
+      `insert into runner_commands (id, sandbox_id, session_id, kind, command)
+       values ($1, $2, $3, 'session.cancel_prompt', $4)`,
+      [
+        commandId,
+        sandboxId,
+        sessionId,
+        JSON.stringify({ kind: 'session.cancel_prompt', sessionId, commandId }),
+      ],
+    );
+    await cue.query('commit');
+    await waitFor(
+      async () => ((await sandboxes.find(sandboxId))?.status === 'crashed' ? true : undefined),
+      'crashed',
+    );
+    expect((await sandboxes.find(sandboxId))?.generation).toBe(2);
+  });
+
+  it('sends no command once another instance moved the generation during delivery', async () => {
+    const { sandboxId, token } = await started('delivery race');
+    const commands = server.app.get(CommandsService);
+    const pending = commands.pending.bind(commands);
+    let moved = false;
+    // The outbox is read, then another server instance ends the sandbox
+    // before this one sends what it read.
+    const spy = vi.spyOn(commands, 'pending').mockImplementation(async (id) => {
+      const read = await pending(id);
+      if (id === sandboxId && !moved) {
+        moved = true;
+        await supersede(sandboxId, 'replaced');
+      }
+      return read;
+    });
+    cleanups.push(() => {
+      spy.mockRestore();
+      return Promise.resolve();
+    });
+    const runner = new FakeRunner(server.url, sandboxId, token);
+    cleanups.push(() => runner.close());
+    await runner.connect();
+    await closedWith(runner, 'token_superseded');
+    expect(moved).toBe(true);
+    expect(runner.received.some((message) => message.type === 'command')).toBe(false);
   });
 
   it('a current grant writes as before', async () => {

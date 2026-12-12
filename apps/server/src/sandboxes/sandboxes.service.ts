@@ -34,6 +34,7 @@ import {
   bearerToken,
   checkRunnerGrant,
   grantRefusal,
+  lockRunnerTokens,
   parseScopes,
   RUNNER_STATUSES,
   type RunnerAuthorization,
@@ -131,9 +132,8 @@ export class SandboxesService {
     const { sandboxId } = data;
     const outcome = await this.db.transaction().execute(async (tx) => {
       // No token holds while the sandbox is provisioning (its status refuses
-      // every one), so the new generation needs no stronger lock, and the
-      // commands stored meanwhile (prompts) do not wait for Docker.
-      const sandbox = await this.lock(tx, sandboxId, 'no key update');
+      // every one): the new generation needs no lock on the tokens.
+      const sandbox = await this.lock(tx, sandboxId);
       if (sandbox?.status !== 'provisioning') return;
       const signal = await this.jobs.attemptSignal(tx, job);
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
@@ -237,7 +237,7 @@ export class SandboxesService {
     message: string,
   ): Promise<boolean> {
     const ended = await this.db.transaction().execute(async (tx) => {
-      const sandbox = await this.lock(tx, sandboxId);
+      const sandbox = await this.lockForEnd(tx, sandboxId);
       const applies =
         sandbox !== undefined &&
         (reason === 'runner_timeout'
@@ -283,7 +283,7 @@ export class SandboxesService {
         .where('runner_commands.status', '=', 'pending')
         .executeTakeFirst();
       if (command === undefined) return null;
-      const sandbox = await this.lock(tx, sandboxId);
+      const sandbox = await this.lockForEnd(tx, sandboxId);
       if (sandbox?.status !== 'running' || sandbox.generation !== grant.generation) return null;
       const worker = await tx
         .selectFrom('sessions')
@@ -328,7 +328,7 @@ export class SandboxesService {
   ): Promise<boolean> {
     const { sandboxId } = grant;
     const ended = await this.db.transaction().execute(async (tx) => {
-      const sandbox = await this.lock(tx, sandboxId);
+      const sandbox = await this.lockForEnd(tx, sandboxId);
       if (
         sandbox?.status !== 'running' ||
         sandbox.generation !== grant.generation ||
@@ -384,7 +384,7 @@ export class SandboxesService {
   private async cleanupFailed(sandboxId: string): Promise<void> {
     try {
       await this.db.transaction().execute(async (tx) => {
-        const sandbox = await this.lock(tx, sandboxId, 'no key update');
+        const sandbox = await this.lock(tx, sandboxId);
         if (sandbox?.status !== 'failed' || !sandbox.cleanup_pending) return;
         await this.provider.remove(sandboxId, { removeVolume: false });
         await tx
@@ -419,7 +419,7 @@ export class SandboxesService {
       job === undefined ? undefined : { job, signal: await this.jobs.attemptSignal(this.db, job) };
     const drained = failed || (await this.waitForDetach(sandboxId, sessionId, attempt?.signal));
     const result = await this.db.transaction().execute(async (tx) => {
-      const sandbox = await this.lock(tx, sandboxId);
+      const sandbox = await this.lockForEnd(tx, sandboxId);
       if (
         sandbox === undefined ||
         (TERMINAL_STATUSES as readonly SandboxStatus[]).includes(sandbox.status)
@@ -603,7 +603,7 @@ export class SandboxesService {
         !(await this.jobs.hasPending(this.db, 'sandbox.provision', id))
       ) {
         const ended = await this.db.transaction().execute(async (tx) => {
-          const sandbox = await this.lock(tx, id);
+          const sandbox = await this.lockForEnd(tx, id);
           if (
             sandbox?.status !== 'provisioning' ||
             (await this.hasStoppingSession(tx, id)) ||
@@ -845,7 +845,7 @@ export class SandboxesService {
           ? 'The sandbox container disappeared'
           : `The sandbox container exited with code ${String(state.exitCode)}${state.error ? `: ${state.error}` : ''}`;
     const ended = await this.db.transaction().execute(async (tx) => {
-      const sandbox = await this.lock(tx, sandboxId);
+      const sandbox = await this.lockForEnd(tx, sandboxId);
       if (
         sandbox === undefined ||
         !(LIVE_STATUSES as readonly string[]).includes(sandbox.status) ||
@@ -1056,29 +1056,29 @@ export class SandboxesService {
     return Date.now() - started > this.config.sandbox.runnerConnectTimeoutSeconds * 1000;
   }
 
+  private lock(tx: Tx, sandboxId: string): Promise<SandboxRow | undefined> {
+    return tx
+      .selectFrom('sandboxes')
+      .selectAll()
+      .where('id', '=', sandboxId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+  }
+
   /**
-   * Locks a sandbox row for a lifecycle change, before any session lock.
-   *
-   * @remarks
-   * `update` (`FOR UPDATE`) for a change that can end the sandbox, so move
-   * it to a new generation: it conflicts with the `FOR KEY SHARE` lock the
-   * runner's writes take (`checkRunnerGrant`), so it waits for those in
-   * progress, and those that come after see the new generation. Ordinary
-   * updates of the row (liveness) do not wait for those writes.
+   * Locks a sandbox row, then its runner tokens, for a transaction that may
+   * end the sandbox (a new generation): it waits for the runner's writes in
+   * progress, and those that come after see the new generation
+   * (`checkRunnerGrant`). Before any session lock.
    *
    * @param tx - Open transaction.
    * @param sandboxId - Sandbox.
-   * @param strength - `update` for a change that can end the sandbox;
-   *   `no key update` for one that cannot supersede a token in use.
    * @returns The locked row, or undefined.
    */
-  private lock(
-    tx: Tx,
-    sandboxId: string,
-    strength: 'update' | 'no key update' = 'update',
-  ): Promise<SandboxRow | undefined> {
-    const query = tx.selectFrom('sandboxes').selectAll().where('id', '=', sandboxId);
-    return (strength === 'update' ? query.forUpdate() : query.forNoKeyUpdate()).executeTakeFirst();
+  private async lockForEnd(tx: Tx, sandboxId: string): Promise<SandboxRow | undefined> {
+    const sandbox = await this.lock(tx, sandboxId);
+    if (sandbox !== undefined) await lockRunnerTokens(tx, sandboxId);
+    return sandbox;
   }
 
   private endedNow(): {

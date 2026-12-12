@@ -4,7 +4,7 @@ import {
   type RunnerTokenScope,
   type SandboxStatus,
 } from '@app/protocol';
-import type { DbOrTx } from '../db/database.js';
+import type { DbOrTx, Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 
 /** Sandbox statuses in which a runner may authenticate. */
@@ -94,19 +94,20 @@ export function grantRefusal(
  * Checks in Postgres that a grant still holds.
  *
  * @remarks
- * With `lock`, the sandbox row is locked `FOR KEY SHARE` until the
- * transaction ends. A lifecycle change that ends the sandbox first locks it
- * `FOR UPDATE` (`SandboxesService`), which conflicts: it waits for what
- * the caller writes, and a change committed while this waited is seen,
- * since a locking read re-reads the newest row. So nothing the caller writes
- * after a successful check commits after the sandbox ended. Ordinary
- * updates of the row (liveness, `FOR NO KEY UPDATE`) do not conflict, so
- * they never queue behind a slow write. Take it before any session lock:
- * lifecycle code locks the sandbox first.
+ * With `lock`, the tokens of the grant's generation are locked `FOR SHARE`
+ * until the transaction ends, then the sandbox row is read. A transaction
+ * that ends or deletes the sandbox locks its tokens `FOR UPDATE` first
+ * ({@link lockRunnerTokens}), which conflicts: it waits for what the caller
+ * writes, or the caller waits for it and then reads the new generation. So
+ * nothing the caller writes or sends after a successful check commits after
+ * the sandbox ended. Only those two lock the token rows: the sandbox row
+ * itself is not locked, so liveness updates and the commands stored for the
+ * sandbox (whose foreign key reads its row) never wait for a runner's write.
+ * Take it before any session lock.
  *
  * @param db - Connection, or the transaction that writes for the grant.
  * @param grant - The grant to check.
- * @param lock - Whether to lock the sandbox row (needs a transaction).
+ * @param lock - Whether to lock the grant's tokens (needs a transaction).
  * @returns The refusal, or null when the grant holds.
  */
 export async function checkRunnerGrant(
@@ -114,10 +115,43 @@ export async function checkRunnerGrant(
   grant: Pick<RunnerGrant, 'sandboxId' | 'generation'>,
   lock = false,
 ): Promise<RunnerAuthErrorCode | null> {
-  const query = db
+  if (lock) {
+    await db
+      .selectFrom('runner_tokens')
+      .select('token_hash')
+      .where('sandbox_id', '=', grant.sandboxId)
+      .where('generation', '=', grant.generation)
+      .forShare()
+      .execute();
+  }
+  // A statement of its own: it sees a change of generation committed while
+  // the lock above waited.
+  const sandbox = await db
     .selectFrom('sandboxes')
     .select(['generation', 'status'])
-    .where('id', '=', grant.sandboxId);
-  const sandbox = await (lock ? query.forKeyShare() : query).executeTakeFirst();
+    .where('id', '=', grant.sandboxId)
+    .executeTakeFirst();
   return grantRefusal(sandbox, grant);
+}
+
+/**
+ * Locks every token of a sandbox for a transaction that may end or delete
+ * it: it waits for the runner writes in progress (see
+ * {@link checkRunnerGrant}), and those that come after wait for it.
+ *
+ * @remarks
+ * Take it after the sandbox row's lock and before any session lock, the
+ * order every lifecycle transaction follows; a runner write takes its token
+ * lock first and then its session.
+ *
+ * @param tx - Open transaction.
+ * @param sandboxId - Sandbox.
+ */
+export async function lockRunnerTokens(tx: Tx, sandboxId: string): Promise<void> {
+  await tx
+    .selectFrom('runner_tokens')
+    .select('token_hash')
+    .where('sandbox_id', '=', sandboxId)
+    .forUpdate()
+    .execute();
 }

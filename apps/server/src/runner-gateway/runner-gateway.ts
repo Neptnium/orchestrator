@@ -33,7 +33,7 @@ import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
 import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
 import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
 import { ProjectSettingsService } from '../project-settings/project-settings.service.js';
-import type { RunnerGrant } from '../sandboxes/runner-tokens.js';
+import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -113,10 +113,11 @@ interface Connection {
  *
  * A token is bound to its sandbox's generation. Each text frame, command
  * delivery and liveness pass checks in Postgres that the sandbox is still
- * at that generation, and events and acknowledgements check it again under
- * the sandbox row's lock as they are written: a connection whose sandbox
- * was stopped or provisioned again, on any server instance, writes nothing
- * more and is closed with `token_superseded`.
+ * at that generation. Events, acknowledgements and each command sent check
+ * it again with the tokens of that generation locked (`checkRunnerGrant`),
+ * which the end of a sandbox waits for: a connection whose sandbox was
+ * stopped or provisioned again, on any server instance, writes and
+ * receives nothing more and is closed with `token_superseded`.
  */
 @Injectable()
 export class RunnerGateway {
@@ -926,14 +927,18 @@ export class RunnerGateway {
               continue;
             }
             if (review || builtIn) {
-              const dispatched = await this.reviews.dispatchPrompt(
+              const { dispatched, refused } = await this.reviews.dispatchPrompt(
                 command,
-                connection.sandboxId,
+                connection.grant,
                 () => {
                   this.sendCommand(connection, command);
                 },
               );
               if (!this.isCurrent(connection)) return;
+              if (refused !== null) {
+                this.refuse(connection, refused);
+                return;
+              }
               if (!dispatched) {
                 await this.commands.settle(
                   connection.sandboxId,
@@ -1021,8 +1026,30 @@ export class RunnerGateway {
           continue;
         }
       }
-      this.sendCommand(connection, command);
+      if (!(await this.sendFenced(connection, command))) return;
     }
+  }
+
+  /**
+   * Sends a command while the tokens of the connection's generation are
+   * locked (`checkRunnerGrant`). The end of the sandbox, on any server
+   * instance, then commits either after the send or before the check, which
+   * refuses the command and closes the connection: a command read from the
+   * outbox before that end is not sent after it.
+   *
+   * @param connection - The connection.
+   * @param command - The command.
+   * @returns Whether the connection may go on (false once it is refused).
+   */
+  private async sendFenced(connection: Connection, command: RunnerCommand): Promise<boolean> {
+    const refused = await this.db.transaction().execute(async (tx) => {
+      const refusal = await checkRunnerGrant(tx, connection.grant, true);
+      if (refusal === null) this.sendCommand(connection, command);
+      return refusal;
+    });
+    if (refused === null) return true;
+    if (this.isCurrent(connection)) this.refuse(connection, refused);
+    return false;
   }
 
   private sendCommand(connection: Connection, command: RunnerCommand): void {

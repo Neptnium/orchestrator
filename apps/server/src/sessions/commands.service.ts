@@ -235,9 +235,9 @@ export class CommandsService {
    * connection still holds (F10).
    *
    * @remarks
-   * The sandbox row is locked first (`checkRunnerGrant`): the end of the
-   * sandbox (a new generation) waits for this write, or refuses it once it
-   * has committed.
+   * The tokens of the grant's generation are locked first
+   * (`checkRunnerGrant`): the end of the sandbox (a new generation) waits
+   * for this write, or refuses it once it has committed.
    *
    * @param grant - The grant of the connection that answered.
    * @param commandId - Command id.

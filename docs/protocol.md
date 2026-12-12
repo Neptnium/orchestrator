@@ -743,9 +743,9 @@ then on the token is refused everywhere, also on a WebSocket opened before:
   closes the connection with an `error` of that code (see "Server →
   runner"); a connection that sends nothing is closed at the next outbox
   read (2 s) or liveness pass (15 s), and no command is sent to it;
-- events and acknowledgements check the generation again as they are
-  written, with the sandbox row locked: the end of a sandbox waits for a
-  write in progress, and a write that waited for it stores nothing;
+- events, acknowledgements and each command sent check the generation
+  again with the token locked: the end of a sandbox waits for a write or a
+  send in progress, and one that waited for it stores or sends nothing;
 - every runner route refuses its next request.
 
 Live browser pictures (binary frames) are relayed without that read: they
