@@ -8,6 +8,15 @@
  * Vite's module runner, which resolves `@app/protocol` like the app does.
  */
 export { account } from './account.ts';
+export {
+  LONG_TITLE,
+  boardProjectStreams,
+  derivedState,
+  emptyProject,
+  stateWorkers,
+  statesProject,
+} from './board.ts';
+export type { StateWorkerFixture } from './board.ts';
 export { composerSessionBySlug, composerSessions, queuedAttachment } from './composer.ts';
 export type { ComposerSessionFixture } from './composer.ts';
 export { FIXTURE_NOW, fixtureId, fixtureTime } from './ids.ts';

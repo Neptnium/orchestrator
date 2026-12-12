@@ -46,6 +46,9 @@ src/
                             useProjectStream, useProjectBoard), the sidebar's Sessions and Projects
                             groups (rows, hover card, pin/archive), project and archived pages,
                             "New project" and "+ Task" dialogs, paths.ts (board/orchestrator paths)
+    board/                  the project board (/projects/$projectId/board): api.ts (REST fallback),
+                            columns, cards, search, phone stage tabs; pure parts unit tested
+                            (board-state: labels, hues, glyphs; board-filter; board-moves)
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
   lib/                      shared, feature-agnostic code:
@@ -354,7 +357,8 @@ next to each other.
 `viewports`, `fullPage`, `authenticated: false` for a logged-out page,
 `waitFor` for a selector, `storage` for `localStorage` entries set before
 load such as `{ 'shell.sidebarOpen': 'false' }`, `clicks`, selectors
-clicked before the shot to open a dialog, the drawer or the panel sheet, and
+clicked before the shot to open a dialog, the drawer or the panel sheet,
+`fills`, `[selector, text]` pairs typed after the clicks (a search), and
 `hover`, a selector hovered last, for a row's hover state and hover card).
 If the screen needs data the fixtures do not have yet, add it to
 `test/fixtures/v2` through the protocol schemas (`parse`, so defaults apply)
