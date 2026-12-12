@@ -2766,7 +2766,8 @@ and is a row the server owns (`packages/protocol/src/notifications.ts`):
 | `pr_opened`        | a pull request is opened through the product (pull request; not when detected) | "PR #96 opened", "A worker opened a pull request against main."                                     |
 
 - A session has at most one unread `needs_input` notification: a
-  permission request made while it is unread adds none (and no push).
+  permission request made while it is unread adds none (and no push). It
+  stays unread while any permission request of the session waits.
 - The texts are written by the server when the notification is created
   (`notificationText`, `notificationContext`) and never change: a title of
   at most 200 characters, a description of 500, a context line of 300

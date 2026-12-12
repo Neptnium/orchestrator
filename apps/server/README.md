@@ -446,8 +446,10 @@ A runner also chooses the request id of each `permission.requested`. A session
 has at most one unread `needs_input` notification: while the owner has not read
 it, a further request adds no row, no receipt and no push (the session is
 already known to wait); the orchestrator's notice about such a request links the
-unread one. Once it is read, or its request resolved, the next request raises a
-new one. Each subscription gets one push per notification, so registering a
+unread one. It stands for every open request of the session: answering the one
+that raised it while another waits leaves it unread (and its push is still
+sent); it is marked read once no request waits. Once it is read, the next
+request raises a new one. Each subscription gets one push per notification, so registering a
 push subscription beyond `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` drops the user's
 oldest (by registration). Notification receipts (which make a notification
 appear once even after it was cleared) record their session and are deleted

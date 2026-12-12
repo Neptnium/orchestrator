@@ -104,6 +104,13 @@ export class NotificationsService {
 
   /**
    * Projects permission requests and their resolution in the event log transaction.
+   *
+   * @remarks
+   * A session has at most one unread `needs_input` notification (SEC-09). A
+   * resolution leaves it unread while the session still needs input (another
+   * request waits); once none does, an automatic resolution of the request
+   * that raised it deletes it, and any other resolution marks it read.
+   *
    * @param tx - Transaction holding the owning session row.
    * @param session - Session the event belongs to.
    * @param event - Newly appended event.
@@ -129,29 +136,25 @@ export class NotificationsService {
       );
       return row !== null;
     }
-    if (event.type === 'permission.resolved' && event.payload.source === 'approval_mode') {
-      // The resolution also covers requests whose approval context was incomplete.
-      const result = await tx
-        .deleteFrom('notifications')
-        .where('session_id', '=', session.id)
-        .where('type', '=', 'needs_input')
-        .where(
-          'dedupe_key',
-          '=',
-          permissionKey(session.id, event.payload.turnId, event.payload.requestId),
-        )
-        .executeTakeFirst();
-      return result.numDeletedRows > 0n;
-    }
     if (event.type === 'permission.resolved') {
-      const result = await this.unreadPermissions(tx, session.id)
-        .where(
-          'dedupe_key',
-          '=',
-          permissionKey(session.id, event.payload.turnId, event.payload.requestId),
-        )
-        .executeTakeFirst();
-      return result.numUpdatedRows > 0n;
+      // SEC-09: the session's one unread `needs_input` stands for every open
+      // request, whichever raised it. It stays while another one waits.
+      if (projection.activity === 'needs_input') return false;
+      if (event.payload.source === 'approval_mode') {
+        // The resolution also covers requests whose approval context was incomplete.
+        const result = await tx
+          .deleteFrom('notifications')
+          .where('session_id', '=', session.id)
+          .where('type', '=', 'needs_input')
+          .where(
+            'dedupe_key',
+            '=',
+            permissionKey(session.id, event.payload.turnId, event.payload.requestId),
+          )
+          .executeTakeFirst();
+        if (result.numDeletedRows > 0n) return true;
+      }
+      return this.clearSessionPermissions(tx, session.id);
     }
     if (
       event.type === 'turn.completed' ||

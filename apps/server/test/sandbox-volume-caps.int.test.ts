@@ -406,20 +406,15 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
       ),
     ).toBe(unread?.id);
 
-    // Once it is read, the next request is new input to give: a new notification.
-    await runner.emit(session.id, 34, [
-      {
-        type: 'permission.resolved',
-        payload: {
-          turnId: 't-1',
-          requestId: 'p-0',
-          decision: 'allow',
-          optionId: 'allow',
-          source: 'user',
-        },
-      },
-      permission('p-30'),
-    ]);
+    // Answering the request that raised it leaves it while 29 others wait,
+    // and a further request still adds nothing.
+    await runner.emit(session.id, 34, [resolved('p-0'), permission('p-30')]);
+    expect((await needsInput(session.id)).map((row) => row.read_at === null)).toEqual([true]);
+    // Once the owner has read it, the next request is new input to give.
+    expect(
+      (await api.request('POST', '/api/notifications/read', { ids: [unread?.id] })).status,
+    ).toBe(200);
+    await runner.emit(session.id, 36, [permission('p-31')]);
     const after = await needsInput(session.id);
     expect(after.map((row) => row.read_at === null)).toEqual([false, true]);
     expect(after[0]?.id).toBe(unread?.id);
