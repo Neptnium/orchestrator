@@ -1184,8 +1184,9 @@ Bodies extended with the projects, board and composer contracts:
 - `POST /api/sessions/:id/prompts` (`PromptRequest`) also takes
   `attachmentIds` (default `[]`, at most 10, no duplicates).
 - `GET /api/drivers` (`DriverInfo`) also returns `models` and
-  `modelsSource` (see "Driver catalog"): the last list a runner reported
-  for the driver (`reported`), else the static list (`static`).
+  `modelsSource` (see "Driver catalog"): the last nonempty list a runner
+  reported for the authenticated user and driver (`reported`), else the
+  static list (`static`).
 - `SessionSummary` and `SessionDetail` also return the session metadata
   (see "Session metadata"); `pullRequest` is the pull request the server
   follows for the session, null while it has none (always null on a server
@@ -1581,9 +1582,10 @@ connection).
 `DriverInfo.models` lists `AgentModel`s: `id` (passed to the driver),
 `label`, `isDefault` (the model a `null` choice uses) and
 `supportedEfforts`. Efforts are `low`, `medium`, `high`, `xhigh`; "Default"
-is `null` everywhere. Until a runner reported the real list (`agent.models`)
-the server returns its static fallback (`modelsSource: "static"`, possibly
-empty); after, the last reported list (`"reported"`).
+is `null` everywhere. The server stores each nonempty `agent.models` list
+for the reporting session's owner and driver. It returns that user's last
+reported list (`modelsSource: "reported"`) or the static fallback
+(`"static"`, possibly empty).
 
 ### Approval modes
 

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   type AttachmentRef,
+  type AgentDriverId,
   type CommandAccepted,
   type DriverInfo,
   type EventsPage,
@@ -36,6 +37,42 @@ const model = {
   isDefault: true,
   supportedEfforts: ['high' as const],
 };
+
+async function catalog(client: ApiClient, driver: AgentDriverId) {
+  const drivers = await client.json<DriverInfo[]>('GET', '/api/drivers');
+  return drivers.find(({ id }) => id === driver);
+}
+
+async function reportModels(
+  client: ApiClient,
+  driver: AgentDriverId,
+  models: DriverInfo['models'],
+) {
+  const session = await client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'model catalog',
+    driver,
+  });
+  const sandboxId = session.sandboxId!;
+  await waitForSandboxStart(client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  try {
+    await runner.connect([], ['agent.models']);
+    await runner.nextCommand('session.attach');
+    await runner.emit(session.id, 2, [
+      {
+        type: 'session.ready',
+        payload: { workdir: '/w', runnerVersion: 'test', driver },
+      },
+      {
+        type: 'agent.models',
+        payload: { driver, models, currentModelId: models[0]?.id ?? null },
+      },
+    ]);
+    return session.id;
+  } finally {
+    await runner.close();
+  }
+}
 
 beforeAll(async () => {
   database = await createTestDatabase();
@@ -120,43 +157,56 @@ it('keeps new fields and commands off a legacy connection', async () => {
   }
 });
 
-it('keeps the shared catalog when a new runner reports an empty list', async () => {
-  const reportModels = async (name: string, models: DriverInfo['models']): Promise<string> => {
-    const session = await api.json<SessionDetail>('POST', '/api/sessions', {
-      name,
-      driver: 'codex',
-    });
-    const sandboxId = session.sandboxId!;
-    await waitForSandboxStart(api, session.id);
-    const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
-    try {
-      await runner.connect([], ['agent.models']);
-      await runner.nextCommand('session.attach');
-      await runner.emit(session.id, 2, [
-        {
-          type: 'session.ready',
-          payload: { workdir: '/w', runnerVersion: 'test', driver: 'codex' },
-        },
-        {
-          type: 'agent.models',
-          payload: { driver: 'codex', models, currentModelId: models[0]?.id ?? null },
-        },
-      ]);
-      return session.id;
-    } finally {
-      await runner.close();
-    }
-  };
+it('serves each user only their own catalog and preserves it across empty reports', async () => {
+  const fallback = await catalog(other, 'codex');
+  expect(fallback).toMatchObject({ models: [], modelsSource: 'static' });
 
-  await reportModels('signed in', [model]);
-  const emptySession = await reportModels('waiting for login', []);
+  await reportModels(api, 'codex', [model]);
+  expect(await catalog(api, 'codex')).toMatchObject({ models: [model], modelsSource: 'reported' });
+  expect.soft(await catalog(other, 'codex')).toEqual(fallback);
+
+  const emptySession = await reportModels(api, 'codex', []);
   const history = await api.json<EventsPage>('GET', `/api/sessions/${emptySession}/events`);
   expect(history.events.at(-1)).toMatchObject({ type: 'agent.models', payload: { models: [] } });
-  const catalog = await other.json<DriverInfo[]>('GET', '/api/drivers');
-  expect(catalog.find(({ id }) => id === 'codex')).toMatchObject({
-    models: [model],
+  const otherModel = { ...model, id: 'other-model', label: 'Other Model' };
+  await reportModels(other, 'codex', [otherModel]);
+  expect(await catalog(other, 'codex')).toMatchObject({
+    models: [otherModel],
     modelsSource: 'reported',
   });
+  expect(await catalog(api, 'codex')).toMatchObject({ models: [model], modelsSource: 'reported' });
+});
+
+it('keeps reports private after the reporting session is archived or the owner is deleted', async () => {
+  const db = server.app.get<Db>(DATABASE);
+  const ownerId = randomUUID();
+  const email = 'composer-archived@example.com';
+  const password = 'composer-archived-password';
+  await db
+    .insertInto('users')
+    .values({ id: ownerId, email, password_hash: await hashPassword(password) })
+    .execute();
+  const owner = new ApiClient(server.url);
+  expect((await owner.login(email, password)).status).toBe(200);
+  const fallback = await catalog(other, 'fake');
+  expect(fallback).toMatchObject({ models: [], modelsSource: 'static' });
+
+  const sessionId = await reportModels(owner, 'fake', [model]);
+  const archived = await owner.json<SessionDetail>('PATCH', `/api/sessions/${sessionId}`, {
+    archived: true,
+  });
+  expect(archived.archivedAt).not.toBeNull();
+  expect(await catalog(owner, 'fake')).toMatchObject({ models: [model], modelsSource: 'reported' });
+  expect.soft(await catalog(other, 'fake')).toEqual(fallback);
+
+  // There is no account deletion route. Remove this fixture's session and sandbox first.
+  await db.transaction().execute(async (tx) => {
+    await tx.deleteFrom('sessions').where('id', '=', sessionId).execute();
+    await tx.deleteFrom('sandboxes').where('owner_id', '=', ownerId).execute();
+    await tx.deleteFrom('users').where('id', '=', ownerId).execute();
+  });
+  expect((await owner.request('GET', '/api/drivers')).status).toBe(401);
+  expect(await catalog(other, 'fake')).toEqual(fallback);
 });
 
 it('authenticates, limits, stores and resolves attachment references with the owner', async () => {

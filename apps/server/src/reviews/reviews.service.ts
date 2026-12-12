@@ -290,7 +290,15 @@ export class ReviewsService {
       .orderBy('ended_at')
       .orderBy('id')
       .execute();
-    const catalogs = await db.selectFrom('driver_model_catalogs').selectAll().execute();
+    const catalogs = await db
+      .selectFrom('driver_model_catalogs')
+      .select(['driver', 'models'])
+      .where(
+        'user_id',
+        '=',
+        db.selectFrom('sessions').select('owner_id').where('id', '=', sessionId),
+      )
+      .execute();
     const models = new Map(catalogs.map(({ driver, models }) => [driver, models]));
     return rows.flatMap((row): BuiltInReview[] => {
       if (row.verdict === null) return [];
