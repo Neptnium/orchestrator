@@ -1,7 +1,8 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
 import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
+import { randomToken, RUNNER_TOKEN_PREFIX } from './crypto.js';
 import {
   EXPIRED_SECRET_RETENTION_MS,
   registerConfigSecrets,
@@ -280,6 +281,33 @@ describe('ServerSecrets: credentials known by their format', () => {
     expect(performance.now() - started).toBeLessThan(2000);
     expect(redacted.endsWith(' [redacted]')).toBe(true);
     expect(redacted).not.toContain(legacy);
+  });
+});
+
+describe('registerConfigSecrets: runner tokens', () => {
+  beforeAll(() => registerConfigSecrets(loadConfig({ ORCH_DATABASE_URL: 'postgres://x' })));
+
+  it('preserves identifiers containing the prefix or a longer suffix', () => {
+    const identifiers = [
+      'test_runner_reconnects_after_the_server_restarts_mid_turn',
+      `${RUNNER_TOKEN_PREFIX}${'a'.repeat(44)}`,
+    ];
+    const output = identifiers.join('\n');
+    expect(secrets.redact(output)).toBe(output);
+  });
+
+  it('preserves an identifier at the end of a truncated preview', () => {
+    const previews = ['def test_runner_foo', `value=${RUNNER_TOKEN_PREFIX}${'a'.repeat(44)}`];
+    expect(previews.map((preview) => secrets.redactPartialTail(preview))).toEqual(previews);
+  });
+
+  it('redacts delimited tokens and their partial tails by format', () => {
+    const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
+    expect(secrets.redact(token)).toBe('[redacted]');
+    expect(secrets.redact(`token=${token} and "${token}"`)).toBe(
+      'token=[redacted] and "[redacted]"',
+    );
+    expect(secrets.redactPartialTail(`token=${token.slice(0, -1)}`)).toBe('token=[redacted]');
   });
 });
 
