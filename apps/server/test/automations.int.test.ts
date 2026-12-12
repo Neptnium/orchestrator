@@ -224,6 +224,45 @@ it('creates, lists by name, reads, validates, patches, previews and deletes sche
   expect((await jobs().automationSchedules()).some((row) => row.key === enabled.id)).toBe(false);
 });
 
+it('validates automation agents against the project owner’s reported models', async () => {
+  const { id } = await project();
+  const { id: ownerId } = await api.json<{ id: string }>('GET', '/api/auth/me');
+  const { id: otherId } = await other.json<{ id: string }>('GET', '/api/auth/me');
+  const report = (userId: string, model: string) =>
+    db
+      .insertInto('driver_model_catalogs')
+      .values({
+        user_id: userId,
+        driver: 'fake',
+        models: JSON.stringify([
+          { id: model, label: model, isDefault: true, supportedEfforts: [] },
+        ]),
+      })
+      .execute();
+
+  try {
+    await report(otherId, 'other-model');
+    const automation = await create(id, {
+      agent: { driver: 'fake', model: 'own-model' },
+      enabled: false,
+    });
+    await report(ownerId, 'own-model');
+    const refused = await api.request('PATCH', `/api/automations/${automation.id}`, {
+      agent: { driver: 'fake', model: 'other-model' },
+    });
+    expect(refused.status).toBe(422);
+    expect(AgentSettingsApiErrorSchema.parse(await refused.json()).problems).toEqual([
+      { role: 'worker', field: 'model', code: 'unknown_model' },
+    ]);
+  } finally {
+    await db
+      .deleteFrom('driver_model_catalogs')
+      .where('user_id', 'in', [ownerId, otherId])
+      .where('driver', '=', 'fake')
+      .execute();
+  }
+});
+
 it('checks project ownership on every scoped route and enforces the project limit', async () => {
   const { id } = await project();
   const automation = await create(id, { enabled: false });
