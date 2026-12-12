@@ -129,6 +129,25 @@ of the runner has a deadline (30 s local, 2 min network, 5 min clone), runs
 without a shell, without hooks or a file system monitor, and with
 `safe.directory=*` (the workspace may belong to another uid).
 
+## Artifacts and automation prompts
+
+Run `orch-artifact <path>` from a session to save a workspace file to
+Artifacts. The path can be absolute or relative to the command's current
+directory. Use `orch-artifact --help` for usage and exit codes.
+
+The runner uploads a snapshot with its SHA-256 and a media type inferred
+from the file extension. It tries a retryable failure up to three times
+with one request ID, allows two concurrent uploads per runner, and gives
+each HTTP attempt ten minutes. Files are limited to 100 MiB and the server
+allows up to 100 artifacts per session. The command prints the artifact ID
+after the runner records `artifact.created`. If the runner stops after the
+server stores the file and before the event is recorded, the file is still
+available in Artifacts.
+
+The runner announces `artifacts` when the command and tool socket are ready.
+It also announces `automation.prompts` and copies the `automation` source of
+a scheduled prompt into the timeline's `user.message`.
+
 ## Reviews
 
 Announced with the capability `reviews`. A review turn is the turn of a

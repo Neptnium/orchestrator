@@ -83,6 +83,8 @@ export class ServerStorage {
   // Answers the git credential route; null: the route does not exist (a
   // plain 404, like a server that predates it).
   credentialHandler: CredentialHandler | null = null;
+  // When absent, the upload route falls through to the legacy 404.
+  artifactHandler?: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
   readonly orchestratorRequests: OrchestratorRequestMessage[] = [];
   orchestratorHandler?: (
     request: OrchestratorRequestMessage,
@@ -289,8 +291,19 @@ export class FakeServer {
     });
   }
 
-  // The git credential route (POST /api/runner/sessions/:id/git-credential).
   private async onHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (
+      req.method === 'POST' &&
+      /^\/api\/runner\/sessions\/[^/]+\/artifacts\?/.test(req.url ?? '') &&
+      this.storage.artifactHandler !== undefined
+    ) {
+      try {
+        await this.storage.artifactHandler(req, res);
+      } catch {
+        res.destroy();
+      }
+      return;
+    }
     const match = /^\/api\/runner\/sessions\/([^/]+)\/git-credential$/.exec(req.url ?? '');
     const handler = this.storage.credentialHandler;
     const chunks: Buffer[] = [];

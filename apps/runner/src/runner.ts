@@ -12,6 +12,7 @@ import {
 } from '@app/protocol';
 import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { ArtifactUploads } from './artifacts/uploads.js';
 import { DEFAULT_CHUNK_MAX_BYTES, type RunnerConfig } from './config.js';
 import {
   DEFAULT_CONNECTION_TIMINGS,
@@ -31,6 +32,7 @@ import {
   type ToolPaths,
 } from './tools/install.js';
 import {
+  ARTIFACT_TOOL_NAME,
   SUBMIT_REVIEW_TOOL_NAME,
   type ToolProgress,
   type ToolResponse,
@@ -67,6 +69,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'prompt.source',
   'reviews',
   'orchestrator.prompts',
+  'automation.prompts',
 ];
 
 /**
@@ -150,11 +153,14 @@ export class Runner {
   private readonly tools: ToolPaths;
   /** The tool socket, once listening. */
   private toolServer: ToolServer | null = null;
+  private artifactToolReady = false;
+  private readonly artifactUploads: ArtifactUploads;
   private orchestratorToolsReady = false;
   private readonly orchestratorRequests = new OrchestratorRequests();
 
   private get capabilities(): RunnerCapability[] {
     const capabilities = [...SUPPORTED_CAPABILITIES];
+    if (this.artifactToolReady) capabilities.push('artifacts');
     if (this.orchestratorToolsReady) capabilities.push('orchestrator.tools');
     // Only the built-in adapters are known to identify every ordered text writer.
     if (this.driverFactory === createDriver) capabilities.push('redaction.stream');
@@ -174,6 +180,11 @@ export class Runner {
     this.driverFactory = options.driverFactory ?? createDriver;
     this.timings = { ...DEFAULT_CONNECTION_TIMINGS, ...options.timings };
     this.tools = toolPaths(options.config.dataDir, options.git?.tools);
+    this.artifactUploads = new ArtifactUploads(
+      serverHttpUrl(options.config.serverUrl),
+      options.config.runnerToken,
+      options.config.dataDir,
+    );
   }
 
   /** Root of the session buffers. */
@@ -284,6 +295,12 @@ export class Runner {
     }
     if (hasBundle && this.toolServer !== null) {
       try {
+        await installToolCommand(tools, ARTIFACT_TOOL_NAME, 'artifact');
+        this.artifactToolReady = true;
+      } catch (error) {
+        this.log.error('Could not install the artifact command', { error: errorMessage(error) });
+      }
+      try {
         await installOrchestratorCommands(tools);
         this.orchestratorToolsReady = true;
       } catch (error) {
@@ -293,8 +310,7 @@ export class Runner {
   }
 
   /**
-   * Answers a request of a tool: git's credential helper or the pull
-   * request command of a session this runner runs.
+   * Answers a tool request for a session this runner runs.
    *
    * @param request - The validated request.
    * @param progress - Sends a progress line to the tool.
@@ -349,6 +365,16 @@ export class Runner {
       return commandAnswer(requestId, result);
     }
     if (!usable) return { exitCode: 1, stdout: '', stderr: 'Unknown session\n' };
+    if (request.tool === 'artifact') {
+      if (this.stopping || !this.artifactToolReady) {
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: 'The artifact command is unavailable. Reopen the session before retrying.\n',
+        };
+      }
+      return runtime.saveArtifact(this.artifactUploads, request.path, signal);
+    }
     if (request.tool === 'submit-review') return runtime.submitReview(request.document);
     return runtime.requestPullRequest(request, () => {
       progress('recorded');

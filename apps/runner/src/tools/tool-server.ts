@@ -23,6 +23,12 @@ export const TOOL_REQUEST_READ_TIMEOUT_MS = 10_000;
 export const ToolRequestSchema = z.discriminatedUnion('tool', [
   z.object({
     v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('artifact'),
+    sessionId: IdSchema,
+    path: z.string().min(1).max(MAX_TOOL_REQUEST_BYTES),
+  }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
     tool: z.literal('git-credential'),
     sessionId: IdSchema,
     action: z.enum(GIT_CREDENTIAL_ACTIONS),
@@ -67,8 +73,8 @@ export type ToolHandler = (
 ) => Promise<ToolResponse>;
 
 /**
- * The runner's tool socket: a Unix socket on which git's credential helper
- * and the pull request command send one request line each.
+ * The runner's tool socket: a Unix socket on which each tool sends one
+ * request line.
  *
  * @remarks
  * The socket is created with mode 0600 in the runner's data directory, so
