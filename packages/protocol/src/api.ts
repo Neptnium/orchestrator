@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentCredentialErrorCodeSchema } from './agent-credential.js';
 import {
   AgentEffortSchema,
   AgentModelSchema,
@@ -422,6 +423,20 @@ export const RunnerEnvironmentErrorSchema = ApiErrorSchema.extend({
 
 /** Error body of the runner's environment route. */
 export type RunnerEnvironmentError = z.infer<typeof RunnerEnvironmentErrorSchema>;
+
+/**
+ * Schema of the error body of the runner's agent credential route
+ * (`runnerAgentCredentialPath`): the usual API error, the code (its HTTP
+ * status is `AGENT_CREDENTIAL_HTTP_STATUS`) and the request's correlation
+ * id, null when the server could not read it.
+ */
+export const AgentCredentialErrorSchema = ApiErrorSchema.extend({
+  code: AgentCredentialErrorCodeSchema,
+  requestId: IdSchema.nullable().default(null),
+});
+
+/** Error body of the runner's agent credential route. */
+export type AgentCredentialError = z.infer<typeof AgentCredentialErrorSchema>;
 
 /**
  * Schema of the error body of the cue routes when a request is refused:

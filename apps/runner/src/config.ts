@@ -1,5 +1,6 @@
-import { IdSchema } from '@app/protocol';
+import { AGENT_CREDENTIAL_KEY_ENV, IdSchema } from '@app/protocol';
 import { loadBrowserConfig, type BrowserConfig } from './browser/config.js';
+import { parseAgentCredentialKey } from './environment/agent-credential.js';
 import { LOG_LEVELS, type LogLevel } from './log.js';
 import { DEFAULT_EVENT_LOG_MAX_BYTES } from './store/session-store.js';
 
@@ -34,6 +35,13 @@ export interface RunnerConfig extends AgentDeadlines {
   sandboxId: string;
   /** Bearer token of the sandbox. Secret: never logged. */
   runnerToken: string;
+  /**
+   * The sandbox's agent credential key (`ORCH_AGENT_CREDENTIAL_KEY`): an
+   * X25519 private key, PKCS#8 DER in base64, that opens the agent
+   * credential the server seals to the sandbox. Secret: never logged.
+   * Absent in a container created by an older server.
+   */
+  agentCredentialKey?: string;
   /** Root of the persistent volume (`/data` in a sandbox). */
   dataDir: string;
   /** Multiplier applied to every delay of the fake driver (1 = about 15 s per turn). */
@@ -95,6 +103,15 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
 
   const runnerToken = env.ORCH_RUNNER_TOKEN ?? '';
   if (runnerToken === '') problems.push('ORCH_RUNNER_TOKEN is required');
+
+  const agentCredentialKey = env[AGENT_CREDENTIAL_KEY_ENV] ?? '';
+  if (agentCredentialKey !== '') {
+    try {
+      parseAgentCredentialKey(agentCredentialKey);
+    } catch {
+      problems.push(`${AGENT_CREDENTIAL_KEY_ENV} must be an X25519 private key (PKCS#8, base64)`);
+    }
+  }
 
   const dataDir =
     env.ORCH_DATA_DIR === undefined || env.ORCH_DATA_DIR === ''
@@ -162,6 +179,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     serverUrl,
     sandboxId,
     runnerToken,
+    ...(agentCredentialKey === '' ? {} : { agentCredentialKey }),
     dataDir,
     fakeSpeed,
     logLevel,

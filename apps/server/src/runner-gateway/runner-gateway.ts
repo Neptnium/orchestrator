@@ -47,6 +47,15 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 45_000;
 /** A runner must send `hello` within this delay after connecting. */
 const HELLO_TIMEOUT_MS = 10_000;
+/**
+ * Why a claude-code session is not attached to a runner that does not fetch
+ * the agent credential, in a sandbox this server provisioned: an agents image
+ * older than the server, whose runner only reads the token from the container
+ * environment, which the server no longer sets (docs/real-agents.md,
+ * "Upgrading").
+ */
+const STALE_AGENTS_IMAGE_REFUSAL =
+  "The session uses Claude Code, and the sandbox's runner cannot receive its credential (it does not announce agent_credential.fetch): rebuild the agents image (ORCH_SANDBOX_AGENTS_IMAGE) from the same version as the server";
 const COMMAND_POLL_MS = 2_000;
 const COMMAND_ACK_TIMEOUT_MS = 10_000;
 
@@ -971,9 +980,20 @@ export class RunnerGateway {
             delete command.branch;
             delete command.baseBranch;
           }
-          // A session that needs scripts or an environment is never started
-          // without them: it fails instead (docs/protocol.md, "Capabilities").
-          const refusal = await this.projectSettings.attachRefusal(command, supports);
+          // A session that needs scripts, an environment or (for Claude Code)
+          // the agent credential is never started without them: it fails
+          // instead (docs/protocol.md, "Capabilities"). Only a sandbox this
+          // server provisioned (it has a credential key) lacks the token in
+          // its environment: an older one's runner still reads it there.
+          const staleRunner =
+            command.driver === 'claude-code' &&
+            !supports('agent_credential.fetch') &&
+            ((await this.sandboxes.find(connection.sandboxId))?.agent_credential_key ?? null) !==
+              null;
+          if (!this.isCurrent(connection)) return;
+          const refusal = staleRunner
+            ? STALE_AGENTS_IMAGE_REFUSAL
+            : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {

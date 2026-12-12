@@ -30,8 +30,10 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  // Agent processes inherit this environment: they must not see the sandbox token.
+  // Agent processes inherit this environment: they must not see the sandbox
+  // token, nor the key that opens the agent credential.
   delete process.env.ORCH_RUNNER_TOKEN;
+  delete process.env.ORCH_AGENT_CREDENTIAL_KEY;
 
   const log = createLogger(config.logLevel);
   const runner = new Runner({ config, log });

@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
@@ -27,6 +28,30 @@ describe('loadConfigFromEnv', () => {
       chunkMaxBytes: 32 * 1024 ** 2,
       browser: { executable: null, noSandbox: false, idleCloseMs: 600_000 },
     });
+  });
+
+  it('reads the sandbox agent credential key and refuses anything else', () => {
+    const key = generateKeyPairSync('x25519')
+      .privateKey.export({ format: 'der', type: 'pkcs8' })
+      .toString('base64');
+    expect(loadConfigFromEnv({ ...valid, ORCH_AGENT_CREDENTIAL_KEY: key }).agentCredentialKey).toBe(
+      key,
+    );
+    const ed25519 = generateKeyPairSync('ed25519')
+      .privateKey.export({ format: 'der', type: 'pkcs8' })
+      .toString('base64');
+    for (const wrong of [ed25519, 'not-a-key']) {
+      let error: unknown;
+      try {
+        loadConfigFromEnv({ ...valid, ORCH_AGENT_CREDENTIAL_KEY: wrong });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(ConfigError);
+      // The variable is named, its value never quoted.
+      expect((error as ConfigError).message).toContain('ORCH_AGENT_CREDENTIAL_KEY');
+      expect((error as ConfigError).message).not.toContain(wrong);
+    }
   });
 
   it('uses the same detach and cleanup defaults as the Compose example', () => {

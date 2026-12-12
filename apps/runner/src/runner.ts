@@ -12,6 +12,7 @@ import {
   type SessionEvent,
   type WorkspaceRequestMessage,
 } from '@app/protocol';
+import type { KeyObject } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ArtifactUploads } from './artifacts/uploads.js';
@@ -25,6 +26,7 @@ import {
   type ConnectionTimings,
 } from './connection/server-connection.js';
 import { createDriver, type DriverFactory } from './drivers/registry.js';
+import { parseAgentCredentialKey } from './environment/agent-credential.js';
 import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime, type SessionGitDeps } from './session/session-runtime.js';
 import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
@@ -78,6 +80,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'scripts',
   'environment',
   'command.receipts',
+  'agent_credential.fetch',
 ];
 
 /**
@@ -170,6 +173,8 @@ export class Runner {
   private readonly orchestratorRequests = new OrchestratorRequests();
   /** The sessions' browsers (see `browser/`). */
   private readonly browsers: BrowserManager;
+  /** Opens the agent credential the server seals to this sandbox; null without one. */
+  private readonly agentCredentialKey: KeyObject | null;
 
   private get capabilities(): RunnerCapability[] {
     const capabilities = [...SUPPORTED_CAPABILITIES];
@@ -191,7 +196,12 @@ export class Runner {
     this.log = options.log ?? createLogger(options.config.logLevel);
     // Values that must never appear in logs, events or frames (F07).
     secrets.add(options.config.runnerToken);
+    secrets.add(options.config.agentCredentialKey);
     secrets.addFromEnv(process.env);
+    this.agentCredentialKey =
+      options.config.agentCredentialKey === undefined
+        ? null
+        : parseAgentCredentialKey(options.config.agentCredentialKey);
     this.driverFactory = options.driverFactory ?? createDriver;
     this.timings = { ...DEFAULT_CONNECTION_TIMINGS, ...options.timings };
     this.tools = toolPaths(options.config.dataDir, options.git?.tools);
@@ -465,6 +475,7 @@ export class Runner {
         serverUrl: serverHttpUrl(this.options.config.serverUrl),
         runnerToken: this.options.config.runnerToken,
       },
+      agentCredentialKey: this.agentCredentialKey,
       browser: this.browsers.hooksFor(store.sessionId, this.toolServer !== null),
     });
     this.browsers.bind(store.sessionId, runtime.browserPort());

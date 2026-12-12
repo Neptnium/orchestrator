@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { type KeyObject, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -44,6 +44,7 @@ import {
   type TurnResult,
 } from '../drivers/agent-driver.js';
 import { DriverUnavailableError } from '../drivers/agent-process.js';
+import { fetchAgentCredential } from '../environment/agent-credential.js';
 import {
   fetchProjectEnvironment,
   type EnvironmentEndpoint,
@@ -143,8 +144,10 @@ export interface SessionRuntimeDeps {
   git?: SessionGitDeps;
   /** Runner-wide attachment downloader. */
   attachmentDownloads?: AttachmentDownloads;
-  /** HTTP route serving each session's project environment. */
+  /** Server URL and runner token of the environment and agent credential routes. */
   environmentEndpoint?: EnvironmentEndpoint;
+  /** The sandbox's agent credential key; null or absent: no credential can be opened. */
+  agentCredentialKey?: KeyObject | null;
   /** The session's browser, when the sandbox has one (see `browser/`). */
   browser?: SessionBrowserHooks;
 }
@@ -223,6 +226,12 @@ export class SessionRuntime {
   private readonly haltAbort = new AbortController();
   private readonly scripts: SessionScripts;
   private projectEnvironment: Record<string, string> | null = null;
+  /**
+   * The agent credential, from just before Setup until the driver started
+   * (or failed to): memory only. Fetched before Setup so its values are
+   * registered for redaction before any sandbox output is captured.
+   */
+  private agentCredential: Readonly<Record<string, string>> | null = null;
   private cue: { commandId: string; abort: AbortController; finished: Promise<unknown> } | null =
     null;
   private detaching: Promise<void> | null = null;
@@ -888,6 +897,7 @@ export class SessionRuntime {
     await this.cue?.finished;
     await this.detaching;
     this.projectEnvironment = null;
+    this.agentCredential = null;
   }
 
   /**
@@ -911,13 +921,19 @@ export class SessionRuntime {
     } else {
       await this.prepareGit(workdir, { checkoutBranch: true });
     }
-    if ((await this.runSetup()) && (await this.startAgent(workdir))) {
+    if (
+      (await this.prepareAgentCredential()) &&
+      (await this.runSetup()) &&
+      (await this.startAgent(workdir))
+    ) {
       await this.emit({
         type: 'session.ready',
         payload: { workdir, driver: state.session.driver, runnerVersion: RUNNER_VERSION },
       });
       await this.enableModelReports();
     }
+    // Unused when Setup failed: never kept past the attempt.
+    this.agentCredential = null;
     if (this.halted) return;
     state.attached = true;
     await this.store.save().catch((error: unknown) => {
@@ -991,8 +1007,13 @@ export class SessionRuntime {
     const workdir = (session.workdir ??= workspaceRoot(this.deps.dataDir));
     await this.prepareGit(workdir, { checkoutBranch: true });
     void this.checkPush();
-    if ((await this.runSetup()) && (await this.startAgent(workdir)))
+    if (
+      (await this.prepareAgentCredential()) &&
+      (await this.runSetup()) &&
+      (await this.startAgent(workdir))
+    )
       await this.enableModelReports();
+    this.agentCredential = null;
   }
 
   /**
@@ -1361,9 +1382,13 @@ export class SessionRuntime {
     try {
       startupSignal.throwIfAborted();
       const driver = this.deps.driverFactory(session.driver, this.deps.driverOptions);
+      // The driver puts it in the agent process's environment; nothing else gets it.
+      const credential = this.agentCredential ?? {};
+      this.agentCredential = null;
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
+        credential,
         browserInstructions: this.deps.browser?.toolInstructions,
         env: {
           ...this.projectEnvironment,
@@ -1436,6 +1461,60 @@ export class SessionRuntime {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Asks the server for the agent credential of the coming agent start,
+   * before Setup runs.
+   *
+   * @remarks
+   * Bounded by the agent's startup deadline. The answer stays in memory
+   * ({@link SessionRuntime.agentCredential}) until the driver starts. No
+   * credential without an endpoint (tests).
+   *
+   * @returns True when the agent may start; false after reporting a fatal
+   *   `agent.error`, or when the session is shutting down.
+   */
+  private async prepareAgentCredential(): Promise<boolean> {
+    this.agentCredential = null;
+    const endpoint = this.deps.environmentEndpoint;
+    if (endpoint === undefined) {
+      this.agentCredential = {};
+      return true;
+    }
+    const shutdown = this.attachAbort.signal;
+    const deadline = AbortSignal.timeout(this.agentDeadlines.agentStartupTimeoutMs);
+    const outcome = await fetchAgentCredential(
+      endpoint,
+      this.sessionId,
+      this.deps.agentCredentialKey ?? null,
+      AbortSignal.any([shutdown, deadline]),
+    );
+    if (shutdown.aborted || this.stopped()) return false;
+    if (outcome?.ok === true) {
+      this.agentCredential = outcome.variables;
+      return true;
+    }
+    const failure = outcome ?? {
+      code: 'agent_credential_unavailable',
+      message: 'No agent credential from the server before the agent startup deadline',
+    };
+    this.agentFailure = failure.message;
+    this.deps.log.error('Agent credential unavailable', {
+      driver: this.store.state.session.driver,
+      code: failure.code,
+      error: failure.message,
+    });
+    await this.emit({
+      type: 'agent.error',
+      payload: {
+        turnId: null,
+        message: truncate(failure.message),
+        code: failure.code,
+        fatal: true,
+      },
+    });
+    return false;
   }
 
   /** Starts model reporting once the session is ready. */
@@ -2145,6 +2224,7 @@ export class SessionRuntime {
     const workspace = this.scriptWorkspace();
     if (workspace !== null) await this.scripts.cleanup(workspace, this.haltAbort.signal);
     this.projectEnvironment = null;
+    this.agentCredential = null;
     await this.emit({ type: 'session.detached', payload: { reason } });
     this.deps.log.info('Session detached', { reason });
   }

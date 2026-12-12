@@ -71,11 +71,19 @@ export async function filesUnder(dir: string): Promise<string[]> {
   return files;
 }
 
-// Files under a directory whose bytes contain one of the values.
+// Files under a directory whose bytes contain one of the values. A file
+// that vanishes during the scan (a runner's temporary state file, renamed
+// over the real one, which is scanned) holds nothing to find.
 export async function filesContaining(dir: string, values: string[]): Promise<string[]> {
   const found: string[] = [];
   for (const file of await filesUnder(dir)) {
-    const bytes = await readFile(file);
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
     if (values.some((value) => bytes.includes(value))) found.push(file);
   }
   return found;

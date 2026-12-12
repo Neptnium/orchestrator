@@ -92,12 +92,18 @@ export async function fetchProjectEnvironment(
 }
 
 /**
- * Reads a bounded response, including when the server omits Content-Length.
+ * Reads a bounded JSON response, including when the server omits
+ * Content-Length.
  *
- * @param response - The environment route's HTTP response.
+ * @param response - A runner route's HTTP response.
+ * @param maxBytes - Largest body accepted; the environment's bound by default.
  * @returns Its parsed JSON, or null when the response is absent or too large.
+ * @throws SyntaxError when the body is not JSON.
  */
-async function readResponse(response: Response): Promise<unknown> {
+export async function readResponse(
+  response: Response,
+  maxBytes = MAX_RESPONSE_BYTES,
+): Promise<unknown> {
   if (response.body === null) return null;
   let bytes = 0;
   const chunks: Buffer[] = [];
@@ -107,7 +113,7 @@ async function readResponse(response: Response): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
       bytes += value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) {
+      if (bytes > maxBytes) {
         await reader.cancel();
         return null;
       }
@@ -119,13 +125,14 @@ async function readResponse(response: Response): Promise<unknown> {
 }
 
 /**
- * Identifies the pre-environment server's default response to an unknown route.
+ * Identifies a server's default response to a route it does not have (a
+ * server older than the route).
  *
  * @param body - Parsed response, kept in memory.
- * @param path - The environment route.
+ * @param path - The route asked.
  * @returns Whether the server itself has no such handler.
  */
-function isMissingRoute(body: unknown, path: string): boolean {
+export function isMissingRoute(body: unknown, path: string): boolean {
   if (typeof body !== 'object' || body === null || 'code' in body) return false;
   return (
     'statusCode' in body &&

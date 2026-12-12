@@ -36,6 +36,10 @@ export ORCH_POSTGRES_PASSWORD=e2e-postgres
 export ORCH_SANDBOX_MEMORY_MB=1024
 export ORCH_FAKE_SPEED="${E2E_FAKE_SPEED:-1}"
 export ORCH_SECRETS_FILE=/dev/null
+# The agents image is the default image, which has no agent CLI: a
+# claude-code session can fetch its credential but never runs an agent.
+export ORCH_SANDBOX_AGENTS_IMAGE="$PROJECT-sandbox:local"
+E2E_SECRETS_DIR=''
 UI_DIAGNOSTICS=''
 
 compose() {
@@ -54,6 +58,7 @@ teardown() {
   fi
   check_resources remove || status=1
   check_resources empty || status=1
+  if [[ -n "$E2E_SECRETS_DIR" ]]; then rm -rf "$E2E_SECRETS_DIR"; fi
   if [[ -n "$UI_DIAGNOSTICS" ]]; then
     if [[ $status -eq 0 ]]; then
       rmdir "$UI_DIAGNOSTICS" || status=1
@@ -77,6 +82,13 @@ check_resources empty
 trap teardown EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# A dummy agent credential, generated for this run (never a real one): the
+# scenario checks that it reaches the runner and nothing it must not.
+E2E_SECRETS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e-secrets.XXXXXXXX")"
+export E2E_AGENT_CREDENTIAL="e2e-dummy-agent-credential-$(node -e 'process.stdout.write(require("node:crypto").randomBytes(16).toString("hex"))')"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$E2E_AGENT_CREDENTIAL" > "$E2E_SECRETS_DIR/agent.env"
+export ORCH_SECRETS_FILE="$E2E_SECRETS_DIR/agent.env"
 
 echo "e2e: building and starting the stack (project $PROJECT, port $PORT)"
 compose build server sandbox-image

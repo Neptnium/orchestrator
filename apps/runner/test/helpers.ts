@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentDriverId, RunnerCommand, SessionEvent } from '@app/protocol';
+import type {
+  AgentCredentialVariable,
+  AgentDriverId,
+  RunnerCommand,
+  SessionEvent,
+} from '@app/protocol';
 import { expect, inject, vi } from 'vitest';
 import type { BrowserOverrides } from '../src/browser/browser-manager.js';
 import { DEFAULT_AGENT_DEADLINES, type RunnerConfig } from '../src/config.js';
@@ -11,7 +16,8 @@ import { createDriver, type DriverFactory } from '../src/drivers/registry.js';
 import { createLogger, type LogLevel } from '../src/log.js';
 import { Runner, type RunnerOptions } from '../src/runner.js';
 import { SessionStore } from '../src/store/session-store.js';
-import { FakeServer, ServerStorage } from './fake-server.js';
+import { type CredentialAnswer, FakeServer, ServerStorage } from './fake-server.js';
+import { sealForTest, testSandboxKey } from './seal-agent-credential.js';
 
 export const TOKEN = 'test-runner-token';
 
@@ -108,6 +114,8 @@ export function permissionCommand(
 export class Harness {
   readonly storage = new ServerStorage();
   readonly sandboxId = randomUUID();
+  /** The sandbox's agent credential key, as the server creates it for a container. */
+  readonly credentialKey = testSandboxKey();
   server!: FakeServer;
   dataDir!: string;
   private port = 0;
@@ -135,6 +143,7 @@ export class Harness {
       serverUrl: `ws://127.0.0.1:${this.port}${this.server.pathPrefix}`,
       sandboxId: this.sandboxId,
       runnerToken: TOKEN,
+      agentCredentialKey: this.credentialKey.privateKey,
       dataDir: this.dataDir,
       fakeSpeed: TEST_SPEED,
       logLevel: 'silent',
@@ -227,6 +236,21 @@ export class Harness {
   ): Promise<Extract<SessionEvent, { type: T }>> {
     await waitFor(() => this.storage.ofType(sessionId, type).length >= n, `${n} × ${type}`);
     return this.storage.ofType(sessionId, type)[n - 1]!;
+  }
+
+  // An agent credential answer sealed to this sandbox's key.
+  sealedCredential(
+    sessionId: string,
+    requestId: string,
+    variables: AgentCredentialVariable[],
+  ): CredentialAnswer {
+    return {
+      status: 200,
+      body: {
+        requestId,
+        sealed: sealForTest(this.credentialKey.publicKey, sessionId, requestId, variables),
+      },
+    };
   }
 
   async cleanup(): Promise<void> {

@@ -174,9 +174,10 @@ services:
       ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: ${ORCH_ATTACHMENT_REFERENCED_TTL_HOURS:-0}
       # How runners in sandboxes reach this server (alias on the sandbox network).
       ORCH_RUNNER_SERVER_URL: ws://server:3000
-    # Agent credentials (CLAUDE_CODE_OAUTH_TOKEN), passed by the server to
-    # claude-code sandboxes only, at creation. Optional: without the file the
-    # claude-code driver is reported as not configured. See docs/real-agents.md.
+    # Agent credentials (CLAUDE_CODE_OAUTH_TOKEN), served by the server to the
+    # runner of a claude-code session when it starts the agent, never put in a
+    # sandbox's environment. Optional: without the file the claude-code
+    # driver is reported as not configured. See docs/real-agents.md.
     env_file:
       - path: ${ORCH_SECRETS_FILE:-../../.env.secrets}
         required: false

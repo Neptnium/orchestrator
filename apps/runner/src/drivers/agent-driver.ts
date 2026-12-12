@@ -185,6 +185,15 @@ export interface DriverSessionContext {
    * process they start for the agent.
    */
   env?: Readonly<Record<string, string>>;
+  /**
+   * The agent credential the server answered for this start (docs/protocol.md,
+   * "Agent credential"): variables for the agent process's environment, for
+   * example `CLAUDE_CODE_OAUTH_TOKEN`. Secret. A driver sets them in the
+   * environment of the agent CLI it spawns, over anything else, and nowhere
+   * else: not in a log, an event, a file or another process's environment.
+   * Empty or absent when the session's driver needs none.
+   */
+  credential?: Readonly<Record<string, string>>;
   /** Instructions for the session's browser tool, when available. */
   browserInstructions?: string;
   /** Selection requested at attach or recovered after restart. */
