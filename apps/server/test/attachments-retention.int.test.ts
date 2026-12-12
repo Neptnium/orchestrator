@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -362,4 +362,88 @@ it('deletes unused attachments after the delay and those of deleted users, and k
       timeout: 10_000,
     },
   );
+});
+
+it('uses and deletes attachments stored before the per-attachment directory (flat key)', async () => {
+  const owner = await newUser();
+  const blobs = server.app.get<BlobStore>(BLOB_STORE);
+  const bytes = Buffer.from('old');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  // As an upload before this change left them: the row (ready after the
+  // migration) and the bytes at `attachments/<owner>/<id>`, a file.
+  const [used, unused] = [randomUUID(), randomUUID()];
+  const flatKey = (id: string): string => `attachments/${owner.id}/${id}`;
+  for (const id of [used, unused]) {
+    await db
+      .insertInto('attachments')
+      .values({
+        id,
+        owner_id: owner.id,
+        name: 'old.txt',
+        media_type: 'text/plain',
+        size: bytes.length,
+        sha256,
+        state: 'ready',
+      })
+      .execute();
+    await blobs.put(flatKey(id), bytes);
+  }
+
+  // A prompt still names one: it reads only the row.
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'old layout',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+  const command = await owner.client.json<CommandAccepted>(
+    'POST',
+    `/api/sessions/${session.id}/prompts`,
+    { text: 'old file', attachmentIds: [used] },
+  );
+  expect(await runner.nextCommand('session.prompt')).toMatchObject({
+    commandId: command.commandId,
+    attachments: [{ id: used, name: 'old.txt', size: bytes.length, sha256 }],
+  });
+
+  // Retention deletes the flat file: the queued prefix is that path.
+  await db
+    .updateTable('attachments')
+    .set({ created_at: sql<Date>`now() - interval '7 hours'` })
+    .where('id', 'in', [used, unused])
+    .execute();
+  await server.app.get(AttachmentRetentionService).sweep();
+  await vi.waitFor(
+    async () => {
+      expect(await blobs.get(flatKey(unused))).toBeNull();
+    },
+    { timeout: 10_000 },
+  );
+  expect(existsSync(join(config.blob.dir, flatKey(unused)))).toBe(false);
+  expect(await blobs.get(flatKey(used))).toEqual(bytes);
+
+  // So does an explicit limit on used ones.
+  await db
+    .updateTable('attachments')
+    .set({ referenced_at: sql<Date>`now() - interval '400 days'` })
+    .where('id', '=', used)
+    .execute();
+  await new AttachmentRetentionService(
+    db,
+    server.app.get(JobsService),
+    { ...config, attachments: { ...config.attachments, referencedTtlHours: 24 * 7 } },
+    server.app.get<JsonLogger>(LOGGER),
+  ).sweep();
+  await vi.waitFor(
+    async () => {
+      expect(await blobs.get(flatKey(used))).toBeNull();
+    },
+    { timeout: 10_000 },
+  );
+  expect(
+    await db.selectFrom('attachments').select('id').where('owner_id', '=', owner.id).execute(),
+  ).toEqual([]);
 });
