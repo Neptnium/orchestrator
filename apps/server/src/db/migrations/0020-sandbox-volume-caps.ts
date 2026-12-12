@@ -9,8 +9,9 @@ import { type Kysely, sql } from 'kysely';
  *   `last_activity_at` in the future becomes now. Uses the default allowed
  *   skew of `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (5 minutes). The events stay as
  *   stored: `session_events` is append-only.
- * - One unread `needs_input` notification per session: the newest is kept
- *   unread, the others are marked read.
+ * - One unread `needs_input` notification per session: the oldest is kept
+ *   unread, the others are marked read. An unread alert stands for the
+ *   requests made since the one that raised it, so the oldest covers them all.
  * - Notification receipts get the session they are about and are deleted
  *   with it. Permission receipts name their session in their key; others take
  *   it from their notification while it is shown, and stay without one
@@ -34,7 +35,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       and id not in (
         select distinct on (session_id) id from notifications
         where type = 'needs_input' and read_at is null and session_id is not null
-        order by session_id, position desc
+        order by session_id, position
       )
   `.execute(db);
   await sql`
