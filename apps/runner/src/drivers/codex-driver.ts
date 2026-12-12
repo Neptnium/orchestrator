@@ -266,6 +266,7 @@ class CodexSession implements AgentSession {
   private loggedIn = false;
   private turn: CodexTurn | null = null;
   private models = new Map<string, { model: AgentModel; defaultEffort: string }>();
+  private modelsKnown = false;
   private defaultModel: string | null = null;
   private defaultEffort: string | null = null;
   private currentModel: string | null = null;
@@ -345,7 +346,8 @@ class CodexSession implements AgentSession {
     });
   }
 
-  modelCatalog(): AgentModelCatalog {
+  modelCatalog(): AgentModelCatalog | null {
+    if (!this.modelsKnown) return null;
     return {
       models: [...this.models.values()].map(({ model }) => model),
       currentModelId: this.currentModel,
@@ -403,6 +405,7 @@ class CodexSession implements AgentSession {
       return;
     }
     this.models = models;
+    this.modelsKnown = this.loggedIn || models.size > 0;
     this.ctx.onModelsChanged?.();
   }
 
