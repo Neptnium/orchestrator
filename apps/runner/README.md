@@ -191,7 +191,9 @@ clone does not have it (50 commits deep in a shallow clone; git asks the
 credential helper, and a session without a branch only gets a `fetch`
 credential), deepens the history of that commit and of the default branch
 (`origin/HEAD`) until they have a merge base (by 50 commits, up to 4 times,
-then the whole history), so `git diff origin/<default>...HEAD`, `git show`
+then the whole history; each deepen fetch asks for both by name, since a
+git 2.54 server deepens only what is asked for), so
+`git diff origin/<default>...HEAD`, `git show`
 and `git log` show the pull request's change, checks it out detached,
 forced, and runs `git clean -ffd`, so nothing of an earlier review checkout
 stays. The whole checkout has a 5 minute deadline.
