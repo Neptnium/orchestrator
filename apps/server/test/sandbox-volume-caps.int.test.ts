@@ -691,7 +691,8 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
     expect(byId.get(planted)).toBeLessThanOrEqual(Date.now());
     expect(byId.get(planted)).toBeGreaterThan(recent.getTime());
 
-    // One unread needs_input per session is left, the newest.
+    // One unread needs_input per session is left, the oldest: it was raised for
+    // the first of the requests it now stands for, so it covers all of them.
     const unread = await db
       .selectFrom('notifications')
       .select(['session_id', 'dedupe_key'])
@@ -700,7 +701,7 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
       .execute();
     expect(new Map(unread.map((row) => [row.session_id, row.dedupe_key]))).toEqual(
       new Map([
-        [planted, key(planted, 'k3')],
+        [planted, key(planted, 'k1')],
         [honest, key(honest, 'k1')],
       ]),
     );
