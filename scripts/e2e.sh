@@ -3,6 +3,14 @@
 # lock: lockf -k /tmp/orch-e2e.lock scripts/e2e.sh
 set -euo pipefail
 
+RUN_UI=false
+if [[ "${1:-}" == --ui && $# -eq 1 ]]; then
+  RUN_UI=true
+elif [[ $# -ne 0 ]]; then
+  echo 'Usage: scripts/e2e.sh [--ui]' >&2
+  exit 2
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_PREFIX="${E2E_PROJECT:-orch-e2e}"
 if [[ ! "$PROJECT_PREFIX" =~ ^orch-e2e([-_][a-z0-9]+)*$ ]]; then
@@ -28,6 +36,7 @@ export ORCH_POSTGRES_PASSWORD=e2e-postgres
 export ORCH_SANDBOX_MEMORY_MB=1024
 export ORCH_FAKE_SPEED="${E2E_FAKE_SPEED:-1}"
 export ORCH_SECRETS_FILE=/dev/null
+UI_DIAGNOSTICS=''
 
 compose() {
   docker compose -p "$PROJECT" --env-file /dev/null -f "$COMPOSE_FILE" "$@"
@@ -45,6 +54,13 @@ teardown() {
   fi
   check_resources remove || status=1
   check_resources empty || status=1
+  if [[ -n "$UI_DIAGNOSTICS" ]]; then
+    if [[ $status -eq 0 ]]; then
+      rmdir "$UI_DIAGNOSTICS" || status=1
+    else
+      echo "e2e: browser diagnostics in $UI_DIAGNOSTICS" >&2
+    fi
+  fi
   if [[ $status -eq 0 ]]; then echo "e2e: PASSED (cleaned up $PROJECT)"; fi
   exit "$status"
 }
@@ -75,3 +91,9 @@ E2E_BASE_URL="http://127.0.0.1:$PORT" \
 E2E_PROJECT="$PROJECT" \
 E2E_COMPOSE_FILE="$COMPOSE_FILE" \
   node "$ROOT/scripts/e2e/scenario.mjs"
+
+if "$RUN_UI"; then
+  UI_DIAGNOSTICS="$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e-ui.XXXXXXXX")"
+  E2E_BASE_URL="http://127.0.0.1:$PORT" E2E_UI_DIAGNOSTICS="$UI_DIAGNOSTICS" \
+    node "$ROOT/scripts/e2e/ui.mjs"
+fi

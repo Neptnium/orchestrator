@@ -47,6 +47,20 @@ Have the pinned Postgres and socket-proxy images from
 `deploy/compose/docker-compose.yml` available locally before starting. The
 e2e reuses those dependencies without pulling shared image tags.
 
+Run the browser smoke test locally with Chromium. It runs the API scenario
+first, then opens the web app served by the same stack. It covers the desktop
+session lifecycle at 1440 × 940 and the mobile drawer, panel and messaging at
+390 × 844. It runs separately from `pnpm test` and CI.
+
+```bash
+pnpm --filter @app/web exec playwright install chromium   # once
+lockf -k /tmp/orch-e2e.lock pnpm e2e:ui
+```
+
+On a browser failure, the command prints the temporary diagnostics directory
+after Docker cleanup. It contains the failing step, browser console and a
+screenshot if Chromium opened a page.
+
 ## Adding an AgentDriver
 
 Drivers live in `apps/runner/src/drivers/`. The interface is
