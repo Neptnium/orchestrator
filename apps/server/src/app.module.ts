@@ -27,6 +27,14 @@ import { NotificationStream } from './notifications/notification-stream.js';
 import { PushController } from './notifications/push.controller.js';
 import { PushService } from './notifications/push.service.js';
 import { PushTransport } from './notifications/push-transport.js';
+import { OrchestratorController } from './orchestrator/orchestrator.controller.js';
+import { OrchestratorService } from './orchestrator/orchestrator.service.js';
+import { OrchestratorToolsService } from './orchestrator/orchestrator-tools.service.js';
+import {
+  NoWorkerWaitNotifications,
+  WORKER_WAIT_NOTIFICATIONS,
+} from './orchestrator/worker-notifications.js';
+import { WorkerWaitingService } from './orchestrator/worker-waiting.service.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
@@ -96,6 +104,7 @@ export class AppModule {
         SessionsController,
         WorkspaceController,
         ProjectsController,
+        OrchestratorController,
         DriversController,
         SandboxesController,
         RunnerGitController,
@@ -153,6 +162,11 @@ export class AppModule {
         ReviewProjection,
         ReviewReconciler,
         ReviewsService,
+        OrchestratorService,
+        OrchestratorToolsService,
+        // No notification backend yet: a waiting worker's notice names no notification.
+        { provide: WORKER_WAIT_NOTIFICATIONS, useClass: NoWorkerWaitNotifications },
+        WorkerWaitingService,
         RunnerGateway,
       ],
     };

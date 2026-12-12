@@ -16,6 +16,10 @@ import type {
 import type { UsageReportsTable } from '../usage/usage-projection.js';
 
 import type { ReviewRunsTable } from '../reviews/review-row.js';
+import type {
+  OrchestratorRequestsTable,
+  OrchestratorWorkerCursorsTable,
+} from '../orchestrator/orchestrator-tables.js';
 
 /** A `timestamptz` column: read as Date, written as Date or ISO string. */
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
@@ -315,6 +319,8 @@ export interface Database extends NotificationTables {
   session_branches: SessionBranchesTable;
   session_pull_request_links: SessionPullRequestLinksTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
+  orchestrator_requests: OrchestratorRequestsTable;
+  orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
 }
 
 /** A selected `sessions` row. */

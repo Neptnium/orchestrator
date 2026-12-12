@@ -52,6 +52,17 @@ waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
   `needs_input`, `idle`, `failed`, `stopping`, `stopped`). The activity and
   the last activity time are a projection like the status, stored with it
   in the transaction of each event (`nextSessionActivity`).
+- **Orchestrator session**: a project has at most one session with the
+  `orchestrator` role that has not ended and is not archived (a unique
+  index decides), created on demand by `POST /api/projects/:id/orchestrator`.
+  Its agent's tools (list, create, message and stop the project's workers,
+  read their recent output) run in its sandbox and ask the server over the
+  runner WebSocket: one `orchestrator.request`, one `orchestrator.response`.
+  A worker created this way has the orchestrator session as its parent; when
+  it starts to wait (permission request, idle after a turn, failure) the
+  server tells that session with a prompt whose source is `worker_waiting`.
+  The answer of every request that changed something is stored, so a
+  repeated request acts once, also across a restart.
 
 Tonight creating a session creates one sandbox. Nothing in the schema, the
 protocol or the runner assumes one session per sandbox: every runner message
@@ -269,6 +280,16 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. A runner can only write to sessions attached to its
   sandbox, and only ask git credentials for them.
+- **Orchestrator tools**: the runner only carries the calls. The server
+  believes a request only for a session attached to the sandbox of the
+  runner's token, serves it only when that session is a live orchestrator
+  session of a project, and lets it reach only workers of the same project
+  and owner (anything else answers `not_found`, with no detail). At most 16
+  workers alive per orchestrator session and 8 requests at once per runner
+  connection. A worker never gets a more permissive approval mode than its
+  orchestrator session has. Known limit: what a worker wrote reaches the
+  orchestrator's agent through `read_worker_output` and can try to steer it;
+  these rules bound what that can do.
 - **Docker**: the server never mounts the Docker socket. It talks to a
   `wollomatic/socket-proxy:1.14.0` container that allows only the calls the
   provider makes (ping/version, list containers, create/start/stop/inspect/

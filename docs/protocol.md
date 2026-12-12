@@ -1038,6 +1038,8 @@ routes under `/api/runner` take a runner token instead, and ignore the cookie.
 | `PATCH /api/projects/:id`                        | `UpdateProjectRequest`              | `Project`                                                                     |
 | `GET /api/projects/:id/board`                    |                                     | `Board` (`buildBoard`)                                                        |
 | `GET /api/projects/:scope/stream`                |                                     | SSE, see "Project stream"; `:scope` is a project id or `none`                 |
+| `GET /api/projects/:id/orchestrator`             |                                     | `OrchestratorHome`, see "Orchestrator agent"                                  |
+| `POST /api/projects/:id/orchestrator`            | `EnsureOrchestratorRequest`         | 201 `OrchestratorHome` when the session was created, 200 when it existed      |
 | `GET /api/sessions?projectId=&archived=`         | query: `SessionListQuery`           | `SessionSummary[]`, newest first, at most 500                                 |
 | `POST /api/sessions`                             | `CreateSessionRequest`              | 201 `SessionDetail`                                                           |
 | `GET /api/sessions/:id`                          |                                     | `SessionDetail`                                                               |
@@ -1119,8 +1121,6 @@ pull request.
 | `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                                       |
 | `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                               |
 | `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                                      |
-| `GET /api/projects/:id/orchestrator`                     |                                  | `OrchestratorHome`, see "Orchestrator agent"                             |
-| `POST /api/projects/:id/orchestrator`                    | `EnsureOrchestratorRequest`      | 201 `OrchestratorHome` when the session was created, 200 when it existed |
 | `POST /api/sessions/:id/browser/commands`                | `BrowserCommand`                 | 204; `BrowserApiError`, see "Live browser"                               |
 | `GET /api/sessions/:id/browser/stream`                   | WebSocket upgrade                | the viewer stream (`browserStreamPath`), see "Live browser"              |
 

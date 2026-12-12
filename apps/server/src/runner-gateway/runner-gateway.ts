@@ -24,6 +24,9 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { OrchestratorChannel } from '../orchestrator/orchestrator-channel.js';
+import { isOrchestratorPromptSource } from '../orchestrator/orchestrator-prompts.js';
+import { OrchestratorToolsService } from '../orchestrator/orchestrator-tools.service.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
@@ -43,6 +46,8 @@ interface Connection {
   ready: boolean;
   capabilities: Set<string>;
   workspace: WorkspaceRequests;
+  /** Tool requests of orchestrator agents, served beside the message queue. */
+  orchestrator: OrchestratorChannel;
   lastSeenAt: number;
   /** Last time liveness was written to the database. */
   lastPersistedAt: number;
@@ -88,6 +93,7 @@ export class RunnerGateway {
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
+    @Inject(OrchestratorToolsService) private readonly orchestratorTools: OrchestratorToolsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
@@ -218,6 +224,7 @@ export class RunnerGateway {
       ready: false,
       capabilities: new Set(),
       workspace: new WorkspaceRequests(),
+      orchestrator: new OrchestratorChannel(this.orchestratorTools, sandboxId),
       lastSeenAt: Date.now(),
       lastPersistedAt: 0,
       sent: new Set(),
@@ -276,6 +283,13 @@ export class RunnerGateway {
     try {
       message = parseRunnerMessage(raw);
     } catch {
+      // A tool request whose body does not parse fails that tool call only.
+      const refused =
+        connection.ready &&
+        connection.orchestrator.refuseInvalid(raw, (response) => {
+          this.send(connection, response);
+        });
+      if (refused) return;
       // Validation errors can include the raw value of a malformed field.
       this.closeWithError(connection, 'protocol_error', 'Invalid runner message');
       return;
@@ -327,6 +341,12 @@ export class RunnerGateway {
       }
       case 'workspace.response':
         connection.workspace.receive(message);
+        return;
+      case 'orchestrator.request':
+        // Not awaited: the answer comes when the request is served.
+        connection.orchestrator.receive(message, (response) => {
+          this.send(connection, response);
+        });
         return;
       case 'command.ack':
         await this.commands.settle(connection.sandboxId, message.commandId, null);
@@ -540,7 +560,15 @@ export class RunnerGateway {
             );
             continue;
           }
-          if (command.source !== undefined) {
+          if (isOrchestratorPromptSource(command.source) && !supports('orchestrator.prompts')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support prompts of an orchestrator',
+            );
+            continue;
+          }
+          if (command.source !== undefined && !isOrchestratorPromptSource(command.source)) {
             const review = command.source.kind === 'review_request';
             const capability = review ? 'reviews' : 'prompt.source';
             if (!supports(capability) && (review || !supports('reviews'))) {

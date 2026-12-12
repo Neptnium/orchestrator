@@ -371,6 +371,76 @@ async function projectsFlow(client) {
   log('projects: stopped and deleted the worker, archived the project');
 }
 
+/**
+ * Orchestrator home: nothing starts before the first POST, which creates the
+ * project's one orchestrator session; the real runner attaches it (its attach
+ * command names the role); once it ended the project has none again.
+ */
+async function orchestratorFlow(client) {
+  const project = await client.json('POST', '/api/projects', {
+    name: 'e2e orchestrator',
+    repoUrl: REPO,
+    defaultBranch: 'master',
+  });
+  const path = `/api/projects/${project.id}/orchestrator`;
+  const empty = await client.json('GET', path);
+  assert(empty.projectId === project.id && empty.session === null, 'no session before a POST');
+  assert(
+    empty.suggestions.length === 4 && empty.suggestions.every((s) => s.id && s.label && s.prompt),
+    'the home lists the suggestions',
+  );
+  const stream = new ProjectStream(client, project.id);
+  await waitFor(() => stream.of('snapshot').length === 1, 'orchestrator project snapshot');
+  assert(stream.of('snapshot')[0].sessions.length === 0, 'reading the home starts no session');
+
+  const first = await client.request('POST', path, { approvalMode: 'auto' });
+  assert(first.status === 201, `the first POST creates the session: ${first.status}`);
+  const created = (await first.json()).session;
+  assert(
+    created.role === 'orchestrator' && created.projectId === project.id && created.branch === null,
+    'orchestrator session of the project',
+  );
+  assert(created.approvalMode === 'auto', 'settings of the call that creates it');
+  const second = await client.request('POST', path, { approvalMode: 'auto_approve' });
+  assert(second.status === 200, `the second POST returns it: ${second.status}`);
+  const returned = (await second.json()).session;
+  assert(returned.id === created.id && returned.approvalMode === 'auto', 'returned as it is');
+  const duplicate = await client.request('POST', '/api/sessions', {
+    name: 'second lead',
+    projectId: project.id,
+    role: 'orchestrator',
+  });
+  assert(duplicate.status === 409, `a second orchestrator session is refused: ${duplicate.status}`);
+  log(`orchestrator: session ${created.id} created once, returned again, a second one refused`);
+
+  await waitFor(
+    async () => (await client.session(created.id)).status === 'ready',
+    'orchestrator session ready',
+    180_000,
+    500,
+  );
+  await waitFor(
+    () => stream.session(created.id, (frame) => frame.session.activity === 'idle'),
+    'orchestrator idle on the project stream',
+  );
+  const board = await client.json('GET', `/api/projects/${project.id}/board`);
+  assert(boardCards(board).length === 0, 'the orchestrator session is not a card of the board');
+  const home = await client.json('GET', path);
+  assert(home.session.id === created.id && home.session.status === 'ready', 'home, live session');
+
+  await client.json('POST', `/api/sessions/${created.id}/stop`);
+  await waitFor(
+    async () => (await client.session(created.id)).status === 'stopped',
+    'orchestrator session stopped',
+    90_000,
+  );
+  assert((await client.json('GET', path)).session === null, 'an ended session is not returned');
+  assert((await client.request('DELETE', `/api/sessions/${created.id}`)).status === 204, 'delete');
+  await client.json('PATCH', `/api/projects/${project.id}`, { archived: true });
+  stream.close();
+  log('orchestrator: attached by the real runner, on the stream and off the board, then removed');
+}
+
 function assertContiguous(events, what) {
   events.forEach((event, index) => {
     assert(event.seq === index + 1, `${what}: expected seq ${index + 1}, got ${event.seq}`);
@@ -818,6 +888,7 @@ async function main() {
   log(`extra: killed sandbox detected as crashed (exit code ${crashEvent.payload.exitCode})`);
 
   await projectsFlow(client);
+  await orchestratorFlow(client);
 }
 
 main().catch((error) => {
