@@ -37,6 +37,7 @@ import {
   startedHome,
 } from '../../../test/fixtures/v2/orchestrator/data';
 import { error, json } from '../../../test/fixtures/v2/responses';
+import { projectKeys, SCOPE_SESSIONS_REFRESH_MS } from '../projects/queries';
 
 /** The cctf-2 orchestrator's page. */
 const ROUTE = `/projects/${project.id}/orchestrator`;
@@ -51,6 +52,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   focusManager.setFocused(undefined);
 });
 
@@ -177,6 +179,24 @@ function cctfStream(app: RenderedApp) {
 }
 
 /**
+ * Applies a scoped session list response, as the sidebar's poll would.
+ *
+ * @param app - The rendered app.
+ * @param update - Applies the server-side changes to the previously returned list.
+ */
+function updateProjectSessions(
+  app: RenderedApp,
+  update: (sessions: SessionSummary[]) => SessionSummary[],
+): void {
+  act(() => {
+    app.router.options.context.queryClient.setQueryData<SessionSummary[]>(
+      projectKeys.sessions(project.id),
+      (sessions) => update(sessions ?? []),
+    );
+  });
+}
+
+/**
  * The lists of the "Spawned N agents" blocks, in chat order.
  *
  * @returns The lists.
@@ -262,7 +282,12 @@ describe('orchestrator home', () => {
 
   it("waits for a new session's runner before sending a first prompt with files", async () => {
     vi.stubGlobal('XMLHttpRequest', UploadingXhr);
-    const starting = sessionStreams()[STARTED_ORCHESTRATOR_ID]!.status;
+    const starting = {
+      ...sessionStreams()[STARTED_ORCHESTRATOR_ID]!.status,
+      model: null,
+      effort: null,
+      approvalMode: 'approve_for_me',
+    };
     // Two checks while the sandbox starts; then its runner has connected and announced itself.
     let checks = 0;
     const runnerUp = (): boolean => checks > 2;
@@ -386,14 +411,8 @@ describe('orchestrator home', () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    // The project stream lists the session as soon as it exists.
-    const snapshot = projectSnapshot(project.id)!;
     const app = await renderApp({
       route: ROUTE,
-      projectStreams: {
-        ...projectStreams(),
-        [project.id]: { ...snapshot, sessions: [startedHome.session!, ...snapshot.sessions] },
-      },
       respond: async (request) => {
         if (request.method !== 'GET' || request.pathname !== HOME_PATH) return undefined;
         reads += 1;
@@ -439,6 +458,66 @@ describe('orchestrator home', () => {
     expect(
       requests.filter((request) => request.path.endsWith('/prompts')).map((r) => r.body),
     ).toEqual([{ text: PROMPT }]);
+  });
+
+  it('keeps the draft when approval mode changes while waiting for the runner', async () => {
+    vi.stubGlobal('XMLHttpRequest', UploadingXhr);
+    const starting = sessionStreams()[STARTED_ORCHESTRATOR_ID]!.status;
+    let checks = 0;
+    const { requests, streams } = await renderApp({
+      route: ROUTE,
+      respond: (request) => {
+        if (request.method === 'POST' && request.pathname === HOME_PATH) {
+          return json(200, {
+            ...startedHome,
+            session: {
+              ...startedHome.session!,
+              model: null,
+              effort: null,
+              approvalMode: checks === 0 ? 'approve_for_me' : 'auto_approve',
+            },
+          });
+        }
+        if (request.method !== 'GET' || request.pathname !== `/api/sessions/${starting.id}`) {
+          return undefined;
+        }
+        checks += 1;
+        return json(200, {
+          ...starting,
+          model: null,
+          effort: null,
+          ...(checks === 1
+            ? { approvalMode: 'approve_for_me' }
+            : {
+                approvalMode: 'auto_approve',
+                status: 'ready',
+                activity: 'idle',
+                sandbox: { ...starting.sandbox!, status: 'running', runnerConnected: true },
+              }),
+        });
+      },
+    });
+
+    await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
+    pickFile(new File(['115200 8N1'], 'capture-uart.txt', { type: 'text/plain' }));
+    typeInto(await waitFor(messageBox), PROMPT);
+    const send = named<HTMLButtonElement>('main button', 'Send')!;
+    await waitFor(() => !send.disabled);
+    click(send);
+
+    await waitFor(() => checks >= 2);
+    await settle();
+    expect(requests.filter((request) => request.path.endsWith('/prompts'))).toEqual([]);
+    await waitFor(() => named('main button', 'Approval mode: Auto-approve'));
+    expect(messageBox()?.value).toBe(PROMPT);
+    expect(hasText('capture-uart.txt')).toBe(true);
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    expect(
+      requests
+        .filter((request) => request.path.endsWith('/prompts'))
+        .map((request) => request.body),
+    ).toEqual([{ text: PROMPT, attachmentIds: [uploadedAttachment.id] }]);
   });
 
   it('sends the prompt again to the session it created when the prompt failed', async () => {
@@ -536,12 +615,16 @@ describe('entry points', () => {
   });
 
   it("marks the orchestrator's own page in the top bar", async () => {
-    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
     await waitFor(() => hasText('Spawned 3 agents'));
     const link = await waitFor(() => topBarLink());
     expect(link.getAttribute('aria-current')).toBe('page');
     // Icon only there: the tab says "Orchestrator".
     expect(link.textContent).toBe('');
+    expect(link.getAttribute('aria-label')).toBe('Orchestrator, active');
+    const stream = app.streams.find((entry) => entry.url.includes(ORCHESTRATOR_SESSION_ID));
+    stream?.send('status', { ...orchestratorSession.detail, activity: 'idle', status: 'ready' });
+    await waitFor(() => link.getAttribute('aria-label') === 'Orchestrator');
   });
 
   it("links a worker's top bar to its project's orchestrator, and no other session's", async () => {
@@ -563,30 +646,44 @@ describe('entry points', () => {
 });
 
 describe('orchestrator chat', () => {
+  it('keeps one event stream open with the sidebar, spawned workers and tool labels visible', async () => {
+    const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => hasText('Awaiting review'));
+    const groups = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
+    ).filter((button) => button.textContent === 'Ran 3 tool calls');
+    click(groups.at(-1)!);
+    await waitFor(() => hasText('Created worker OSINT multi'));
+    expect(
+      [...app.streams, ...app.projectStreams]
+        .filter((stream) => !stream.closed())
+        .map((stream) => stream.url),
+    ).toEqual([`/api/sessions/${ORCHESTRATOR_SESSION_ID}/stream`]);
+  });
+
   it('goes back to the home when its orchestrator ends', async () => {
     let ended = false;
     const app = await renderApp({
       route: ROUTE,
       mock: { orchestrator: 'active' },
-      projectStreams: streamsWithOrchestrator(),
       respond: (request) =>
         ended && request.method === 'GET' && request.pathname === HOME_PATH
           ? json(200, emptyHome)
           : undefined,
     });
     await waitFor(() => hasText('Spawned 3 agents'));
-    // Stopped from its Info panel: the streams say so, the home's query does not.
+    // The scoped list picks up the stop before the home has refreshed.
     ended = true;
-    cctfStream(app).send('session', {
-      session: { ...orchestratorSummary(), status: 'stopped', activity: 'stopped' },
-      archivedSessionCount: 1,
-    });
+    updateProjectSessions(app, (sessions) => [
+      { ...orchestratorSummary(), status: 'stopped', activity: 'stopped' },
+      ...sessions,
+    ]);
     await waitFor(() => hasText('What do you want to work on?'));
   });
 
-  it('goes back to the home when its orchestrator ends outside the stream it can see', async () => {
+  it('goes back to the home when its orchestrator ends outside the scoped list', async () => {
     let ended = false;
-    // The default stream does not list the orchestrator (beyond its newest sessions).
+    // The default fixture list omits the orchestrator, as when it is beyond the newest sessions.
     const app = await renderApp({
       route: ROUTE,
       mock: { orchestrator: 'active' },
@@ -611,19 +708,40 @@ describe('orchestrator chat', () => {
     const app = await renderApp({
       route: ROUTE,
       mock: { orchestrator: 'active' },
-      projectStreams: streamsWithOrchestrator(),
       respond: (request) =>
         removed && request.method === 'GET' && request.pathname === HOME_PATH
           ? json(200, emptyHome)
           : undefined,
     });
     await waitFor(() => hasText('Spawned 3 agents'));
+    updateProjectSessions(app, (sessions) => [orchestratorSummary(), ...sessions]);
+    await settle();
     removed = true;
-    cctfStream(app).send('session-removed', {
-      sessionId: ORCHESTRATOR_SESSION_ID,
-      archivedSessionCount: 1,
+    updateProjectSessions(app, (sessions) =>
+      sessions.filter((session) => session.id !== ORCHESTRATOR_SESSION_ID),
+    );
+    await waitFor(() => hasText('What do you want to work on?'));
+  });
+
+  it('checks for deletion even when the orchestrator is outside the scoped list', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let removed = false;
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      respond: (request) =>
+        removed && request.method === 'GET' && request.pathname === HOME_PATH
+          ? json(200, emptyHome)
+          : undefined,
+    });
+    await waitFor(() => hasText('Spawned 3 agents'));
+    const reads = homeReads(app);
+    removed = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCOPE_SESSIONS_REFRESH_MS);
     });
     await waitFor(() => hasText('What do you want to work on?'));
+    expect(homeReads(app)).toBeGreaterThan(reads);
   });
 
   it('asks again about a worker that came back and left while its group was folded', async () => {
@@ -644,19 +762,18 @@ describe('orchestrator chat', () => {
       document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
     ).find((button) => button.textContent === 'Spawned 4 agents')!;
     click(header);
-    cctfStream(app).send('session', {
-      session: { ...giftWrap, archivedAt: null },
-      archivedSessionCount: 0,
-    });
+    updateProjectSessions(app, (sessions) => [{ ...giftWrap, archivedAt: null }, ...sessions]);
     await settle();
     deleted = true;
-    cctfStream(app).send('session-removed', { sessionId: giftWrap.id, archivedSessionCount: 0 });
+    updateProjectSessions(app, (sessions) =>
+      sessions.filter((session) => session.id !== giftWrap.id),
+    );
     await settle();
     click(header);
     await waitFor(() => row()?.endsWith('Removed'));
   });
 
-  it('asks again about a worker that comes back to the stream and leaves it again', async () => {
+  it('asks again about a worker that comes back to the scoped list and leaves it again', async () => {
     const giftWrap = workerBySlug('gift-wrap').summary;
     let deleted = false;
     const app = await renderApp({
@@ -670,15 +787,13 @@ describe('orchestrator chat', () => {
     const row = (): string | undefined =>
       rowTexts(spawnLists()[0]).find((text) => text.includes('(gift-wrap)'));
     await waitFor(() => row()?.endsWith('Archived'));
-    // Restored: the stream lists it again, live.
-    cctfStream(app).send('session', {
-      session: { ...giftWrap, archivedAt: null },
-      archivedSessionCount: 0,
-    });
+    updateProjectSessions(app, (sessions) => [{ ...giftWrap, archivedAt: null }, ...sessions]);
     await waitFor(() => row()?.endsWith('Idle'));
     // Then deleted: it leaves the stream again, and this absence gets its own lookup.
     deleted = true;
-    cctfStream(app).send('session-removed', { sessionId: giftWrap.id, archivedSessionCount: 0 });
+    updateProjectSessions(app, (sessions) =>
+      sessions.filter((session) => session.id !== giftWrap.id),
+    );
     await waitFor(() => row()?.endsWith('Removed'));
     const lookups = app.requests.filter(
       (request) => request.path === `/api/sessions/${giftWrap.id}`,
@@ -686,8 +801,29 @@ describe('orchestrator chat', () => {
     expect(lookups).toHaveLength(2);
   });
 
-  it('draws the spawned agents, live from the project stream', async () => {
-    const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+  it('draws the spawned agents and refreshes their state from the scoped list', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const elfRun = workerBySlug('elf-run').summary;
+    const sessions = projectSnapshot(project.id)!.sessions;
+    let needsInput = false;
+    await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      respond: (request) =>
+        needsInput &&
+        request.method === 'GET' &&
+        request.pathname === '/api/sessions' &&
+        request.searchParams.get('projectId') === project.id
+          ? json(
+              200,
+              sessions.map((session) =>
+                session.id === elfRun.id
+                  ? { ...session, status: 'waiting_permission', activity: 'needs_input' }
+                  : session,
+              ),
+            )
+          : undefined,
+    });
     await waitFor(() => hasText('Awaiting review'));
     const latest = spawnLists()[1];
     expect(rowTexts(latest)).toEqual([
@@ -695,18 +831,17 @@ describe('orchestrator chat', () => {
       'Forensics medium : reflet dans la boule de Noël (christmas-bauble)Approved',
       "OSINT easy : footing de l'elfe en GPX (elf-run)Working",
     ]);
-    const elfRun = workerBySlug('elf-run').summary;
     const links = Array.from(latest?.querySelectorAll('a') ?? [], (a) => a.getAttribute('href'));
     expect(links.at(-1)).toBe(`/sessions/${elfRun.id}`);
 
-    cctfStream(app).send('session', {
-      session: { ...elfRun, status: 'waiting_permission', activity: 'needs_input' },
-      archivedSessionCount: 1,
+    needsInput = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCOPE_SESSIONS_REFRESH_MS);
     });
     await waitFor(() => rowTexts(spawnLists()[1]).at(-1)?.endsWith('Needs your input'));
   });
 
-  it('shows the workers that left the stream, asking the server once', async () => {
+  it('shows the workers missing from the scoped list, asking the server once', async () => {
     const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
     await waitFor(() => hasText('Removed'));
     const first = spawnLists()[0];
@@ -728,10 +863,12 @@ describe('orchestrator chat', () => {
     ).find((button) => button.textContent.startsWith('Worked for 31s'));
     expect(turn?.getAttribute('aria-expanded')).toBe('false');
 
-    cctfStream(app).send('session', {
-      session: { ...workerBySlug('elf-run').summary, activity: 'idle', status: 'ready' },
-      archivedSessionCount: 1,
-    });
+    const elfRun = workerBySlug('elf-run').summary;
+    updateProjectSessions(app, (sessions) =>
+      sessions.map((session) =>
+        session.id === elfRun.id ? { ...session, activity: 'idle', status: 'ready' } : session,
+      ),
+    );
     await settle();
     const lookups = app.requests.filter(
       (request) =>
@@ -752,9 +889,7 @@ describe('orchestrator chat', () => {
     const app = await renderApp({
       route: ROUTE,
       mock: { orchestrator: 'active' },
-      // The sidebar polls the project-less sessions (their stream sends nothing)...
-      projectStreams: { [project.id]: projectSnapshot(project.id)! },
-      // ...and the chat draws its rows before the session's project is known.
+      // The chat draws its rows before the session's project is known.
       streams: {
         ...fixtures,
         [ORCHESTRATOR_SESSION_ID]: { ...own, status: { ...own.status, projectId: null } },

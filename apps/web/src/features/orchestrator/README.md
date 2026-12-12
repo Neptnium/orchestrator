@@ -9,14 +9,18 @@ V2MobileSession.html).
   `GET /api/projects/:id/orchestrator`. While the project has no
   orchestrator session it shows the home; once it has one, the page is that
   session's normal session page (its tab is titled after the role and
-  carries the orchestrator badge). The page holds the project stream, which
-  the sidebar shares. A 404 (a server without the orchestrator, or an
-  unknown project) gets a message and a link; other errors a Retry. Once
+  carries the orchestrator badge). The chat keeps one SSE connection for
+  the session. The sidebar, spawned workers and tool labels share the
+  scoped project list, polled every five seconds. A 404 (a server without
+  the orchestrator, or an unknown project) gets a message and a link; other
+  errors a Retry. Once
   loaded, the home survives refreshes: a failed one keeps it, and one that
   finds a session while the home holds an unsent draft keeps it until that
   draft is sent; a read still on its way when a send succeeds is cancelled.
-  When the project stream or the orchestrator's own stream shows it ended or
-  gone (archived, deleted), the home is read again and comes back.
+  The page refreshes the home when the session stream or the project list
+  shows the orchestrator ended, was archived, or disappeared. While the
+  session is outside the scoped list, the page also polls the home to catch
+  deletion.
 - **Home** (`OrchestratorHome`): "What do you want to work on?", the
   suggestions of the home DTO (a suggestion fills the composer, it never
   sends), and the composer with the agent, model, effort, approval mode and
@@ -26,12 +30,12 @@ V2MobileSession.html).
   when there is one), then posts the prompt to that session. A prompt with
   files first waits for the session's runner (`waitForRunner`, cancelled
   with its check in flight when the home is left or after 3 minutes): the
-  server
-  takes attachments only once the runner announced `prompt.attachments`. An
-  existing session is returned as it is: when its agent, model, effort or
-  approval mode differ from the composer's, nothing is sent, the composer
-  takes the session's settings and says so, and sending again accepts them. If
-  the prompt fails, the home keeps the text and the files, and sending again
+  server takes attachments only once the runner announces `prompt.attachments`.
+  The home compares the session's agent, model, effort and approval mode
+  with the composer's after opening the session and after waiting for the
+  runner. A mismatch keeps the draft and shows the session's settings in the
+  composer for the user to confirm by sending again. If the prompt fails,
+  the home keeps the text and the files, and sending again
   reaches the same session. While a send is on its way, the draft (text,
   files, suggestions, settings) is locked.
 - **Entry points**: the sidebar's project row draws its button once this
@@ -40,15 +44,15 @@ V2MobileSession.html).
   sessions, the tree icon in the active look on the orchestrator's own
   page; desktop only (the phone mockups reach it from the drawer). The 6px
   violet dot shows while an orchestrator session of the project starts,
-  works or waits for the user: from the project stream on pages that hold
-  it, from the list the sidebar polls on session pages.
+  works or waits for the user. On the orchestrator chat the top bar reads
+  its session stream. Other pages use the project stream or scoped poll
+  that supplies their sidebar.
 - **Chat blocks** (`chat-block.tsx`, registered as `chatBlocks`):
   - "Spawned N agents" (`SpawnedAgents`): the protocol's `spawnGroups`, one
-    row per worker with `spawnedWorkerStatus` of its session in the project
-    stream (live), or of `GET /api/sessions/:id` asked once when the stream
-    does not list it ("Archived", "Removed" after a 404, not live); the
-    block forgets that answer when the worker comes back to the stream, so
-    each absence gets its own lookup, folded or not. A
+    row per worker with `spawnedWorkerStatus` from the polled project list.
+    For a worker missing from the list, the row looks up `GET /api/sessions/:id`
+    once ("Archived" or "Removed" after a 404). The block clears that answer
+    when the worker reappears in the list, even when the block is folded. A
     worker whose start failed (its runner refused the first prompt,
     docs/protocol.md "Worker start") is a failed session: "Failed" in red.
     Starts expanded; stays in sight when its turn folds.

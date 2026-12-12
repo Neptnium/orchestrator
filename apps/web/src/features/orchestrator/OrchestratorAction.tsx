@@ -7,7 +7,7 @@ import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
 import { StatusDot } from '../../ui/StatusDot';
 import { sessionQuery } from '../session/queries';
-import { useOrchestratorActive } from './use-orchestrator-activity';
+import { ACTIVE_ORCHESTRATOR_ACTIVITIES, useOrchestratorActive } from './use-orchestrator-activity';
 
 /** The orchestrator's name (a role, not the product). */
 const LABEL = SESSION_ROLE_LABELS.orchestrator;
@@ -21,8 +21,8 @@ interface OrchestratorButtonProps {
   projectId: string;
   /** The page is the orchestrator's: icon only, in the active look. */
   current: boolean;
-  /** The page holds the project's stream (see `useOrchestratorActive`). */
-  live: boolean;
+  /** The orchestrator is starting, working or waiting for the user. */
+  active: boolean;
 }
 
 /**
@@ -32,11 +32,10 @@ interface OrchestratorButtonProps {
  * orchestrator's own page (V2OrchestratorHome.html, V2OrchestratorChat.html),
  * with the 6px violet dot while the orchestrator works.
  *
- * @param props - Project, current page and stream.
+ * @param props - Project, current page and activity.
  * @returns The link.
  */
-function OrchestratorButton({ projectId, current, live }: OrchestratorButtonProps) {
-  const active = useOrchestratorActive(projectId, live);
+function OrchestratorButton({ projectId, current, active }: OrchestratorButtonProps) {
   return (
     <Link
       to="/projects/$projectId/orchestrator"
@@ -74,10 +73,12 @@ function OrchestratorButton({ projectId, current, live }: OrchestratorButtonProp
 function SessionOrchestratorButton({ sessionId }: { sessionId: string }) {
   // The session page already loaded it: read from the cache.
   const { data: session } = useQuery(sessionQuery(sessionId));
-  if (session?.projectId === undefined || session.projectId === null) return null;
-  const own = session.role === 'orchestrator';
-  // The orchestrator's chat holds the project stream (its spawned rows); other sessions poll.
-  return <OrchestratorButton projectId={session.projectId} current={own} live={own} />;
+  const projectId = session?.projectId ?? null;
+  const own = session?.role === 'orchestrator';
+  const polledActive = useOrchestratorActive(own ? null : projectId, false);
+  if (projectId === null) return null;
+  const active = own ? ACTIVE_ORCHESTRATOR_ACTIVITIES.includes(session.activity) : polledActive;
+  return <OrchestratorButton projectId={projectId} current={own} active={active} />;
 }
 
 /**
@@ -89,8 +90,10 @@ function SessionOrchestratorButton({ sessionId }: { sessionId: string }) {
  */
 function ProjectOrchestratorButton({ projectId }: { projectId: string }) {
   const matchRoute = useMatchRoute();
-  const current = matchRoute({ to: '/projects/$projectId/orchestrator', params: { projectId } });
-  return <OrchestratorButton projectId={projectId} current={current !== false} live />;
+  const current =
+    matchRoute({ to: '/projects/$projectId/orchestrator', params: { projectId } }) !== false;
+  const active = useOrchestratorActive(projectId, !current);
+  return <OrchestratorButton projectId={projectId} current={current} active={active} />;
 }
 
 /**

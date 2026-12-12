@@ -62,9 +62,7 @@ type StartStage = 'start' | 'settings' | 'wait' | 'send';
 type AgentSettings = ModelSelection & { approvalMode: ApprovalMode };
 
 /**
- * The session `POST /api/projects/:id/orchestrator` returned runs with
- * other settings than the composer shows: it existed already, and an
- * existing session is returned as it is.
+ * The session runs with settings that differ from what the composer shows.
  */
 class OtherSettings extends Error {
   /**
@@ -89,19 +87,22 @@ function settingsOf(session: SessionSummary): AgentSettings {
 }
 
 /**
- * Tells whether two sets of settings differ.
+ * Checks that the session runs with the settings the composer shows.
  *
- * @param a - Settings.
- * @param b - Other settings.
- * @returns True when the agent, the model, the effort or the approval mode differs.
+ * @param session - The last session snapshot.
+ * @param asked - The settings submitted from the composer.
+ * @throws StartFailure if the agent, model, effort or approval mode differs.
  */
-function differ(a: AgentSettings, b: AgentSettings): boolean {
-  return (
-    a.driver !== b.driver ||
-    a.model !== b.model ||
-    a.effort !== b.effort ||
-    a.approvalMode !== b.approvalMode
-  );
+function verifySettings(session: SessionSummary, asked: AgentSettings): void {
+  const actual = settingsOf(session);
+  if (
+    actual.driver !== asked.driver ||
+    actual.model !== asked.model ||
+    actual.effort !== asked.effort ||
+    actual.approvalMode !== asked.approvalMode
+  ) {
+    throw new StartFailure('settings', new OtherSettings(actual));
+  }
 }
 
 /** Failure of the first prompt, with the request that failed. */
@@ -185,7 +186,8 @@ export interface OrchestratorHomeProps {
  * suggestion only fills the composer. A prompt with files waits for the
  * session's runner first: the server takes attachments only once the runner
  * announced it handles them. An existing session is returned as it is: when
- * its settings differ from the composer's, nothing is sent, the composer
+ * its settings differ from the composer's, including after a runner wait,
+ * nothing is sent, the composer
  * takes the session's settings and says so, and sending again accepts them.
  * When the prompt fails after the session was
  * created, the home stays with the text and the files: sending again finds
@@ -233,17 +235,18 @@ export function OrchestratorHome({
         throw new StartFailure('start', error);
       }
       // An existing session keeps its settings: never send under others than shown.
-      const actual = settingsOf(started.session);
-      if (differ(actual, asked)) throw new StartFailure('settings', new OtherSettings(actual));
+      verifySettings(started.session, asked);
       if (prompt.attachmentIds.length > 0) {
+        let ready: SessionSummary;
         setWaitingForRunner(true);
         try {
-          await waitForRunner(started.session.id, leaving.current?.signal);
+          ready = await waitForRunner(started.session.id, leaving.current?.signal);
         } catch (error) {
           throw new StartFailure('wait', error);
         } finally {
           setWaitingForRunner(false);
         }
+        verifySettings(ready, asked);
       }
       try {
         await sendComposedPrompt(started.session.id, prompt.text, prompt.attachmentIds);

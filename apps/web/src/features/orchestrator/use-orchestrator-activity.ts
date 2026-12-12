@@ -40,12 +40,15 @@ export function isOrchestratorActive(sessions: readonly SessionSummary[] | undef
  * scope's session list that the board falls back on, and hide a project
  * that does not exist behind an empty board.
  *
- * @param projectId - The project.
- * @param live - The page holds the project's stream (a project page, the orchestrator's chat).
+ * @param projectId - The project, or null to skip the lookup.
+ * @param live - The page holds the project's stream (the sessions list or board).
  * @returns True while the orchestrator starts, works or waits for the user.
  */
-export function useOrchestratorActive(projectId: string, live: boolean): boolean {
+export function useOrchestratorActive(projectId: string | null, live: boolean): boolean {
   const stream = useProjectStream(live ? projectId : null);
-  const polled = useQuery({ ...scopeSessionsQuery(projectId), enabled: !live });
+  const polled = useQuery({
+    ...scopeSessionsQuery(projectId ?? 'none'),
+    enabled: !live && projectId !== null,
+  });
   return isOrchestratorActive(live ? stream?.data?.sessions : polled.data);
 }
