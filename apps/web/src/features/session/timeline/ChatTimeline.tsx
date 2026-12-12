@@ -145,11 +145,15 @@ export function ChatTimeline({
   return (
     <>
       {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
-      <ol className="m-0 flex list-none flex-col gap-3 p-0">
+      <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
         {rows.map(({ item, head }, index) => (
           <li
             key={item.key}
-            className={cx('min-w-0', item.kind === 'user-message' && index > 0 && 'pt-3')}
+            className={cx(
+              'min-w-0',
+              item.kind === 'user-message' && index > 0 && 'pt-3',
+              item.kind === 'tool-group' && 'mobile:-mt-2 mobile:-mb-1.5',
+            )}
           >
             <TimelineRow
               sessionId={sessionId}

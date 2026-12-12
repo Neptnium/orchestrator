@@ -21,6 +21,8 @@ export type ComposerAction = 'send' | 'queue' | 'stop';
 
 /** Props of {@link Composer}. */
 export interface ComposerProps {
+  /** Persistent announcement region for the composer's status changes. */
+  statusRegion?: ReactNode;
   /** Message text. */
   text: string;
   /** Called with the new text. */
@@ -102,6 +104,7 @@ const CIRCLE_CLASSES = 'inline-flex size-[34px] items-center justify-center roun
  * @returns The composer form.
  */
 export function Composer({
+  statusRegion,
   text,
   onTextChange,
   placeholder,
@@ -169,9 +172,13 @@ export function Composer({
         };
 
   return (
-    <form onSubmit={onFormSubmit} className="flex flex-col gap-2">
+    <form onSubmit={onFormSubmit} className="flex flex-col gap-2 mobile:min-h-0">
+      {statusRegion}
       {errors.length > 0 && (
-        <div role="alert" className="flex items-start gap-2 px-1 text-secondary text-red">
+        <div
+          role="alert"
+          className="flex items-start gap-2 px-1 text-secondary wrap-anywhere text-red mobile:min-h-0 mobile:max-h-24 mobile:overflow-y-auto mobile:overscroll-contain"
+        >
           <ul className="m-0 flex min-w-0 flex-1 list-none flex-col gap-0.5 p-0">
             {errors.map((message) => (
               <li key={message}>{message}</li>
@@ -190,12 +197,12 @@ export function Composer({
           )}
         </div>
       )}
-      <div className="flex flex-col">
+      <div className="flex flex-col mobile:min-h-0">
         {above}
         <div
           {...dropHandlers}
           className={cx(
-            'relative flex flex-col gap-2 rounded-composer border bg-surface pt-3.5 pr-3.5 pb-2.5 pl-[18px] shadow-composer mobile:pt-3 mobile:pr-2 mobile:pb-1.5 mobile:pl-4',
+            'relative flex flex-col gap-2 rounded-composer border bg-surface pt-3.5 pr-3.5 pb-2.5 pl-[18px] shadow-composer mobile:shrink-0 mobile:pt-3 mobile:pr-2 mobile:pb-1.5 mobile:pl-4',
             dragging ? 'border-focus' : 'border-white/[0.08]',
           )}
         >
@@ -213,7 +220,8 @@ export function Composer({
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            className="[&_textarea]:max-h-[40dvh] [&_textarea]:min-h-12 [&_textarea]:field-sizing-content mobile:pr-2"
+            // A 16px phone input prevents Safari from zooming on focus.
+            className="[&_textarea]:max-h-[40dvh] [&_textarea]:min-h-12 [&_textarea]:field-sizing-content mobile:pr-2 mobile:[&_textarea]:max-h-[calc(var(--session-viewport-height,100dvh)*0.24)] mobile:[&_textarea]:text-base/6"
           />
           <div className="-ml-1.5 flex min-w-0 items-center gap-1.5 mobile:-ml-2.5 mobile:gap-1">
             {/* The model picker lines up with this cluster (V2Composer.html). */}

@@ -48,10 +48,10 @@ export function QueueStrip({ entries, cancelling, onCancel, canCancel = true }: 
     <section
       aria-label={count === 1 ? '1 queued message' : `${count} queued messages`}
       // #1b1c20: the strip fill of SPEC.md "Background task strip" (not a token).
-      className="mx-3.5 rounded-t-card border border-b-0 border-line bg-[#1b1c20] mobile:mx-3"
+      className="mx-3.5 rounded-t-card border border-b-0 border-line bg-[#1b1c20] mobile:mx-3 mobile:flex mobile:min-h-0 mobile:flex-col"
     >
       {/* Bounded, scrolling on its own: many queued prompts never push the composer off screen. */}
-      <ol className="m-0 flex max-h-[25dvh] list-none flex-col overflow-y-auto overscroll-contain p-0">
+      <ol className="m-0 flex max-h-[25dvh] list-none flex-col overflow-y-auto overscroll-contain p-0 mobile:max-h-[calc(var(--session-viewport-height,100dvh)*0.25)]">
         {entries.map((entry, index) => {
           const busy = cancelling.has(entry.commandId);
           // Until the runner echoes it the server cannot find it to cancel (it answers 409).
@@ -61,7 +61,7 @@ export function QueueStrip({ entries, cancelling, onCancel, canCancel = true }: 
             <li
               key={entry.commandId}
               className={cx(
-                'flex min-h-11 items-center gap-2.5 py-1.5 pr-2 pl-3.5',
+                'flex min-h-11 shrink-0 items-center gap-2.5 py-1.5 pr-2 pl-3.5',
                 index > 0 && 'border-t border-line',
               )}
             >

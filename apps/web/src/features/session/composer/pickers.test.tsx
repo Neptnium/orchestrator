@@ -176,7 +176,11 @@ describe('model picker', () => {
     click(pill());
     typeInto(search(), 'gpt');
     expect(rows()).toEqual([]);
-    expect(queryByRole('status')?.textContent).toBe('No agent or model matches “gpt”.');
+    expect(queryByRole('status')?.textContent).toBe('No agent or model matches your search.');
+    const longQuery = 'x'.repeat(260);
+    typeInto(search(), longQuery);
+    expect(search().value).toBe(longQuery);
+    expect(queryByRole('status')?.textContent).toBe('No agent or model matches your search.');
     typeInto(search(), '');
     // The row of the default model keeps the setting at "default".
     click(byName('[role="option"]', 'Opus 5.5'));

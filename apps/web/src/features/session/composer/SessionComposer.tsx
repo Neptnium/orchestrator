@@ -18,6 +18,7 @@ import { AttachmentChips } from './AttachmentChips';
 import { draftsReady } from './attachments';
 import { agentChoices, latestModelReport } from './catalog';
 import { Composer, type ComposerAction } from './Composer';
+import { ComposerStatus } from './ComposerStatus';
 import { ModelPicker } from './ModelPicker';
 import { promptQueue, promptStarted, type SentPrompt } from './queue';
 import { QueueStrip } from './QueueStrip';
@@ -200,6 +201,15 @@ export function SessionComposer({
 
   return (
     <Composer
+      statusRegion={
+        <ComposerStatus
+          queue={queue}
+          events={events}
+          cancelling={cancelling}
+          sending={send.isPending}
+          drafts={drafts.drafts}
+        />
+      }
       text={text}
       onTextChange={setText}
       placeholder={placeholderFor(status)}

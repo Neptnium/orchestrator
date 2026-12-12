@@ -219,7 +219,7 @@ function emptyMessage(
   onRetry: (() => void) | undefined,
 ) {
   if (query.trim() !== '') {
-    return <ListMessage title={`No agent or model matches “${query.trim()}”.`} />;
+    return <ListMessage title="No agent or model matches your search." />;
   }
   switch (list.state) {
     case 'loading':
@@ -413,7 +413,7 @@ export function ModelPicker({
           <AgentBadge agent={value.driver} decorative />
           <span className="clip min-w-0 font-medium">{modelLabel}</span>
           {value.effort !== null && (
-            <span className="flex-none text-ink-3">{effortLabel(value.effort)}</span>
+            <span className="flex-none text-ink-2">{effortLabel(value.effort)}</span>
           )}
           {pending && <Spinner tone="idle" size={12} />}
         </button>
@@ -443,6 +443,7 @@ export function ModelPicker({
         className="w-[320px] max-w-[calc(100vw-16px)] p-2"
       >
         <SearchField
+          variant="picker"
           ref={searchRef}
           label="Search agents and models"
           placeholder="Search agents and models"
@@ -459,7 +460,6 @@ export function ModelPicker({
             setActive(-1);
           }}
           onKeyDown={onSearchKeyDown}
-          className="h-9 w-full flex-none bg-surface px-3 mobile:h-10"
         />
         <div
           role="group"

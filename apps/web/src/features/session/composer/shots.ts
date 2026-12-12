@@ -14,6 +14,9 @@ function composerRoute(slug: string): string {
 /** Selector of the composer's model pill. */
 const MODEL_PILL = 'button[aria-label^="Model: "]';
 
+/** A long pasted query should keep the no-results message inside the picker. */
+const LONG_SEARCH = [['input[aria-label="Search agents and models"]', 'x'.repeat(260)]] as const;
+
 export default [
   {
     order: 80,
@@ -71,6 +74,22 @@ export default [
         route: '/',
         fullPage: false,
         clicks: ['button[aria-label="New task"]', '[role="dialog"] button[aria-haspopup="dialog"]'],
+      },
+      {
+        name: 'composer-picker-long-search',
+        route: composerRoute('composer-queued'),
+        fullPage: false,
+        clicks: [MODEL_PILL],
+        fills: LONG_SEARCH,
+        waitForAfter: 'text=No agent or model matches your search.',
+      },
+      {
+        name: 'create-session-picker-long-search',
+        route: '/',
+        fullPage: false,
+        clicks: ['button[aria-label="New task"]', '[role="dialog"] button[aria-haspopup="dialog"]'],
+        fills: LONG_SEARCH,
+        waitForAfter: 'text=No agent or model matches your search.',
       },
       {
         name: 'mobile-composer-queued',

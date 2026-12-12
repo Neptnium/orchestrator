@@ -22,7 +22,7 @@ export interface TextareaProps extends ComponentPropsWithRef<'textarea'> {
 const VARIANT_CLASSES: Record<TextareaVariant, string> = {
   field:
     'min-h-20 rounded-control border border-input-stroke bg-surface px-2.5 py-2 text-ui resize-y',
-  bare: 'resize-none border-0 bg-transparent p-0 text-chat outline-none focus-visible:outline-none',
+  bare: 'resize-none rounded-control border-0 bg-transparent p-0 text-chat',
 };
 
 /**

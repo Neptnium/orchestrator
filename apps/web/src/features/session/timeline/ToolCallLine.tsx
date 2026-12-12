@@ -220,6 +220,7 @@ export function ToolCallLine({ sessionId, call }: ToolCallLineProps) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <CollapsedLine
+        className="mobile:min-h-11"
         icon={icon}
         suffix={suffix}
         expanded={expanded}
