@@ -1,5 +1,6 @@
 import { AccountFooter } from '../features/auth/AccountFooter';
 import { loginRoute } from '../features/auth/login-route';
+import { boardRoute } from '../features/board/routes';
 import { ProjectsSection } from '../features/projects/ProjectsSection';
 import { ProjectTaskAction } from '../features/projects/ProjectTaskButton';
 import { archivedRoute, projectRoute } from '../features/projects/routes';
@@ -21,7 +22,13 @@ import { SessionsGroup } from './sessions-section';
 export const publicRoutes = [loginRoute, devComposerRoute] as const;
 
 /** Signed-in pages, rendered inside the shell: children of `shellRoute`. */
-export const shellRoutes = [homeRoute, sessionRoute, projectRoute, archivedRoute] as const;
+export const shellRoutes = [
+  homeRoute,
+  sessionRoute,
+  projectRoute,
+  archivedRoute,
+  boardRoute,
+] as const;
 
 /** What the shell renders besides the pages. */
 export const shellExtensions: ShellExtensions = {

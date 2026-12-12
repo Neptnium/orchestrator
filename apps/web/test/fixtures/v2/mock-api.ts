@@ -19,6 +19,7 @@ import {
   type SessionEvent,
 } from '@app/protocol';
 import { account } from './account.ts';
+import { emptyProject, statesProject } from './board.ts';
 import { composerSessions } from './composer.ts';
 import { FIXTURE_NOW, fixtureId } from './ids.ts';
 import { project, projectRecord } from './project.ts';
@@ -303,6 +304,11 @@ export function mockApiResponse(request: MockRequest, options: MockApiOptions): 
   if (method === 'GET' && pathname === `/api/projects/${project.id}`) {
     return json(200, projectRecord());
   }
+  // The board's fixture projects (empty, every card state): reachable by id, not listed.
+  const boardProject = [emptyProject, statesProject].find(
+    (candidate) => pathname === `/api/projects/${candidate.id}`,
+  );
+  if (method === 'GET' && boardProject !== undefined) return json(200, boardProject);
   if (method === 'PATCH' && pathname === `/api/projects/${project.id}`) {
     return json(200, patchedProject(request.body));
   }

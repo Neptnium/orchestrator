@@ -41,6 +41,7 @@ import {
   uploadedAttachment,
   archivedWorkers,
   board,
+  boardProjectStreams,
   drivers,
   mockApiResponse,
   project,
@@ -180,7 +181,9 @@ describe('V2 fixtures', () => {
 
   it('have the snapshots of the cctf-2 and project-less streams', () => {
     const streams = projectStreams();
-    expect(Object.keys(streams).sort()).toEqual([project.id, NO_PROJECT].sort());
+    expect(Object.keys(streams).sort()).toEqual(
+      [project.id, NO_PROJECT, ...Object.keys(boardProjectStreams())].sort(),
+    );
     const cctf = ProjectSnapshotSchema.parse(streams[project.id]);
     expect(cctf).toEqual(streams[project.id]);
     expect(cctf.project).toEqual(projectRecord());

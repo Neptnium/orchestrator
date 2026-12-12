@@ -1,4 +1,10 @@
-import { composerSessionBySlug, project, workerBySlug } from '../test/fixtures/v2/index.ts';
+import {
+  composerSessionBySlug,
+  emptyProject,
+  project,
+  statesProject,
+  workerBySlug,
+} from '../test/fixtures/v2/index.ts';
 
 /*
  * What `pnpm --filter @app/web screenshots` captures. Add an entry when a PR
@@ -43,6 +49,8 @@ export interface Shot {
   clicks?: readonly string[];
   /** Playwright selector hovered after the clicks (a row's hover state and hover card). */
   hover?: string;
+  /** Text typed into fields after the clicks (a search query), as `[selector, text]` pairs. */
+  fills?: readonly (readonly [selector: string, text: string])[];
 }
 
 /**
@@ -80,6 +88,16 @@ function sidebarRow(slug: string): string {
 
 /** Layout preference showing every session of cctf-2 in the sidebar (no "Show more"). */
 const ALL_CCTF_SESSIONS = { [`shell.sessions.${project.id}.showAll`]: 'true' };
+
+/**
+ * Route of a project's board.
+ *
+ * @param projectId - Project id.
+ * @returns The path.
+ */
+function boardRoute(projectId: string): string {
+  return `/projects/${projectId}/board`;
+}
 
 /** The shots, in order. */
 export const SHOTS: readonly Shot[] = [
@@ -355,5 +373,48 @@ export const SHOTS: readonly Shot[] = [
     viewports: ['mobile'],
     fullPage: false,
     clicks: ['button[aria-label^="Approval mode: "]'],
+  },
+  // Board: cctf-2, a search, the empty board, every card state; phone tabs.
+  {
+    name: 'board',
+    mockup: 'V2Board.html',
+    route: boardRoute(project.id),
+    viewports: ['desktop'],
+    fullPage: false,
+  },
+  {
+    name: 'board-search',
+    mockup: 'V2Board.html',
+    route: boardRoute(project.id),
+    viewports: ['desktop'],
+    fullPage: false,
+    fills: [['input[aria-label="Search through board"]', 'iot']],
+  },
+  {
+    name: 'board-empty',
+    mockup: 'V2BoardCards.html',
+    route: boardRoute(emptyProject.id),
+    fullPage: false,
+  },
+  {
+    name: 'board-states',
+    mockup: 'V2BoardCards.html',
+    route: boardRoute(statesProject.id),
+    viewports: ['desktop'],
+    fullPage: false,
+  },
+  {
+    name: 'mobile-board',
+    mockup: 'V2MobileBoard.html',
+    route: boardRoute(project.id),
+    viewports: ['mobile'],
+    fullPage: false,
+  },
+  {
+    name: 'mobile-board-review',
+    route: boardRoute(project.id),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: ['[role="tab"]:has-text("In review")'],
   },
 ];

@@ -349,6 +349,10 @@ async function shootApp(browser, baseUrl, options) {
         await page.locator(selector).first().click();
         await settle(page, undefined);
       }
+      for (const [selector, text] of shot.fills ?? []) {
+        await page.locator(selector).first().fill(text);
+        await settle(page, undefined);
+      }
       if (shot.hover !== undefined) {
         await page.locator(shot.hover).first().hover();
         // Hover cards open after a delay (500 ms); timers run, only the date is fixed.
