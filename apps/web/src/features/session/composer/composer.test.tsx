@@ -744,6 +744,84 @@ describe('composer on a session page', () => {
     expect(named<HTMLButtonElement>('button', 'Send')?.disabled).toBe(false);
   });
 
+  it('reports a failed change even when another one was queued behind it (review: lost error)', async () => {
+    const { events } = composerSessionBySlug('composer-codex');
+    let failFirst = (): void => undefined;
+    let calls = 0;
+    const { requests, streams } = await renderApp({
+      route: routeOf('composer-codex'),
+      respond: (request) => {
+        if (!request.pathname.endsWith('/config')) return undefined;
+        calls += 1;
+        if (calls > 1) return undefined;
+        return new Promise((resolve) => {
+          failFirst = () => {
+            resolve({
+              status: 503,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                statusCode: 503,
+                error: 'Service Unavailable',
+                message: 'The runner is not connected',
+              }),
+            });
+          };
+        });
+      },
+    });
+    await waitFor(() => named('button', 'Approval mode: Auto'));
+    click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+          item.textContent.startsWith('Approve for me'),
+        ),
+      ),
+    );
+    click(document.querySelector<HTMLButtonElement>('button[aria-label^="Model: "]')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+          (row) => row.textContent.trim() === 'GPT-6.1 Terra',
+        ),
+      ),
+    );
+    failFirst();
+    await waitFor(
+      () => requests.filter((request) => request.path.endsWith('/config')).length === 2,
+    );
+    await settle();
+    expect(alertText()).toBe('The setting was not changed: The runner is not connected');
+    // The stricter mode was not applied: the trigger says so.
+    expect(named('button', 'Approval mode: Auto')).not.toBeNull();
+
+    // The model change applies; the failure stays reported until dismissed.
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'session.configured', {
+        commandId: fixtureId(4, 97),
+        model: 'gpt-6.1-terra',
+        effort: 'low',
+        approvalMode: 'auto',
+      }),
+    );
+    await settle();
+    expect(alertText()).toBe('The setting was not changed: The runner is not connected');
+
+    // Choosing the stricter mode again, accepted this time, clears the notice.
+    click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+          item.textContent.startsWith('Approve for me'),
+        ),
+      ),
+    );
+    await waitFor(() => alertText() === '');
+    expect(requests.filter((request) => request.path.endsWith('/config')).at(-1)?.body).toEqual({
+      approvalMode: 'approve_for_me',
+    });
+  });
+
   it('puts the setting back and says so when the change is refused', async () => {
     await renderApp({
       route: routeOf('composer-queued'),
