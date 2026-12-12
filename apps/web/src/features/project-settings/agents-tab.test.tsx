@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasText,
   renderApp,
+  settle,
   waitFor,
   type RecordedRequest,
   type RenderAppOptions,
@@ -91,6 +92,26 @@ describe('Agents tab', () => {
       { reviewer: { driver: 'claude-code', model: null, effort: null, approvalMode: 'auto' } },
     ]);
     await waitFor(() => buttonStarting('Reviewer model:').textContent === 'Default model');
+  });
+
+  it('disables the pickers for a queued role until its choices are saved', async () => {
+    const server = settingsServer();
+    const requests = await openAgents(server);
+    const first = server.hold();
+    choose('Reviewer agent', 'Claude Code');
+    await waitFor(() => sentAgents(requests).length === 1);
+    choose('Worker model', 'Sonnet 5.5');
+    await settle();
+    const workerWaiting = buttonStarting('Worker approval:').disabled;
+    const orchestratorAvailable = !buttonStarting('Orchestrator approval:').disabled;
+    const sentWhileHeld = sentAgents(requests).length;
+    first.release();
+
+    expect(workerWaiting).toBe(true);
+    expect(orchestratorAvailable).toBe(true);
+    expect(sentWhileHeld).toBe(1);
+    await waitFor(() => !buttonStarting('Worker approval:').disabled);
+    expect(server.project().settings.agents.worker.model).toBe('sonnet-5.5');
   });
 
   it('resets the effort when the model changes, and keeps it otherwise', async () => {

@@ -116,6 +116,50 @@ describe('General tab', () => {
     expect(focused()).toBe(buttonNamed('Rename project'));
   });
 
+  it('saves two quick renames in order', async () => {
+    const server = settingsServer();
+    const { requests } = await openGeneral(server);
+    const first = server.hold();
+    click(buttonNamed('Rename project'));
+    submitEditor('cctf-3');
+    await waitFor(() => patches(requests).length === 1 && sidebarName() === 'cctf-3');
+
+    click(buttonNamed('Rename project'));
+    submitEditor('cctf-4');
+    await settle();
+    const sentWhileHeld = patches(requests);
+    const nameWhileHeld = sidebarName();
+    first.release();
+
+    expect(sentWhileHeld).toEqual([{ name: 'cctf-3' }]);
+    expect(nameWhileHeld).toBe('cctf-3');
+    await waitFor(() => server.project().name === 'cctf-4' && sidebarName() === 'cctf-4');
+    expect(patches(requests)).toEqual([{ name: 'cctf-3' }, { name: 'cctf-4' }]);
+  });
+
+  it('rolls back queued failures across different rows', async () => {
+    const server = settingsServer();
+    const { requests } = await openGeneral(server);
+    const first = server.hold();
+    server.refuseNext(error(409, 'Conflict', 'A project named cctf-3 exists'));
+    click(buttonNamed('Rename project'));
+    submitEditor('cctf-3');
+    await waitFor(() => patches(requests).length === 1 && sidebarName() === 'cctf-3');
+
+    const second = server.hold();
+    const toggle = settingsDialog()!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    click(toggle);
+    await settle();
+    first.release();
+    await waitFor(() => hasText('A project named cctf-3 exists') && patches(requests).length === 2);
+    server.refuseNext(error(400, 'Bad Request', 'Updating settings is not supported yet'));
+    second.release();
+
+    await waitFor(() => hasText('Updating settings is not supported yet'));
+    expect(sidebarName()).toBe('cctf-2');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+
   it('goes back when the server refuses, and reopens the edit with the reason', async () => {
     const server = settingsServer();
     await openGeneral(server);

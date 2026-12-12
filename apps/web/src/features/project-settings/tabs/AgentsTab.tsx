@@ -66,6 +66,8 @@ interface PickerProps {
   choices: readonly Choice[];
   /** Selected value. */
   value: string;
+  /** The role has a save waiting or in flight. */
+  disabled: boolean;
   /** Called with the chosen value when it differs. */
   onChoose: (value: string) => void;
   /** Id of the message explaining a problem with this field, if any. */
@@ -78,7 +80,16 @@ interface PickerProps {
  * @param props - Names, entries, value and handler.
  * @returns The trigger and its menu.
  */
-function Picker({ name, text, leading, choices, value, onChoose, problemId }: PickerProps) {
+function Picker({
+  name,
+  text,
+  leading,
+  choices,
+  value,
+  disabled,
+  onChoose,
+  problemId,
+}: PickerProps) {
   return (
     <Menu
       label={name}
@@ -87,11 +98,12 @@ function Picker({ name, text, leading, choices, value, onChoose, problemId }: Pi
       placement="bottom-end"
       className="min-w-[220px]"
       onSelect={(next) => {
-        if (next !== value) onChoose(next);
+        if (!disabled && next !== value) onChoose(next);
       }}
       renderTrigger={(props) => (
         <DropdownTrigger
           {...props}
+          disabled={disabled}
           aria-label={`${name}: ${text}`}
           aria-invalid={problemId === undefined ? undefined : true}
           aria-describedby={problemId}
@@ -203,6 +215,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             leading={<AgentBadge agent={agent.driver} decorative />}
             choices={driverChoices(drivers, agent.driver)}
             value={agent.driver}
+            disabled={patch.isPending}
             problemId={problemOn('driver') === undefined ? undefined : problemIds.driver}
             onChoose={(value) => {
               save(chooseDriver(agent, value as RoleAgent['driver']));
@@ -213,6 +226,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             text={modelText}
             choices={modelChoices(driver, agent.model)}
             value={agent.model ?? DEFAULT_CHOICE}
+            disabled={patch.isPending}
             problemId={problemOn('model') === undefined ? undefined : problemIds.model}
             onChoose={(value) => {
               save(chooseModel(agent, value === DEFAULT_CHOICE ? null : value));
@@ -223,6 +237,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
             text={effortText}
             choices={effortChoices(driver, agent.model, agent.effort)}
             value={agent.effort ?? DEFAULT_CHOICE}
+            disabled={patch.isPending}
             problemId={problemOn('effort') === undefined ? undefined : problemIds.effort}
             onChoose={(value) => {
               save(chooseEffort(agent, value === DEFAULT_CHOICE ? null : (value as AgentEffort)));
@@ -236,6 +251,7 @@ function RoleSection({ project, role, drivers, first }: RoleSectionProps) {
           text={APPROVAL_MODE_INFO[agent.approvalMode].label}
           choices={APPROVAL_CHOICES}
           value={agent.approvalMode}
+          disabled={patch.isPending}
           onChoose={(value) => {
             save(chooseApproval(agent, value as ApprovalMode));
           }}

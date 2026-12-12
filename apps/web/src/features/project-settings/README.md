@@ -27,17 +27,18 @@ settings"): General, Agents, Scripts, Environment and Cues.
 - Unsaved edits register with `useUnsavedChanges` (`unsaved-changes.ts`).
   A navigation that would drop them (closing, another tab, Back, a link
   behind, a reload) asks first (`useBlocker` in `SettingsHost`).
-- General and Agents save each change at once, optimistically: the change is
-  written into the projects feature's queries (so the sidebar follows), goes
-  back on an error, and is replaced by the server's answer
-  (`project-patch.ts`). The forms show the server's 400 message when
+- General, Agents and Scripts share a save queue for each project. The
+  active save updates the projects feature's queries so the sidebar follows.
+  The server's answer or the rollback updates the queries before the next
+  save starts (`project-patch.ts`). The forms show the server's 400 message when
   `settings` or `defaultBranchAuto` writes are unavailable. The response
   check also detects older servers that acknowledged those writes without
   applying them.
 - Agents: choices come from `GET /api/drivers`; changing the driver or the
   model resets what belongs to it with the protocol's `resolveSessionAgent`;
-  "Default" is `null`. A 422 `AgentSettingsApiError` shows each problem on
-  the field it names.
+  "Default" is `null`. A role's pickers are disabled while its whole-role save
+  is pending. A 422 `AgentSettingsApiError` shows each problem on the field
+  it names.
 - Scripts: Setup and Cleanup drafts are kept side by side and saved together
   with "Save changes"; the protocol's list schemas check every limit before
   the server would (`script-draft.ts`). A step moves by dragging its handle,

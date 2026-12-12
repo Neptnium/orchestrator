@@ -9,9 +9,9 @@ import { projectKeys } from '../projects/queries';
 import { patchProject } from './api';
 
 /*
- * Saving a project's fields and settings: the change shows at once
- * (optimistic: written into the projects feature's queries, so the sidebar
- * follows), goes back on an error, and the server's answer replaces it.
+ * The active save updates the projects feature's queries optimistically.
+ * Each project runs its saves in order, and the server's answer or the
+ * rollback is applied before the next save starts.
  * The server can reject settings writes before the settings routes land.
  * The response check also detects older servers that acknowledged those
  * writes without applying them.
@@ -128,14 +128,8 @@ export function storeProject(queryClient: QueryClient, project: Project): void {
   );
 }
 
-/** What the optimistic update remembers, to roll back. */
-interface PatchContext {
-  /** The project before the change, if it was loaded. */
-  previous: Project | undefined;
-}
-
 /**
- * Mutation that saves a change of a project, optimistically.
+ * Optimistic mutation that saves a change in the project's shared queue.
  *
  * @param projectId - The project.
  * @returns The mutation; its error is an `ApiRequestError` or a
@@ -143,29 +137,29 @@ interface PatchContext {
  */
 export function useProjectPatch(projectId: string) {
   const queryClient = useQueryClient();
-  return useMutation<Project, Error, UpdateProjectRequest, PatchContext>({
+  return useMutation<Project, Error, UpdateProjectRequest>({
+    scope: { id: `project-settings:${projectId}` },
     mutationFn: async (request) => {
-      const before = queryClient.getQueryData<Project>(projectKeys.project(projectId));
-      const answer = await patchProject(projectId, request);
-      const expected = optimisticProject(before ?? answer, request);
-      if (!changeApplied(request, expected, answer)) {
-        // The answer is what the server holds: show it, then report.
-        storeProject(queryClient, answer);
+      // TanStack serializes mutationFn within a scope. onMutate can run while another save is active.
+      const key = projectKeys.project(projectId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<Project>(key);
+      const expected = previous === undefined ? undefined : optimisticProject(previous, request);
+      if (expected !== undefined) storeProject(queryClient, expected);
+
+      let answer: Project;
+      try {
+        answer = await patchProject(projectId, request);
+      } catch (error) {
+        if (previous !== undefined) storeProject(queryClient, previous);
+        throw error;
+      }
+
+      storeProject(queryClient, answer);
+      if (!changeApplied(request, expected ?? optimisticProject(answer, request), answer)) {
         throw new SettingNotSavedError();
       }
       return answer;
-    },
-    onMutate: async (request) => {
-      await queryClient.cancelQueries({ queryKey: projectKeys.project(projectId) });
-      const previous = queryClient.getQueryData<Project>(projectKeys.project(projectId));
-      if (previous !== undefined) storeProject(queryClient, optimisticProject(previous, request));
-      return { previous };
-    },
-    onError: (_error, _request, context) => {
-      if (context?.previous !== undefined) storeProject(queryClient, context.previous);
-    },
-    onSuccess: (project) => {
-      storeProject(queryClient, project);
     },
   });
 }
