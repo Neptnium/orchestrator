@@ -1,4 +1,9 @@
-import { APP_DISPLAY_NAME, SESSION_ROLE_LABELS, isTerminalSessionStatus } from '@app/protocol';
+import {
+  APP_DISPLAY_NAME,
+  SESSION_ROLE_LABELS,
+  isTerminalSessionStatus,
+  projectRoleAgent,
+} from '@app/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -93,7 +98,8 @@ export interface OrchestratorPageProps {
  * while the open session falls outside the list's newest entries, so it
  * can detect deletion there. A server without the orchestrator
  * routes (404) gets a message and a link to the project; its other pages
- * work as before. Once the home loaded, a refresh that fails keeps it, and
+ * work as before. The home waits for the project too: its composer starts
+ * with the project's orchestrator agent. Once the home loaded, a refresh that fails keeps it, and
  * so does a refresh that finds a session while the home holds an unsent
  * draft (a first prompt that failed after creating the session).
  *
@@ -116,6 +122,10 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   const [started, setStarted] = useState(false);
   const [draftHeld, setDraftHeld] = useState(false);
   const projectName = project.data?.name;
+  const agent =
+    project.data === undefined
+      ? undefined
+      : projectRoleAgent(project.data.settings, 'orchestrator');
   const sessionId = home.data?.session?.id ?? null;
   const showChat = sessionId !== null && !draftHeld;
 
@@ -156,12 +166,13 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   if (showChat) return <SessionPage key={sessionId} sessionId={sessionId} />;
 
   let content: ReactNode;
-  if (home.data !== undefined) {
+  if (home.data !== undefined && agent !== undefined) {
     // Kept through refreshes, failed or not: the draft lives in it.
     content = (
       <OrchestratorHome
         projectId={projectId}
         home={home.data}
+        agent={agent}
         onStarted={() => {
           setDraftHeld(false);
           setStarted(true);
@@ -169,7 +180,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
         onDraftChange={setDraftHeld}
       />
     );
-  } else if (home.isPending) {
+  } else if (home.isPending || (home.data !== undefined && project.isPending)) {
     content = (
       <div role="status" className="m-auto inline-flex items-center gap-2 text-ui text-ink-3">
         <Spinner tone="idle" size={14} />
@@ -183,6 +194,24 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
         <Link to="/" className="text-ui">
           Back to home
         </Link>
+      </PanelMessage>
+    );
+  } else if (home.data !== undefined) {
+    // The home loaded but the project did not: its orchestrator agent is unknown.
+    content = (
+      <PanelMessage title="The orchestrator could not be loaded">
+        <p role="alert" className="m-0 text-ink-3">
+          {errorMessage(project.error)}
+        </p>
+        <Button
+          icon="refresh"
+          disabled={project.isFetching}
+          onClick={() => {
+            void project.refetch();
+          }}
+        >
+          {project.isFetching ? 'Retrying…' : 'Retry'}
+        </Button>
       </PanelMessage>
     );
   } else {

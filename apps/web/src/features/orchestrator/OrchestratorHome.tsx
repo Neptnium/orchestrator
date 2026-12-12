@@ -1,12 +1,11 @@
 import {
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
-  DEFAULT_APPROVAL_MODE,
   PromptRequestSchema,
   type ApprovalMode,
-  type DriverInfo,
   type OrchestratorHome as OrchestratorHomeData,
   type OrchestratorSuggestion,
+  type RoleAgent,
   type SessionSummary,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,20 +39,6 @@ const SUGGESTION_ICONS: Readonly<Record<string, IconName>> = {
 /** What the picker says while a driver's model list is unknown. */
 const UNKNOWN_MODELS_HINT =
   'It appears once a session of this agent has started. The orchestrator uses the default model.';
-
-/**
- * The agent the home starts with: the first one the server can run, the
- * scripted `fake` driver only when it is the only one; the driver's default
- * model and effort.
- *
- * @param drivers - The catalog, or undefined while it loads.
- * @returns The selection.
- */
-export function defaultSelection(drivers: readonly DriverInfo[] | undefined): ModelSelection {
-  const available = (drivers ?? []).filter((driver) => driver.available);
-  const driver = available.find((entry) => entry.id !== 'fake') ?? available[0];
-  return { driver: driver?.id ?? 'fake', model: null, effort: null };
-}
 
 /** Which step of the first prompt failed. */
 type StartStage = 'start' | 'settings' | 'wait' | 'send';
@@ -165,6 +150,11 @@ export interface OrchestratorHomeProps {
   projectId: string;
   /** The home: suggestions; `session` is null. */
   home: OrchestratorHomeData;
+  /**
+   * The project's orchestrator agent (`projectRoleAgent`, the Agents tab):
+   * what the composer shows until the user picks another agent or mode.
+   */
+  agent: RoleAgent;
   /** Called once the first prompt was accepted, with the orchestrator session. */
   onStarted: (session: SessionSummary) => void;
   /**
@@ -180,7 +170,10 @@ export interface OrchestratorHomeProps {
  * agent, model, effort and approval mode.
  *
  * @remarks
- * Opening the home starts nothing. Sending creates the session
+ * The composer starts with the project's orchestrator agent, model, effort
+ * and approval mode, and follows a change of them until the user picks
+ * another agent (or mode) in the composer. Opening the home starts nothing.
+ * Sending creates the session
  * (`POST /api/projects/:id/orchestrator`, which returns the existing one
  * when there is one) and then posts the prompt to it, as to any session. A
  * suggestion only fills the composer. A prompt with files waits for the
@@ -195,13 +188,14 @@ export interface OrchestratorHomeProps {
  * the draft is locked (text, files, suggestions, settings): what the
  * request does not carry could not be kept.
  *
- * @param props - Project, home, the callback for the started session and
- *   the draft's report.
+ * @param props - Project, home, the project's orchestrator agent, the
+ *   callback for the started session and the draft's report.
  * @returns The home.
  */
 export function OrchestratorHome({
   projectId,
   home,
+  agent,
   onStarted,
   onDraftChange,
 }: OrchestratorHomeProps) {
@@ -210,9 +204,10 @@ export function OrchestratorHome({
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const [chosenMode, setApprovalMode] = useState<ApprovalMode | null>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const selection = chosen ?? defaultSelection(drivers.data);
+  const selection = chosen ?? { driver: agent.driver, model: agent.model, effort: agent.effort };
+  const approvalMode = chosenMode ?? agent.approvalMode;
 
   // Waiting for a runner stops when the home goes away (created here: StrictMode remounts).
   const leaving = useRef<AbortController | null>(null);

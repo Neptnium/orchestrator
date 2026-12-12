@@ -24,8 +24,11 @@ V2MobileSession.html).
 - **Home** (`OrchestratorHome`): "What do you want to work on?", the
   suggestions of the home DTO (a suggestion fills the composer, it never
   sends), and the composer with the agent, model, effort, approval mode and
-  attachments. The agent starts as the first one the server can run, the
-  scripted `fake` one only when it is the only one. Sending calls
+  attachments. The composer starts with the project's orchestrator agent
+  (`projectRoleAgent`, the Agents tab of the project settings: agent, model,
+  effort, approval mode) and follows a change of it until the user picks
+  another agent or mode, so the page shows the home only once the project
+  is read too. Sending calls
   `POST /api/projects/:id/orchestrator` (which returns the existing session
   when there is one), then posts the prompt to that session. A prompt with
   files first waits for the session's runner (`waitForRunner`, cancelled

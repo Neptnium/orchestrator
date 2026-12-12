@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import {
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
+  ProjectSchema,
+  type Project,
   type ProjectSnapshot,
+  type RoleAgent,
   type SessionSummary,
 } from '@app/protocol';
 import { focusManager } from '@tanstack/react-query';
@@ -20,6 +23,7 @@ import { cleanup, click } from '../../../test/dom';
 import {
   fixtureId,
   project,
+  projectRecord,
   projectSnapshot,
   projectStreams,
   sessionStreams,
@@ -76,6 +80,16 @@ function homeReads(app: RenderedApp): number {
 }
 
 /**
+ * cctf-2 with an orchestrator agent chosen in its settings (Agents tab).
+ *
+ * @param orchestrator - The orchestrator role's agent.
+ * @returns The project, parsed.
+ */
+function withOrchestratorAgent(orchestrator: RoleAgent): Project {
+  return ProjectSchema.parse({ ...projectRecord(), settings: { agents: { orchestrator } } });
+}
+
+/**
  * The composer's message box in the content panel.
  *
  * @returns The textarea, or null.
@@ -85,12 +99,18 @@ function messageBox(): HTMLTextAreaElement | null {
 }
 
 /**
+ * The home's agent pill for cctf-2, whose settings keep the defaults: the
+ * orchestrator role's `FALLBACK_ROLE_AGENT`, the scripted fake driver.
+ */
+const DEFAULT_AGENT_PILL = 'Model: Fake agent, Scripted';
+
+/**
  * Waits for the home's agent to be known, then writes and sends a prompt.
  *
  * @param text - The prompt.
  */
 async function sendFromHome(text: string): Promise<void> {
-  await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
+  await waitFor(() => named('main button', DEFAULT_AGENT_PILL));
   typeInto(await waitFor(messageBox), text);
   click(named<HTMLButtonElement>('main button', 'Send')!);
 }
@@ -252,9 +272,9 @@ describe('orchestrator home', () => {
       HOME_PATH,
       `/api/sessions/${STARTED_ORCHESTRATOR_ID}/prompts`,
     ]);
-    // The first agent the server can run that is not the scripted one, its defaults.
+    // The project's orchestrator agent: cctf-2 never chose one, so the fake driver, its defaults.
     expect(posts[0]?.body).toEqual({
-      driver: 'claude-code',
+      driver: 'fake',
       model: null,
       effort: null,
       approvalMode: 'approve_for_me',
@@ -264,6 +284,45 @@ describe('orchestrator home', () => {
     expect(router.state.location.pathname).toBe(ROUTE);
     await waitFor(() => !hasText('What do you want to work on?'));
     await waitFor(() => document.activeElement?.closest('main') !== null);
+  });
+
+  it("starts from the project's orchestrator agent, and follows it until the user picks one", async () => {
+    // The Agents tab named Codex for the orchestrator, although Claude Code is available too.
+    const configured = withOrchestratorAgent({
+      driver: 'codex',
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+      approvalMode: 'auto',
+    });
+    const app = await renderApp({ route: ROUTE, mock: { sampleProject: configured } });
+    await waitFor(() => named('main button', 'Model: Codex, GPT-6.2-Sol, effort High'));
+    expect(named('main button', 'Approval mode: Auto')).not.toBeNull();
+
+    // The settings change while the home is open (the settings modal, the project stream).
+    const changed = withOrchestratorAgent({
+      driver: 'claude-code',
+      model: 'sonnet-5.5',
+      effort: null,
+      approvalMode: 'auto_approve',
+    });
+    act(() => {
+      app.router.options.context.queryClient.setQueryData(projectKeys.project(project.id), changed);
+    });
+    await waitFor(() => named('main button', 'Model: Claude Code, Sonnet 5.5'));
+    expect(named('main button', 'Approval mode: Auto-approve')).not.toBeNull();
+
+    typeInto(await waitFor(messageBox), PROMPT);
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    const ensure = app.requests.find(
+      (request) => request.method === 'POST' && request.path === HOME_PATH,
+    );
+    expect(ensure?.body).toEqual({
+      driver: 'claude-code',
+      model: 'sonnet-5.5',
+      effort: null,
+      approvalMode: 'auto_approve',
+    });
   });
 
   it('keeps the home and the text when the orchestrator cannot start', async () => {
@@ -284,6 +343,7 @@ describe('orchestrator home', () => {
     vi.stubGlobal('XMLHttpRequest', UploadingXhr);
     const starting = {
       ...sessionStreams()[STARTED_ORCHESTRATOR_ID]!.status,
+      driver: 'fake',
       model: null,
       effort: null,
       approvalMode: 'approve_for_me',
@@ -320,7 +380,7 @@ describe('orchestrator home', () => {
         return undefined;
       },
     });
-    await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
+    await waitFor(() => named('main button', DEFAULT_AGENT_PILL));
     pickFile(new File(['115200 8N1'], 'capture-uart.txt', { type: 'text/plain' }));
     typeInto(await waitFor(messageBox), PROMPT);
     const send = named<HTMLButtonElement>('main button', 'Send')!;
@@ -472,6 +532,7 @@ describe('orchestrator home', () => {
             ...startedHome,
             session: {
               ...startedHome.session!,
+              driver: 'fake',
               model: null,
               effort: null,
               approvalMode: checks === 0 ? 'approve_for_me' : 'auto_approve',
@@ -484,6 +545,7 @@ describe('orchestrator home', () => {
         checks += 1;
         return json(200, {
           ...starting,
+          driver: 'fake',
           model: null,
           effort: null,
           ...(checks === 1
@@ -498,7 +560,7 @@ describe('orchestrator home', () => {
       },
     });
 
-    await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
+    await waitFor(() => named('main button', DEFAULT_AGENT_PILL));
     pickFile(new File(['115200 8N1'], 'capture-uart.txt', { type: 'text/plain' }));
     typeInto(await waitFor(messageBox), PROMPT);
     const send = named<HTMLButtonElement>('main button', 'Send')!;
@@ -582,6 +644,23 @@ describe('orchestrator home', () => {
     failing = false;
     click(named<HTMLButtonElement>('main button', 'Retry')!);
     await waitFor(() => hasText('What do you want to work on?'));
+  });
+
+  it('shows no composer before the project, whose orchestrator agent it starts with, is read', async () => {
+    let failing = true;
+    await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        failing && request.method === 'GET' && request.pathname === `/api/projects/${project.id}`
+          ? error(500, 'Internal Server Error', 'The database is not reachable')
+          : undefined,
+    });
+    await waitFor(() => hasText('The orchestrator could not be loaded'));
+    expect(hasText('The database is not reachable')).toBe(true);
+    expect(messageBox()).toBeNull();
+    failing = false;
+    click(named<HTMLButtonElement>('main button', 'Retry')!);
+    await waitFor(() => named('main button', DEFAULT_AGENT_PILL));
   });
 });
 
