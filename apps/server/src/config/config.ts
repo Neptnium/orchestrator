@@ -148,11 +148,7 @@ const ConfigSchema = z.object({
     .positive()
     .default(1024 ** 3),
   ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS: z.coerce.number().int().min(1).default(6),
-  ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .default(24 * 7),
+  ORCH_ATTACHMENT_REFERENCED_TTL_HOURS: z.coerce.number().int().min(0).default(0),
   ORCH_RUNNER_CHUNK_MAX_BYTES: z.coerce
     .number()
     .int()
@@ -310,9 +306,10 @@ export interface AppConfig {
     maxStoreBytes: number;
   };
   /**
-   * Composer attachments each user may hold at once, pending, unused or used,
-   * and how long the retention job keeps an upload no prompt used (from its
-   * upload) and one a prompt used (from its last use) (SEC-08).
+   * Composer attachments no prompt has used yet that each user may hold at
+   * once, and how long the retention job keeps an upload no prompt used (from
+   * its upload) and one a prompt used (from its last use; 0 keeps it while its
+   * owner exists) (SEC-08).
    */
   attachments: {
     maxUserCount: number;

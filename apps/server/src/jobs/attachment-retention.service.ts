@@ -17,10 +17,11 @@ const SWEEP_BATCH = 500;
 
 /**
  * Deletes composer attachments nothing will use (SEC-08): uploads a crash
- * left pending, uploads no prompt used within
- * `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`, and used ones
- * `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` after their last use. A deleted
- * user's attachments go with the user (`on delete cascade`).
+ * left pending, and uploads no prompt used within
+ * `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`. One a prompt used stays while its
+ * owner exists, unless `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` (off by
+ * default) limits it to that long after its last use. A deleted user's
+ * attachments go with the user (`on delete cascade`).
  *
  * @remarks
  * Deleting a row queues its blob in `blob_deletions` in the same transaction
@@ -54,6 +55,11 @@ export class AttachmentRetentionService {
    */
   async sweep(): Promise<number> {
     const { unreferencedTtlHours, referencedTtlHours } = this.config.attachments;
+    // Used attachments appear in session history: kept unless a limit is set.
+    const usedExpired =
+      referencedTtlHours > 0
+        ? sql`or referenced_at < now() - make_interval(hours => ${referencedTtlHours})`
+        : sql``;
     let deleted = 0;
     for (;;) {
       const { rows } = await sql<{ id: string }>`
@@ -63,7 +69,7 @@ export class AttachmentRetentionService {
               and created_at < now() - make_interval(mins => ${PENDING_ATTACHMENT_MINUTES}))
             or (state = 'ready' and referenced_at is null
               and created_at < now() - make_interval(hours => ${unreferencedTtlHours}))
-            or referenced_at < now() - make_interval(hours => ${referencedTtlHours})
+            ${usedExpired}
           limit ${SWEEP_BATCH}
           for update skip locked
         )

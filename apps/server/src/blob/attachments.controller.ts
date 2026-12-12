@@ -26,6 +26,7 @@ import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { attachmentBlobKey, attachmentBlobPrefix } from './attachment-blob.js';
 import { BLOB_STORE, type BlobStore } from './blob-store.js';
 
 const readRawBody = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES, inflate: false });
@@ -109,7 +110,10 @@ export class AttachmentsController {
     }).attachments;
     if (ref === undefined) throw new Error('Missing attachment reference');
 
-    const key = `attachments/${user.id}/${metadata.id}`;
+    // Each attachment has its own directory: deleting it also removes the
+    // temporary file of a write a crash interrupted.
+    const prefix = attachmentBlobPrefix(user.id, metadata.id);
+    const key = attachmentBlobKey(user.id, metadata.id);
     // The row exists, pending, before the bytes: a crash in between leaves a
     // row the retention sweep deletes with its blob, never an orphan blob.
     // The owner's row lock makes concurrent uploads check the quota one at a time.
@@ -150,7 +154,7 @@ export class AttachmentsController {
         .where('id', '=', ref.id)
         .execute()
         .catch(() => undefined);
-      await this.blobs.deletePrefix(key).catch(() => undefined);
+      await this.blobs.deletePrefix(prefix).catch(() => undefined);
       throw error;
     }
     return ref;
@@ -165,6 +169,8 @@ export class AttachmentsController {
         sql<number>`coalesce(sum(size), 0)::float8`.as('bytes'),
       ])
       .where('owner_id', '=', ownerId)
+      // Used ones are kept with the session history; only unused uploads count.
+      .where('referenced_at', 'is', null)
       .executeTakeFirstOrThrow();
     if (held.count < maxUserCount && held.bytes + size <= maxUserBytes) return;
     const limit =
@@ -172,7 +178,8 @@ export class AttachmentsController {
         ? `${Math.floor(maxUserBytes / 1024 ** 2).toString()} MiB`
         : `${maxUserBytes.toString()} bytes`;
     throw quotaError(
-      `Attachment quota reached: at most ${maxUserCount.toString()} files and ${limit} per user`,
+      `Attachment quota reached: at most ${maxUserCount.toString()} files and ${limit} per user ` +
+        'waiting to be sent in a prompt',
     );
   }
 }

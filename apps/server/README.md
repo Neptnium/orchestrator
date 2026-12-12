@@ -344,10 +344,10 @@ keeps its workspace volume.
 | `ORCH_BLOB_MAX_OBJECT_BYTES`             |   `33554432` (32 MiB) | One stored blob                                                   |
 | `ORCH_BLOB_MAX_SESSION_BYTES`            | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
 | `ORCH_BLOB_MAX_STORE_BYTES`              |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
-| `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments one user holds at once                       |
-| `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments one user holds at once          |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments no prompt used yet, per user                 |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user    |
 | `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` |                   `6` | Hours an attachment no prompt used is kept after its upload       |
-| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |        `168` (7 days) | Hours an attachment a prompt used is kept after its last use      |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |             `0` (off) | Hours an attachment a prompt used is kept after its last use      |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -360,18 +360,23 @@ mutation, the next quota check rebuilds the totals from disk. One server owns
 the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
 
-The attachment quotas (SEC-08) count every attachment row of the user. The
-server checks them before it reads the body (from `Content-Length`) and again,
+The attachment quotas (SEC-08) count the user's attachments no prompt has used
+yet (pending or ready). Used ones stay with the session history and no longer
+count. The server checks them before it reads the body (from `Content-Length`) and again,
 under a lock on the user's row, before it stores the bytes. An upload above
 either answers 409 with the code `limit_reached`, and nothing is stored.
 
 An upload records its row as `pending` before it writes the bytes and marks it
-`ready` after. A prompt can name only ready attachments, and naming one records
+`ready` after. The bytes are `attachments/<owner>/<id>/data`, one directory per
+attachment, so deleting `attachments/<owner>/<id>` also removes the temporary
+file of a write a crash interrupted. Attachments stored before this layout are
+the file `attachments/<owner>/<id>`, which the same deletion removes. A prompt can name only ready attachments, and naming one records
 its use (`referenced_at`). The `attachments.retain` job runs every 5 minutes
 (`AttachmentRetentionService`). It deletes rows left pending for more than 10
 minutes (a crash between the row and the bytes), ready rows no prompt used
-within `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`, and rows whose last use is
-older than `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`. Deleting a user deletes
+within `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`, and, only when
+`ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` is set (it is 0, off, by default), rows
+whose last use is older than that. Deleting a user deletes
 their rows (`on delete cascade`). A trigger queues the blob of every deleted
 row in `blob_deletions` in the same transaction, and `BlobCleanupService`
 removes the bytes.

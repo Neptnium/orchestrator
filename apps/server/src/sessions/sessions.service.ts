@@ -568,6 +568,8 @@ export class SessionsService {
    * @param sessionId - Session id.
    * @param request - Validated prompt.
    * @returns The command id (it appears in the `user.message` event).
+   * @throws NotFoundException when an attachment is not the actor's (or was deleted);
+   *   ConflictException when one is still uploading.
    */
   async prompt(
     actor: Actor,
@@ -582,18 +584,22 @@ export class SessionsService {
       .selectAll()
       .where('owner_id', '=', actor.id)
       .where('id', 'in', attachmentIds)
-      .where('state', '=', 'ready')
       .execute();
     const refs = new Map(
-      rows.map(({ id, name, size, media_type, sha256 }) => [
+      rows.map(({ id, name, size, media_type, sha256, state }) => [
         id,
-        { id, name, size, mediaType: media_type, sha256 },
+        { ref: { id, name, size, mediaType: media_type, sha256 }, state },
       ]),
     );
     const attachments = attachmentIds.map((id) => {
-      const ref = refs.get(id);
-      if (ref === undefined) throw new NotFoundException('Attachment not found');
-      return ref;
+      const found = refs.get(id);
+      if (found === undefined) throw new NotFoundException('Attachment not found');
+      // A pending row's bytes are not written yet: a prompt never names them.
+      if (found.state !== 'ready')
+        throw new ConflictException(
+          'Attachment is still uploading: send the prompt once its upload has finished',
+        );
+      return found.ref;
     });
     await this.requireCapability(session, 'prompt.attachments');
     // Marked used before the command is queued: the retention job either
