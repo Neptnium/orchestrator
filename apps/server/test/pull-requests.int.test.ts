@@ -95,6 +95,8 @@ let fake: FakeGitHub;
 let widgets: FakeRepository;
 /** Renamed by a CI notification test; nothing else reads it. */
 let gizmos: FakeRepository;
+/** Renamed by the CI notification upgrade test; nothing else reads it. */
+let sprockets: FakeRepository;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let config: ReturnType<typeof testConfig>;
 let sandboxes: StubSandboxProvider;
@@ -374,6 +376,7 @@ beforeAll(async () => {
   widgets = fake.addRepository({ owner: 'acme', name: 'widgets' });
   // Before the server's first installation token, which lists the repositories it covers.
   gizmos = fake.addRepository({ owner: 'acme', name: 'gizmos' });
+  sprockets = fake.addRepository({ owner: 'acme', name: 'sprockets' });
   // Everything the server logs, at the most verbose level, for the last test.
   vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
     written.push(String(chunk));
@@ -1862,11 +1865,19 @@ describe('Automatically fix CI failures', () => {
     expect(fresh).toMatchObject({ type: 'ci_failed', description: 'A check failed.' });
   });
 
-  it('counts a receipt stored under the former key: an upgrade does not notify again', async () => {
-    const session = await createSession('CI notification across an upgrade');
+  it('counts a receipt stored under the former key, also after a later rename', async () => {
+    const before = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'sprockets',
+      repoUrl: `${WEB}/acme/sprockets`,
+    });
+    const session = await createSession('CI notification across an upgrade', {
+      projectId: before.id,
+    });
     await setAutomation(session.id, { fixCiFailures: false });
-    const pull = openPull(session.branch ?? '');
-    fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    const branch = session.branch ?? '';
+    fake.addBranch(sprockets, branch);
+    const pull = fake.addPullRequest(sprockets, { head: branch });
+    fake.addCheckRun(sprockets, pull.head.sha, { name: 'build', conclusion: 'failure' });
     const { owner_id: owner } = await stack.db
       .selectFrom('sessions')
       .select('owner_id')
@@ -1878,18 +1889,39 @@ describe('Automatically fix CI failures', () => {
       .values({
         user_id: owner,
         type: 'ci_failed',
-        dedupe_key: JSON.stringify(['github', 'acme', 'widgets', pull.number, pull.head.sha]),
+        dedupe_key: JSON.stringify(['github', 'acme', 'sprockets', pull.number, pull.head.sha]),
         session_id: null,
       })
       .execute();
     expect((await syncNow(session.id)).checks_state).toBe('failing');
     expect(await notificationsFor(stack.api, session.id)).toEqual([]);
 
-    fake.addCheckRun(widgets, push(pull), { name: 'build', conclusion: 'failure' });
-    await syncNow(session.id);
-    const [notice, ...more] = await notificationsFor(stack.api, session.id);
+    // Renamed after the upgraded server's first read: another session of the
+    // same owner reads the same head under the new name.
+    fake.renameRepository(sprockets, 'cogs');
+    const after = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'cogs',
+      repoUrl: `${WEB}/acme/cogs`,
+    });
+    const other = await createSession('CI notification after an upgrade and a rename', {
+      projectId: after.id,
+    });
+    await setAutomation(other.id, { fixCiFailures: false });
+    await sql`update sessions set branch = ${branch} where id = ${other.id}`.execute(stack.db);
+    expect(await syncNow(other.id)).toMatchObject({
+      repo_name: 'cogs',
+      head_sha: pull.head.sha,
+      checks_state: 'failing',
+    });
+    expect(await notificationsFor(stack.api, other.id)).toEqual([]);
+
+    pull.head.sha = fake.addBranch(sprockets, branch);
+    fake.addCheckRun(sprockets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    await syncNow(other.id);
+    const [notice, ...more] = await notificationsFor(stack.api, other.id);
     expect(more).toEqual([]);
     expect(notice).toMatchObject({ type: 'ci_failed', description: 'A check failed.' });
+    expect(await notificationsFor(stack.api, session.id)).toEqual([]);
   });
   it('never fires with the toggle off, for an archived session, or for one that stopped', async () => {
     const worker = await startWorker('ci quiet');

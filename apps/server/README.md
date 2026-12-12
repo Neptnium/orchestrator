@@ -461,7 +461,8 @@ receipts: pull request sync dedupes those by the git host's own pull request
 identifier and head across the sessions of a branch. A repository rename does
 not change that identifier, whereas sessions created before and after it read
 the repository under different names. A receipt stored under the earlier key
-(repository name, number, head) still counts. The migration marks all but the oldest unread `needs_input` of a
+(repository name, number, head) still counts, and the new receipt is recorded
+beside it, so a later rename cannot lose it. The migration marks all but the oldest unread `needs_input` of a
 session read (the oldest covers the requests made since it), and gives existing receipts their session where it can be known:
 from a permission receipt's key, or from its notification while it is shown.
 Permission receipts of deleted sessions are deleted; other receipts whose

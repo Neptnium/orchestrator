@@ -43,6 +43,7 @@ export interface RaiseNotification {
   /**
    * Keys an earlier server gave the same occurrence. A receipt stored under
    * one of them counts as this one's, so an upgrade does not raise it again.
+   * The receipt under {@link RaiseNotification.dedupeKey} is still recorded.
    */
   formerDedupeKeys?: readonly string[];
   subject: Exclude<NotificationSubject, { type: 'needs_input' }> | { type: 'needs_input' };
@@ -474,16 +475,6 @@ export class NotificationsService {
         .executeTakeFirst();
       if (unread !== undefined) return null;
     }
-    if (input.formerDedupeKeys !== undefined && input.formerDedupeKeys.length > 0) {
-      const former = await tx
-        .selectFrom('notification_receipts')
-        .select('user_id')
-        .where('user_id', '=', userId)
-        .where('type', '=', input.subject.type)
-        .where('dedupe_key', 'in', input.formerDedupeKeys)
-        .executeTakeFirst();
-      if (former !== undefined) return null;
-    }
     const receipt = await tx
       .insertInto('notification_receipts')
       .values({
@@ -498,6 +489,18 @@ export class NotificationsService {
       .returning('user_id')
       .executeTakeFirst();
     if (receipt === undefined) return null;
+    if (input.formerDedupeKeys !== undefined && input.formerDedupeKeys.length > 0) {
+      // Raised under a former key: the receipt just stored stands for it from
+      // now on, even where the former key can no longer be built (a rename).
+      const former = await tx
+        .selectFrom('notification_receipts')
+        .select('user_id')
+        .where('user_id', '=', userId)
+        .where('type', '=', input.subject.type)
+        .where('dedupe_key', 'in', input.formerDedupeKeys)
+        .executeTakeFirst();
+      if (former !== undefined) return null;
+    }
     const subject = input.subject;
     const text = notificationText(
       subject.type === 'needs_input'
