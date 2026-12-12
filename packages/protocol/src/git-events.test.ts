@@ -343,6 +343,7 @@ describe('user.message source', () => {
       reason: 'idle',
       notificationId: null,
     },
+    { kind: 'automation', automationId: REVIEW, runId: REVIEW, name: 'Nightly triage' },
   ];
 
   it('is optional, and parsing a prompt without it adds nothing', () => {

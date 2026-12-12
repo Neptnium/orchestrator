@@ -247,12 +247,13 @@ export function toOrchestratorWorker(
  * @remarks
  * No request names a project, an owner or a role: the server takes them
  * from the row of the session that asks. `create_worker` leaves to the
- * server what a `null` says: `name` (derived from the title), `driver` (the
- * project's worker agent once project settings define one; until then the
- * orchestrator session's own driver), `model` and `effort` (the driver's
- * defaults) and `approvalMode` (the orchestrator session's own). A worker
- * never gets a more permissive approval mode than the orchestrator session
- * has when it asks ({@link capWorkerApprovalMode}).
+ * server what a `null` says: `name` (derived from the title); `driver`,
+ * `model` and `effort`, which a null leaves to the project's worker agent
+ * (`settings.agents.worker`) by `resolveSessionAgent`, as for any new
+ * worker (a null is "not chosen" here, not "the driver's default"); and
+ * `approvalMode` (the orchestrator session's own). A worker never gets a
+ * more permissive approval mode than the orchestrator session has when it
+ * asks ({@link capWorkerApprovalMode}).
  */
 export const OrchestratorToolRequestSchema = z.discriminatedUnion('op', [
   z.object({

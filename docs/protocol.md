@@ -9,7 +9,9 @@ chosen by a runner or driver (`turnId`, `messageId`, `toolCallId`,
 `requestId`, `optionId`, `planId`, `taskId`, `meterId`) are opaque non-empty
 strings. The `requestId` that correlates a request with its answer outside
 the event log (workspace RPC, git credential, orchestrator tools, browser
-RPC) is a UUID, also where an event records it (`worker.spawned`).
+RPC, runner environment, artifact upload) is a UUID, also where an event
+records it (`worker.spawned`). A script's `runId` is chosen by the runner,
+like a `taskId`.
 
 Protocol version: `1` (`PROTOCOL_VERSION`).
 
@@ -39,7 +41,8 @@ sandboxes can run different versions, so the protocol only grows:
 earlier shape; `compat.test.ts` checks that they keep parsing, and that
 parsing an earlier event adds nothing to it. Every event type has a stored
 example there (`stored-events-v1.json`, `composer-events-v1.json`,
-`timeline-v1.json`, `git-reviews-v1.json`, `orchestrator-browser-v1.json`).
+`timeline-v1.json`, `git-reviews-v1.json`, `orchestrator-browser-v1.json`,
+`settings-artifacts-v1.json`).
 The last one also holds one binary browser frame, byte for byte.
 
 A payload must also stay valid after redaction (see `agent.error` below).
@@ -104,6 +107,9 @@ A session's history is an append-only list of events, stored in
 | `browser.navigated`          | runner | unchanged                              |
 | `browser.agent_browsing`     | runner | unchanged                              |
 | `browser.closed`             | runner | unchanged                              |
+| `script.started`             | runner | unchanged                              |
+| `script.finished`            | runner | unchanged                              |
+| `artifact.created`           | runner | unchanged                              |
 | `permission.requested`       | runner | waiting_permission                     |
 | `permission.resolved`        | runner | running                                |
 | `turn.completed`             | runner | ready                                  |
@@ -552,6 +558,44 @@ time without use) or `crashed`.
 { "reason": "idle" }
 ```
 
+`script.started` / `script.finished` (runner): a script run, see
+"Scripts": a Setup step, a Cleanup step or a command cue (`origin`). `runId`
+pairs the two. `title` is 1 to 200 characters, `command` 1 to 4,000,
+`timeLimitMinutes` 1 to 120; a step's `stepIndex` is below its `stepCount`.
+`outcome` is `succeeded` (exit code 0), `failed` (another code, or `null`
+when it could not start), `timed_out`, `stopped` or `interrupted`.
+`output` is standard output and error interleaved; as for `tool.result`, a
+long one is cut by the server, which keeps the whole text in the blob store
+(`truncated: true`, `blobKey`); a runner always sends `blobKey: null`.
+Every field is required.
+
+```json
+{ "runId": "setup-1", "origin": { "kind": "setup", "stepIndex": 0, "stepCount": 2 }, "title": "Step 1",
+  "command": "pnpm install --frozen-lockfile", "timeLimitMinutes": 30 }
+{ "runId": "setup-1", "outcome": "succeeded", "exitCode": 0, "durationMs": 8123,
+  "output": "Done in 8.1s\n", "truncated": false, "blobKey": null }
+{ "runId": "cue-1", "origin": { "kind": "cue", "commandId": "0190…2ec3", "cueId": "0190…2ec1" }, "title": "Run checks",
+  "command": "python3 tools/gzctf.py check", "timeLimitMinutes": 30 }
+```
+
+`artifact.created` (runner): the agent saved a file as an artifact and its
+upload succeeded (see "Artifacts"). `artifact` is the reference the upload
+answered; `turnId` and `toolCallId` are `null` when the runner cannot tell.
+
+```json
+{
+  "artifact": {
+    "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ef1",
+    "name": "triage.md",
+    "mediaType": "text/markdown",
+    "size": 1834,
+    "sha256": "9f2c4e1b7a6d5c3b2a19f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3"
+  },
+  "turnId": "t-1",
+  "toolCallId": "call-7"
+}
+```
+
 `permission.requested` / `permission.resolved`: the turn blocks until the user
 answers. Option `kind` is one of `allow_once`, `allow_always`, `reject_once`,
 `reject_always`. `source` is `user`, `approval_mode` (allowed by the
@@ -578,7 +622,11 @@ left Manual mode later; the driver is stopped, fatal). `event_too_large` (a driv
 delivery limit even with every string shortened; it was dropped, and a
 permission request in that case is denied). `attachment_unavailable` (an
 attachment of the prompt could not be downloaded or failed its check; the
-turn ends with `error` without running the agent, see "Attachments"). A fatal error stops the
+turn ends with `error` without running the agent, see "Attachments").
+`setup_failed` (a Setup step failed or timed out; the agent never starts,
+fatal, see "Scripts") and `environment_unavailable` (the project's
+environment could not be fetched; neither the setup nor the agent starts,
+fatal, see "Environment"). A fatal error stops the
 driver and later prompts fail with `driver_unavailable`; it does not change
 the session status. Known secret values in the free-form content of any
 event (text, titles, outputs, tool inputs with their property names) are
@@ -868,6 +916,8 @@ Every command has `commandId`, `sessionId` and `kind`.
 | `session.stop_task`         | `taskId`                                                                                                   | Stop a running background task (`task.ended`, status `stopped`, naming the command). Rejected when unknown, ended or not stoppable.                                                          |
 | `session.link_pull_request` | `requestId`, `origin`, `number`, `title`, `draft`, `headRef`, `baseRef`                                    | Emit `pull_request.linked` and answer the agent's waiting request `requestId` (null: none) with the pull request.                                                                            |
 | `session.fail_pull_request` | `requestId`, `code`, `message`                                                                             | Emit `pull_request.failed` and answer the agent's waiting request with the error.                                                                                                            |
+| `session.run_script`        | `cueId`, `title`, `command`, `timeLimitMinutes` (1 to 30)                                                  | Run a command cue in the workspace (`script.started`, `script.finished`). Rejected before the agent started or while another command cue runs.                                               |
+| `session.stop_script`       | `scriptCommandId`                                                                                          | Stop the run of that `session.run_script` (`script.finished`, `stopped`). Rejected when unknown or finished.                                                                                 |
 
 `session.attach.branch` is the session's branch (`workerBranchName`, the
 strict `GitBranchNameSchema`); `baseBranch` the branch to start it from
@@ -875,6 +925,11 @@ strict `GitBranchNameSchema`); `baseBranch` the branch to start it from
 git could read as an option or a revision expression is refused); absent:
 the repository's default branch. A runner without `git.branches` ignores
 both and stays on the cloned branch.
+
+`session.attach` also takes an optional `scripts`: the project's enabled
+Setup and Cleanup steps when the session was created (`RunnerScripts`,
+built with `toRunnerScripts`), sent only to a runner that announced
+`scripts` (see "Scripts").
 
 `session.attach` also takes an optional `role`, the session's role
 (`worker`, `orchestrator`, `reviewer`); absent: `worker`. The server sends it
@@ -919,6 +974,10 @@ the decided kind.
   "headRef": "orch/speed-trap/root", "baseRef": "main" } }
 { "type": "command", "command": { "kind": "session.fail_pull_request", "commandId": "0190…2e06", "sessionId": "0190…2e5f",
   "requestId": "pr-2", "code": "no_branch", "message": "The branch is not on the git host yet." } }
+{ "type": "command", "command": { "kind": "session.run_script", "commandId": "0190…2ec3", "sessionId": "0190…2e81",
+  "cueId": "0190…2ec1", "title": "Run checks", "command": "python3 tools/gzctf.py check", "timeLimitMinutes": 30 } }
+{ "type": "command", "command": { "kind": "session.stop_script", "commandId": "0190…2ec4", "sessionId": "0190…2e81",
+  "scriptCommandId": "0190…2ec3" } }
 ```
 
 ### Capabilities
@@ -929,28 +988,32 @@ not understand only to a runner that announced its capability (an older
 runner fails to parse an unknown command kind, and the command would be
 resent on every connection):
 
-| Capability              | Means the runner                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `session.configure`     | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach` |
-| `session.cancel_prompt` | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                    |
-| `prompt.attachments`    | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")              |
-| `approval_modes`        | applies the session's approval mode to permission requests (`decideApproval`)                                    |
-| `agent.models`          | writes `agent.models`                                                                                            |
-| `plan.updated`          | writes `plan.updated`                                                                                            |
-| `tool.updated`          | writes `tool.updated`, and the detail fields of `tool.call` and `tool.result` its driver knows                   |
-| `tasks`                 | writes `task.started`, `task.updated`, `task.ended`, and handles `session.stop_task`                             |
-| `files.changed`         | writes `files.changed` at the end of turns                                                                       |
-| `usage.updated`         | writes `usage.updated` when its driver reports usage                                                             |
-| `workspace.rpc`         | answers `workspace.request`                                                                                      |
-| `git.credentials`       | gets git's credentials from the server, registers each for redaction and stores none (see "Git credentials")     |
-| `git.branches`          | checks out the `branch` of `session.attach` from `baseBranch`, writes `branch.created` and `branch.pushed`       |
-| `pull_requests`         | writes `pull_request.requested`, handles `session.link_pull_request` and `session.fail_pull_request`             |
-| `prompt.source`         | copies the `source` of `session.prompt` into `user.message`, and always writes `turn.started.commandId`          |
-| `reviews`               | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`          |
-| `orchestrator.tools`    | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`              |
-| `orchestrator.prompts`  | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                |
-| `browser`               | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started         |
-| `redaction.stream`      | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")          |
+| Capability              | Means the runner                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `session.configure`     | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach`  |
+| `session.cancel_prompt` | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                     |
+| `prompt.attachments`    | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")               |
+| `approval_modes`        | applies the session's approval mode to permission requests (`decideApproval`)                                     |
+| `agent.models`          | writes `agent.models`                                                                                             |
+| `plan.updated`          | writes `plan.updated`                                                                                             |
+| `tool.updated`          | writes `tool.updated`, and the detail fields of `tool.call` and `tool.result` its driver knows                    |
+| `tasks`                 | writes `task.started`, `task.updated`, `task.ended`, and handles `session.stop_task`                              |
+| `files.changed`         | writes `files.changed` at the end of turns                                                                        |
+| `usage.updated`         | writes `usage.updated` when its driver reports usage                                                              |
+| `workspace.rpc`         | answers `workspace.request`                                                                                       |
+| `git.credentials`       | gets git's credentials from the server, registers each for redaction and stores none (see "Git credentials")      |
+| `git.branches`          | checks out the `branch` of `session.attach` from `baseBranch`, writes `branch.created` and `branch.pushed`        |
+| `pull_requests`         | writes `pull_request.requested`, handles `session.link_pull_request` and `session.fail_pull_request`              |
+| `prompt.source`         | copies the `source` of `session.prompt` into `user.message`, and always writes `turn.started.commandId`           |
+| `reviews`               | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`           |
+| `orchestrator.tools`    | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`               |
+| `orchestrator.prompts`  | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                 |
+| `browser`               | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started          |
+| `redaction.stream`      | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")           |
+| `scripts`               | runs the `scripts` of `session.attach`, handles `session.run_script` and `session.stop_script`, writes `script.*` |
+| `environment`           | gets the project's environment from the server, registers each value for redaction, stores none                   |
+| `artifacts`             | gives the agent its artifact tool, uploads the files (see "Artifacts"), writes `artifact.created`                 |
+| `automation.prompts`    | copies the prompt source `automation` into `user.message`                                                         |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`. It rejects
@@ -979,6 +1042,17 @@ runner did not announce `browser`. It
 returns the agent's own text of a worker to an orchestrator
 (`read_worker_output`) only when the worker's runner announced
 `redaction.stream`, and leaves it out otherwise.
+It sends `scripts` on `session.attach` only to a runner that announced
+`scripts`. It attaches a session whose project has an enabled Setup step
+only to a runner that announced `scripts`, and one whose project has a set
+environment variable only to a runner that announced `environment`, as it
+does for `git.credentials`: a new sandbox always runs such a runner, and an
+older one would start the agent without them. It answers `unsupported` (409) to a command
+cue for a session whose runner did not announce `scripts`. It sends a
+prompt whose source is `automation` only to a runner that announced
+`automation.prompts`, as for `orchestrator.prompts`. An artifact is only
+saved by a runner that announced `artifacts`: the server needs nothing from
+an older one.
 
 Two additions go from the runner to the server, so the rule is the other
 way round: a runner sends them only once the server showed that it knows
@@ -986,7 +1060,10 @@ them. A runner sends `orchestrator.request` only for a session whose
 `session.attach` carried the `orchestrator` role, which an older server never
 sends. It sends a binary frame only for a stream a `browser.request` started.
 As for every event type, the server is deployed before any runner writes
-`worker.spawned` or a `browser.*` event.
+`worker.spawned`, a `browser.*`, a `script.*` or an `artifact.created`
+event. A runner calls the environment route and the artifact upload route
+only once the server attached it with the capability's commands, which an
+older server never sends.
 
 ### Resend rules
 
@@ -1101,28 +1178,52 @@ Bodies extended with the projects, board and composer contracts:
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                                          | Body                             | Response                                                    |
-| -------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------- |
-| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`      | `WorkspaceListing`, see "Workspace RPC"                     |
-| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`      | `WorkspaceFile`                                             |
-| `GET /api/sessions/:id/workspace/git`                    |                                  | `WorkspaceGitSummary`                                       |
-| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                  | 202 `{ commandId }` (`session.stop_task`); 409, see below   |
-| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments") | the attachment's bytes, for runners only                    |
-| `GET /api/sessions/:id/pull-request`                     |                                  | `PullRequestDetail`; 404 when the session has none          |
-| `GET /api/sessions/:id/reviews`                          |                                  | `SessionReviews`, see "Review"                              |
-| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`           | 201 `ReviewRun`; 409 `ReviewApiError`                       |
-| `POST /api/reviews/:id/cancel`                           |                                  | `ReviewRun` (cancelled); 409 `already_finished`             |
-| `POST /api/reviews/:id/deliver`                          |                                  | 202 `{ commandId }`: its comments sent to the worker; 409   |
-| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`            | `ReviewRun`; 409 `not_finished`                             |
-| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`   | `NotificationList`, see "Notifications"                     |
-| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`   | `NotificationCounts`                                        |
-| `DELETE /api/notifications`                              |                                  | 204: "Clear all"                                            |
-| `GET /api/notifications/stream`                          |                                  | SSE, see "Notification stream"                              |
-| `GET /api/push/public-key`                               |                                  | `WebPushPublicKey`                                          |
-| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`        | 201 `PushSubscriptionInfo`                                  |
-| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`         | 204                                                         |
-| `POST /api/sessions/:id/browser/commands`                | `BrowserCommand`                 | 204; `BrowserApiError`, see "Live browser"                  |
-| `GET /api/sessions/:id/browser/stream`                   | WebSocket upgrade                | the viewer stream (`browserStreamPath`), see "Live browser" |
+| Method and path                                           | Body                                     | Response                                                                    |
+| --------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
+| `GET /api/sessions/:id/workspace/tree?path=`              | query: `WorkspaceTreeQuery`              | `WorkspaceListing`, see "Workspace RPC"                                     |
+| `GET /api/sessions/:id/workspace/file?path=`              | query: `WorkspaceFileQuery`              | `WorkspaceFile`                                                             |
+| `GET /api/sessions/:id/workspace/git`                     |                                          | `WorkspaceGitSummary`                                                       |
+| `POST /api/sessions/:id/tasks/:taskId/stop`               |                                          | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId`  | runner token (see "Attachments")         | the attachment's bytes, for runners only                                    |
+| `GET /api/sessions/:id/pull-request`                      |                                          | `PullRequestDetail`; 404 when the session has none                          |
+| `GET /api/sessions/:id/reviews`                           |                                          | `SessionReviews`, see "Review"                                              |
+| `POST /api/sessions/:id/reviews`                          | `RequestReviewRequest`                   | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
+| `POST /api/reviews/:id/cancel`                            |                                          | `ReviewRun` (cancelled); 409 `already_finished`                             |
+| `POST /api/reviews/:id/deliver`                           |                                          | 202 `{ commandId }`: its comments sent to the worker; 409                   |
+| `PATCH /api/reviews/:id`                                  | `UpdateReviewRequest`                    | `ReviewRun`; 409 `not_finished`                                             |
+| `GET /api/notifications?limit=&before=`                   | query: `NotificationListQuery`           | `NotificationList`, see "Notifications"                                     |
+| `POST /api/notifications/read`                            | `MarkNotificationsReadRequest`           | `NotificationCounts`                                                        |
+| `DELETE /api/notifications`                               |                                          | 204: "Clear all"                                                            |
+| `GET /api/notifications/stream`                           |                                          | SSE, see "Notification stream"                                              |
+| `GET /api/push/public-key`                                |                                          | `WebPushPublicKey`                                                          |
+| `POST /api/push/subscriptions`                            | `PushSubscriptionRequest`                | 201 `PushSubscriptionInfo`                                                  |
+| `POST /api/push/unsubscribe`                              | `PushUnsubscribeRequest`                 | 204                                                                         |
+| `POST /api/sessions/:id/browser/commands`                 | `BrowserCommand`                         | 204; `BrowserApiError`, see "Live browser"                                  |
+| `GET /api/sessions/:id/browser/stream`                    | WebSocket upgrade                        | the viewer stream (`browserStreamPath`), see "Live browser"                 |
+| `GET /api/projects/:id/environment`                       |                                          | `EnvironmentVariable[]` (no value), see "Environment"                       |
+| `PUT /api/projects/:id/environment/:name`                 | `PutEnvironmentVariableRequest`          | 201 or 200 `EnvironmentVariable`; 409 `EnvironmentApiError`                 |
+| `POST /api/projects/:id/environment/import`               | `ImportEnvironmentRequest`               | `EnvironmentVariable[]`; 409 `EnvironmentApiError`                          |
+| `DELETE /api/projects/:id/environment/:name`              |                                          | 204                                                                         |
+| `POST /api/runner/sessions/:id/environment`               | runner token, `RunnerEnvironmentRequest` | `RunnerEnvironmentResponse`, for runners only (see "Environment")           |
+| `GET /api/projects/:id/cues`                              |                                          | `Cue[]`, oldest first, see "Cues"                                           |
+| `POST /api/projects/:id/cues`                             | `CreateCueRequest`                       | 201 `Cue`; 409 `CueApiError`                                                |
+| `PATCH /api/cues/:id`                                     | `UpdateCueRequest`                       | `Cue`                                                                       |
+| `DELETE /api/cues/:id`                                    |                                          | 204                                                                         |
+| `POST /api/sessions/:id/cues/:cueId/run`                  |                                          | 202 `CueRunAccepted`; 409 `CueApiError`                                     |
+| `POST /api/sessions/:id/scripts/:commandId/stop`          |                                          | 202 `{ commandId }` (`session.stop_script`); 409 when not running           |
+| `GET /api/automations?projectId=`                         | query: `AutomationListQuery`             | `Automation[]`, by name, see "Automations"                                  |
+| `POST /api/projects/:id/automations`                      | `CreateAutomationRequest`                | 201 `Automation`; 409/422 `AutomationApiError`, 422 `AgentSettingsApiError` |
+| `GET /api/automations/:id`                                |                                          | `Automation`                                                                |
+| `PATCH /api/automations/:id`                              | `UpdateAutomationRequest`                | `Automation`                                                                |
+| `DELETE /api/automations/:id`                             |                                          | 204 (its runs too; their sessions stay)                                     |
+| `GET /api/automations/:id/runs?limit=&before=`            | query: `AutomationRunListQuery`          | `AutomationRunPage`                                                         |
+| `POST /api/automations/:id/run`                           |                                          | 201 `AutomationRun` (trigger `manual`); 409 `AutomationApiError`            |
+| `POST /api/automations/preview`                           | `SchedulePreviewRequest`                 | `SchedulePreview`; 422 `AutomationApiError` (`invalid_schedule`)            |
+| `GET /api/artifacts?projectId=&sessionId=&limit=&before=` | query: `ArtifactListQuery`               | `ArtifactPage`, see "Artifacts"                                             |
+| `GET /api/artifacts/:id`                                  |                                          | `Artifact`                                                                  |
+| `GET /api/artifacts/:id/content`                          |                                          | the bytes, as a download                                                    |
+| `DELETE /api/artifacts/:id`                               |                                          | 204                                                                         |
+| `POST /api/runner/sessions/:id/artifacts?…`               | runner token, the file's bytes           | 201 `Artifact` (200 for a repeated `requestId`), for runners only           |
 
 Example `SessionDetail`:
 
@@ -1232,17 +1333,26 @@ Sessions belong to a project, or to none (project-less chats).
   repository's `HEAD` and uses `main` when it cannot. `branchPrefix`
   defaults to `orch` (`DEFAULT_BRANCH_PREFIX`); `color` and `initial`
   default to `defaultProjectColor(name)` and `projectInitial(name)`.
-- `UpdateProjectRequest`: any of `name`, `defaultBranch`, `branchPrefix`,
-  `color`, `initial`, `archived` (sets or clears `archivedAt`), at least
+- `UpdateProjectRequest`: any of `name`, `defaultBranch`,
+  `defaultBranchAuto`, `branchPrefix`, `color`, `initial`, `archived` (sets
+  or clears `archivedAt`) and `settings` (see "Project settings"), at least
   one. The repository never changes: create another project.
+- `defaultBranchAuto` (default `false` from older servers) is "auto" on the
+  General tab: the project follows the repository's default branch on the
+  remote. The server reads the remote's `HEAD` again before it creates a
+  worker branch and updates `defaultBranch` when it moved. A project created
+  without `defaultBranch` follows the remote; one created with it, or given
+  one later, keeps it; `defaultBranchAuto: true` together with a
+  `defaultBranch` is refused.
 - Worker branches are `<branchPrefix>/<slug>/root` (`workerBranchName`),
   where the slug comes from the session name (`sessionSlug`: `Fix login
 (v2)` gives `fix-login-v2`). The server makes the slug unique in the
   project (`elf-run`, `elf-run-2`). `root` leaves room for sibling branches
   of the same worker.
-- `settings` is the extension point for the agents per role, scripts,
-  environment and cues: a later protocol change adds them as optional
-  fields, so a stored `{}` keeps parsing.
+- `settings` holds the agents per role, the toggles new workers start with
+  and the Setup and Cleanup scripts (see "Project settings"); every field
+  has a default, so a stored `{}` keeps parsing. Environment variables and
+  cues are resources of their own.
 - A project scope (`ProjectScopeSchema`) is a project id or `none` (the
   project-less sessions), in `GET /api/sessions?projectId=` and the project
   stream path.
@@ -2221,6 +2331,7 @@ source means the user typed the prompt.
 | `review_request`  | `reviewId`, `pullRequestNumber`, `headCommit`                   | to a reviewer session, to start a review run                             |
 | `orchestrator`    | `sessionId` (the orchestrator session)                          | to a worker: its first prompt, and each `message_worker`                 |
 | `worker_waiting`  | `sessionId` (the worker), `title`, `reason`, `notificationId`   | to an orchestrator session, when a worker it created waits               |
+| `automation`      | `automationId`, `runId`, `name` (1 to 100 characters)           | the first prompt of the worker an automation run created                 |
 
 `review_comments.origin` is `built_in` for a review run (`reviewId` names
 it) or `host` for reviews written on the git host (`reviewId` is null). A
@@ -2230,7 +2341,10 @@ whose source it does not know: the last two need `orchestrator.prompts`
 (`ORCHESTRATOR_PROMPT_SOURCE_KINDS`). `promptSourceLabel` gives
 "Orchestrator" for the first, the author's name before the message, and a
 line such as "speed-trap needs your input" for the second. Neither is an
-automatic fix, and neither is a row of the Activity section.
+automatic fix, and neither is a row of the Activity section. `automation`
+needs `automation.prompts` (`AUTOMATION_PROMPT_SOURCE_KINDS`); its line is
+"Scheduled run: Nightly triage" (see "Automations"), and it is not an
+automatic fix either.
 
 **Automatic fix in progress.** `SessionPullRequest.autoFixInProgress` is true
 from the `user.message` of a prompt whose source is `ci_failure`,
@@ -2393,9 +2507,11 @@ progress for the older one.
 stream give `SessionReviews`: `reviewer`, the agent the next run uses when
 the request names none, and `runs`, newest first, at most 50. For a worker
 session these are the runs of its pull request, for a reviewer session the
-runs it performs. `reviewer` is the project's reviewer agent once project
-settings define one (a later protocol change); until then the worker
-session's own driver with its default model and effort.
+runs it performs. `reviewer` is the driver, model and effort of the
+project's reviewer agent (`settings.agents.reviewer`, see "Agents"); for a
+session without project, the worker session's own driver with its default
+model and effort. The reviewer session runs with the reviewer agent's
+approval mode.
 
 | Route                           | Effect                                                                                                  |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -2625,10 +2741,11 @@ WebSocket, answered by one `orchestrator.response` with the same
   branch, with the orchestrator session as its parent, and queues `prompt`
   as its first prompt. `title` is 1 to 200 characters. Every other setting
   may be `null`: `name` (the source of the branch's slug; null: from the
-  title), `driver` (null: the project's worker agent once project settings
-  define one; until then the orchestrator session's own driver), `model` and
-  `effort` (null: the driver's defaults), `approvalMode` (null: the
-  orchestrator session's own).
+  title); `driver`, `model` and `effort`, where a null is "not chosen": the
+  server resolves them with `resolveSessionAgent` against the project's
+  worker agent (see "Agents"), so a worker gets the model the project
+  configured; `approvalMode` (null: the orchestrator session's own, and
+  never more than it, `capWorkerApprovalMode`).
 - **`message_worker`** sends the worker a prompt. It is queued like any
   prompt when the worker is busy.
 - **`stop_worker`** stops the worker session, as the user's "Stop" does.
@@ -3147,3 +3264,459 @@ to drop frames for a slow one.
 - Whether a browser is open, its address and the indicator come from the
   session's events (`browserState`), which the app already holds; the
   stream only adds the pictures.
+
+## Project settings
+
+The project settings modal has five tabs: General, Agents, Scripts,
+Environment and Cues. What the project stores with itself is
+`Project.settings` (`packages/protocol/src/project-settings.ts`):
+
+```json
+{
+  "agents": {
+    "worker": {
+      "driver": "claude-code",
+      "model": "opus",
+      "effort": "high",
+      "approvalMode": "auto"
+    },
+    "orchestrator": {
+      "driver": "claude-code",
+      "model": "opus",
+      "effort": "high",
+      "approvalMode": "auto"
+    },
+    "reviewer": { "driver": "codex", "model": null, "effort": null, "approvalMode": "auto" }
+  },
+  "workerAutomation": {
+    "fixCiFailures": true,
+    "fixReviewComments": true,
+    "archiveOnMerge": false,
+    "autoReview": true
+  },
+  "scripts": {
+    "setup": [
+      {
+        "name": null,
+        "command": "pnpm install --frozen-lockfile",
+        "timeLimitMinutes": 30,
+        "enabled": true
+      }
+    ],
+    "cleanup": [
+      { "name": null, "command": "docker compose down", "timeLimitMinutes": 2, "enabled": true }
+    ]
+  }
+}
+```
+
+Every field has a default: a stored `{}` parses to
+`DEFAULT_PROJECT_SETTINGS`, where each role has `FALLBACK_ROLE_AGENT` (the
+fake driver, default model and effort, `approve_for_me`: what a session got
+before settings existed), `workerAutomation` is `DEFAULT_WORKER_AUTOMATION`
+and there are no scripts. Nothing in settings is secret: they go to the
+browser with the project. Environment variables and cues are resources of
+their own (a value must never reach the browser; a cue has an id).
+
+`PATCH /api/projects/:id` with `settings` (`ProjectSettingsPatch`, at
+least one part) changes them; `applyProjectSettingsPatch` gives the result:
+a role in `agents` is replaced whole (the tab sends its four choices),
+`workerAutomation` changes the toggles it names, and a phase in `scripts`
+replaces that phase's whole list ("Save changes"). The answer is the
+`Project`. Running sessions keep what they started with: settings apply to
+sessions created afterwards.
+
+### General
+
+| Row of the tab  | Field                                                |
+| --------------- | ---------------------------------------------------- |
+| Project name    | `name`                                               |
+| Repository      | `repoUrl`, read-only                                 |
+| Default branch  | `defaultBranch`; "auto" is `defaultBranchAuto: true` |
+| Session prefix  | `branchPrefix` (branches are `<prefix>/<slug>/root`) |
+| Auto review PRs | `settings.workerAutomation.autoReview`               |
+
+"Auto review PRs" is the toggle new workers start with; a session changes
+its own afterwards (`PATCH /api/sessions/:id`, `automation`). The other
+toggles of `workerAutomation` have no row on the tab yet and keep their
+defaults. Not modelled: the mockup's "Project folder" (a sandbox clones the
+repository; there is no folder of the user's machine) and "Workers request
+a built-in review" (a worker has no tool that starts a review; the server's
+auto review covers "once ready, and after each fix"). The colour and the
+initial stay in `PATCH`. The tab has no danger zone: archiving is
+`PATCH { "archived": true }`, and deleting a project is not defined.
+
+### Agents
+
+One `RoleAgent` per role (`driver`, `model`, `effort`, `approvalMode`;
+`null` model or effort is the driver's default): `worker` for new workers
+(the "New task" dialog, `create_worker`, automation runs), `orchestrator`
+for the project's orchestrator session, `reviewer` for built-in review runs
+(`SessionReviews.reviewer`).
+
+**How a new session gets its agent.** Every way of creating a session
+applies `resolveSessionAgent(choice, roleAgent)`, where `roleAgent` is the
+role's agent in the session's project (`projectRoleAgent`;
+`FALLBACK_ROLE_AGENT` without project, which gives what such a session got
+before) and `choice` holds what the creation chose:
+
+- `driver`: the choice, else the role's;
+- `model`: the choice, else the role's when the driver is the role's, else
+  `null` (a model belongs to its driver);
+- `effort`: the choice, else the role's when driver and model are the
+  role's, else `null` (an effort belongs to its model);
+- `approvalMode`: the choice, else the role's.
+
+A `null` model or effort is a choice ("Default"), not an absence.
+
+| Creation                              | Role         | Its choice                                                                                    |
+| ------------------------------------- | ------------ | --------------------------------------------------------------------------------------------- |
+| `POST /api/sessions`                  | `role`       | the agent fields the raw body holds (`chosenAgentFields`: a key that is present, even `null`) |
+| `POST /api/projects/:id/orchestrator` | orchestrator | the same, for `EnsureOrchestratorRequest`                                                     |
+| `create_worker`                       | worker       | its non-null `driver`, `model`, `effort`; the approval mode stays `capWorkerApprovalMode`'s   |
+| a review run                          | reviewer     | `RequestReviewRequest.agent` when given (driver, model, effort), else nothing                 |
+| an automation run                     | worker       | `Automation.agent`                                                                            |
+
+The request schemas fill absent fields with their defaults, so the server
+reads the choice from the raw body (`chosenAgentFields(body, parsed)`), as
+it already does for the approval mode. A session overrides its agent later
+with `POST /api/sessions/:id/config` (model, effort, approval mode; never
+the driver).
+
+**Checked against the catalog.** `checkAgentSettings(agent, drivers, role)`
+checks an agent against `GET /api/drivers`, with no model name written in
+the protocol: `driver_unavailable` when the driver is not available,
+`unknown_model` when the driver reported its models (`modelsSource:
+"reported"`) and the model is not among them (a static list is not trusted
+to be complete), `unsupported_effort` when the catalog lists the model (for
+a `null` model, the driver's default one) and its `supportedEfforts` lack
+the effort. The server checks each role a settings change names, and the
+resolved agent of an automation when it is saved; any problem refuses the
+request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and
+every problem with its `role` and `field`).
+
+### Scripts
+
+Shell commands the runner runs in a session's workspace that the agent did
+not ask for (`packages/protocol/src/scripts.ts`): the project's Setup steps,
+its Cleanup steps, and command cues (see "Cues").
+
+| Limit                       | Setup        | Cleanup     |
+| --------------------------- | ------------ | ----------- |
+| Steps                       | 20           | 20          |
+| A step's time limit         | 1 to 120 min | 1 to 15 min |
+| A new step's time limit     | 30 min       | 5 min       |
+| Enabled steps, all together | 240 min      | 15 min      |
+| A command                   | 4,000 chars  | 4,000 chars |
+| A step's name               | 100 chars    | 100 chars   |
+
+A step has a `name` (`null`: "Step N", its place in the list,
+`scriptStepTitle`), a `command`, a `timeLimitMinutes` and `enabled` (a
+disabled step stays in the list and never runs).
+
+**How a run works.** The runner runs `/bin/sh -c <command>` as the agent's
+user, in the workspace, with standard input empty. Its environment is the
+project's variables (see "Environment") plus `ORCH_WORKTREE` (the
+workspace), `ORCH_PROJECT_ROOT` (the same path: a sandbox has one checkout)
+and `ORCH_BRANCH` (the session's branch, empty when none)
+(`SCRIPT_PATH_VARIABLES`). Standard output and error are kept together, the
+last 1 Mi characters at most (`MAX_SCRIPT_OUTPUT_CHARS`, after a line
+`[earlier output dropped by the runner]`). At its time limit the runner
+sends `SIGTERM` to the run's process group, then `SIGKILL` 10 s later, and
+the outcome is `timed_out`. Each run is a `script.started` and a
+`script.finished` (see "Payload examples"); the timeline shows one block
+per run. A long output goes to the blob store as for `tool.result`, and
+`GET /api/sessions/:id/events/:seq/output` serves it for a `script.finished`
+too.
+
+**What the runner receives.** The enabled steps of the project when the
+session was created, in `session.attach.scripts` (`toRunnerScripts`: titles
+resolved, disabled steps left out, each step keeping the title of its place
+in the list). Only runners that announced `scripts` receive them. A later
+change of the project's scripts does not reach a session that exists.
+
+**Setup** runs once per workspace: after `workspace.ready` and
+`branch.created`, before the agent starts and so before `session.ready`.
+Steps run in order. When a step fails or times out, the next ones do not
+run, and the runner writes a fatal `agent.error` (`setup_failed`, naming the
+step) and does not start the agent: the session stays `provisioning` with
+the activity `failed`, as when a driver cannot start. Prompts it receives
+are written as `user.message`, and their turns end at once with
+`driver_unavailable`. The user stops the session, fixes the step and starts
+another. A runner that reloads a session reads where the setup stands from
+its log (`setupProgress`): `none` runs it, `running` runs again the step
+that was interrupted (it writes that step's `script.finished` with
+`interrupted` first), `succeeded` starts the agent, `failed` and `stopped`
+do not.
+
+**Cleanup** runs on `session.detach`, after the turn was cancelled, queued
+prompts dropped and the agent closed, and before `session.detached`. Every
+step runs, also after one failed: a cleanup is best effort. The server
+waits for `session.detached` its usual detach deadline plus the cleanup's
+time limits (`cleanupTimeLimitMs`). A crash or a forced stop runs no
+cleanup.
+
+### Environment
+
+Variables for the agent's processes, the scripts and the command cues of a
+project's sessions (`packages/protocol/src/environment.ts`). A value is
+write-only: the browser sends one (create, replace, import) and never gets
+one back, and no event, runner command or WebSocket message has a field
+for one. The server keeps values encrypted at rest.
+
+| Route                                        | Body                                 | Answer                                     |
+| -------------------------------------------- | ------------------------------------ | ------------------------------------------ |
+| `GET /api/projects/:id/environment`          |                                      | `EnvironmentVariable[]`, by name           |
+| `PUT /api/projects/:id/environment/:name`    | `{ "value": "…" }`                   | 201 (created) or 200 `EnvironmentVariable` |
+| `POST /api/projects/:id/environment/import`  | `{ "variables": [{ name, value }] }` | the whole list after the import            |
+| `DELETE /api/projects/:id/environment/:name` |                                      | 204                                        |
+
+```json
+[
+  { "name": "GZCTF_TOKEN", "set": true, "updatedAt": "2026-12-11T18:00:00.000Z" },
+  { "name": "OPTIONAL_FLAG", "set": false, "updatedAt": "2026-12-11T18:00:00.000Z" }
+]
+```
+
+- **The list cannot hold a value.** `EnvironmentVariableSchema` is strict:
+  `name`, `set` (a non-empty value is stored) and `updatedAt`, and a body
+  with any other field fails to parse.
+- **Names** are POSIX shell names (`[A-Za-z_][A-Za-z0-9_]*`, at most 128
+  characters). Refused, case ignored: the prefix `ORCH_` (the product's
+  own variables), the sandbox's `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `PWD`, `OLDPWD`, `SHLVL`, `HOSTNAME`, and the credential
+  variables of `SECRET_ENV_NAMES` (`isReservedEnvName`).
+- **Values** are text without a NUL character, up to 32 KiB, several lines
+  allowed. An empty value is a variable that is not set (`set: false`): it
+  is not passed to the sandbox.
+- **Limits.** 100 variables per project, and 256 Ki characters of names and
+  values together (`environmentLength`); a change past them is refused as
+  a whole with 409 `EnvironmentApiError` (`limit_reached`).
+- **Paste .env.** The browser reads the paste with `parseDotEnv` (a
+  documented subset: comments, `export`, single and double quotes,
+  multi-line double-quoted values, the last of a repeated name wins) and
+  sends the result to the import route. Skipped lines are reported by
+  number, never with their value.
+
+**How values reach the sandbox.** Over HTTP, with the runner token, as a
+git credential does (and for the same reasons: a runner command is stored
+and resent, a frame is buffered and can be logged):
+
+```
+POST /api/runner/sessions/:sessionId/environment     (runnerEnvironmentPath)
+Authorization: Bearer <runner token>
+
+{ "requestId": "5d1e…00e1" }
+```
+
+```json
+{ "requestId": "5d1e…00e1", "variables": [{ "name": "GZCTF_TOKEN", "value": "<the secret>" }] }
+```
+
+- Only a runner token opens the route, for a session attached to its
+  sandbox (`not_found` otherwise, `session_closed` once it ended), answered
+  with `Cache-Control: no-store`. The answer lists the set variables of the
+  session's project; a session without project gets none. Errors are
+  `RunnerEnvironmentError` bodies (`unauthorized` 401, `not_found` 404,
+  `session_closed` 410, `internal` 500).
+- The runner asks once per session start, before the setup and the agent
+  start (and again after a runner restart), waits 30 s per try, and tries 3
+  times. Without an answer it writes a fatal `agent.error`
+  (`environment_unavailable`) and starts neither. So a running session
+  keeps the values it started with; restarting the session picks up a
+  change.
+- **Redaction on both sides.** The runner registers every value with its
+  `SecretRedactor` before it hands any to a process; the server registers
+  every value it stores or serves, and on start the values of the projects
+  of sessions that have not ended. A value shorter than 8 characters
+  (`MIN_SECRET_LENGTH`) cannot be redacted (it would match ordinary text);
+  the tab warns before saving one (`isRedactableEnvValue`).
+- The runner keeps the values in memory only: never in `state.json`, an
+  event, a log line or a command line. It passes them as environment to the
+  agent's processes, the scripts and the command cues, never to its own
+  process or git's credential helper.
+
+### Cues
+
+Reusable shortcuts of a project, shown in the composer's "+" menu
+(`packages/protocol/src/cues.ts`): a `prompt` cue is sent to the agent as
+the user's message, a `command` cue runs in the session's sandbox.
+
+```json
+{
+  "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec1",
+  "projectId": "7c1d…",
+  "name": "Run checks",
+  "kind": "command",
+  "body": "python3 tools/gzctf.py check",
+  "description": null,
+  "createdAt": "2026-12-11T18:05:00.000Z",
+  "updatedAt": "2026-12-11T18:05:00.000Z"
+}
+```
+
+- Fields: `name` (1 to 100 characters), `kind`, `body` (a prompt of up to
+  20,000 characters, or a command of up to 4,000, `isValidCueBody`) and
+  `description` (up to 500, or null). At most 50 cues per project
+  (`limit_reached`). `GET /api/projects/:id/cues` lists them oldest first.
+- **Running one.** `POST /api/sessions/:id/cues/:cueId/run` (202
+  `CueRunAccepted`, `{ commandId, kind }`); the cue must belong to the
+  session's project (404 otherwise). A prompt cue becomes a
+  `session.prompt` with its body as the text and no source: the prompt
+  path, unchanged, so it queues and shows as the user's message. A command
+  cue becomes a `session.run_script` with the cue's name, command and a 30
+  minute limit, recorded as a script run whose origin names the command and
+  the cue. It is refused (409 `CueApiError`) when the session is stopping
+  or ended (`session_closed`), before its agent started (`session_not_ready`),
+  while another command cue runs (`script_running`, from `runningScripts`),
+  or when its runner did not announce `scripts` (`unsupported`).
+- `POST /api/sessions/:id/scripts/:commandId/stop` stops a command cue
+  that runs (`session.stop_script`; `script.finished` with `stopped`).
+- The command cue's output is for the user: the agent does not read it.
+
+## Automations
+
+A project's scheduled prompts, under "Automations" in the sidebar
+(`packages/protocol/src/scheduled-automations.ts`; not the session toggles
+of "Session automation"). Each run creates a worker session of the project
+and sends it the prompt.
+
+```json
+{
+  "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea0",
+  "projectId": "7c1d…",
+  "name": "Nightly triage",
+  "schedule": { "cron": "0 6 * * *", "timeZone": "Europe/Paris" },
+  "prompt": "Trie les issues ouvertes de la nuit et résume-les.",
+  "agent": { "approvalMode": "auto" },
+  "enabled": true,
+  "nextRunAt": "2026-12-13T05:00:00.000Z",
+  "lastRun": { "…": "an AutomationRun" },
+  "createdAt": "2026-12-11T18:10:00.000Z",
+  "updatedAt": "2026-12-11T18:10:00.000Z"
+}
+```
+
+**Schedule.** A cron expression read in an IANA time zone (the browser
+sends the user's). The subset (`parseCronExpression`): five fields, minute
+(0-59), hour (0-23), day of month (1-31), month (1-12), day of week (0-7,
+0 and 7 are Sunday); each a comma-separated list of `*`, `*/step`, `n`,
+`a-b` or `a-b/step`; no value from two items (`1-5,3` and `0,7` are
+refused, as the scheduler refuses them). Not accepted: seconds, names
+(`MON`, `JAN`), `?`, `L`, `W`, `#`, `n/step`, macros (`@daily`), and an
+expression that never runs (`0 0 31 2 *`). Runs must be at least 15
+minutes apart (`MIN_AUTOMATION_INTERVAL_MINUTES`, checked on the minutes
+and hours with `cronMinIntervalMinutes`): every run starts a sandbox.
+Every expression of the subset is valid for pg-boss 12.41 (it reads cron
+with `cron-parser` 5.10.7, checked over 20,000 random expressions with
+identical fields), and means what it means there: with both the day of
+month and the day of week restricted, a day matching either runs. The time
+zone is checked with `Intl` (`TimeZoneSchema`), then by the scheduler,
+whose refusal is 422 `invalid_schedule`.
+
+**Scheduling** is pg-boss on the server: one schedule per enabled
+automation of a project that is not archived
+(`schedule('automation.run', cron, { automationId }, { tz, key: automationId })`),
+removed when it is disabled, deleted or its project archived. `nextRunAt`
+comes from the scheduler, as does `POST /api/automations/preview`, which
+lists the next times of a schedule before it is saved (`SchedulePreview`,
+up to 10, `previewSchedule`), so the editor shows what will run.
+
+**Limits.** 20 automations per project (`limit_reached`), a name of 1 to
+100 characters, a prompt of up to 20,000.
+
+**A run** (`AutomationRun`): when the schedule fires (`trigger:
+"schedule"`) or on `POST /api/automations/:id/run` (`manual`), the server
+writes a run `starting` and, in order:
+
+1. skips it when the project is archived (`project_archived`) or the
+   automation's previous run is still `starting` or `running`
+   (`previous_run_active`): runs never overlap, and a manual run then
+   answers 409 `run_in_progress`;
+2. creates a worker session of the project: named
+   `sessionSlug(name)`, titled with the automation's name, its agent
+   `resolveSessionAgent(automation.agent, project worker agent)`. When that
+   fails (the sandbox limit, a driver unavailable) the run is `failed`,
+   `session_not_created`, with the reason in `message`;
+3. queues the prompt with the source `automation` (`automationId`, `runId`,
+   `name`; see "Prompt sources") and marks the run `running`;
+4. follows the session (`automationRunOutcome(events, promptCommandId)`):
+   the prompt's turn ending with `end_turn` gives `succeeded`; with
+   `error`, `refusal` or `max_tokens`, `failed` (`turn_failed`); the turn
+   cancelled, the prompt dropped or the session stopped first gives
+   `cancelled` (`stopped`); a crash or a failure, `failed`
+   (`session_failed`).
+
+The session stays when the run ends: the user reads it, prompts it or stops
+it like any worker. `consistentAutomationRun` checks that status, reason,
+session and end agree. `GET /api/automations/:id/runs` pages the history,
+newest first (20 by default, 50 at most, `before` is the id of the last run
+of the previous page); the server keeps the newest 200 runs per
+automation. `Automation.lastRun` is the newest. Deleting an automation
+deletes its runs, not their sessions.
+
+## Artifacts
+
+Files a session produced on purpose, under "Artifacts" in the sidebar
+(`packages/protocol/src/artifacts.ts`). The agent saves one with the
+runner's tool (it names a file of the workspace); the runner uploads the
+bytes and writes `artifact.created`.
+
+```json
+{
+  "id": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ef1",
+  "name": "triage.md",
+  "mediaType": "text/markdown",
+  "size": 1834,
+  "sha256": "9f2c…b4a3",
+  "sessionId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e81",
+  "projectId": "7c1d…",
+  "createdAt": "2026-12-12T06:00:12.000Z"
+}
+```
+
+**Saving one (runner).** Over HTTP with the runner token, as an attachment
+is downloaded, so 100 MiB never travel on the event socket:
+
+```
+POST /api/runner/sessions/:sessionId/artifacts?requestId=…&name=…&mediaType=…&sha256=…   (runnerArtifactUploadPath)
+Authorization: Bearer <runner token>
+Content-Type: application/octet-stream
+Content-Length: 1834
+```
+
+- The query (`ArtifactUploadQuery`) names the file (`name`, a file name
+  without path, 255 characters at most), its media type (lowercase
+  `type/subtype`, the runner's guess from the extension, else
+  `application/octet-stream`) and its SHA-256. `requestId` makes a retry
+  safe: the same id from the same session answers the artifact already
+  stored (200) instead of a second one.
+- The server reads at most 100 MiB (`MAX_ARTIFACT_BYTES`), hashes while it
+  stores the bytes in the BlobStore under a key it builds
+  (`artifactBlobKey`: `sessions/<session>/artifacts/<artifact>`), redacts
+  the name with its redactor, and answers 201 with the `Artifact`.
+  Errors are `ArtifactUploadError` bodies: `unauthorized` 401, `not_found`
+  404, `session_closed` 410, `too_large` 413, `size_mismatch` 400 (the body
+  is not its `Content-Length`), `digest_mismatch` 422, `limit_reached` 409
+  (100 artifacts per session), `internal` 500. The runner tries a file 3
+  times after `size_mismatch`, `digest_mismatch`, `internal` or a network
+  error (`isRetryableArtifactUploadError`), gives each try 10 minutes, and
+  runs 2 uploads at once at most; then the agent's tool fails.
+- After the upload, the runner writes `artifact.created` with the
+  reference the server answered. The server refuses the event (closing the
+  connection, as for a runner-supplied blob key) when its `id` is not an
+  artifact of the session, or its `size` or `sha256` differ from the row;
+  the name and media type may differ only by redaction. The artifact's row
+  is the truth: one whose event never arrived is still listed.
+
+**Reading them (browser).** `GET /api/artifacts` lists the user's
+artifacts newest first, filtered by `projectId` (a project, or `none`) or
+`sessionId` (`ArtifactListQuery`: 50 by default, 100 at most, `before` is
+the id of the last one of the previous page). `GET
+/api/artifacts/:id/content` answers the bytes with `Content-Type` the
+artifact's media type, `Content-Disposition` from
+`artifactContentDisposition` (always `attachment`, with an ASCII fallback
+and the UTF-8 name), `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: sandbox`: an HTML or SVG artifact never runs on
+the app's origin. `DELETE /api/artifacts/:id` deletes one with its bytes;
+deleting a session deletes its artifacts.
