@@ -30,7 +30,8 @@ export interface ConfirmDialogProps {
 /**
  * Confirmation dialog in the V2 modal (veil, frosted surface, focus trapped
  * and returned): a question, what happens, Cancel and the confirming button.
- * Focus starts on Cancel so Enter never confirms by accident.
+ * Focus starts on Cancel so Enter never confirms by accident; while the action
+ * runs the dialog stays open, so its outcome (or error) stays visible.
  *
  * @param props - Texts, state and handlers.
  * @returns The dialog.
@@ -55,6 +56,7 @@ export function ConfirmDialog({
       title={title}
       initialFocusRef={cancelRef}
       className="max-w-[440px]"
+      dismissible={!pending}
     >
       <div className="flex flex-col gap-5">
         <p className="m-0 text-ink-2">{description}</p>
@@ -64,7 +66,7 @@ export function ConfirmDialog({
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button ref={cancelRef} onClick={onClose} className="h-10 px-3.5">
+          <Button ref={cancelRef} onClick={onClose} disabled={pending} className="h-10 px-3.5">
             Cancel
           </Button>
           <Button

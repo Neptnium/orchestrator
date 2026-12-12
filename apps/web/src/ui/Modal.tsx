@@ -19,6 +19,11 @@ export interface ModalProps {
   initialFocusRef?: RefObject<HTMLElement | null>;
   /** Close when the veil is clicked; true by default. */
   closeOnVeilClick?: boolean;
+  /**
+   * Whether the user can close it; true by default. False (while an action
+   * it started runs) disables the close button and ignores Escape and the veil.
+   */
+  dismissible?: boolean;
   /** Size and layout classes of the dialog; SPEC's `min(1000px, 100% - 48px)` wide by default. */
   className?: string;
   /** Content under the title row. */
@@ -28,8 +33,9 @@ export interface ModalProps {
 /**
  * Modal dialog of SPEC.md: the 45% veil with a 14px blur over the whole
  * screen, then a frosted dialog with a title row and a close button. Focus is
- * trapped inside (Tab and Shift+Tab cycle), Escape closes it, the page behind
- * does not scroll, and focus goes back to where it was on close.
+ * trapped inside (Tab and Shift+Tab cycle), Escape closes it (unless it is
+ * not `dismissible`), the page behind does not scroll, and focus goes back to
+ * where it was on close.
  *
  * @param props - Open state, close handler, title, initial focus and content.
  * @returns The modal, or nothing when closed.
@@ -40,12 +46,16 @@ export function Modal({
   title,
   initialFocusRef,
   closeOnVeilClick = true,
+  dismissible = true,
   className,
   children,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  useDismiss({ open, onDismiss: onClose, floatingRef: dialogRef, outsidePress: false });
+  const dismiss = (): void => {
+    if (dismissible) onClose();
+  };
+  useDismiss({ open, onDismiss: dismiss, floatingRef: dialogRef, outsidePress: false });
   useFocusReturn(open, dialogRef);
 
   useEffect(() => {
@@ -87,7 +97,7 @@ export function Modal({
         <div
           aria-hidden="true"
           className="veil absolute inset-0 bg-veil"
-          onClick={closeOnVeilClick ? onClose : undefined}
+          onClick={closeOnVeilClick ? dismiss : undefined}
         />
         <ModalSurface
           ref={dialogRef}
@@ -104,7 +114,14 @@ export function Modal({
             <h2 id={titleId} className="m-0 text-[20px]/7 font-semibold">
               {title}
             </h2>
-            <IconButton icon="x" label="Close" muted className="-mr-2 ml-auto" onClick={onClose} />
+            <IconButton
+              icon="x"
+              label="Close"
+              muted
+              disabled={!dismissible}
+              className="-mr-2 ml-auto"
+              onClick={dismiss}
+            />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-[22px]">{children}</div>
         </ModalSurface>

@@ -3,9 +3,16 @@ import {
   DriverInfoSchema,
   MAX_SESSION_NAME_LENGTH,
   type AgentDriverId,
+  type CreateSessionRequest,
   type DriverInfo,
+  type SessionDetail,
 } from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+} from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useId, useRef, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
@@ -57,42 +64,34 @@ function driverItems(drivers: readonly DriverInfo[]): MenuItem<AgentDriverId>[] 
   }));
 }
 
+/** The dialog's create request, owned by the dialog so it knows when it may close. */
+type CreateMutation = UseMutationResult<SessionDetail, Error, CreateSessionRequest>;
+
 /** Props of {@link CreateSessionForm}. */
 interface CreateSessionFormProps {
   /** Receives the name input, the dialog's first focus. */
   nameRef: RefObject<HTMLInputElement | null>;
-  /** Called after the session is created (the page has moved to it). */
-  onCreated: () => void;
-  /** Called by the Cancel button. */
+  /** The create request (pending state, error, `mutate`). */
+  mutation: CreateMutation;
+  /** Called by the Cancel button (disabled while the request runs). */
   onCancel: () => void;
 }
 
 /**
  * The form of the "New task" dialog: a name, the agent driver and an optional
  * public https git URL, validated with `CreateSessionRequestSchema` before
- * posting. Opens the new session on success.
+ * posting.
  *
- * @param props - Name input ref, success and cancel handlers.
+ * @param props - Name input ref, create request and cancel handler.
  * @returns The form.
  */
-function CreateSessionForm({ nameRef, onCreated, onCancel }: CreateSessionFormProps) {
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
+function CreateSessionForm({ nameRef, mutation, onCancel }: CreateSessionFormProps) {
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [driver, setDriver] = useState<AgentDriverId>(DEFAULT_DRIVER);
   const [errors, setErrors] = useState<FieldErrors>(NO_ERRORS);
   const drivers = useQuery(driversQuery());
   const agentLabelId = useId();
-  const mutation = useMutation({
-    mutationFn: createSession,
-    onSuccess: async (session) => {
-      queryClient.setQueryData(sessionKeys.session(session.id), session);
-      void queryClient.invalidateQueries({ queryKey: sessionKeys.sessions });
-      onCreated();
-      await navigate({ to: '/sessions/$sessionId', params: { sessionId: session.id } });
-    },
-  });
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -184,7 +183,7 @@ function CreateSessionForm({ nameRef, onCreated, onCancel }: CreateSessionFormPr
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2 pt-1">
-        <Button onClick={onCancel} className="h-10 px-3.5">
+        <Button onClick={onCancel} disabled={mutation.isPending} className="h-10 px-3.5">
           Cancel
         </Button>
         <Button type="submit" variant="primary" disabled={mutation.isPending} className="h-10">
@@ -204,24 +203,45 @@ export interface CreateSessionModalProps {
 }
 
 /**
- * The "New task" dialog (V2 modal) creating a session. The form is mounted
- * only while open, so it starts empty each time.
+ * The "New task" dialog (V2 modal) creating a session, then opening it. The
+ * form is mounted only while open, so it starts empty each time. While the
+ * request runs the dialog cannot be closed (Cancel, the close button and
+ * Escape are off): closing it would not stop the request, which would still
+ * open the new session, and submitting again would create a second one.
  *
  * @param props - Open state and close handler.
  * @returns The dialog.
  */
 export function CreateSessionModal({ open, onClose }: CreateSessionModalProps) {
   const nameRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const mutation = useMutation({
+    mutationFn: createSession,
+    onSuccess: async (session) => {
+      queryClient.setQueryData(sessionKeys.session(session.id), session);
+      void queryClient.invalidateQueries({ queryKey: sessionKeys.sessions });
+      onClose();
+      await navigate({ to: '/sessions/$sessionId', params: { sessionId: session.id } });
+    },
+  });
+  const close = (): void => {
+    if (mutation.isPending) return;
+    // The next opening starts without the last attempt's error.
+    mutation.reset();
+    onClose();
+  };
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={close}
       title="New task"
       className="max-w-[520px]"
       initialFocusRef={nameRef}
       closeOnVeilClick={false}
+      dismissible={!mutation.isPending}
     >
-      {open && <CreateSessionForm nameRef={nameRef} onCreated={onClose} onCancel={onClose} />}
+      {open && <CreateSessionForm nameRef={nameRef} mutation={mutation} onCancel={close} />}
     </Modal>
   );
 }

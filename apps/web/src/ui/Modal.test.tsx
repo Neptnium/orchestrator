@@ -142,4 +142,20 @@ describe('Modal', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(queryByRole('dialog')).toBeNull();
   });
+
+  it('cannot be closed by the user while not dismissible', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open onClose={onClose} title="Creating" dismissible={false}>
+        <input aria-label="Name" />
+      </Modal>,
+    );
+    const dialog = queryByRole('dialog')!;
+    expect(button('Close').disabled).toBe(true);
+    click(button('Close'));
+    press(focused()!, 'Escape');
+    click(dialog.parentElement!.querySelector<HTMLElement>('.veil')!);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(queryByRole('dialog')).not.toBeNull();
+  });
 });

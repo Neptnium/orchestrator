@@ -85,6 +85,37 @@ describe('new task dialog', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('cannot be dismissed while the session is being created', async () => {
+    let release = (): void => undefined;
+    const held = new Promise<undefined>((resolve) => {
+      release = () => {
+        resolve(undefined);
+      };
+    });
+    const { router, requests } = await renderApp({
+      route: '/',
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === '/api/sessions' ? held : undefined,
+    });
+    click(topBarTask());
+    await waitFor(() => dialog());
+    typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
+    click(named<HTMLButtonElement>('button', 'Start task')!);
+    await waitFor(() => named('button', 'Starting…'));
+
+    expect(named<HTMLButtonElement>('button', 'Cancel')?.disabled).toBe(true);
+    expect(named<HTMLButtonElement>('[role="dialog"] button', 'Close')?.disabled).toBe(true);
+    press(dialog(), 'Escape');
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    release();
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(
+      requests.filter((request) => request.method === 'POST' && request.path === '/api/sessions'),
+    ).toHaveLength(1);
+  });
+
   it('shows drivers this server cannot use as disabled, with the reason', async () => {
     await renderApp({
       route: '/',

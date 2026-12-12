@@ -56,8 +56,11 @@ export interface RenderAppOptions {
   width?: number;
   /** Shell extensions; the app's registry by default. */
   extensions?: ShellExtensions;
-  /** Answers some requests before the mock API does (return undefined to fall through). */
-  respond?: (request: MockRequest) => MockResponse | undefined;
+  /**
+   * Answers some requests before the mock API does (return undefined to fall
+   * through); a promise holds the request until it settles.
+   */
+  respond?: (request: MockRequest) => MockResponse | undefined | Promise<MockResponse | undefined>;
   /** Streams replayed by `EventSource`, by session id; the fixtures' by default. */
   streams?: Record<string, SessionStreamFixture>;
 }
@@ -170,31 +173,33 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   const streams: FakeStream[] = [];
   let authenticated = options.authenticated ?? true;
 
-  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-      'http://localhost',
-    );
-    const method = (init?.method ?? 'GET').toUpperCase();
-    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
-    requests.push({ method, path: url.pathname, body });
-    const request: MockRequest = {
-      method,
-      pathname: url.pathname,
-      searchParams: url.searchParams,
-      body,
-    };
-    const answer = options.respond?.(request) ?? mockApiResponse(request, { authenticated });
-    if (url.pathname === '/api/auth/login' && answer.status === 200) authenticated = true;
-    if (url.pathname === '/api/auth/logout') authenticated = false;
-    const empty = answer.status === 204 || answer.body === '';
-    return Promise.resolve(
-      new Response(empty ? null : answer.body, {
+  vi.stubGlobal(
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        'http://localhost',
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      requests.push({ method, path: url.pathname, body });
+      const request: MockRequest = {
+        method,
+        pathname: url.pathname,
+        searchParams: url.searchParams,
+        body,
+      };
+      const answer =
+        (await options.respond?.(request)) ?? mockApiResponse(request, { authenticated });
+      if (url.pathname === '/api/auth/login' && answer.status === 200) authenticated = true;
+      if (url.pathname === '/api/auth/logout') authenticated = false;
+      const empty = answer.status === 204 || answer.body === '';
+      return new Response(empty ? null : answer.body, {
         status: answer.status,
         headers: { 'Content-Type': answer.contentType },
-      }),
-    );
-  });
+      });
+    },
+  );
   let width = options.width ?? (options.mobile === true ? 390 : 1440);
   const mediaListeners = new Set<() => void>();
   vi.stubGlobal('matchMedia', (query: string) => ({
