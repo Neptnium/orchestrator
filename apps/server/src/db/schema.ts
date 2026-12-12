@@ -202,6 +202,11 @@ export interface AttachmentsTable {
   size: number;
   /** Lowercase SHA-256 digest of the bytes stored at upload. */
   sha256: string;
+  /** `pending` from before the bytes are written until they are; only `ready` ones can be used. */
+  state: 'pending' | 'ready';
+  created_at: GeneratedTimestamp;
+  /** Last time a prompt named it; null while no prompt has. */
+  referenced_at: NullableTimestamp;
 }
 
 /** Durable cleanup for one blob namespace or one failed ingest attempt. */

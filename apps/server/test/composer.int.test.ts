@@ -12,6 +12,7 @@ import {
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
+import { attachmentBlobKey } from '../src/blob/attachment-blob.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
@@ -236,7 +237,7 @@ it('authenticates, limits, stores and resolves attachment references with the ow
   });
   const owner = await api.json<{ id: string }>('GET', '/api/auth/me');
   expect(
-    await server.app.get<BlobStore>(BLOB_STORE).get(`attachments/${owner.id}/${ref.id}`),
+    await server.app.get<BlobStore>(BLOB_STORE).get(attachmentBlobKey(owner.id, ref.id)),
   ).toEqual(bytes);
 
   const otherSession = await other.json<SessionDetail>('POST', '/api/sessions', {
