@@ -221,7 +221,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   admin password is changed with the `reset-admin-password` command, which
   also revokes every login session.
 - **First admin**: set `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` together
-  (automated installs, the e2e) and the admin is seeded on the first start.
+  (automated installs, the e2e) and the admin is seeded on the first start
+  (compose fills in one left out with its former default, so older `.env`
+  files keep working; the server alone refuses one without the other).
   Leave both unset (the compose default) for the first-run setup: while no
   account exists ("setup needed", always read from Postgres), each start
   issues a random 256-bit token, stores only its SHA-256 with a one-hour

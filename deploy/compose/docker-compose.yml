@@ -126,10 +126,12 @@ services:
       - '${ORCH_HTTP_PORT:-8080}:3000'
     environment:
       ORCH_DATABASE_URL: postgres://${ORCH_POSTGRES_USER:-orch}:${ORCH_POSTGRES_PASSWORD:-change-me-too}@postgres:5432/${ORCH_POSTGRES_DB:-orch}
-      # Both empty (the default): the first admin is created on the setup page
-      # with the one-time token the server prints in its logs.
-      ORCH_ADMIN_EMAIL: ${ORCH_ADMIN_EMAIL:-}
-      ORCH_ADMIN_PASSWORD: ${ORCH_ADMIN_PASSWORD:-}
+      # Both unset (the default): the first admin is created on the setup page
+      # with the one-time token the server prints in its logs. One set alone
+      # gets the other's former default (admin@example.com, change-me-now),
+      # so installations that set only one keep starting as before.
+      ORCH_ADMIN_EMAIL: ${ORCH_ADMIN_EMAIL:-${ORCH_ADMIN_PASSWORD:+admin@example.com}}
+      ORCH_ADMIN_PASSWORD: ${ORCH_ADMIN_PASSWORD:-${ORCH_ADMIN_EMAIL:+change-me-now}}
       ORCH_COOKIE_SECURE: ${ORCH_COOKIE_SECURE:-false}
       ORCH_PUBLIC_ORIGIN: ${ORCH_PUBLIC_ORIGIN:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}

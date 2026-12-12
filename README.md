@@ -63,12 +63,18 @@ from the command line). While the stored password is still the placeholder
 `change-me-now` (which `.env.example` used to set), the server logs a warning
 at every start and every login.
 
-Upgrading an installation created before the setup page: nothing changes.
-If your `.env` sets both admin variables, the account is seeded as before.
-If it relied on the former compose defaults (`admin@example.com` /
-`change-me-now`), the account already exists, so no setup token is printed,
-the same login works, and the placeholder warning stays until you reset the
-password.
+Upgrading an installation created before the setup page needs no step:
+
+- `.env` sets both admin variables: the account is seeded as before.
+- `.env` sets only one of them: compose still fills in the other with its
+  former default (`admin@example.com` for the email, the placeholder
+  `change-me-now` for the password), exactly as before.
+- `.env` sets neither (the former compose defaults applied): the account
+  already exists, so no setup token is printed and the same login works.
+
+In every case the placeholder warning stays until you reset the password.
+Outside compose, setting only one of the two variables stops the server with
+a configuration error naming the missing one.
 
 ### Real agents
 

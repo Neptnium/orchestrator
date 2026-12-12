@@ -68,6 +68,38 @@ function compose(...args) {
   );
 }
 
+/**
+ * Resolves the compose model (read only) with the admin variables replaced
+ * by `set`, and returns only the server's two admin variables: the rest of
+ * the model holds secrets and is never printed.
+ */
+function composeAdminEnv(set) {
+  const env = { ...process.env, ...set };
+  for (const name of ['ORCH_ADMIN_EMAIL', 'ORCH_ADMIN_PASSWORD']) {
+    if (!(name in set)) delete env[name];
+  }
+  const model = JSON.parse(
+    execFileSync(
+      'docker',
+      [
+        'compose',
+        '-p',
+        PROJECT,
+        '--env-file',
+        '/dev/null',
+        '-f',
+        COMPOSE_FILE,
+        'config',
+        '--format',
+        'json',
+      ],
+      { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 },
+    ),
+  );
+  const { ORCH_ADMIN_EMAIL, ORCH_ADMIN_PASSWORD } = model.services.server.environment;
+  return { ORCH_ADMIN_EMAIL, ORCH_ADMIN_PASSWORD };
+}
+
 function checkSandbox(container) {
   const volume = `${container}-data`;
   for (const [kind, name, format] of [
@@ -412,6 +444,25 @@ async function main() {
     `setup refused once an account exists (${setupAttempt.status})`,
   );
   assert(!compose('logs', '--no-color', 'server').includes('FIRST-RUN SETUP'), 'no setup token');
+  // Compose selects setup mode only when both admin variables are left out;
+  // one set alone gets the other's former default, as before setup existed.
+  for (const [set, expected] of [
+    [{}, { ORCH_ADMIN_EMAIL: '', ORCH_ADMIN_PASSWORD: '' }],
+    [
+      { ORCH_ADMIN_PASSWORD: 'e2e-only-password' },
+      { ORCH_ADMIN_EMAIL: 'admin@example.com', ORCH_ADMIN_PASSWORD: 'e2e-only-password' },
+    ],
+    [
+      { ORCH_ADMIN_EMAIL: 'only@example.com' },
+      { ORCH_ADMIN_EMAIL: 'only@example.com', ORCH_ADMIN_PASSWORD: 'change-me-now' },
+    ],
+  ]) {
+    const actual = composeAdminEnv(set);
+    assert(
+      JSON.stringify(actual) === JSON.stringify(expected),
+      `compose admin variables with ${Object.keys(set).join(' and ') || 'neither'} set`,
+    );
+  }
   log('1b. first-run setup closed (environment seeding)');
 
   // The SPA and the PWA manifest are served.
