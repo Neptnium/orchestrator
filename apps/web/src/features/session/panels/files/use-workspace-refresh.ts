@@ -1,5 +1,5 @@
 import { isTerminalSessionStatus, type SessionDetail, type SessionEvent } from '@app/protocol';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { subscribeSessionEvents } from '../../../../lib/session-event-signal';
 import { sessionQuery } from '../../queries';
@@ -12,6 +12,86 @@ const REFRESH_EVENTS: ReadonlySet<SessionEvent['type']> = new Set([
   'workspace.ready',
   'session.ready',
 ]);
+
+/** Refresh bookkeeping of one session's workspace queries. */
+interface RefreshState {
+  /** A refresh is scheduled for the end of the current task: later calls join it. */
+  scheduled: boolean;
+  /** Queries that were being read when a refresh came: read once more when they settle. */
+  readAgain: Set<Query>;
+  /** Stops watching the query cache for them, or null when not watching. */
+  stopWatching: (() => void) | null;
+}
+
+/** Refresh states by query client, then by session id. */
+const refreshStates = new WeakMap<QueryClient, Map<string, RefreshState>>();
+
+/**
+ * The refresh state of a session, created on first use.
+ *
+ * @param queryClient - The app's query client.
+ * @param sessionId - Session id.
+ * @returns The state.
+ */
+function refreshStateOf(queryClient: QueryClient, sessionId: string): RefreshState {
+  let bySession = refreshStates.get(queryClient);
+  if (bySession === undefined) {
+    bySession = new Map();
+    refreshStates.set(queryClient, bySession);
+  }
+  let state = bySession.get(sessionId);
+  if (state === undefined) {
+    state = { scheduled: false, readAgain: new Set(), stopWatching: null };
+    bySession.set(sessionId, state);
+  }
+  return state;
+}
+
+/**
+ * Reads a session's workspace again: its shown listings, preview and git
+ * summary are refetched, the others marked stale.
+ *
+ * @remarks
+ * Calls in the same task are one refresh (the panel and the top-bar badge
+ * both react to the same events). A read already on its way when the refresh
+ * comes may have looked at the workspace before the change, so it is not
+ * trusted: the request is reused, then the query is read once more when it
+ * settles.
+ *
+ * @param queryClient - The app's query client.
+ * @param sessionId - Session id.
+ */
+export function refreshWorkspace(queryClient: QueryClient, sessionId: string): void {
+  const state = refreshStateOf(queryClient, sessionId);
+  if (state.scheduled) return;
+  state.scheduled = true;
+  queueMicrotask(() => {
+    state.scheduled = false;
+    const queryKey = workspaceKeys.all(sessionId);
+    const cache = queryClient.getQueryCache();
+    for (const query of cache.findAll({ queryKey, fetchStatus: 'fetching' })) {
+      state.readAgain.add(query);
+    }
+    void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+    if (state.readAgain.size === 0 || state.stopWatching !== null) return;
+    state.stopWatching = cache.subscribe(() => {
+      const settled = [...state.readAgain].filter((q) => q.state.fetchStatus !== 'fetching');
+      if (settled.length === 0) return;
+      for (const query of settled) state.readAgain.delete(query);
+      if (state.readAgain.size === 0) {
+        state.stopWatching?.();
+        state.stopWatching = null;
+      }
+      // Outside the cache's notification.
+      queueMicrotask(() => {
+        void queryClient.invalidateQueries(
+          { predicate: (query) => settled.includes(query) },
+          { cancelRefetch: false },
+        );
+      });
+    });
+  });
+}
 
 /** What the files panel and its badge know about the session. */
 export interface WorkspaceSession {
@@ -31,9 +111,8 @@ export interface WorkspaceSession {
  * @remarks
  * The stream replays the whole history before the live events, so only
  * events after the snapshot's `lastSeq` when the hook first saw it count.
- * The panel and the top-bar badge both call it: their refreshes of one batch
- * share the same requests (`cancelRefetch: false`). Queries nobody shows are
- * only marked stale.
+ * The panel and the top-bar badge both call it: {@link refreshWorkspace}
+ * makes their refreshes of one batch a single one.
  *
  * @param sessionId - Session id.
  * @returns The snapshot and whether the workspace can be read.
@@ -42,23 +121,21 @@ export function useWorkspaceSession(sessionId: string): WorkspaceSession {
   const queryClient = useQueryClient();
   const { data: session } = useQuery(sessionQuery(sessionId));
   const ended = session !== undefined && isTerminalSessionStatus(session.status);
-  const connected = session?.sandbox?.runnerConnected ?? false;
+  // Null until the snapshot is known: its first value is no reconnection.
+  const connected = session === undefined ? null : (session.sandbox?.runnerConnected ?? false);
 
   // Seq up to which events are history, set once the snapshot is known.
   const [historyEnd, setHistoryEnd] = useState<number | null>(session?.lastSeq ?? null);
   if (historyEnd === null && session !== undefined) setHistoryEnd(session.lastSeq);
-  const [wasConnected, setWasConnected] = useState(connected);
+  const [wasConnected, setWasConnected] = useState<boolean | null>(connected);
   const [reconnects, setReconnects] = useState(0);
-  if (wasConnected !== connected) {
+  if (connected !== null && wasConnected !== connected) {
     setWasConnected(connected);
-    if (connected) setReconnects(reconnects + 1);
+    if (connected && wasConnected === false) setReconnects(reconnects + 1);
   }
 
   const refresh = useEffectEvent(() => {
-    void queryClient.invalidateQueries(
-      { queryKey: workspaceKeys.all(sessionId) },
-      { cancelRefetch: false },
-    );
+    refreshWorkspace(queryClient, sessionId);
   });
   const onEvents = useEffectEvent((events: readonly SessionEvent[]) => {
     if (historyEnd === null) return;

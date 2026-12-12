@@ -6,7 +6,7 @@ import { IconButton } from '../../../../ui/IconButton';
 import { SearchField } from '../../../../ui/SearchField';
 import { Tooltip } from '../../../../ui/Tooltip';
 import { useFilesView } from './files-view';
-import { workspaceKeys } from './queries';
+import { refreshWorkspace } from './use-workspace-refresh';
 
 /**
  * Id of a session's files tree, where ArrowDown in the filter moves focus.
@@ -66,7 +66,7 @@ export function FilesToolbar({ sessionId, placement }: SidePanelToolbarProps) {
             icon="refresh"
             label="Refresh files"
             onClick={() => {
-              void queryClient.invalidateQueries({ queryKey: workspaceKeys.all(sessionId) });
+              refreshWorkspace(queryClient, sessionId);
             }}
             className={sheet ? 'size-10!' : undefined}
           />

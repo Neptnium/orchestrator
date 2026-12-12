@@ -6,6 +6,7 @@ import { cleanup, click, focused, press } from '../../../../../test/dom';
 import { makeEvent } from '../../../../../test/fixtures';
 import {
   BINARY_FILE,
+  mockApiResponse,
   TRUNCATED_FILE,
   sessionDetail,
   sessionEvents,
@@ -453,6 +454,101 @@ describe('Files tab', () => {
 
     click(named<HTMLButtonElement>('header button', 'Refresh files')!);
     await waitFor(() => count(record.calls, 'tree') === 4);
+  });
+
+  it('reads the workspace again when a turn completes while a read is in flight', async () => {
+    openFilesPanel('star-trails');
+    // The turn adds NOTES.md. A root listing read before that answers without it.
+    let turnDone = false;
+    let holdNext = false;
+    let release: (() => void) | undefined;
+    let rootReads = 0;
+    const { streams } = await renderApp({
+      route: routeOf('star-trails'),
+      respond: (request) => {
+        if (!request.pathname.endsWith('/workspace/tree') || request.searchParams.has('path')) {
+          return undefined;
+        }
+        rootReads += 1;
+        const answer = mockApiResponse(request, { authenticated: true });
+        if (turnDone) {
+          const listing = JSON.parse(answer.body) as { entries: unknown[] };
+          listing.entries.push({ name: 'NOTES.md', type: 'file', size: 12, git: 'new' });
+          answer.body = JSON.stringify(listing);
+        }
+        if (!holdNext) return answer;
+        holdNext = false;
+        return new Promise<MockResponse>((resolve) => {
+          release = () => {
+            resolve(answer);
+          };
+        });
+      },
+    });
+    await waitFor(() => row('challenges'));
+    await settle();
+    expect(rootReads).toBe(1);
+
+    const lastSeq = workerBySlug('star-trails').summary.lastSeq;
+    const stream = streams.at(-1)!;
+    holdNext = true;
+    stream.emit(
+      makeEvent(lastSeq + 1, 'files.changed', {
+        turnId: 't-9',
+        files: [
+          { path: 'README.md', change: 'modified', previousPath: null, added: 1, removed: 0 },
+        ],
+        totalFiles: 1,
+        linesAdded: 1,
+        linesRemoved: 0,
+      }),
+    );
+    // That read has listed the root when the turn changes it, and is still on its way.
+    await waitFor(() => rootReads === 2 && release !== undefined);
+    turnDone = true;
+    stream.emit(
+      makeEvent(lastSeq + 2, 'turn.completed', { turnId: 't-9', stopReason: 'end_turn' }),
+    );
+    await settle();
+    release?.();
+
+    await waitFor(() => row('NOTES.md, new'));
+    expect(rootReads).toBe(3);
+  });
+
+  it('reads the workspace again when the runner connects again', async () => {
+    openFilesPanel('star-trails');
+    const fixture = workerBySlug('star-trails');
+    const base = sessionDetail(fixture);
+    const withRunner = (runnerConnected: boolean): SessionDetail => ({
+      ...base,
+      sandbox: base.sandbox === null ? null : { ...base.sandbox, runnerConnected },
+    });
+    let connected = false;
+    const record = workspaceRequests(() =>
+      connected ? undefined : workspaceError('runner_unavailable'),
+    );
+    const { streams } = await renderApp({
+      route: routeOf('star-trails'),
+      streams: { [base.id]: { status: withRunner(false), events: sessionEvents(fixture) } },
+      respond: (request) =>
+        request.pathname === `/api/sessions/${base.id}`
+          ? {
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify(withRunner(false)),
+            }
+          : record.respond(request),
+    });
+    await waitFor(() => hasText('No runner connected'));
+    await settle();
+    expect(count(record.calls, 'tree')).toBe(1);
+
+    connected = true;
+    streams.at(-1)!.send('status', withRunner(true));
+    await waitFor(() => row('challenges'));
+    expect(count(record.calls, 'tree')).toBe(2);
+    await waitFor(() => named('header button', 'Files, 2 changed'));
   });
 
   it('lives in the panel sheet on phones, with the filter above the tree', async () => {
