@@ -1,6 +1,6 @@
 import { APP_DISPLAY_NAME } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { buildWebManifest } from './web-manifest';
+import { buildWebManifest, themeColor } from './web-manifest';
 
 describe('buildWebManifest', () => {
   it('uses the naming constants and declares the PWA basics', () => {
@@ -13,5 +13,21 @@ describe('buildWebManifest', () => {
       ['512x512', 'any'],
       ['512x512', 'maskable'],
     ]);
+  });
+
+  it('takes its colours from the V2 ground token', () => {
+    const manifest = buildWebManifest();
+    expect(manifest.theme_color).toBe('#0f1012');
+    expect(manifest.background_color).toBe('#0f1012');
+  });
+});
+
+describe('themeColor', () => {
+  it('reads a hex colour token and refuses a missing one', () => {
+    const css =
+      '@theme static {\n  --color-ground: #0f1012;\n  --color-line: rgba(0, 0, 0, 0.1);\n}';
+    expect(themeColor(css, 'ground')).toBe('#0f1012');
+    expect(() => themeColor(css, 'line')).toThrow(/--color-line/);
+    expect(() => themeColor(css, 'panel')).toThrow(/--color-panel/);
   });
 });

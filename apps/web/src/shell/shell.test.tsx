@@ -1,0 +1,265 @@
+// @vitest-environment jsdom
+import { APP_DISPLAY_NAME } from '@app/protocol';
+import { linkOptions } from '@tanstack/react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { field, hasText, named, renderApp, settle, typeInto, waitFor } from '../../test/app';
+import { cleanup, click, focused, press } from '../../test/dom';
+import { CREATED_SESSION_ID, workerBySlug } from '../../test/fixtures/v2';
+import { shellExtensions } from '../app/registry';
+import type { ShellExtensions, TopBarActionProps } from './extensions';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+/** Route of the elf-run session. */
+const ELF_RUN = `/sessions/${workerBySlug('elf-run').summary.id}`;
+
+/**
+ * A registered top-bar action that shows which page it was given.
+ *
+ * @param props - Page and layout.
+ * @returns A button.
+ */
+function PageProbe({ page, compact }: TopBarActionProps) {
+  return (
+    <button type="button" aria-label="Probe">
+      {page.kind === 'session' ? `session ${page.sessionId}` : 'page'}
+      {compact ? ' compact' : ''}
+    </button>
+  );
+}
+
+/** The app's extensions plus one of each kind, as a later feature would register them. */
+const EXTENDED: ShellExtensions = {
+  navItems: [{ id: 'home', label: 'Home', icon: 'board', link: linkOptions({ to: '/' }) }],
+  sidebarSections: [
+    ...shellExtensions.sidebarSections,
+    {
+      id: 'projects',
+      Component: () => (
+        <section>
+          <h2>Projects</h2>
+        </section>
+      ),
+    },
+  ],
+  sidebarFooter: [
+    ...shellExtensions.sidebarFooter,
+    { id: 'settings', Component: () => <button type="button">Settings</button> },
+  ],
+  topBarActions: [...shellExtensions.topBarActions, { id: 'probe', Component: PageProbe }],
+  sidePanelTabs: [
+    ...shellExtensions.sidePanelTabs,
+    {
+      id: 'files',
+      label: 'Files',
+      icon: 'folder',
+      Component: ({ sessionId }) => <p>Files of {sessionId}</p>,
+    },
+  ],
+};
+
+describe('screen shell', () => {
+  it('has the main landmarks and a skip link to the content', async () => {
+    await renderApp({ route: ELF_RUN });
+    expect(document.querySelectorAll('nav[aria-label="Main"]')).toHaveLength(1);
+    expect(document.querySelectorAll('header')).toHaveLength(1);
+    const main = document.querySelector('main')!;
+    expect(main.id).toBe('main');
+    expect(named<HTMLAnchorElement>('a', 'Skip to content')?.getAttribute('href')).toBe('#main');
+    // The name comes from naming.ts, through the wordmark.
+    expect(hasText(APP_DISPLAY_NAME, document.querySelector('nav')!)).toBe(true);
+  });
+
+  it('hides and shows the sidebar, remembers it, and keeps focus on the toggle', async () => {
+    await renderApp({ route: ELF_RUN });
+    click(named<HTMLButtonElement>('button', 'Hide sidebar')!);
+    expect(document.querySelector('nav')).toBeNull();
+    expect(localStorage.getItem('shell.sidebarOpen')).toBe('false');
+    const show = await waitFor(() => (focused()?.id === 'shell-sidebar-show' ? focused() : null));
+    expect(show.getAttribute('aria-label')).toBe('Show sidebar');
+
+    cleanup();
+    await renderApp({ route: ELF_RUN });
+    expect(document.querySelector('nav')).toBeNull();
+    click(named<HTMLButtonElement>('button', 'Show sidebar')!);
+    expect(document.querySelector('nav')).not.toBeNull();
+    await waitFor(() => focused()?.getAttribute('aria-label') === 'Hide sidebar');
+  });
+
+  it('renders every registered extension in its place', async () => {
+    const { router } = await renderApp({ route: '/', extensions: EXTENDED });
+    const nav = document.querySelector('nav')!;
+    const home = named<HTMLAnchorElement>('nav a', 'Home');
+    expect(home?.getAttribute('aria-current')).toBe('page');
+    expect(hasText('Projects', nav)).toBe(true);
+    expect(named('nav button', 'Settings')).not.toBeNull();
+    expect(named('header button', 'Probe')?.textContent).toBe('page');
+
+    await router.navigate({
+      to: '/sessions/$sessionId',
+      params: { sessionId: workerBySlug('elf-run').summary.id },
+    });
+    await waitFor(() => named('header button', 'Probe')?.textContent.startsWith('session'));
+    expect(named('header button', 'Probe')?.textContent).toBe(
+      `session ${workerBySlug('elf-run').summary.id}`,
+    );
+
+    // One switch per side panel tab; the shown one is pressed, pressing it again closes the panel.
+    const group = document.querySelector('[role="group"][aria-label="Side panel view"]')!;
+    expect(
+      Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label')),
+    ).toEqual(['Info', 'Files']);
+    click(named<HTMLButtonElement>('button', 'Files')!);
+    const aside = await waitFor(() => document.querySelector('aside'));
+    expect(aside.getAttribute('aria-label')).toBe('Files');
+    expect(aside.textContent).toBe(`Files of ${workerBySlug('elf-run').summary.id}`);
+    expect(named('button', 'Files')?.getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('shell.sidePanelTab')).toBe('"files"');
+    click(named<HTMLButtonElement>('button', 'Files')!);
+    expect(document.querySelector('aside')).toBeNull();
+  });
+});
+
+describe('side panel width', () => {
+  it('opens the panel as a sheet when the window is too narrow for both columns', async () => {
+    // Saved as open: at 700px it must neither squeeze the chat nor open a dialog by itself.
+    localStorage.setItem('shell.sidePanelOpen', 'true');
+    await renderApp({ route: ELF_RUN, width: 700 });
+    await waitFor(() => hasText('Le checker valide le flag.'));
+    expect(document.querySelector('aside')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const info = named<HTMLButtonElement>('header button', 'Info')!;
+    expect(info.getAttribute('aria-pressed')).toBe('false');
+    info.focus();
+    click(info);
+    const sheet = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Session panel"]'),
+    );
+    expect(hasText('Session controls', sheet)).toBe(true);
+    expect(info.getAttribute('aria-pressed')).toBe('true');
+    press(focused()!, 'Escape');
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(focused()).toBe(info);
+    expect(localStorage.getItem('shell.sidePanelOpen')).toBe('true');
+  });
+
+  it('does not reopen the sheet by itself after the panel was inline', async () => {
+    const { resize } = await renderApp({ route: ELF_RUN, width: 1000 });
+    await waitFor(() => hasText('Le checker valide le flag.'));
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Session panel"]'));
+
+    // Wide enough for the panel beside the chat: the sheet goes away.
+    resize(1440);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    // Narrow again: the sheet stays closed until the user opens it.
+    resize(1000);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(named('header button', 'Info')?.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('keeps the panel inline when hiding the sidebar leaves room for the chat', async () => {
+    localStorage.setItem('shell.sidePanelOpen', 'true');
+    localStorage.setItem('shell.sidebarOpen', 'false');
+    await renderApp({ route: ELF_RUN, width: 1000 });
+    await waitFor(() => document.querySelector('aside'));
+    click(named<HTMLButtonElement>('button', 'Show sidebar')!);
+    // 1000px minus the 248px sidebar is too narrow for the chat and the panel.
+    await waitFor(() => document.querySelector('aside') === null);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+describe('phone layout', () => {
+  it('does not reopen the drawer by itself after a wider layout', async () => {
+    const { resize } = await renderApp({ route: '/', mobile: true });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    await waitFor(() => document.querySelector('[role="dialog"][aria-label="Navigation"]'));
+    resize(1440);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    resize(390);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('closes the drawer when a task started from it opens its session', async () => {
+    const { router } = await renderApp({ route: '/', mobile: true });
+    click(named<HTMLButtonElement>('button', 'Open navigation')!);
+    const drawer = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Navigation"]'),
+    );
+    click(named<HTMLButtonElement>('[aria-label="Navigation"] button', 'New task')!);
+    const dialog = await waitFor(() =>
+      Array.from(document.querySelectorAll('[role="dialog"]')).find((element) =>
+        element.textContent.includes('Start task'),
+      ),
+    );
+    typeInto(field<HTMLInputElement>('Name')!, 'Carte des pistes du traîneau');
+    click(named<HTMLButtonElement>('button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    await waitFor(() => !drawer.isConnected && !dialog.isConnected);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('turns the sidebar into a drawer that traps focus, closes on Escape and on navigation', async () => {
+    const { router } = await renderApp({ route: '/', mobile: true });
+    expect(document.querySelector('nav')).toBeNull();
+    // The home page lists the sessions instead.
+    expect(hasText('Sessions', document.querySelector('main')!)).toBe(true);
+
+    const open = named<HTMLButtonElement>('button', 'Open navigation')!;
+    open.focus();
+    click(open);
+    const drawer = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Navigation"]'),
+    );
+    expect(drawer.getAttribute('aria-modal')).toBe('true');
+    expect(drawer.querySelector('nav[aria-label="Main"]')).not.toBeNull();
+    expect(drawer.contains(focused())).toBe(true);
+    press(focused()!, 'Escape');
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(focused()).toBe(open);
+
+    click(open);
+    const link = await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLAnchorElement>('[role="dialog"] a')).find((a) =>
+        a.textContent.includes('(elf-run)'),
+      ),
+    );
+    click(link);
+    await waitFor(() => router.state.location.pathname === ELF_RUN);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('compacts the session top bar and opens the side panel as a sheet', async () => {
+    await renderApp({ route: ELF_RUN, mobile: true });
+    await waitFor(() => hasText('Le checker valide le flag.'));
+    expect(document.querySelector('aside')).toBeNull();
+    expect(named<HTMLAnchorElement>('header a', 'Back to sessions')?.getAttribute('href')).toBe(
+      '/',
+    );
+    const header = document.querySelector('header')!;
+    expect(hasText("OSINT easy : footing de l'elfe en GPX (elf-run)", header)).toBe(true);
+    expect(hasText('Working', header)).toBe(true);
+
+    const toggle = named<HTMLButtonElement>('button', 'Show the session panel')!;
+    click(toggle);
+    const sheet = await waitFor(() =>
+      document.querySelector('[role="dialog"][aria-label="Session panel"]'),
+    );
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const tab = sheet.querySelector('[role="tab"]')!;
+    expect(tab.textContent).toBe('Info');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(hasText('Session controls', sheet)).toBe(true);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Close')!);
+    await waitFor(() => document.querySelector('[role="dialog"]') === null);
+    expect(focused()).toBe(toggle);
+  });
+});

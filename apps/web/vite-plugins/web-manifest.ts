@@ -1,13 +1,38 @@
+import { readFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
 // Relative import on purpose: Vite bundles its config before aliases exist,
 // and naming.ts has no dependencies.
 import { APP_DISPLAY_NAME, APP_SLUG } from '../../../packages/protocol/src/naming.ts';
 
-/** Background color of the app shell and splash screen (zinc-900). */
-const MANIFEST_BACKGROUND_COLOR = '#18181b';
+/** The V2 design tokens (docs/design/v2/SPEC.md), the source of the app colours. */
+const THEME_CSS = new URL('../src/ui/theme.css', import.meta.url);
 
-/** Browser UI color of the installed app (zinc-900). */
-const MANIFEST_THEME_COLOR = '#18181b';
+/**
+ * Reads a colour token of the V2 theme, so the manifest and the browser UI
+ * colour follow the design tokens instead of copying them.
+ *
+ * @param css - Text of `src/ui/theme.css`.
+ * @param token - Token name without the `--color-` prefix (`ground`).
+ * @returns The colour, as written in the theme (`#0f1012`).
+ * @throws Error when the theme has no such hex colour token.
+ */
+export function themeColor(css: string, token: string): string {
+  const match = new RegExp(`--color-${token}:\\s*(#[0-9a-fA-F]{3,8})\\s*;`).exec(css);
+  if (match?.[1] === undefined) throw new Error(`theme.css has no hex --color-${token} token`);
+  return match[1];
+}
+
+/**
+ * Colour of the window ground (`--color-ground`): the browser UI colour of
+ * the installed app and its splash screen background, so the app opens on
+ * the colour it is drawn on.
+ *
+ * @returns The colour.
+ * @throws Error when the token is missing.
+ */
+export function groundColor(): string {
+  return themeColor(readFileSync(THEME_CSS, 'utf8'), 'ground');
+}
 
 /** One icon of a web app manifest. */
 export interface ManifestIcon {
@@ -48,9 +73,10 @@ export interface WebManifest {
  *
  * @remarks
  * The name comes from `APP_DISPLAY_NAME` and `APP_SLUG` so a rename never
- * touches this file.
+ * touches this file; the colours come from the V2 tokens.
  *
  * @returns The manifest object.
+ * @throws Error when the theme has no ground colour token.
  */
 export function buildWebManifest(): WebManifest {
   return {
@@ -60,8 +86,8 @@ export function buildWebManifest(): WebManifest {
     start_url: '/',
     scope: '/',
     display: 'standalone',
-    theme_color: MANIFEST_THEME_COLOR,
-    background_color: MANIFEST_BACKGROUND_COLOR,
+    theme_color: groundColor(),
+    background_color: groundColor(),
     icons: [
       { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -86,9 +112,11 @@ function escapeHtml(text: string): string {
 
 /**
  * Vite plugin that serves and emits `manifest.webmanifest` and fills the
- * app name into `index.html` (`%APP_DISPLAY_NAME%` placeholders).
+ * app name and theme colour into `index.html` (`%APP_DISPLAY_NAME%` and
+ * `%THEME_COLOR%` placeholders).
  *
  * @returns The plugin.
+ * @throws Error when the theme has no ground colour token.
  */
 export function webManifestPlugin(): Plugin {
   const json = `${JSON.stringify(buildWebManifest(), null, 2)}\n`;
@@ -104,7 +132,9 @@ export function webManifestPlugin(): Plugin {
       this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: json });
     },
     transformIndexHtml(html) {
-      return html.replaceAll('%APP_DISPLAY_NAME%', escapeHtml(APP_DISPLAY_NAME));
+      return html
+        .replaceAll('%APP_DISPLAY_NAME%', escapeHtml(APP_DISPLAY_NAME))
+        .replaceAll('%THEME_COLOR%', escapeHtml(groundColor()));
     },
   };
 }

@@ -1,7 +1,8 @@
 # @app/web
 
-React single-page app, installable as a PWA: login, session list, live
-session view. Built with Vite, React 19, TanStack Router (code-based route
+React single-page app, installable as a PWA, in the V2 design: login, the
+screen shell (sidebar, top bar, inset panel; drawer and sheets on phones),
+the session list, the live session page and the "New task" dialog. Built with Vite, React 19, TanStack Router (code-based route
 tree, no codegen), TanStack Query and Tailwind 4. The built output
 (`apps/web/dist`) is served by `@app/server` at `/`, with an SPA fallback to
 `index.html`.
@@ -9,37 +10,48 @@ tree, no codegen), TanStack Query and Tailwind 4. The built output
 ## Structure
 
 ```
-index.html                  HTML shell (name filled in at build time)
+index.html                  HTML shell (name and theme colour filled in at build time)
 vite.config.ts              plugins, @app/protocol alias, /api proxy, __ORCH_DEV_ROUTES__
 vitest.config.ts            unit tests (node environment; component tests opt into jsdom)
-vite-plugins/web-manifest.ts  generates manifest.webmanifest from APP_DISPLAY_NAME / APP_SLUG
+vite-plugins/web-manifest.ts  manifest.webmanifest from APP_DISPLAY_NAME / APP_SLUG and the ground token
 scripts/generate-icons.mjs  writes public/icons/*.png (zlib only, no dependency)
 scripts/screenshots.mjs     screenshot harness (see "Screenshots")
-scripts/shots.ts            the shots it takes: name, route, viewports, mockup
+scripts/shots.ts            the shots it takes: name, route, viewports, mockup, storage, clicks
 scripts/load-app-module.ts  loads TS modules (fixtures, shots) for the harness with Vite
 public/icons/               PWA icons (192, 512, maskable 512, apple-touch, favicon)
 test/fixtures.ts            protocol-valid event builder for tests
 test/fixtures/v2/           V2 sample content (SPEC.md), built through the protocol schemas, and a mock API
 test/dom.tsx                render / press / click helpers for component tests
+test/app.tsx                renders the whole app against the mock API (fetch and EventSource stubs)
 src/
-  main.tsx                  React root, providers
-  router.ts                 route tree, router, query client (global 401 handling)
-  routes/                   root (errors, 404), login, authed layout, session list, session view,
-                            dev-ui (/dev/ui, dev builds only)
-  components/               Button, TextField, StatusBadge, Disclosure, CreateSessionForm,
-                            SessionHeader, Composer, timeline/* (item views, tool and permission cards)
+  main.tsx                  React root, providers (query client, shell extensions, router)
+  router.ts                 route tree, router and query client factories (global 401 handling)
+  app/
+    registry.ts             THE registration file: pages, sidebar, top bar, side panel tabs
+    shell-route.tsx         pathless layout route of signed-in pages (login check, AppShell,
+                            the one "New task" dialog every `+` opens)
+  routes/                   app-level routes: root (V2 page root, 404, errors), dev-ui (/dev/ui)
+  shell/                    the screen shell (see "Layout"); imports no feature
+  features/
+    auth/                   api.ts, queries.ts, login page and route, login guard, sidebar account footer
+    session/                api.ts, queries.ts, home and session pages and routes, sidebar list,
+                            "New task" dialog, Stop/Delete, chat/ (blocks, composer), info/ (Info tab)
   ui/                       V2 design system: theme.css (tokens), fonts.css, one primitive per file
   dev/ui-gallery/           the /dev/ui gallery (every primitive in every state)
-  lib/
+  lib/                      shared, feature-agnostic code:
     http.ts                 fetch wrapper: cookie, JSON content type, ApiRequestError
-    api.ts                  one function per REST route, responses validated with protocol schemas
-    queries.ts              query keys and options
     event-log.ts            merge events by seq (dedupe, order)
     timeline.ts             pure fold SessionEvent[] -> timeline items (unit tested)
-    use-session-stream.ts   EventSource hook (replay + live, status frames -> query cache)
-    use-stick-to-bottom.ts  auto-scroll when the user is near the bottom
-    format.ts, status.ts    display helpers
+    use-session-stream.ts   EventSource hook (replay + live + resume); the caller handles status frames
+    use-stick-to-bottom.ts  keeps a scroll container at the bottom when the user is there
+    use-now.ts              one shared clock for relative times ("5m", "Thinking · 12s")
+    format.ts, status.ts    display helpers (V2 status labels and hues)
 ```
+
+A feature folder owns its REST calls (`api.ts`), query keys and options
+(`queries.ts`), pages, routes and components. Features may use `auth`'s query
+keys (the session stream re-checks the login); otherwise they do not import
+each other. `src/lib` never imports a feature.
 
 ## Development
 
@@ -60,25 +72,105 @@ set by the server; the app never reads it.
 `@app/protocol` is aliased to `packages/protocol/src/index.ts`, so the protocol
 does not need to be built first.
 
-## How the session view works
+## Layout
 
-- One `EventSource('/api/sessions/:id/stream')` per open session. It replays
-  every event, then follows live. The browser resends `Last-Event-ID` when it
-  reconnects by itself; if it gives up (non-200 answer), the app opens a new
-  stream after 3 s with `?after=<last seq>`. The stream is closed on unmount
-  and after a terminal event.
+The screen shell (`src/shell`, docs/design/v2/SPEC.md "Screen shell") is the
+layout route of every signed-in page:
+
+```
+AppShell (h-dvh, on the ambient ground)
+  Sidebar 248px: header (hide button, glyph + name) · nav items · sections · footer
+  page column:
+    TopBar 52px: sidebar button · page content (title, session tab) · actions · end
+    ContentPanel: the inset rounded panel (<main id="main">)
+      session pages: chat column (max 760px, centred) | SidePanel 400px
+```
+
+- The page renders `TopBar` and `ContentPanel`; the shell renders the sidebar
+  and the drawer. `TopBar` takes the page's left content as children, an
+  optional `leading` (the phone back button) and `end` (the side panel
+  switches).
+- Layout preferences are kept in `localStorage` under `shell.*`
+  (`sidebarOpen`, `sidePanelOpen`, `sidePanelTab`, `group.<id>.open`): never
+  data. The side panel starts open at 1200px wide and above. It sits beside
+  the chat only when the window leaves room for both (1140px with the
+  sidebar, 902px without); otherwise its switches open it as the sheet.
+- The phone drawer and the panel sheet close whenever the page changes,
+  including navigation from code (a task created from the drawer).
+- **Phones (640px and below)**, as in the three mobile mockups: the sidebar
+  becomes a modal drawer opened from the top bar's sidebar button; the top bar
+  is compact (44px buttons, title over a status line on session pages, a back
+  button to the session list); the content panel is full-bleed; the side panel
+  opens as a bottom sheet with a tab bar. The `mobile:` CSS variant
+  (`index.css`) and `useIsMobile` use the same media query. Touch targets are
+  at least 40px there.
+- **Accessibility**: landmarks `nav[aria-label="Main"]`, `header`, `main`
+  (and `aside` for the side panel); a "Skip to content" link; every control is
+  a button or link with an accessible name; dialogs, the drawer and the sheet
+  trap focus, close on Escape and give focus back; hiding the sidebar moves
+  focus to the button that shows it again; animations stop under
+  `prefers-reduced-motion` (theme.css); text uses the token inks only.
+
+## Extension points
+
+`src/app/registry.ts` is the one place features plug in. To add something,
+write it in its feature folder, then add one line there:
+
+| To add                                         | Add to            | Shape (`src/shell/extensions.ts`)                      |
+| ---------------------------------------------- | ----------------- | ------------------------------------------------------ |
+| a signed-in page                               | `shellRoutes`     | a route with `getParentRoute: () => shellRoute`        |
+| a public page                                  | `publicRoutes`    | a route with `getParentRoute: () => rootRoute`         |
+| a sidebar link (Board, Automations, Artifacts) | `navItems`        | `{ id, label, icon, link: linkOptions({ to }) }`       |
+| a sidebar block (Projects)                     | `sidebarSections` | `{ id, Component }`, usually a `SidebarGroup`          |
+| a sidebar footer entry (settings, phone)       | `sidebarFooter`   | `{ id, Component }`                                    |
+| a top-bar control (notifications, run, editor) | `topBarActions`   | `{ id, Component }`, gets `{ page, compact }`          |
+| a side panel tab (Files, Review, Browser)      | `sidePanelTabs`   | `{ id, label, icon, Component }`, gets `{ sessionId }` |
+
+The shell renders only what is registered, so nothing it shows is a dead
+link. A top-bar action receives the page it is drawn for (`{ kind: 'page' }`
+or `{ kind: 'session', sessionId }`) and returns nothing where it does not
+apply. Each side panel tab gets a switch in the desktop top bar and a tab in
+the phone sheet. `src/shell/shell.test.tsx` registers one of each.
+
+Every `+` / "+ Task" opens the same "New task" dialog, mounted once by the
+signed-in layout route (`app/shell-route.tsx`), so a creation in progress
+survives a layout change that removes the button that opened it (the phone
+drawer), and no second form can be opened meanwhile.
+
+## How the session page works
+
+- `useLiveSession` (features/session) runs the session query and one
+  `EventSource('/api/sessions/:id/stream')` through `useSessionStream`. The
+  stream replays every event, then follows live. The browser resends
+  `Last-Event-ID` when it reconnects by itself; if it gives up (non-200
+  answer), the app re-checks the login (its own `GET /api/auth/me`, so a 401
+  opens the login page even with the sidebar hidden) and opens a new stream
+  after 3 s with `?after=<last seq>`. The stream is closed on unmount and
+  after a terminal event.
 - `session-event` frames are validated with the protocol schema and merged by
   seq (duplicates dropped, order kept). `status` frames replace the session's
-  query data, which drives the header and the composer.
+  query data and its entry in the sidebar list.
 - The timeline is a pure fold (`src/lib/timeline.ts`) recomputed from the
-  event list.
+  event list, rendered with the V2 chat blocks (`features/session/chat`): user
+  bubble, agent text (paragraphs, inline code chips, fenced code; no other
+  Markdown), collapsed tool-call lines that expand to the command and output
+  block (with the link to a truncated output's full text), permission card,
+  notes, "Worked for" lines, error and terminal rows, and the thinking
+  indicator while a turn runs.
+- The composer sends with Enter (a new line with Shift+Enter, or Enter on
+  touch screens). While a turn runs a message is queued and shown dashed until
+  the runner echoes it; with an empty box the round button stops the turn.
+  The model pill and the approval menu go in its `leading` and `trailing`
+  slots when they exist.
 
 ## PWA
 
 `manifest.webmanifest` is generated at build time (and served by the dev
 server) from `APP_DISPLAY_NAME` and `APP_SLUG`, so renaming the project needs
-no change here. `index.html` uses `%APP_DISPLAY_NAME%` placeholders filled by
-the same plugin. The icons are a name-agnostic glyph. iOS gets an
+no change here. Its theme and background colours, and the `theme-color` meta
+tag, are the ground token (`--color-ground` in `src/ui/theme.css`), read at
+build time. `index.html` uses `%APP_DISPLAY_NAME%` and `%THEME_COLOR%`
+placeholders filled by the same plugin. The icons are a name-agnostic glyph. iOS gets an
 apple-touch-icon and the `apple-mobile-web-app-*` meta tags.
 
 There is no service worker yet: no offline support and no push notifications.
@@ -100,9 +192,8 @@ lives in `src/ui/`:
   `clip`, `spin`, `shimmer`, `think`, with the reduced-motion rules) and
   `v2-sr-only`.
 - Base styles (V2 font, ink, link colours, `:focus-visible` outline, default
-  font smoothing) apply inside an element with the `v2` class only, so the
-  screens that predate V2 look unchanged until they move into the new shell.
-  A V2 page root uses `v2 v2-page bg-ambient`; overlays render into a `.v2`
+  font smoothing) apply inside an element with the `v2` class. The root route
+  wraps every page in `v2 v2-page bg-ambient`; overlays render into a `.v2`
   portal by themselves.
 - `fonts.css`: Inter and JetBrains Mono, self-hosted (pinned
   `@fontsource-variable/*` packages, variable weight, woff2, latin and
@@ -171,13 +262,16 @@ next to each other.
 **Add a route**: add an entry to `SHOTS` in `scripts/shots.ts` (`name`,
 `route`, the `mockup` it implements such as `V2Board.html`, and if needed
 `viewports`, `fullPage`, `authenticated: false` for a logged-out page,
-`waitFor` for a selector). Name it after the mockup (`board` for
-`V2Board.html`). If the screen needs data the fixtures
-do not have yet, add it to `test/fixtures/v2` through the protocol schemas
-(`parse`, so defaults apply) and extend `fixtures.test.ts`, which validates
-every fixture and mock answer against the protocol schemas. The fixtures
-already have the `cctf-2` project, its board (`buildBoard`), SPEC's workers
-with pull requests and activity, and the drivers' models.
+`waitFor` for a selector, `storage` for `localStorage` entries set before
+load such as `{ 'shell.sidebarOpen': 'false' }`, and `clicks`, selectors
+clicked before the shot to open a dialog, the drawer or the panel sheet).
+If the screen needs data the fixtures do not have yet, add it to
+`test/fixtures/v2` through the protocol schemas (`parse`, so defaults apply)
+and extend `fixtures.test.ts`, which validates every fixture and mock answer
+against the protocol schemas. The fixtures already have the `cctf-2`
+project, its board (`buildBoard`), SPEC's workers with pull requests and
+activity, the drivers' models, a finished turn (star-trails) and the create
+and delete session routes.
 
 **Publish** in a pull request description:
 

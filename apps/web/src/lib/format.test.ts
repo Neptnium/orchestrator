@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { countLines, describeTerminal, formatRelativeTime, formatToolInput } from './format';
+import {
+  countLines,
+  describeTerminal,
+  formatAge,
+  formatDuration,
+  formatRelativeTime,
+  formatToolInput,
+} from './format';
 import type { TerminalItem } from './timeline';
 
 const NOW = Date.parse('2026-12-10T22:00:00.000Z');
@@ -17,7 +24,40 @@ describe('formatRelativeTime', () => {
   });
 });
 
+describe('formatAge', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  it('uses the compact sidebar units', () => {
+    expect(formatAge('2026-12-11T11:59:30Z', now)).toBe('now');
+    expect(formatAge('2026-12-11T12:00:30Z', now)).toBe('now');
+    expect(formatAge('2026-12-11T11:55:00Z', now)).toBe('5m');
+    expect(formatAge('2026-12-11T09:30:00Z', now)).toBe('2h');
+    expect(formatAge('2026-12-08T12:00:00Z', now)).toBe('3d');
+    expect(formatAge('2026-10-30T12:00:00Z', now)).toBe('6w');
+    expect(formatAge('nope', now)).toBe('');
+  });
+});
+
+describe('formatDuration', () => {
+  it('shows seconds, then minutes and seconds, then minutes, then hours', () => {
+    expect(formatDuration(-5)).toBe('0s');
+    expect(formatDuration(52_400)).toBe('52s');
+    expect(formatDuration(252_000)).toBe('4m 12s');
+    expect(formatDuration(240_000)).toBe('4m');
+    expect(formatDuration(7 * 60_000 + 5_000)).toBe('7m 5s');
+    expect(formatDuration(42 * 60_000 + 5_000)).toBe('42m');
+    expect(formatDuration(65 * 60_000)).toBe('1h 5m');
+    expect(formatDuration(120 * 60_000)).toBe('2h');
+  });
+});
+
 describe('formatToolInput', () => {
+  it('shows a lone shell command as the command itself', () => {
+    expect(formatToolInput({ command: 'pnpm test' })).toBe('pnpm test');
+    expect(formatToolInput({ command: 'ls', cwd: '/' })).toBe(
+      '{\n  "command": "ls",\n  "cwd": "/"\n}',
+    );
+  });
+
   it('shows strings as is and other values as JSON', () => {
     expect(formatToolInput('ls -la')).toBe('ls -la');
     expect(formatToolInput({ path: 'a' })).toBe('{\n  "path": "a"\n}');

@@ -24,6 +24,7 @@ import {
 import type { StatusTone } from '../../../src/ui/tone';
 import { describe, expect, it } from 'vitest';
 import {
+  CREATED_SESSION_ID,
   FIXTURE_NOW,
   account,
   board,
@@ -57,10 +58,15 @@ const TONE_HUES: Record<BoardTone, StatusTone> = {
  * @param authenticated - Whether the user is logged in.
  * @returns The answer.
  */
-function call(method: string, url: string, authenticated = true): MockResponse {
+function call(
+  method: string,
+  url: string,
+  authenticated = true,
+  requestBody?: unknown,
+): MockResponse {
   const parsed = new URL(url, 'http://localhost');
   return mockApiResponse(
-    { method, pathname: parsed.pathname, searchParams: parsed.searchParams },
+    { method, pathname: parsed.pathname, searchParams: parsed.searchParams, body: requestBody },
     { authenticated },
   );
 }
@@ -250,6 +256,30 @@ describe('mock API', () => {
     expect(call('GET', `/api/sessions/${id}`).body).toBe(
       JSON.stringify(sessionDetail(workerBySlug('toy-debug-port'))),
     );
+  });
+
+  it('creates a session from the request body', () => {
+    const created = call('POST', '/api/sessions', true, {
+      name: ' Nouveau challenge ',
+      repoUrl: null,
+      driver: 'codex',
+    });
+    expect(created.status).toBe(201);
+    expect(SessionDetailSchema.parse(body(created))).toMatchObject({
+      id: CREATED_SESSION_ID,
+      name: 'Nouveau challenge',
+      driver: 'codex',
+      status: 'provisioning',
+      repoUrl: null,
+    });
+  });
+
+  it('deletes only sessions that have ended, like the server', () => {
+    const running = call('DELETE', `/api/sessions/${workerBySlug('elf-run').summary.id}`);
+    expect(running.status).toBe(409);
+    ApiErrorSchema.parse(body(running));
+    const stopping = call('POST', `/api/sessions/${workerBySlug('elf-run').summary.id}/stop`);
+    expect(SessionDetailSchema.parse(body(stopping)).status).toBe('stopping');
   });
 
   it('answers 401 when logged out, except for login', () => {

@@ -103,7 +103,8 @@ interface HistoryInput {
  * @remarks
  * Every session is created, clones the project and starts its agent.
  * elf-run then has a turn in progress (French agent text, a tool call),
- * toy-debug-port waits for a permission, other running sessions have a
+ * star-trails has one finished turn (inline code, two tool calls, token
+ * usage), toy-debug-port waits for a permission, other running sessions have a
  * prompt and a started turn; the rest stop there (ready).
  *
  * @param input - The session.
@@ -188,6 +189,83 @@ function historyOf(input: HistoryInput): SessionEvent[] {
           turnId: 'turn-1',
           messageId: 'msg-2',
           text: "Le checker valide le flag. J'ai ajouté la trace GPX et le README du challenge, il reste à relire l'énoncé.",
+        },
+      },
+    );
+  } else if (input.slug === 'star-trails') {
+    prompt(
+      "Vérifie que le solveur retrouve la latitude à partir de la durée des traînées d'étoiles.",
+    );
+    bodies.push(
+      {
+        type: 'assistant.delta',
+        after: 27,
+        payload: {
+          turnId: 'turn-1',
+          messageId: 'msg-1',
+          text: 'Je relis `solve.py` et je lance le checker sur la photo de référence.',
+        },
+      },
+      {
+        type: 'tool.call',
+        after: 32,
+        payload: {
+          turnId: 'turn-1',
+          toolCallId: 'call-1',
+          name: 'Read',
+          title: 'Read challenges/star-trails/solve.py',
+          kind: 'read',
+          input: { path: 'challenges/star-trails/solve.py' },
+        },
+      },
+      {
+        type: 'tool.result',
+        after: 33,
+        payload: {
+          turnId: 'turn-1',
+          toolCallId: 'call-1',
+          status: 'completed',
+          output: 'def latitude(trail_deg, minutes):\n    return trail_deg / (minutes * 0.25)\n',
+        },
+      },
+      {
+        type: 'tool.call',
+        after: 38,
+        payload: {
+          turnId: 'turn-1',
+          toolCallId: 'call-2',
+          name: 'Bash',
+          title: 'python3 solve.py --image trails.jpg',
+          kind: 'execute',
+          input: { command: 'python3 solve.py --image trails.jpg' },
+        },
+      },
+      {
+        type: 'tool.result',
+        after: 60,
+        payload: {
+          turnId: 'turn-1',
+          toolCallId: 'call-2',
+          status: 'completed',
+          output: 'trail: 31.4° over 126 min\nlatitude: 48.9° N (expected 48.9° N)\nOK\n',
+        },
+      },
+      {
+        type: 'assistant.delta',
+        after: 66,
+        payload: {
+          turnId: 'turn-1',
+          messageId: 'msg-2',
+          text: 'Le solveur retrouve bien 48,9° N. La tolérance de `checker.py` (±0,5°) laisse passer une estimation à la main, ce qui convient pour un challenge multi.',
+        },
+      },
+      {
+        type: 'turn.completed',
+        after: 72,
+        payload: {
+          turnId: 'turn-1',
+          stopReason: 'end_turn',
+          usage: { inputTokens: 18_420, outputTokens: 1_310 },
         },
       },
     );

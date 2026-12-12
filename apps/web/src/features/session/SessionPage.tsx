@@ -1,0 +1,264 @@
+import {
+  APP_DISPLAY_NAME,
+  sessionDisplayTitle,
+  type AgentDriverId,
+  type SessionActivity,
+  type SessionStatus,
+} from '@app/protocol';
+import { Link } from '@tanstack/react-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorMessage } from '../../lib/http';
+import { SESSION_STATUS_LABELS, SESSION_STATUS_TONES } from '../../lib/status';
+import type { StreamState } from '../../lib/use-session-stream';
+import { useStickToBottom } from '../../lib/use-stick-to-bottom';
+import { ContentPanel } from '../../shell/ContentPanel';
+import { useShellLayout } from '../../shell/layout';
+import { SidePanel, SidePanelSheet, SidePanelSwitches } from '../../shell/SidePanel';
+import { TopBar } from '../../shell/TopBar';
+import { AgentBadge } from '../../ui/AgentBadge';
+import { AGENT_LABELS } from '../../ui/agents';
+import { cx } from '../../ui/cx';
+import { Icon } from '../../ui/Icon';
+import { Spinner } from '../../ui/Spinner';
+import { TONE_TEXT_CLASS } from '../../ui/tone';
+import { ChatTimeline, type QueuedPrompt } from './chat/ChatTimeline';
+import { Composer } from './chat/Composer';
+import { NewTaskButton } from './NewTaskButton';
+import { SessionActivityIcon } from './SessionActivityIcon';
+import { useLiveSession } from './use-live-session';
+
+/** Classes of the phone top bar's 44px buttons. */
+const PHONE_BUTTON_CLASSES =
+  'hov inline-flex size-11 flex-none items-center justify-center rounded-[10px] border-0 bg-transparent text-ink-2';
+
+/**
+ * The session tab of the desktop top bar (SPEC.md "Top bar", session pages):
+ * agent badge and title, in the active tab look.
+ *
+ * @param props - Title and driver (unknown while loading).
+ * @returns The tab.
+ */
+function SessionTab({ title, driver }: { title: string; driver: AgentDriverId | undefined }) {
+  return (
+    <div className="inline-flex h-[34px] max-w-[260px] min-w-0 items-center gap-2 rounded-[9px] border border-white/[0.06] bg-selected px-2.5 text-ui text-ink">
+      {driver !== undefined && <AgentBadge agent={driver} />}
+      <span className="clip min-w-0" title={title}>
+        {title}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The connection state of the live stream while it is not live: a small
+ * pill at the top of the chat column. Always present as a status region, so
+ * screen readers hear the changes.
+ *
+ * @param props - Stream state.
+ * @returns The region.
+ */
+function StreamIndicator({ state }: { state: StreamState }) {
+  const text =
+    state === 'connecting' ? 'Connecting…' : state === 'reconnecting' ? 'Reconnecting…' : '';
+  return (
+    <div
+      role="status"
+      className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center"
+    >
+      {text !== '' && (
+        <span className="frost inline-flex items-center gap-2 rounded-pill border border-line-raised bg-popover px-3 py-1 text-secondary text-ink-2 shadow-popover">
+          <Spinner tone="idle" size={12} />
+          {text}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Props of {@link PhoneHeader}. */
+interface PhoneHeaderProps {
+  /** Session id. */
+  sessionId: string;
+  /** Title. */
+  title: string;
+  /** Status to show under it. */
+  status: SessionStatus;
+  /** Activity state, for the icon. */
+  activity: SessionActivity;
+  /** Driver, unknown while loading. */
+  driver: AgentDriverId | undefined;
+  /** Whether the panel sheet is open. */
+  sheetOpen: boolean;
+  /** Opens the panel sheet. */
+  onOpenSheet: () => void;
+  /** Ref of the panel button, where focus returns from the sheet. */
+  panelButtonRef: React.RefObject<HTMLButtonElement | null>;
+}
+
+/**
+ * Compact phone top bar of V2MobileSession.html: back to the session list,
+ * the title over the status line, and the button opening the panel sheet.
+ *
+ * @param props - See {@link PhoneHeaderProps}.
+ * @returns The top bar.
+ */
+function PhoneHeader({
+  sessionId,
+  title,
+  status,
+  activity,
+  driver,
+  sheetOpen,
+  onOpenSheet,
+  panelButtonRef,
+}: PhoneHeaderProps) {
+  return (
+    <TopBar
+      page={{ kind: 'session', sessionId }}
+      leading={
+        <Link to="/" aria-label="Back to sessions" className={PHONE_BUTTON_CLASSES}>
+          <Icon name="arrow-left" size={20} />
+        </Link>
+      }
+      end={
+        <button
+          ref={panelButtonRef}
+          type="button"
+          aria-label="Show the session panel"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={onOpenSheet}
+          className={cx(PHONE_BUTTON_CLASSES, sheetOpen && 'bg-surface-2 text-ink')}
+        >
+          <Icon name="panel-right" size={18} />
+        </button>
+      }
+    >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="clip text-[15px]/5 font-semibold">{title}</span>
+        <span className="flex min-w-0 items-center gap-1.5 text-meta">
+          <SessionActivityIcon activity={activity} size={12} />
+          <span className={cx('font-medium', TONE_TEXT_CLASS[SESSION_STATUS_TONES[status]])}>
+            {SESSION_STATUS_LABELS[status]}
+          </span>
+          {driver !== undefined && (
+            <>
+              <span className="text-ink-3">·</span>
+              <span className="clip text-ink-3">{AGENT_LABELS[driver]}</span>
+            </>
+          )}
+        </span>
+      </div>
+    </TopBar>
+  );
+}
+
+/** Props of {@link SessionPage}. */
+export interface SessionPageProps {
+  /** Session to show; mount with `key={sessionId}`. */
+  sessionId: string;
+}
+
+/**
+ * The session page: the session tab in the top bar, the chat column (760px,
+ * centred) with the live conversation and the composer, and the side panel
+ * (a sheet on phones).
+ *
+ * @param props - Session id.
+ * @returns The page.
+ */
+export function SessionPage({ sessionId }: SessionPageProps) {
+  const { session, error, timeline, status, activity, streamState } = useLiveSession(sessionId);
+  const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
+  const [sent, setSent] = useState<QueuedPrompt[]>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const panelButtonRef = useRef<HTMLButtonElement>(null);
+  const onSent = useCallback((commandId: string, text: string) => {
+    setSent((current) => [...current, { commandId, text }]);
+  }, []);
+
+  const echoed = new Set(
+    timeline.items.flatMap((item) => (item.kind === 'user-message' ? [item.commandId] : [])),
+  );
+  const queued = sent.filter((prompt) => !echoed.has(prompt.commandId));
+  const title = session === undefined ? 'Session' : sessionDisplayTitle(session);
+  useStickToBottom(scrollRef, `${timeline.lastSeq}:${timeline.items.length}:${queued.length}`);
+
+  useEffect(() => {
+    document.title = `${title} · ${APP_DISPLAY_NAME}`;
+  }, [title]);
+
+  const topBar = isMobile ? (
+    <PhoneHeader
+      sessionId={sessionId}
+      title={title}
+      status={status}
+      activity={activity}
+      driver={session?.driver}
+      sheetOpen={sheetOpen}
+      onOpenSheet={() => {
+        setSheetOpen(true);
+      }}
+      panelButtonRef={panelButtonRef}
+    />
+  ) : (
+    <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches />}>
+      <SessionTab title={title} driver={session?.driver} />
+      <NewTaskButton variant="tab" />
+    </TopBar>
+  );
+
+  if (error !== null && session === undefined && timeline.lastSeq === 0) {
+    return (
+      <>
+        {topBar}
+        <ContentPanel>
+          <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
+            <h1 className="m-0 text-title">This session could not be loaded</h1>
+            <p role="alert" className="m-0 text-ink-3">
+              {errorMessage(error)}
+            </p>
+            <Link to="/" className="text-ui">
+              Back to sessions
+            </Link>
+          </div>
+        </ContentPanel>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {topBar}
+      <ContentPanel>
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          <h1 className="sr-only">{title}</h1>
+          <p aria-live="polite" className="sr-only">
+            Session status: {SESSION_STATUS_LABELS[status]}
+          </p>
+          <StreamIndicator state={streamState} />
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-7 mobile:px-4">
+            <div className="mx-auto flex min-h-full w-full max-w-chat flex-col justify-end pt-5 pb-3.5 mobile:pt-3">
+              <ChatTimeline
+                sessionId={sessionId}
+                timeline={timeline}
+                queued={queued}
+                status={status}
+              />
+            </div>
+          </div>
+          <div className="flex-none px-7 pb-5 mobile:px-3 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
+            <div className="mx-auto w-full max-w-chat">
+              <Composer sessionId={sessionId} status={status} onSent={onSent} />
+            </div>
+          </div>
+        </div>
+        <SidePanel sessionId={sessionId} />
+      </ContentPanel>
+      <SidePanelSheet
+        sessionId={sessionId}
+        returnFocusRef={isMobile ? panelButtonRef : undefined}
+      />
+    </>
+  );
+}

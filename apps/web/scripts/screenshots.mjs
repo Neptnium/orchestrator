@@ -300,7 +300,12 @@ async function shootApp(browser, baseUrl, options) {
         const request = route.request();
         const url = new URL(request.url());
         const answer = mockApiResponse(
-          { method: request.method(), pathname: url.pathname, searchParams: url.searchParams },
+          {
+            method: request.method(),
+            pathname: url.pathname,
+            searchParams: url.searchParams,
+            body: request.postData() === null ? undefined : request.postDataJSON(),
+          },
           { authenticated },
         );
         return route.fulfill({
@@ -309,6 +314,14 @@ async function shootApp(browser, baseUrl, options) {
           body: answer.body,
         });
       });
+      if (shot.storage !== undefined) {
+        // Layout preferences (collapsed sidebar...) the app reads on load.
+        await context.addInitScript((entries) => {
+          for (const [key, value] of Object.entries(entries)) {
+            window.localStorage.setItem(key, value);
+          }
+        }, shot.storage);
+      }
       const page = await context.newPage();
       page.on('pageerror', (error) =>
         errors.push(`${shot.name}/${viewportName}: ${error.message}`),
@@ -320,6 +333,10 @@ async function shootApp(browser, baseUrl, options) {
       });
       await page.goto(`${baseUrl}${shot.route}`, { waitUntil: 'load' });
       await settle(page, shot.waitFor);
+      for (const selector of shot.clicks ?? []) {
+        await page.locator(selector).first().click();
+        await settle(page, undefined);
+      }
       const { width } = VIEWPORTS[viewportName];
       const file = path.join(options.out, `${shot.name}-${viewportName}-${width}-app.png`);
       await page.screenshot({

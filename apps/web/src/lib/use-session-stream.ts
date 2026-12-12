@@ -3,13 +3,11 @@ import {
   SessionDetailSchema,
   isTerminalEventType,
   parseSessionEvent,
+  type SessionDetail,
   type SessionEvent,
 } from '@app/protocol';
-import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { sessionStreamPath } from './api';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { mergeEvents } from './event-log';
-import { queryKeys } from './queries';
 
 /**
  * State of the SSE connection: `connecting` before the first open,
@@ -24,6 +22,18 @@ export interface SessionStream {
   events: readonly SessionEvent[];
   /** Connection state, for the UI indicator. */
   state: StreamState;
+}
+
+/** What {@link useSessionStream} needs from the caller. */
+export interface SessionStreamOptions {
+  /** URL of the stream that replays events with a greater seq (0: everything). */
+  url: (after: number) => string;
+  /** Called with each `status` frame (a session snapshot). */
+  onStatus: (detail: SessionDetail) => void;
+  /** Called once after the terminal event (the final snapshot may follow it). */
+  onEnded: () => void;
+  /** Called when the browser gave up on the stream (often an expired login). */
+  onClosed: () => void;
 }
 
 /** Delay before re-creating a stream the browser gave up on, in milliseconds. */
@@ -53,17 +63,28 @@ function decode(message: MessageEvent<string>): unknown {
  * The stream replays every event from the start, then follows live. On a
  * network error the browser reconnects by itself and sends `Last-Event-ID`;
  * if it gives up (non-200 answer), a new stream is opened after a delay with
- * `?after=<last seq>`. `status` frames replace the session query data. The
- * stream is closed on unmount and after a terminal event. Mount the caller
- * with `key={sessionId}` so a new session starts from an empty list.
+ * `?after=<last seq>`. The stream is closed on unmount and after a terminal
+ * event. Mount the caller with `key={sessionId}` so a new session starts from
+ * an empty list. The callbacks may change between renders without reopening
+ * the stream.
  *
  * @param sessionId - Session to follow.
+ * @param options - Stream URL and frame handlers.
  * @returns The events and the connection state.
  */
-export function useSessionStream(sessionId: string): SessionStream {
-  const queryClient = useQueryClient();
+export function useSessionStream(sessionId: string, options: SessionStreamOptions): SessionStream {
   const [events, setEvents] = useState<readonly SessionEvent[]>([]);
   const [state, setState] = useState<StreamState>('connecting');
+  const streamUrl = useEffectEvent((after: number) => options.url(after));
+  const onStatus = useEffectEvent((detail: SessionDetail) => {
+    options.onStatus(detail);
+  });
+  const onEnded = useEffectEvent(() => {
+    options.onEnded();
+  });
+  const onClosed = useEffectEvent(() => {
+    options.onClosed();
+  });
 
   useEffect(() => {
     let source: EventSource | null = null;
@@ -84,8 +105,7 @@ export function useSessionStream(sessionId: string): SessionStream {
       ended = true;
       source?.close();
       setState('ended');
-      // The final snapshot (sandbox removed, status terminal) may follow the event.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+      onEnded();
     };
 
     const onSessionEvent = (message: MessageEvent<string>): void => {
@@ -102,27 +122,26 @@ export function useSessionStream(sessionId: string): SessionStream {
       if (isTerminalEventType(event.type)) end();
     };
 
-    const onStatus = (message: MessageEvent<string>): void => {
+    const onStatusFrame = (message: MessageEvent<string>): void => {
       const parsed = SessionDetailSchema.safeParse(decode(message));
-      if (parsed.success) queryClient.setQueryData(queryKeys.session(sessionId), parsed.data);
+      if (parsed.success) onStatus(parsed.data);
       else console.warn('Ignoring an invalid status frame', message.data, parsed.error);
     };
 
     const connect = (): void => {
-      const stream = new EventSource(sessionStreamPath(sessionId, lastSeq));
+      const stream = new EventSource(streamUrl(lastSeq));
       source = stream;
       stream.addEventListener('open', () => {
         if (!ended) setState('live');
       });
       stream.addEventListener(SSE_EVENT_NAMES.sessionEvent, onSessionEvent);
-      stream.addEventListener(SSE_EVENT_NAMES.status, onStatus);
+      stream.addEventListener(SSE_EVENT_NAMES.status, onStatusFrame);
       stream.addEventListener('error', () => {
         if (ended) return;
         setState('reconnecting');
         if (stream.readyState === EventSource.CLOSED) {
           retryTimer = setTimeout(connect, RETRY_AFTER_CLOSE_MS);
-          // A closed stream is often an expired login: re-check it.
-          void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+          onClosed();
         }
       });
     };
@@ -134,7 +153,7 @@ export function useSessionStream(sessionId: string): SessionStream {
       clearTimeout(retryTimer);
       clearTimeout(flushTimer);
     };
-  }, [sessionId, queryClient]);
+  }, [sessionId]);
 
   return { events, state };
 }

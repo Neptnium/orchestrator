@@ -37,6 +37,20 @@ export interface Shot {
    * own viewport (mobile when the name contains "Mobile", else desktop).
    */
   mockup?: string;
+  /** `localStorage` entries set before the page loads (layout preferences, JSON values). */
+  storage?: Readonly<Record<string, string>>;
+  /** Playwright selectors clicked in order before shooting (open a dialog, a drawer). */
+  clicks?: readonly string[];
+}
+
+/**
+ * Route of a fixture session's page.
+ *
+ * @param slug - Fixture slug (`elf-run`).
+ * @returns The path.
+ */
+function sessionRoute(slug: string): string {
+  return `/sessions/${workerBySlug(slug).summary.id}`;
 }
 
 /** The shots, in order. */
@@ -48,10 +62,73 @@ export const SHOTS: readonly Shot[] = [
     mockup: 'V2Foundations.html',
   },
   { name: 'login', route: '/login', authenticated: false, fullPage: false },
-  { name: 'sessions', route: '/', fullPage: false },
+  { name: 'home', route: '/', fullPage: false },
+  // Session page, desktop: working, waiting for a permission answer, idle.
   {
-    name: 'session-elf-run',
-    route: `/sessions/${workerBySlug('elf-run').summary.id}`,
+    name: 'worker-info-working',
+    mockup: 'V2WorkerInfo.html',
+    route: sessionRoute('elf-run'),
+    viewports: ['desktop'],
     fullPage: false,
+  },
+  {
+    name: 'worker-info-permission',
+    mockup: 'V2Conversation.html',
+    route: sessionRoute('toy-debug-port'),
+    viewports: ['desktop'],
+    fullPage: false,
+  },
+  {
+    name: 'worker-info-idle',
+    mockup: 'V2Panels.html',
+    route: sessionRoute('star-trails'),
+    viewports: ['desktop'],
+    fullPage: false,
+  },
+  // Sidebar expanded (home) and collapsed (session page).
+  {
+    name: 'navigation-expanded',
+    route: '/',
+    viewports: ['desktop'],
+    fullPage: false,
+    mockup: 'V2Navigation.html',
+  },
+  {
+    name: 'navigation-collapsed',
+    route: sessionRoute('elf-run'),
+    viewports: ['desktop'],
+    fullPage: false,
+    storage: { 'shell.sidebarOpen': 'false' },
+  },
+  {
+    name: 'create-session',
+    mockup: 'V2Settings-General.html',
+    route: '/',
+    fullPage: false,
+    clicks: ['button[aria-label="New task"]'],
+  },
+  // Phone: session page, navigation drawer, side panel sheet.
+  {
+    name: 'mobile-session',
+    mockup: 'V2MobileSession.html',
+    route: sessionRoute('elf-run'),
+    viewports: ['mobile'],
+    fullPage: false,
+  },
+  {
+    name: 'mobile-drawer',
+    mockup: 'V2MobileBoard.html',
+    route: sessionRoute('elf-run'),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: ['a[aria-label="Back to sessions"]', 'button[aria-label="Open navigation"]'],
+  },
+  {
+    name: 'mobile-panel',
+    mockup: 'V2MobilePanel.html',
+    route: sessionRoute('elf-run'),
+    viewports: ['mobile'],
+    fullPage: false,
+    clicks: ['button[aria-label="Show the session panel"]'],
   },
 ];

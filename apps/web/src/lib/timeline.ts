@@ -16,9 +16,13 @@ interface ItemBase {
   ts: string;
 }
 
+/** What a {@link NoteItem} reports, so the view can pick an icon. */
+export type NoteKind = 'created' | 'cloning' | 'workspace' | 'ready' | 'detached' | 'history';
+
 /** A short informational line (session created, workspace ready, …). */
 export interface NoteItem extends ItemBase {
   kind: 'note';
+  noteKind: NoteKind;
   text: string;
   /** Secondary text (path, commit, driver), or null. */
   detail: string | null;
@@ -88,6 +92,8 @@ export interface PermissionItem extends ItemBase {
 export interface TurnEndItem extends ItemBase {
   kind: 'turn-end';
   turnId: string;
+  /** Timestamp of the turn's `turn.started` event, or null when it is missing. */
+  startedAt: string | null;
   stopReason: EventPayload<'turn.completed'>['stopReason'];
   usage: EventPayload<'turn.completed'>['usage'];
 }
@@ -129,6 +135,8 @@ export interface Timeline {
   status: SessionStatus;
   /** Turn in progress, or null. */
   activeTurnId: string | null;
+  /** Timestamp of the start of the turn in progress, or null. */
+  activeTurnStartedAt: string | null;
   /** Terminal item, when the session ended. */
   terminal: TerminalItem | null;
   /** Highest seq folded, 0 for no events. */
@@ -143,6 +151,8 @@ interface FoldState {
   texts: Map<string, number>;
   toolCalls: Map<string, number>;
   permissions: Map<string, number>;
+  /** Timestamp of each turn's `turn.started` event. */
+  turnStarts: Map<string, string>;
   activeTurnId: string | null;
   terminal: TerminalItem | null;
 }
@@ -166,6 +176,7 @@ export function buildTimeline(input: readonly SessionEvent[]): Timeline {
     texts: new Map(),
     toolCalls: new Map(),
     permissions: new Map(),
+    turnStarts: new Map(),
     activeTurnId: null,
     terminal: null,
   };
@@ -179,6 +190,8 @@ export function buildTimeline(input: readonly SessionEvent[]): Timeline {
     items: state.items,
     status,
     activeTurnId: state.activeTurnId,
+    activeTurnStartedAt:
+      state.activeTurnId === null ? null : (state.turnStarts.get(state.activeTurnId) ?? null),
     terminal: state.terminal,
     lastSeq: events.at(-1)?.seq ?? 0,
   };
@@ -199,6 +212,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       items.push({
         ...base,
         kind: 'note',
+        noteKind: 'created',
         text: `Session created (driver ${driver})`,
         detail: repoUrl,
       });
@@ -207,13 +221,14 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
     case 'session.ready': {
       const { workdir, runnerVersion } = event.payload;
       const detail = `${workdir} · runner ${runnerVersion}`;
-      items.push({ ...base, kind: 'note', text: 'Agent ready', detail });
+      items.push({ ...base, kind: 'note', noteKind: 'ready', text: 'Agent ready', detail });
       return;
     }
     case 'workspace.cloning':
       items.push({
         ...base,
         kind: 'note',
+        noteKind: 'cloning',
         text: 'Cloning repository…',
         detail: event.payload.repoUrl,
       });
@@ -221,7 +236,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
     case 'workspace.ready': {
       const { path, commit } = event.payload;
       const detail = commit === null ? path : `${path} @ ${commit.slice(0, 7)}`;
-      items.push({ ...base, kind: 'note', text: 'Workspace ready', detail });
+      items.push({ ...base, kind: 'note', noteKind: 'workspace', text: 'Workspace ready', detail });
       return;
     }
     case 'user.message':
@@ -229,6 +244,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       return;
     case 'turn.started':
       state.activeTurnId = event.payload.turnId;
+      state.turnStarts.set(event.payload.turnId, event.ts);
       return;
     case 'assistant.delta':
     case 'reasoning.delta': {
@@ -291,7 +307,12 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
     }
     case 'turn.completed':
       if (state.activeTurnId === event.payload.turnId) state.activeTurnId = null;
-      items.push({ ...base, kind: 'turn-end', ...event.payload });
+      items.push({
+        ...base,
+        kind: 'turn-end',
+        ...event.payload,
+        startedAt: state.turnStarts.get(event.payload.turnId) ?? null,
+      });
       return;
     case 'agent.error': {
       const { message, code, fatal } = event.payload;
@@ -299,7 +320,13 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       return;
     }
     case 'session.detached':
-      items.push({ ...base, kind: 'note', text: 'Runner detached', detail: event.payload.reason });
+      items.push({
+        ...base,
+        kind: 'note',
+        noteKind: 'detached',
+        text: 'Runner detached',
+        detail: event.payload.reason,
+      });
       return;
     case 'session.stopped':
       pushTerminal(state, {
@@ -316,6 +343,7 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       items.push({
         ...base,
         kind: 'note',
+        noteKind: 'history',
         text: 'History may be incomplete',
         detail: event.payload.message,
       });
