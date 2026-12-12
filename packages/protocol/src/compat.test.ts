@@ -2,13 +2,27 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   activeAutoFix,
+  AgentSettingsApiErrorSchema,
+  applyProjectSettingsPatch,
+  ArtifactPageSchema,
+  ArtifactUploadErrorSchema,
+  AUTOMATION_PROMPT_SOURCE_KINDS,
+  AutomationApiErrorSchema,
+  AutomationRunPageSchema,
+  automationRunOutcome,
+  AutomationSchema,
   BrowserApiErrorSchema,
   BrowserCommandSchema,
   BrowserFrameMetaSchema,
   browserState,
   BrowserViewerMessageSchema,
   CLOSED_BROWSER_STATE,
+  CreateAutomationRequestSchema,
+  CreateCueRequestSchema,
   CreateSessionRequestSchema,
+  CueApiErrorSchema,
+  CueListSchema,
+  CueRunAcceptedSchema,
   decodeBrowserFrame,
   DEFAULT_APPROVAL_MODE,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
@@ -16,9 +30,12 @@ import {
   DriverInfoSchema,
   encodeBrowserFrame,
   EnsureOrchestratorRequestSchema,
+  EnvironmentApiErrorSchema,
+  EnvironmentVariableListSchema,
   foldSessionActivity,
   GitCredentialErrorSchema,
   GitCredentialRequestSchema,
+  ImportEnvironmentRequestSchema,
   nextSessionStatus,
   NotificationSchema,
   ORCHESTRATOR_PROMPT_SOURCE_KINDS,
@@ -27,15 +44,24 @@ import {
   parseServerMessage,
   parseSessionEvent,
   planProgress,
+  ProjectSchema,
+  ProjectSettingsSchema,
   PROMPT_SOURCE_KINDS,
   PromptRequestSchema,
   PullRequestDetailSchema,
   PushMessageSchema,
+  PutEnvironmentVariableRequestSchema,
   queuedPrompts,
   recentWorkerOutput,
   REDACTED,
   ReviewRunSchema,
+  RunnerEnvironmentErrorSchema,
+  RunnerEnvironmentRequestSchema,
+  RunnerEnvironmentResponseSchema,
+  runningScripts,
   runningTasks,
+  SchedulePreviewRequestSchema,
+  SchedulePreviewSchema,
   SecretRedactor,
   SESSION_AUTOMATION_OFF,
   SESSION_EVENT_TYPES,
@@ -45,9 +71,12 @@ import {
   SessionDetailSchema,
   type SessionEvent,
   type SessionEventType,
+  setupProgress,
   spawnGroups,
   toPushMessage,
+  toRunnerScripts,
   toSessionPullRequest,
+  UpdateProjectRequestSchema,
   UpdateSessionRequestSchema,
 } from './index.js';
 
@@ -90,6 +119,11 @@ const orchestratorBrowser = fixture('orchestrator-browser-v1.json') as {
   bodies: Record<string, unknown>;
   browserFrame: { meta: unknown; imageHex: string; frameHex: string };
 };
+const settingsArtifacts = fixture('settings-artifacts-v1.json') as {
+  logs: Record<string, unknown[]>;
+  commands: unknown[];
+  bodies: Record<string, unknown>;
+};
 
 /** Event types of the git, pull request, review and notification additions. */
 const GIT_REVIEW_EVENT_TYPES: readonly string[] = [
@@ -108,6 +142,13 @@ const ORCHESTRATOR_BROWSER_EVENT_TYPES: readonly string[] = [
   'browser.navigated',
   'browser.agent_browsing',
   'browser.closed',
+];
+
+/** Event types of the project settings, automations and artifacts additions. */
+const SETTINGS_ARTIFACTS_EVENT_TYPES: readonly string[] = [
+  'script.started',
+  'script.finished',
+  'artifact.created',
 ];
 
 describe('stored events written before the projects/board/composer additions', () => {
@@ -311,7 +352,11 @@ describe("today's events, commands and bodies, before the git, pull request, rev
 
   it('cover every event type that existed, and none of the new ones', () => {
     const types = new Set(parsed.flat().map((event) => event.type));
-    const added = [...GIT_REVIEW_EVENT_TYPES, ...ORCHESTRATOR_BROWSER_EVENT_TYPES];
+    const added = [
+      ...GIT_REVIEW_EVENT_TYPES,
+      ...ORCHESTRATOR_BROWSER_EVENT_TYPES,
+      ...SETTINGS_ARTIFACTS_EVENT_TYPES,
+    ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
       SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),
@@ -387,7 +432,10 @@ describe('events, commands and bodies of the git, pull request, review and notif
         ? [event.payload.source.kind]
         : [],
     );
-    const later: readonly string[] = ORCHESTRATOR_PROMPT_SOURCE_KINDS;
+    const later: readonly string[] = [
+      ...ORCHESTRATOR_PROMPT_SOURCE_KINDS,
+      ...AUTOMATION_PROMPT_SOURCE_KINDS,
+    ];
     expect([...new Set(sources)].sort()).toEqual(
       PROMPT_SOURCE_KINDS.filter((kind) => !later.includes(kind)).sort(),
     );
@@ -537,9 +585,10 @@ describe("today's events, commands and bodies, before the orchestrator agent and
 
   it('cover every event type that existed, and none of the new ones', () => {
     const types = new Set(parsed.flat().map((event) => event.type));
-    for (const type of ORCHESTRATOR_BROWSER_EVENT_TYPES) expect(types).not.toContain(type);
+    const added = [...ORCHESTRATOR_BROWSER_EVENT_TYPES, ...SETTINGS_ARTIFACTS_EVENT_TYPES];
+    for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
-      SESSION_EVENT_TYPES.filter((type) => !ORCHESTRATOR_BROWSER_EVENT_TYPES.includes(type)).sort(),
+      SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),
     );
   });
 
@@ -829,5 +878,198 @@ describe('events, messages and bodies of the orchestrator agent and live browser
     );
     // Kind 1, version 1, then the length of the metadata on two bytes.
     expect(frameHex.slice(0, 8)).toBe('01010121');
+  });
+});
+
+describe("today's events, commands and bodies, before the project settings, automations and artifacts additions", () => {
+  const logs = [
+    ...Object.values(stored.logs),
+    ...Object.values(timeline.logs),
+    ...Object.values(composer.logs),
+    ...Object.values(gitReviews.logs),
+    ...Object.values(orchestratorBrowser.logs),
+  ];
+  const parsed = logs.map((events) => events.map((e) => parseSessionEvent(e)));
+
+  it('still parse, and parsing adds no field (resends of them stay identical)', () => {
+    expect(logs.flat().length).toBeGreaterThan(120);
+    for (const event of logs.flat()) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('cover every event type that existed, and none of the new ones', () => {
+    const types = new Set(parsed.flat().map((event) => event.type));
+    for (const type of SETTINGS_ARTIFACTS_EVENT_TYPES) expect(types).not.toContain(type);
+    expect([...types].sort()).toEqual(
+      SESSION_EVENT_TYPES.filter((type) => !SETTINGS_ARTIFACTS_EVENT_TYPES.includes(type)).sort(),
+    );
+  });
+
+  it('fold to sessions without setup, scripts or scheduled prompts', () => {
+    for (const events of parsed) {
+      expect(setupProgress(events)).toEqual({ state: 'none', stepIndex: null, stepCount: null });
+      expect(runningScripts(events)).toEqual([]);
+      for (const event of events) {
+        if (event.type === 'user.message')
+          expect(event.payload.source?.kind).not.toBe('automation');
+      }
+    }
+  });
+
+  it('parse stored commands unchanged: an attach without scripts', () => {
+    const commands = [
+      ...legacy.runnerCommands,
+      ...timeline.commands,
+      ...gitReviews.commands,
+      ...orchestratorBrowser.commands,
+    ];
+    for (const command of commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+      expect(command).not.toHaveProperty('scripts');
+    }
+  });
+});
+
+describe('events, commands and bodies of the project settings, automations and artifacts additions', () => {
+  const log = (name: string): SessionEvent[] =>
+    (settingsArtifacts.logs[name] ?? []).map((e) => parseSessionEvent(e));
+  const events = Object.values(settingsArtifacts.logs).flat();
+  const worker = log('automation-run-with-setup-artifact-cue-and-cleanup');
+  const failed = log('setup-times-out-and-the-agent-never-starts');
+  const { bodies } = settingsArtifacts;
+  const PROMPT = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ea2';
+
+  it('cover every event type they added, and the automation prompt source', () => {
+    expect(worker.length + failed.length).toBe(events.length);
+    const types = new Set(events.map((e) => (e as SessionEvent).type));
+    for (const type of SETTINGS_ARTIFACTS_EVENT_TYPES) expect(types).toContain(type);
+    const sources = worker.flatMap((event) =>
+      event.type === 'user.message' && event.payload.source !== undefined
+        ? [event.payload.source.kind]
+        : [],
+    );
+    expect(sources).toEqual([...AUTOMATION_PROMPT_SOURCE_KINDS]);
+  });
+
+  it('still parse, and parsing adds no field', () => {
+    for (const event of events) expect(parseSessionEvent(event)).toEqual(event);
+  });
+
+  it('never change the session status; a failed setup leaves it provisioning, failed', () => {
+    for (const type of SETTINGS_ARTIFACTS_EVENT_TYPES) {
+      for (const status of SESSION_STATUSES) {
+        expect(nextSessionStatus(status, type as SessionEventType)).toBe(status);
+      }
+    }
+    expect(foldSessionActivity(worker)).toEqual({ status: 'stopped', activity: 'stopped' });
+    expect(foldSessionActivity(failed)).toEqual({ status: 'provisioning', activity: 'failed' });
+  });
+
+  it('fold the setup, the scripts and the run', () => {
+    expect(setupProgress(worker)).toEqual({ state: 'succeeded', stepIndex: 1, stepCount: 2 });
+    expect(setupProgress(failed)).toEqual({ state: 'failed', stepIndex: 0, stepCount: 1 });
+    expect(runningScripts(worker.slice(0, 15)).map((run) => run.title)).toEqual(['Run checks']);
+    expect(runningScripts(worker.slice(0, 17)).map((run) => run.origin.kind)).toEqual(['cleanup']);
+    expect(runningScripts(worker)).toEqual([]);
+    expect(automationRunOutcome(worker.slice(0, 13), PROMPT)).toEqual({ status: 'running' });
+    expect(automationRunOutcome(worker, PROMPT)).toEqual({ status: 'succeeded' });
+    expect(queuedPrompts(worker.slice(0, 10)).map((prompt) => prompt.source?.kind)).toEqual([
+      'automation',
+    ]);
+  });
+
+  it('survive redaction of values they hold as known secrets, still valid', () => {
+    const redactor = new SecretRedactor();
+    for (const value of [
+      'pnpm install',
+      'gzctf.py check',
+      'triage.md',
+      'text/markdown',
+      'Nightly triage',
+      'automation',
+      'succeeded',
+      'interrupted',
+      '9f2c4e1b7a6d5c3b2a19f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3',
+    ]) {
+      redactor.add(value);
+    }
+    for (const event of [...worker, ...failed]) {
+      const payload = redactor.redactEventPayload(event.type, event.payload);
+      expect(parseSessionEvent({ ...event, payload })).toBeTruthy();
+    }
+    const artifact = worker.find((event) => event.type === 'artifact.created');
+    expect(
+      artifact?.type === 'artifact.created'
+        ? redactor.redactEventPayload('artifact.created', artifact.payload).artifact
+        : null,
+    ).toMatchObject({ name: REDACTED, mediaType: 'application/octet-stream', size: 1834 });
+    const started = worker.find((event) => event.type === 'script.started');
+    expect(
+      started?.type === 'script.started'
+        ? redactor.redactEventPayload('script.started', started.payload)
+        : null,
+    ).toMatchObject({
+      origin: { kind: 'setup', stepIndex: 0, stepCount: 2 },
+      command: `${REDACTED} --frozen-lockfile`,
+    });
+  });
+
+  it('parse the commands unchanged', () => {
+    expect(settingsArtifacts.commands).toHaveLength(4);
+    for (const command of settingsArtifacts.commands) {
+      expect(parseServerMessage(JSON.stringify({ type: 'command', command }))).toEqual({
+        type: 'command',
+        command,
+      });
+    }
+  });
+
+  it('give the attach the scripts the project settings describe', () => {
+    const project = ProjectSchema.parse(bodies.project);
+    expect(settingsArtifacts.commands[0]).toMatchObject({
+      kind: 'session.attach',
+      scripts: toRunnerScripts(project.settings.scripts),
+    });
+  });
+
+  it('parse the bodies unchanged', () => {
+    const same: [string, { parse: (value: unknown) => unknown }][] = [
+      ['project', ProjectSchema],
+      ['updateProjectRequest', UpdateProjectRequestSchema],
+      ['agentSettingsApiError', AgentSettingsApiErrorSchema],
+      ['environmentList', EnvironmentVariableListSchema],
+      ['putEnvironmentVariableRequest', PutEnvironmentVariableRequestSchema],
+      ['importEnvironmentRequest', ImportEnvironmentRequestSchema],
+      ['environmentApiError', EnvironmentApiErrorSchema],
+      ['runnerEnvironmentRequest', RunnerEnvironmentRequestSchema],
+      ['runnerEnvironmentResponse', RunnerEnvironmentResponseSchema],
+      ['runnerEnvironmentError', RunnerEnvironmentErrorSchema],
+      ['cueList', CueListSchema],
+      ['createCueRequest', CreateCueRequestSchema],
+      ['cueRunAccepted', CueRunAcceptedSchema],
+      ['cueApiError', CueApiErrorSchema],
+      ['automation', AutomationSchema],
+      ['createAutomationRequest', CreateAutomationRequestSchema],
+      ['automationRunPage', AutomationRunPageSchema],
+      ['schedulePreviewRequest', SchedulePreviewRequestSchema],
+      ['schedulePreview', SchedulePreviewSchema],
+      ['automationApiError', AutomationApiErrorSchema],
+      ['artifactPage', ArtifactPageSchema],
+      ['artifactUploadError', ArtifactUploadErrorSchema],
+    ];
+    expect(same.map(([name]) => name).sort()).toEqual(Object.keys(bodies).sort());
+    for (const [name, schema] of same)
+      expect(schema.parse(bodies[name]), name).toEqual(bodies[name]);
+  });
+
+  it('apply the settings change to the stored settings', () => {
+    const project = ProjectSchema.parse(bodies.project);
+    const request = UpdateProjectRequestSchema.parse(bodies.updateProjectRequest);
+    const after = applyProjectSettingsPatch(project.settings, request.settings ?? {});
+    expect(ProjectSettingsSchema.parse(after)).toEqual(after);
+    expect(after.workerAutomation.autoReview).toBe(true);
+    expect(after.scripts.setup).toEqual(project.settings.scripts.setup);
   });
 });

@@ -261,6 +261,33 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     },
     'browser.agent_browsing': { active: true, turnId: ID },
     'browser.closed': { reason: 'crashed' },
+    'script.started': {
+      runId: ID,
+      origin: { kind: 'cue', commandId: UUID, cueId: UUID },
+      title: 't',
+      command: 'c',
+      timeLimitMinutes: 30,
+    },
+    'script.finished': {
+      runId: ID,
+      outcome: 'interrupted',
+      exitCode: null,
+      durationMs: 0,
+      output: '',
+      truncated: true,
+      blobKey: null,
+    },
+    'artifact.created': {
+      artifact: {
+        id: UUID,
+        name: 'n',
+        mediaType: 'application/octet-stream',
+        size: 1,
+        sha256: 'c'.repeat(64),
+      },
+      turnId: ID,
+      toolCallId: null,
+    },
     'permission.requested': {
       turnId: ID,
       requestId: ID,

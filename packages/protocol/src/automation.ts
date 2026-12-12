@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { hasDefinedField, IdSchema, MAX_SESSION_TITLE_LENGTH } from './common.js';
+import {
+  hasDefinedField,
+  IdSchema,
+  MAX_AUTOMATION_NAME_LENGTH,
+  MAX_SESSION_TITLE_LENGTH,
+} from './common.js';
 import type { SessionEvent } from './events.js';
 import { GitRefTextSchema, GitShaSchema } from './git.js';
 import { SESSION_ROLE_LABELS } from './session-meta.js';
@@ -189,12 +194,18 @@ export type WorkerWaitingReason = z.infer<typeof WorkerWaitingReasonSchema>;
  *   `title` is the worker's title then, so the line reads without a lookup;
  *   `notificationId` names the `needs_input` notification the server
  *   created for the user at the same time, or is null. The orchestrator's
- *   chat shows a line that links to the worker.
+ *   chat shows a line that links to the worker;
+ * - `automation`: the prompt of a run (`runId`) of the scheduled automation
+ *   `automationId` (see `scheduled-automations.ts`), the first prompt of
+ *   the worker session the run created. `name` is the automation's name
+ *   then, so the line reads without a lookup.
  *
  * The server sends a source only to a runner that announced `prompt.source`
- * (an older runner would drop it and record the prompt as the user's), and
- * the last two kinds only to one that also announced `orchestrator.prompts`
- * (a runner cannot parse a command whose source it does not know).
+ * (an older runner would drop it and record the prompt as the user's), the
+ * `orchestrator` and `worker_waiting` kinds only to one that also announced
+ * `orchestrator.prompts`, and `automation` only to one that also announced
+ * `automation.prompts` (a runner cannot parse a command whose source it does
+ * not know).
  */
 export const PromptSourceSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -248,6 +259,15 @@ export const PromptSourceSchema = z.discriminatedUnion('kind', [
     /** The user's `needs_input` notification about the same wait, or null. */
     notificationId: IdSchema.nullable(),
   }),
+  z.object({
+    kind: z.literal('automation'),
+    /** The scheduled automation. */
+    automationId: IdSchema,
+    /** The run that created the session. */
+    runId: IdSchema,
+    /** The automation's name when the run started. */
+    name: z.string().min(1).max(MAX_AUTOMATION_NAME_LENGTH),
+  }),
 ]);
 
 /** The source of a prompt the user did not type, see {@link PromptSourceSchema}. */
@@ -264,6 +284,7 @@ export const PROMPT_SOURCE_KINDS = [
   'review_request',
   'orchestrator',
   'worker_waiting',
+  'automation',
 ] as const satisfies readonly PromptSourceKind[];
 
 /**
@@ -273,6 +294,14 @@ export const PROMPT_SOURCE_KINDS = [
 export const ORCHESTRATOR_PROMPT_SOURCE_KINDS = [
   'orchestrator',
   'worker_waiting',
+] as const satisfies readonly PromptSourceKind[];
+
+/**
+ * Source kinds a runner knows only when it announced `automation.prompts`,
+ * on top of `prompt.source`.
+ */
+export const AUTOMATION_PROMPT_SOURCE_KINDS = [
+  'automation',
 ] as const satisfies readonly PromptSourceKind[];
 
 /**
@@ -311,7 +340,8 @@ export function isAutoFixSource(source: PromptSource | null | undefined): source
  * the message itself after it.
  *
  * @param source - The prompt's source.
- * @returns For example "CI failed on PR #95", or "speed-trap needs your input".
+ * @returns For example "CI failed on PR #95", "speed-trap needs your input",
+ *   or "Scheduled run: Nightly triage".
  */
 export function promptSourceLabel(source: PromptSource): string {
   switch (source.kind) {
@@ -325,6 +355,8 @@ export function promptSourceLabel(source: PromptSource): string {
       return `Review requested for PR #${String(source.pullRequestNumber)}`;
     case 'orchestrator':
       return SESSION_ROLE_LABELS.orchestrator;
+    case 'automation':
+      return `Scheduled run: ${source.name}`;
     case 'worker_waiting':
       switch (source.reason) {
         case 'needs_input':

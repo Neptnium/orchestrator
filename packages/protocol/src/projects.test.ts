@@ -13,6 +13,7 @@ import {
   ProjectListSchema,
   ProjectSchema,
   ProjectScopeSchema,
+  ProjectSettingsSchema,
   sessionSlug,
   UpdateProjectRequestSchema,
   workerBranchName,
@@ -35,7 +36,8 @@ describe('project schemas', () => {
       createdAt: TS,
       updatedAt: TS,
     });
-    expect(project.settings).toEqual({});
+    expect(project.settings).toEqual(ProjectSettingsSchema.parse({}));
+    expect(project.defaultBranchAuto).toBe(false);
     expect(project.archivedAt).toBeNull();
     expect(ProjectListSchema.parse([project])).toEqual([project]);
     expect(ProjectSchema.safeParse({ ...project, id: 'x' }).success).toBe(false);

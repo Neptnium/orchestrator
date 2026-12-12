@@ -4,7 +4,9 @@
  * projects, the board, the project stream, the composer's settings, the
  * rich timeline, the workspace RPC, usage meters, git credentials, pull
  * requests, session automation, the activity timeline, reviews,
- * notifications, the orchestrator agent's tools and the live browser.
+ * notifications, the orchestrator agent's tools, the live browser, project
+ * settings, scripts, environment variables, cues, scheduled automations and
+ * artifacts.
  *
  * @packageDocumentation
  */
@@ -12,11 +14,14 @@ export * from './activity.js';
 export * from './agent.js';
 export * from './api.js';
 export * from './approval.js';
+export * from './artifacts.js';
 export * from './attachments.js';
 export * from './automation.js';
 export * from './board.js';
 export * from './browser.js';
 export * from './common.js';
+export * from './cues.js';
+export * from './environment.js';
 export * from './events.js';
 export * from './frames.js';
 export * from './git.js';
@@ -24,6 +29,7 @@ export * from './naming.js';
 export * from './notifications.js';
 export * from './orchestrator.js';
 export * from './permission.js';
+export * from './project-settings.js';
 export * from './project-stream.js';
 export * from './projects.js';
 export * from './prompt-queue.js';
@@ -31,6 +37,8 @@ export * from './pull-requests.js';
 export * from './redaction.js';
 export * from './reviews.js';
 export * from './runner.js';
+export * from './scheduled-automations.js';
+export * from './scripts.js';
 export * from './session-meta.js';
 export * from './status.js';
 export * from './timeline.js';

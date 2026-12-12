@@ -400,6 +400,10 @@ describe('capabilities', () => {
       'orchestrator.tools',
       'orchestrator.prompts',
       'browser',
+      'scripts',
+      'environment',
+      'artifacts',
+      'automation.prompts',
     ]);
   });
 

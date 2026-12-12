@@ -62,6 +62,12 @@ const workerWaiting: PromptSource = {
   reason: 'needs_input',
   notificationId: C,
 };
+const automationRun = {
+  kind: 'automation',
+  automationId: C,
+  runId: C,
+  name: 'Nightly triage',
+};
 const everySource = [
   ciFailure,
   mergeConflict,
@@ -69,6 +75,7 @@ const everySource = [
   reviewRequest,
   orchestratorMessage,
   workerWaiting,
+  automationRun,
 ];
 
 describe('session automation toggles', () => {

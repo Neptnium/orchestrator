@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_PROJECT_SETTINGS,
   PROJECT_SSE_EVENT_NAMES,
   ProjectSessionFrameSchema,
   ProjectSessionRemovedFrameSchema,
@@ -47,7 +48,7 @@ describe('project stream', () => {
       archivedSessionCount: 1,
     });
     expect(snapshot.sessions[0]?.activity).toBe('idle');
-    expect(snapshot.project?.settings).toEqual({});
+    expect(snapshot.project?.settings).toEqual(DEFAULT_PROJECT_SETTINGS);
     expect(
       ProjectSnapshotSchema.parse({ project: null, sessions: [], archivedSessionCount: 0 }).project,
     ).toBeNull();
