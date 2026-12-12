@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { click, cleanup } from '../../../test/dom';
@@ -6,6 +7,7 @@ import { workerBySlug, type MockResponse } from '../../../test/fixtures/v2';
 import { FIXTURE_SETUP_TOKEN } from '../../../test/fixtures/v2/auth/setup.ts';
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -102,6 +104,19 @@ describe('first-run setup', () => {
     });
     expect(router.state.location.pathname).toBe('/login');
     expect(named('button', 'Log in')).not.toBeNull();
+  });
+
+  it('opens the login page when the browser is offline (the setup check cannot pause it)', async () => {
+    let offline = false;
+    const { router } = await renderApp({
+      route: '/',
+      respond: () => (offline ? Promise.reject(new TypeError('Failed to fetch')) : undefined),
+    });
+    offline = true;
+    onlineManager.setOnline(false);
+    click(named<HTMLButtonElement>('button', 'Log out')!);
+    await waitFor(() => router.state.location.pathname === '/login');
+    await waitFor(() => named('button', 'Log in'));
   });
 
   it('checks the length and the confirmation before sending anything', async () => {

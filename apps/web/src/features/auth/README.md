@@ -8,8 +8,8 @@ expired logins. `AccountFooter` shows the account and provides the logout button
 ## First-run setup
 
 The login route's `beforeLoad` (`redirectToSetupWhenNeeded` in
-`setup-route.tsx`) asks `GET /api/setup` (never cached, not retried) and
-opens `/setup` instead while the server has no account; every way to the
+`setup-route.tsx`) asks `GET /api/setup` (never cached, not retried, sent even
+offline so it cannot pause) and opens `/setup` instead while the server has no account; every way to the
 login page (the login guard, the 401 handler, logout) passes there. When the
 answer cannot be read, the login page opens as before. `/setup` sends to the
 login page once an account exists. `SetupPage` takes the one-time token from
