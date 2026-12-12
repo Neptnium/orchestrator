@@ -84,7 +84,7 @@ export interface FakePullRequest {
   merged: boolean;
   draft: boolean;
   user: string | null;
-  head: { ref: string; sha: string; owner: string };
+  head: { ref: string; sha: string; owner: string; name: string };
   base: { ref: string; sha: string };
   createdAt: string;
   updatedAt: string;
@@ -417,7 +417,12 @@ export class FakeGitHub {
   /** Adds a pull request whose mergeability is already computed (clean, unless given). */
   addPullRequest(
     repository: FakeRepository,
-    input: { head: string; base?: string; title?: string } & Partial<
+    input: {
+      head: string;
+      headRepository?: FakeRepository;
+      base?: string;
+      title?: string;
+    } & Partial<
       Pick<
         FakePullRequest,
         | 'body'
@@ -432,6 +437,7 @@ export class FakeGitHub {
     >,
   ): FakePullRequest {
     const base = input.base ?? repository.defaultBranch;
+    const headRepository = input.headRepository ?? repository;
     const now = this.timestamp();
     const closed = input.state === 'closed' || input.merged === true;
     const pull: FakePullRequest = {
@@ -445,8 +451,9 @@ export class FakeGitHub {
       user: input.user === undefined ? 'octocat' : input.user,
       head: {
         ref: input.head,
-        sha: repository.branches.get(input.head) ?? this.addBranch(repository, input.head),
-        owner: repository.owner,
+        sha: headRepository.branches.get(input.head) ?? this.addBranch(headRepository, input.head),
+        owner: headRepository.owner,
+        name: headRepository.name,
       },
       base: { ref: base, sha: repository.branches.get(base) ?? this.addBranch(repository, base) },
       createdAt: now,
@@ -1068,7 +1075,12 @@ export class FakeGitHub {
       return invalid([{ resource: 'PullRequest', field: 'base', code: 'invalid' }]);
     }
     const existing = repository.pulls.find(
-      (pull) => pull.state === 'open' && pull.head.ref === ref && pull.base.ref === base,
+      (pull) =>
+        pull.state === 'open' &&
+        same(pull.head.owner, repository.owner) &&
+        same(pull.head.name, repository.name) &&
+        pull.head.ref === ref &&
+        pull.base.ref === base,
     );
     if (existing !== undefined) {
       return invalid([
@@ -1186,6 +1198,7 @@ export class FakeGitHub {
     details: boolean,
   ): Record<string, unknown> {
     const repo = this.repositoryJson(repository);
+    const headRepository = this.findRepository(pull.head.owner, pull.head.name);
     const computed = pull.mergeabilityComputed && !pull.merged;
     return {
       id: pull.id,
@@ -1196,7 +1209,11 @@ export class FakeGitHub {
       body: pull.body,
       draft: pull.draft,
       user: pull.user === null ? null : { login: pull.user },
-      head: { ref: pull.head.ref, sha: pull.head.sha, repo },
+      head: {
+        ref: pull.head.ref,
+        sha: pull.head.sha,
+        repo: headRepository === undefined ? null : this.repositoryJson(headRepository),
+      },
       base: { ref: pull.base.ref, sha: pull.base.sha, repo },
       created_at: pull.createdAt,
       updated_at: pull.updatedAt,

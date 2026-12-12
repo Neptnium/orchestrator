@@ -25,8 +25,8 @@ import { type Kysely, sql } from 'kysely';
  * - `session_pull_request_admissions` holds one row per request of a
  *   session's agent that the server let through to the git host, written
  *   before the host is asked. The rows of the last minutes are the quota of
- *   the session: a request that is retried keeps its row, and a request
- *   that was refused has none.
+ *   the session: only retries of the admitted event keep its place, and
+ *   a request that was refused has none.
  * - The unique index on `runner_commands` allows one answer
  *   (`session.link_pull_request` or `session.fail_pull_request`) per
  *   session and `requestId`: an agent's request is answered once, whatever
@@ -85,6 +85,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create table session_pull_request_admissions (
       session_id uuid not null references sessions (id) on delete cascade,
       request_id text not null,
+      event_seq integer not null check (event_seq >= 1),
       admitted_at timestamptz not null default now(),
       primary key (session_id, request_id)
     );

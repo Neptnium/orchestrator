@@ -230,10 +230,10 @@ Code: `apps/server/src/pull-requests/`.
   (`findPullRequestsByHead`) come from GitHub each time. `branch.pushed`
   events are written by a sandbox; the server records them in
   `session_branches` as a hint and decides nothing from them.
-- **Idempotent.** An open pull request of the branch is linked, not
-  duplicated (the one that targets the default branch when there are
-  several). A creation GitHub refuses because another request opened it a
-  moment before ends the same way.
+- **Idempotent.** The server looks for an open pull request whose head
+  matches the session repository's owner, name and branch. If several
+  match, it prefers the one targeting the default branch. The same lookup
+  handles a creation GitHub refuses because another request already opened it.
 - **One answer per request.** The agent's request is handled by a job
   enqueued in the transaction that stores its event, and answered with a
   `session.link_pull_request` or `session.fail_pull_request` command: the
@@ -251,9 +251,9 @@ Code: `apps/server/src/pull-requests/`.
   GitHub. A request takes its place before GitHub is asked: a row of
   `session_pull_request_admissions`, written in one transaction under a lock
   of the session, so two requests handled at the same moment cannot both
-  take the last place. It keeps that row when the job retries it, so a
-  failing GitHub costs one place per request, not none and not one per
-  attempt. A refused request has no row: the time a refusal names is the
+  take the last place. Only retries of the event that reserved a place
+  can reuse it. Another event with the same request ID is dropped. A
+  refused request has no row: the time a refusal names is the
   time a place is free again, whatever was asked meanwhile. Rows are dated
   by the database, not by what events say. The user's route has no such
   limit, and still opens the pull request of a session that ended or whose
@@ -346,9 +346,9 @@ Every failure is a `GitHostError` with a `kind`:
   that restarts has forgotten every token it issued, while those tokens stay
   valid for the rest of their hour and a sandbox can still deliver output
   that quotes them. So installation tokens are also recognised by their
-  shape (`GITHUB_INSTALLATION_TOKEN_FORMAT`, registered when the provider is
-  created): `ghs_` followed by a run of token characters, whoever issued the
-  token and whenever. That covers both forms GitHub issues, the 40 character
+  shape (`GITHUB_INSTALLATION_TOKEN_FORMAT`, registered at startup even with
+  `ORCH_GIT_HOST=none`): `ghs_` followed by a run of token characters. That
+  covers both forms GitHub issues, the 40 character
   one and, since 2026, `ghs_<app id>_<JWT>` of about 520 characters; the
   rule assumes no length, as GitHub asks. It applies wherever the values do:
   log lines, every event before it is stored (so an event resent after a

@@ -283,13 +283,15 @@ export interface SessionPullRequestLinksTable {
  *
  * @remarks
  * Written before the git host is asked, one row per session and request id:
- * the rows of the last minutes are the session's quota. A retried request
- * finds its row and keeps its place; a refused request has none.
+ * the rows of the last minutes are the session's quota. Only retries of
+ * the admitted event keep its place.
  */
 export interface SessionPullRequestAdmissionsTable {
   session_id: string;
   /** The agent's request id, from its `pull_request.requested` event. */
   request_id: string;
+  /** Sequence of the event that took this place. */
+  event_seq: number;
   admitted_at: GeneratedTimestamp;
 }
 

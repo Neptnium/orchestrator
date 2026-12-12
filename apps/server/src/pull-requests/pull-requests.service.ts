@@ -292,12 +292,13 @@ export class PullRequestsService {
       .where('id', '=', data.sessionId)
       .executeTakeFirst();
     if (session === undefined) return;
-    const admitted = await this.admit(session.id, requestId);
+    const admitted = await this.admit(session.id, requestId, data.seq);
     if (admitted !== true) {
       this.logger.warn('pull request request not handled', {
         sessionId: session.id,
         requestId,
-        reason: admitted === false ? 'no live runner announcing pull_requests' : admitted.code,
+        reason:
+          admitted === false ? 'no eligible runner or duplicate request event' : admitted.code,
       });
       if (admitted !== false) await this.fail(session, requestId, admitted);
       return;
@@ -407,7 +408,7 @@ export class PullRequestsService {
   }
 
   /**
-   * Reads the open pull request of a branch, if it has one.
+   * Reads an open pull request whose head belongs to the session repository.
    *
    * @param repository - The repository.
    * @param head - The session's branch.
@@ -426,7 +427,18 @@ export class PullRequestsService {
       { branch: head, state: 'open' },
       { signal },
     );
-    const pull = pulls.find((candidate) => candidate.base.ref === base) ?? pulls[0];
+    const owner = repository.owner.toLowerCase();
+    const name = repository.name.toLowerCase();
+    const sameRepository = pulls.filter((candidate) => {
+      const source = candidate.head.repository;
+      return (
+        source !== null &&
+        source.owner.toLowerCase() === owner &&
+        source.name.toLowerCase() === name
+      );
+    });
+    const pull =
+      sameRepository.find((candidate) => candidate.base.ref === base) ?? sameRepository[0];
     if (pull === undefined) return null;
     return this.gitHost.getPullRequest(repository, pull.number, { signal });
   }
@@ -569,19 +581,21 @@ export class PullRequestsService {
    * @remarks
    * The place is taken here, before the git host is asked, in one
    * transaction under a lock of the session: two requests handled at the
-   * same moment cannot both take the last one. It is taken once per request:
-   * an attempt that fails and is retried finds its row and goes on, so a
-   * failing host costs the quota one place per request, not none. Only
-   * these rows are counted, on the database's clock: a request that was
-   * refused has none, so the time a refusal names is the time a place is
-   * free again, whatever was asked meanwhile.
+   * same moment cannot both take the last one. Only the event that reserved
+   * a place can reuse it on a retry. The quota counts only admitted rows
+   * on the database's clock, so refusals cannot extend the wait.
    *
    * @param sessionId - Session.
    * @param requestId - The agent's request.
-   * @returns True to handle it; false to drop it (no live runner that
-   *   announced `pull_requests`); or the `rate_limited` failure to answer.
+   * @param eventSeq - Sequence of the request event.
+   * @returns True to handle it; false to drop it (no eligible runner or
+   *   duplicate event); or the `rate_limited` failure to answer.
    */
-  private admit(sessionId: string, requestId: string): Promise<boolean | PullRequestFailure> {
+  private admit(
+    sessionId: string,
+    requestId: string,
+    eventSeq: number,
+  ): Promise<boolean | PullRequestFailure> {
     return this.db.transaction().execute(async (tx) => {
       if ((await this.runnerOf(tx, sessionId)) === null) return false;
       await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.pull_request.${sessionId}`}, 0))`.execute(
@@ -589,11 +603,11 @@ export class PullRequestsService {
       );
       const held = await tx
         .selectFrom('session_pull_request_admissions')
-        .select('request_id')
+        .select('event_seq')
         .where('session_id', '=', sessionId)
         .where('request_id', '=', requestId)
         .executeTakeFirst();
-      if (held !== undefined) return true;
+      if (held !== undefined) return held.event_seq === eventSeq;
       const recent = await tx
         .selectFrom('session_pull_request_admissions')
         .select((eb) => [
@@ -619,7 +633,7 @@ export class PullRequestsService {
       }
       await tx
         .insertInto('session_pull_request_admissions')
-        .values({ session_id: sessionId, request_id: requestId })
+        .values({ session_id: sessionId, request_id: requestId, event_seq: eventSeq })
         .execute();
       return true;
     });

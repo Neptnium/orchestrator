@@ -1088,7 +1088,7 @@ describe('git credentials on a server with a GitHub App', () => {
 // Last in this file: it replaces the server's modules to start a second
 // server as a new process would, with a registry that knows no value yet.
 describe('git credentials across a server restart', () => {
-  it('keeps a token issued before the restart out of the history, though it forgot its value', async () => {
+  it.each(['github', 'none'] as const)('redacts after restart with %s', async (provider) => {
     const fake = await FakeGitHub.start({ webOrigin: 'https://github.example' });
     fake.addInstallation({ account: 'acme' });
     fake.addRepository({ owner: 'acme', name: 'widgets' });
@@ -1165,7 +1165,11 @@ describe('git credentials across a server restart', () => {
       const { JsonLogger } = await import('../src/common/logger.js');
       const registry = (await import('../src/common/secrets.js')).secrets;
       expect(registry).not.toBe(secrets);
-      after = await fresh.startServer(config, sandboxes, new JsonLogger(config.logLevel));
+      const restarted = {
+        ...config,
+        gitHost: provider === 'none' ? ({ provider } as const) : config.gitHost,
+      };
+      after = await fresh.startServer(restarted, sandboxes, new JsonLogger(config.logLevel));
       expect(registry.redact(marker)).toBe(marker);
 
       // The token is still valid on the host.

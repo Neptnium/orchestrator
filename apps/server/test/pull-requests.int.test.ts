@@ -857,6 +857,23 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     });
   });
 
+  it('opens and reuses a pull request from the session repository despite a same-owner fork', async () => {
+    const from = await worker('same branch name in a fork');
+    push(from);
+    const fork = fake.addRepository({ owner: widgets.owner, name: 'widgets-fork' });
+    const foreign = fake.addPullRequest(widgets, { head: from.branch, headRepository: fork });
+
+    const response = await open(from.id, { title: 'feat: from the session repository' });
+    expect(response.status).toBe(201);
+    const created = PullRequestDetailSchema.parse(await response.json());
+    expect(created.number).not.toBe(foreign.number);
+    expect(await link(from.id)).toMatchObject([{ number: created.number, origin: 'user' }]);
+
+    const again = await open(from.id, { title: 'feat: same session again' });
+    expect(again.status).toBe(200);
+    expect(PullRequestDetailSchema.parse(await again.json()).number).toBe(created.number);
+  });
+
   it('refuses what is not a worker with a branch, and what is not a request', async () => {
     const reviewer = await attached({ name: 'reviews', projectId: project.id, role: 'reviewer' });
     const forbidden = await open(reviewer.id, { title: 'feat: no' });
@@ -1120,6 +1137,32 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     // Its last attempt, the host being back, answers it.
     await pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(3));
     expect(await codes(from.id)).toEqual(['rate_limited', 'no_branch']);
+  });
+
+  it('only lets the admitted event reuse a pull request reservation', async () => {
+    const from = await worker('repeats a request id while its job is waiting to retry');
+    const pullRequests = server.app.get(PullRequestsService);
+    const original = { sessionId: from.id, seq: 2 };
+    const duplicate = { sessionId: from.id, seq: 3 };
+    await storeRequest(from.id, original.seq, 'reused');
+    await storeRequest(from.id, duplicate.seq, 'reused');
+
+    fake.failNext({ method: 'GET', path: /\/pulls$/, status: 401, times: 10_000 });
+    try {
+      await expect(pullRequests.answerRequest(original, attempt(0))).rejects.toMatchObject({
+        code: 'host_unavailable',
+      });
+      expect(await answers(from.id)).toEqual([]);
+      const asked = fake.requests.length;
+      await pullRequests.answerRequest(duplicate, attempt(0));
+      expect(fake.requests).toHaveLength(asked);
+      expect(await answers(from.id)).toEqual([]);
+    } finally {
+      fake.clearFaults();
+    }
+
+    await pullRequests.answerRequest(original, attempt(1));
+    expect(await codes(from.id)).toEqual(['no_branch']);
   });
 
   it('admits exactly the quota when requests are handled at the same moment', async () => {

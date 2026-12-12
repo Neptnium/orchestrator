@@ -104,11 +104,9 @@ describe('GitHubGitHostProvider: repository credentials', () => {
     expect(fake.requests).toHaveLength(0);
   });
 
-  it('says what its tokens look like, in every form the host issues them', async () => {
+  it('recognises every form of installation token the host issues', async () => {
     const provider = github();
-    expect(provider.credentialFormats).toEqual([GITHUB_INSTALLATION_TOKEN_FORMAT]);
-    const [format] = provider.credentialFormats;
-    if (format === undefined) throw new Error('missing format');
+    const format = GITHUB_INSTALLATION_TOKEN_FORMAT;
     for (const tokenFormat of ['legacy', 'stateless'] as const) {
       fake.tokenFormat = tokenFormat;
       const { token } = await provider.issueRepositoryCredential({

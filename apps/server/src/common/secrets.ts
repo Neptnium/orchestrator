@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { REDACTED, SECRET_ENV_NAMES, SecretRedactor, type SessionEventType } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import { privateKeySecretParts } from '../github/github-app-key.js';
+import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
 
 /**
  * What a kind of credential looks like, for redaction that does not depend
@@ -285,19 +286,21 @@ function withFlag(flags: string, flag: string, present: boolean): string {
  * @remarks
  * Filled at start with the secrets the server holds (agent credentials, the
  * admin password, the database password, the git host's private key and
- * webhook secret) and with the formats of the credentials its git host
- * issues, then with every repository token the git host issues, and applied
+ * webhook secret) and with known credential formats, then with every
+ * repository token the git host issues, and applied
  * to every log line (`JsonLogger`) and to every event received from a
  * runner before it is stored (`EventLogService`).
  */
 export const secrets = new ServerSecrets();
 
 /**
- * Registers the secret values of a configuration.
+ * Registers configured secret values and known credential formats.
  *
  * @param config - Server configuration.
  */
 export function registerConfigSecrets(config: AppConfig): void {
+  // A token issued before a restart can still be valid with the host disabled.
+  secrets.addFormat(GITHUB_INSTALLATION_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
   secrets.add(config.admin?.password);
   secrets.add(config.push.encryptionKey);

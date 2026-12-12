@@ -1,5 +1,3 @@
-import type { SecretFormat } from '../common/secrets.js';
-
 /** Injection token of the configured {@link GitHostProvider}. */
 export const GIT_HOST_PROVIDER = Symbol('GIT_HOST_PROVIDER');
 
@@ -435,15 +433,6 @@ export interface GitHostProvider {
 
   /** False when no git host is configured: every operation then fails with `not_configured`. */
   readonly configured: boolean;
-
-  /**
-   * What the credentials this host issues look like, so that the server can
-   * keep them out of its logs and of stored events without remembering
-   * their values: a server that restarts has forgotten the credentials it
-   * handed out, and they stay valid for the rest of their lifetime. Empty
-   * when no host is configured.
-   */
-  readonly credentialFormats: readonly SecretFormat[];
 
   /**
    * Names the repository a clone URL designates on this host, without

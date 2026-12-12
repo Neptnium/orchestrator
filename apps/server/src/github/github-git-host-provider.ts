@@ -26,11 +26,7 @@ import {
   type GitHubHttpOptions,
   type GitHubLogger,
 } from './github-http.js';
-import {
-  GITHUB_INSTALLATION_TOKEN_FORMAT,
-  GitHubInstallationTokens,
-  type GitHubPermissions,
-} from './github-installation-tokens.js';
+import { GitHubInstallationTokens, type GitHubPermissions } from './github-installation-tokens.js';
 import {
   CheckRunsPageSchema,
   CombinedStatusSchema,
@@ -133,8 +129,6 @@ export interface GitHubGitHostProviderOptions {
 export class GitHubGitHostProvider implements GitHostProvider {
   readonly name = 'github';
   readonly configured = true;
-  /** Installation access tokens: the only credential this provider issues. */
-  readonly credentialFormats = [GITHUB_INSTALLATION_TOKEN_FORMAT];
 
   private readonly http: GitHubHttp;
   private readonly tokens: GitHubInstallationTokens;
