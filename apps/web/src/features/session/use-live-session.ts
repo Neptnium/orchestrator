@@ -7,7 +7,7 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useSessionStream, type StreamState } from '../../lib/use-session-stream';
 import { meQuery } from '../auth/queries';
 import { sessionStreamPath } from './api';
@@ -23,6 +23,8 @@ export interface LiveSession {
   error: unknown;
   /** The events received so far, in seq order. */
   events: readonly SessionEvent[];
+  /** Last stored seq in the first stream snapshot, or null until it arrives. */
+  replayThrough: number | null;
   /** The folded events. */
   timeline: Timeline;
   /** Status to show: the snapshot's, or the one recomputed from events while loading. */
@@ -62,9 +64,13 @@ function patchList(
 export function useLiveSession(sessionId: string): LiveSession {
   const queryClient = useQueryClient();
   const { data: session, error } = useQuery(sessionQuery(sessionId));
+  const [replayThrough, setReplayThrough] = useState<number | null>(null);
   const stream = useSessionStream(sessionId, {
     url: (after) => sessionStreamPath(sessionId, after),
     onStatus: (detail) => {
+      // The server sends the initial snapshot before replay, including when
+      // history spans several event batches. Later snapshots can race live events.
+      setReplayThrough((first) => first ?? detail.lastSeq);
       queryClient.setQueryData(sessionKeys.session(sessionId), detail);
       queryClient.setQueryData<SessionSummary[]>(sessionKeys.sessions, (list) =>
         patchList(list, detail),
@@ -88,6 +94,7 @@ export function useLiveSession(sessionId: string): LiveSession {
     session,
     error,
     events: stream.events,
+    replayThrough,
     timeline,
     status: session?.status ?? timeline.status,
     activity: session?.activity ?? folded,

@@ -5,6 +5,7 @@ import { useNow } from '../../../lib/use-now';
 import { cx } from '../../../ui/cx';
 import { ThinkingIndicator } from '../../../ui/ThinkingIndicator';
 import type { Timeline, TimelineItem } from './items';
+import { TimelineAnnouncements, type TimelineAnnouncementsProps } from './TimelineAnnouncements';
 import { TimelineRow } from './TimelineRow';
 import { isEmptyItem, isTurnStep, turnFolds, type TurnFold } from './turn-fold';
 
@@ -102,6 +103,8 @@ export interface ChatTimelineProps {
   queued: readonly QueuedPrompt[];
   /** Current session status. */
   status: SessionStatus;
+  /** Live stream context, supplied by the session page to skip announcements during replay. */
+  live?: Omit<TimelineAnnouncementsProps, 'items'>;
   /** Opens the Review panel from a files card; null (or absent) when there is none. */
   onReview?: (() => void) | null;
 }
@@ -125,6 +128,7 @@ export function ChatTimeline({
   timeline,
   queued,
   status,
+  live,
   onReview = null,
 }: ChatTimelineProps) {
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
@@ -139,35 +143,38 @@ export function ChatTimeline({
 
   const rows = visibleRows(timeline.items, folds, openTurns);
   return (
-    <ol className="m-0 flex list-none flex-col gap-3 p-0">
-      {rows.map(({ item, head }, index) => (
-        <li
-          key={item.key}
-          className={cx('min-w-0', item.kind === 'user-message' && index > 0 && 'pt-3')}
-        >
-          <TimelineRow
-            sessionId={sessionId}
-            item={item}
-            steps={head?.steps}
-            expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
-            onToggleTurn={head === undefined ? undefined : toggleTurn}
-            onReview={item.kind === 'files-changed' ? onReview : undefined}
-          />
-        </li>
-      ))}
-      {queued.map((prompt) => (
-        <li key={prompt.commandId} className="min-w-0 pt-3">
-          <QueuedBubble text={prompt.text} />
-        </li>
-      ))}
-      {timeline.activeTurnId !== null && (
-        <li className="min-w-0 pt-1">
-          <TurnActivity
-            waiting={status === 'waiting_permission'}
-            startedAt={timeline.activeTurnStartedAt}
-          />
-        </li>
-      )}
-    </ol>
+    <>
+      {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
+      <ol className="m-0 flex list-none flex-col gap-3 p-0">
+        {rows.map(({ item, head }, index) => (
+          <li
+            key={item.key}
+            className={cx('min-w-0', item.kind === 'user-message' && index > 0 && 'pt-3')}
+          >
+            <TimelineRow
+              sessionId={sessionId}
+              item={item}
+              steps={head?.steps}
+              expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
+              onToggleTurn={head === undefined ? undefined : toggleTurn}
+              onReview={item.kind === 'files-changed' ? onReview : undefined}
+            />
+          </li>
+        ))}
+        {queued.map((prompt) => (
+          <li key={prompt.commandId} className="min-w-0 pt-3">
+            <QueuedBubble text={prompt.text} />
+          </li>
+        ))}
+        {timeline.activeTurnId !== null && (
+          <li className="min-w-0 pt-1">
+            <TurnActivity
+              waiting={status === 'waiting_permission'}
+              startedAt={timeline.activeTurnStartedAt}
+            />
+          </li>
+        )}
+      </ol>
+    </>
   );
 }

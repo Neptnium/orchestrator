@@ -177,7 +177,7 @@ export interface SessionPageProps {
  * @returns The page.
  */
 export function SessionPage({ sessionId }: SessionPageProps) {
-  const { session, error, events, timeline, status, activity, streamState } =
+  const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
   useWorkspaceAutoRefresh(sessionId);
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
@@ -271,6 +271,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
                 timeline={shown}
                 queued={NOT_IN_CONVERSATION}
                 status={status}
+                live={{ events, replayThrough }}
                 onReview={onReview}
               />
             </div>
@@ -278,7 +279,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
           <div className="flex-none px-7 pb-5 mobile:px-3 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
             <div className="relative mx-auto w-full max-w-chat">
               {unseen && <JumpToLatest onJump={jumpToLatest} />}
-              <TaskStrip tasks={timeline.tasks} />
+              <TaskStrip sessionId={sessionId} status={status} tasks={timeline.tasks} />
               <SessionComposer
                 sessionId={sessionId}
                 session={session}
