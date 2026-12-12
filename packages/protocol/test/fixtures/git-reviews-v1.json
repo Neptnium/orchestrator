@@ -398,7 +398,8 @@
     "gitCredentialRequest": {
       "requestId": "5d1e6a1d-0000-4000-8000-000000000001",
       "operation": "push",
-      "repoUrl": "https://github.com/example/cctf-2.git"
+      "repoUrl": "https://github.com/example/cctf-2.git",
+      "fresh": false
     },
     "gitCredentialError": {
       "statusCode": 403,

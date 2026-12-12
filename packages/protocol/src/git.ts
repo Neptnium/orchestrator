@@ -252,6 +252,16 @@ export function runnerGitCredentialPath(sessionId: string): string {
  * issues credentials for the session's own repository only, and refuses a
  * request about another one (`repository_mismatch`), see
  * {@link decideGitCredential}.
+ *
+ * `fresh` says that git rejected the credential the runner held for this
+ * repository and operation (git called its helper's `erase`, see
+ * {@link mustEvictGitCredential}): the server then issues a new credential
+ * and never one it has cached, which could be the rejected one. A runner
+ * sets it on the first request after such an eviction only. The server
+ * issues at most one fresh credential per session and operation in
+ * {@link GIT_CREDENTIAL_FRESH_INTERVAL_MS}, and answers `rate_limited` (with
+ * `retryAt`) to a sooner one, so a sandbox cannot make it ask the git host
+ * for tokens in a loop.
  */
 export const GitCredentialRequestSchema = z.object({
   /** Correlation id chosen by the runner; echoed in the answer, and the only thing either side logs. */
@@ -259,10 +269,18 @@ export const GitCredentialRequestSchema = z.object({
   operation: GitCredentialOperationSchema,
   /** Repository git asks about. */
   repoUrl: RepoUrlSchema,
+  /** True when git rejected the credential the runner held; default false. */
+  fresh: z.boolean().default(false),
 });
 
-/** A git credential request. */
+/** A git credential request, as the server reads it. */
 export type GitCredentialRequest = z.infer<typeof GitCredentialRequestSchema>;
+
+/**
+ * Shortest interval between two fresh credentials (`fresh: true`) the server
+ * issues for one session and operation, in milliseconds.
+ */
+export const GIT_CREDENTIAL_FRESH_INTERVAL_MS = 60_000;
 
 /** Longest credential username or token, in characters. */
 export const MAX_GIT_CREDENTIAL_LENGTH = 4096;
@@ -298,7 +316,8 @@ function hasNoControlCharacter(value: string): boolean {
  *   to git through a credential helper, in memory;
  * - never hand it to git for another repository than the one it was asked
  *   for, nor after `expiresAt` ({@link canReuseGitCredential}): git sends
- *   what its helper answers to the host it asked about.
+ *   what its helper answers to the host it asked about;
+ * - drop it when git says the host rejected it ({@link mustEvictGitCredential}).
  *
  * This schema is the only place of the protocol that can carry it.
  */
@@ -341,8 +360,9 @@ export type GitCredentialResponse = z.infer<typeof GitCredentialResponseSchema>;
  *   goes on without a credential (a public repository still works).
  * - `repository_unavailable`: the server's identity on the git host cannot
  *   see the repository (the App is not installed on it).
- * - `rate_limited`: the git host's rate limit; the body's `retryAt` says
- *   when to ask again.
+ * - `rate_limited`: the git host's rate limit, or fresh credentials asked
+ *   more often than {@link GIT_CREDENTIAL_FRESH_INTERVAL_MS} allows; the
+ *   body's `retryAt` says when to ask again.
  * - `host_unavailable`: the git host failed or did not answer.
  * - `internal`: anything else.
  */
@@ -463,6 +483,43 @@ export function canReuseGitCredential(
     sameRepository(held.repoUrl, request.repoUrl) &&
     held.operation === request.operation &&
     isGitCredentialUsable(held.expiresAt, now, minValidityMs)
+  );
+}
+
+/** What git tells its credential helper to erase: a credential the host rejected. */
+export interface ErasedGitCredential {
+  /** Repository git used the credential for, built like the `repoUrl` of a request. */
+  repoUrl: string;
+  /** The rejected password, when git gives it; null otherwise. */
+  token: string | null;
+}
+
+/**
+ * Tells whether git's `erase` must evict a credential a runner holds.
+ *
+ * @remarks
+ * Git calls its helper's `erase` when the host rejected a credential, for
+ * example a token revoked before its `expiresAt`. {@link canReuseGitCredential}
+ * cannot see that: it would hand the rejected token out again until it
+ * nears expiry. So the helper never ignores `erase`: it drops the held
+ * credential when git erases the one of the same repository
+ * ({@link sameRepository}) with the same token, or of that repository without
+ * naming a password. An older token of the repository, already replaced,
+ * evicts nothing. The next `get` then finds nothing to reuse and asks the
+ * server, with `fresh: true`. Erasing is harmless for anyone who can call
+ * the helper: it only costs a request.
+ *
+ * @param held - Repository and token of the held credential.
+ * @param erased - What git asked to erase.
+ * @returns True when the held credential is the rejected one.
+ */
+export function mustEvictGitCredential(
+  held: Pick<HeldGitCredential, 'repoUrl'> & Pick<GitCredentialResponse, 'token'>,
+  erased: ErasedGitCredential,
+): boolean {
+  return (
+    sameRepository(held.repoUrl, erased.repoUrl) &&
+    (erased.token === null || erased.token === held.token)
   );
 }
 

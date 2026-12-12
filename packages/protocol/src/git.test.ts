@@ -6,6 +6,7 @@ import {
   decideGitCredential,
   GIT_CREDENTIAL_ERROR_CODES,
   GIT_CREDENTIAL_ERROR_HTTP_STATUS,
+  GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GIT_CREDENTIAL_MIN_VALIDITY_MS,
   type GitCredentialSessionInput,
   type HeldGitCredential,
@@ -23,6 +24,7 @@ import {
   MAX_GIT_CREDENTIAL_LENGTH,
   MAX_GIT_REF_LENGTH,
   MIN_SECRET_LENGTH,
+  mustEvictGitCredential,
   parseRunnerMessage,
   parseServerMessage,
   PushedCommitSchema,
@@ -193,7 +195,13 @@ describe('git credential route', () => {
 
   it('validates a request', () => {
     const request = { requestId: ID, operation: 'push', repoUrl: REPO };
-    expect(GitCredentialRequestSchema.parse(request)).toEqual(request);
+    expect(GitCredentialRequestSchema.parse(request)).toEqual({ ...request, fresh: false });
+    expect(GitCredentialRequestSchema.parse({ ...request, fresh: true })).toEqual({
+      ...request,
+      fresh: true,
+    });
+    expect(GitCredentialRequestSchema.safeParse({ ...request, fresh: 'yes' }).success).toBe(false);
+    expect(GitCredentialRequestSchema.safeParse({ ...request, fresh: null }).success).toBe(false);
     expect(GitCredentialRequestSchema.parse({ ...request, operation: 'fetch' }).operation).toBe(
       'fetch',
     );
@@ -218,7 +226,7 @@ describe('git credential route', () => {
       repository: { owner: 'other', name: 'private' },
       permissions: { contents: 'write', workflows: 'write' },
     });
-    expect(Object.keys(parsed).sort()).toEqual(['operation', 'repoUrl', 'requestId']);
+    expect(Object.keys(parsed).sort()).toEqual(['fresh', 'operation', 'repoUrl', 'requestId']);
   });
 
   it('validates a credential', () => {
@@ -562,5 +570,63 @@ describe('pushed commits and the evidence of a rewrite (review of PR 27)', () =>
         ],
       }),
     ).toBe(false);
+  });
+});
+
+describe('mustEvictGitCredential: git rejected the credential (review of PR 27)', () => {
+  const held = { repoUrl: REPO, token: TOKEN };
+  // Another made-up value, standing for a token issued after the first one.
+  const NEWER = 'synthetic-installation-token-0002';
+
+  it('evicts the held credential when git erases that very token, so the next get asks again', () => {
+    expect(mustEvictGitCredential(held, { repoUrl: REPO, token: TOKEN })).toBe(true);
+    expect(
+      mustEvictGitCredential(held, {
+        repoUrl: 'https://github.com/OctoCat/hello-world',
+        token: TOKEN,
+      }),
+    ).toBe(true);
+  });
+
+  it('evicts it when git erases without saying which password', () => {
+    expect(mustEvictGitCredential(held, { repoUrl: REPO, token: null })).toBe(true);
+  });
+
+  it('lets the server refuse fresh credentials asked in a loop', () => {
+    expect(GIT_CREDENTIAL_FRESH_INTERVAL_MS).toBe(60_000);
+    expect(GIT_CREDENTIAL_ERROR_HTTP_STATUS.rate_limited).toBe(429);
+    expect(isRetryableGitCredentialError('rate_limited')).toBe(true);
+  });
+
+  it('keeps a newer credential when git erases an older token of the same repository', () => {
+    expect(
+      mustEvictGitCredential({ repoUrl: REPO, token: NEWER }, { repoUrl: REPO, token: TOKEN }),
+    ).toBe(false);
+  });
+
+  it('keeps it when git erases a credential of another repository or host', () => {
+    for (const repoUrl of [
+      'https://github.com/octocat/Other.git',
+      'https://evil.example/octocat/Hello-World.git',
+      'not a url',
+      '',
+    ]) {
+      expect(mustEvictGitCredential(held, { repoUrl, token: TOKEN })).toBe(false);
+      expect(mustEvictGitCredential(held, { repoUrl, token: null })).toBe(false);
+    }
+  });
+
+  it('after the eviction, nothing is left to reuse: the held credential is gone, not merely stale', () => {
+    const now = Date.parse('2026-12-10T22:00:00.000Z');
+    const stillValid = {
+      repoUrl: REPO,
+      operation: 'push',
+      expiresAt: '2026-12-10T23:00:00.000Z',
+    } as const;
+    // The reuse rule alone cannot see a rejection: it would hand the token out again.
+    expect(canReuseGitCredential(stillValid, { operation: 'push', repoUrl: REPO }, now)).toBe(true);
+    expect(
+      mustEvictGitCredential({ ...stillValid, token: TOKEN }, { repoUrl: REPO, token: TOKEN }),
+    ).toBe(true);
   });
 });

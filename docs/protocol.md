@@ -1555,6 +1555,9 @@ Content-Type: application/json
   content) or `push` (write access).
 - `repoUrl`: the repository git asks about, as its credential helper
   received it (`https`, a domain name, no credentials).
+- `fresh` (default false): git rejected the credential the runner held for
+  this repository and operation, so the server must issue a new one, not
+  one it has cached.
 - `token`: the secret, git's HTTPS password with `username`. 8 to 4,096
   characters without control characters.
 - `expiresAt`: when the git host stops accepting it.
@@ -1587,12 +1590,21 @@ to 4):
    for more than a minute (`GIT_CREDENTIAL_MIN_VALIDITY_MS`), and a runner
    stops handing one to git at that margin (`isGitCredentialUsable`), then
    asks again.
-6. **Nowhere else.** `GitCredentialResponseSchema` is the only schema of the
+6. **Dropped when rejected.** A credential the git host rejects before its
+   `expiresAt` (a revoked token) is not handed out again: the runner drops
+   it when git erases it (`mustEvictGitCredential`) and asks with
+   `fresh: true`, and the server then asks its git host client for a new
+   credential (`issueRepositoryCredential` with `fresh: true`), never one it
+   has cached. The server issues at most one fresh credential per session
+   and operation per minute (`GIT_CREDENTIAL_FRESH_INTERVAL_MS`) and answers
+   `rate_limited` with `retryAt` to a sooner one, so a sandbox cannot make
+   it ask the git host for tokens in a loop.
+7. **Nowhere else.** `GitCredentialResponseSchema` is the only schema of the
    protocol with a field for the credential. It is not an event, not a
    runner command (commands are stored in `runner_commands` and resent) and
    not a WebSocket message (frames are buffered and can be logged): none of
    them can carry it.
-7. **Always redactable, never an injection.** A token shorter than the
+8. **Always redactable, never an injection.** A token shorter than the
    redactor's minimum (`MIN_SECRET_LENGTH`) or with a control character is
    not a valid answer: git's credential helper protocol is line based, and a
    line break would let a value add attributes.
@@ -1601,8 +1613,8 @@ to 4):
 
 - The runner gives the credential to git through a credential helper of its
   own (`credential.helper`, with `credential.useHttpPath` so git tells the
-  repository), which answers `get` from memory and ignores `store` and
-  `erase`. It builds `repoUrl` as `https://<host>/<path>` from what git gave
+  repository), which answers `get` from memory and ignores `store`; `erase`
+  is never ignored (below). It builds `repoUrl` as `https://<host>/<path>` from what git gave
   the helper, and answers nothing for another protocol than `https` or when
   git gave no path (it never assumes the session's repository).
 - It never writes the credential to a remote URL, git's configuration, a
@@ -1623,6 +1635,13 @@ to 4):
   the answer to that remote's host, so a credential is never looked up by
   session and operation alone. A request about anything else goes to the
   server, which answers `repository_mismatch`, and git gets no credential.
+- Git calls the helper's `erase` when the git host rejected a credential.
+  The runner then drops the credential it holds for that repository when
+  git erased that very token, or erased without naming a password
+  (`mustEvictGitCredential`); an older token, already replaced, drops
+  nothing. The next `get` finds nothing to reuse and asks the server with
+  `fresh: true`. A token git erased is never handed to git again, even if
+  the server answers it once more: the helper then answers nothing.
 - It sets the helper for the repository's URL only
   (`credential.<repository URL>.helper`), so git does not even ask it about
   another remote. The check above holds whatever git's configuration says:
@@ -1649,7 +1668,7 @@ The message never contains a credential.
 | `forbidden`              | 403  | the session may not do this operation, or the git host refuses   | no           |
 | `not_configured`         | 501  | the server has no git host for this repository                   | no           |
 | `repository_unavailable` | 422  | the server's identity on the git host cannot see the repository  | no           |
-| `rate_limited`           | 429  | the git host's rate limit                                        | at `retryAt` |
+| `rate_limited`           | 429  | the git host's rate limit, or fresh credentials asked too often  | at `retryAt` |
 | `host_unavailable`       | 502  | the git host failed or did not answer                            | yes          |
 | `internal`               | 500  | anything else                                                    | yes          |
 
