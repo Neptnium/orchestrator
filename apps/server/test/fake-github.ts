@@ -205,7 +205,18 @@ export interface FakeGitHubOptions {
    * `https://github.example`. Default: its own HTTP origin.
    */
   webOrigin?: string;
+  /** Format of the tokens it issues, see {@link FakeTokenFormat}. Default `legacy`. */
+  tokenFormat?: FakeTokenFormat;
 }
+
+/**
+ * The two formats GitHub has issued installation tokens in. Both start with
+ * `ghs_`.
+ * - `legacy`: 40 characters, `ghs_` and 36 letters and digits.
+ * - `stateless`: `ghs_<app id>_<JWT>`, about 520 characters; what github.com
+ *   issues by default since the 2026 rollout.
+ */
+export type FakeTokenFormat = 'legacy' | 'stateless';
 
 /** Key pair of a fake App. */
 export interface FakeAppKeys {
@@ -266,6 +277,8 @@ export class FakeGitHub {
   /** Primary rate limit; `resetAt` is in seconds since the epoch. Tests may change it. */
   rateLimit = { limit: 5000, remaining: 5000, resetAt: 0 };
   tokenTtlMs: number;
+  /** Format of the next tokens it issues. Tests may change it. */
+  tokenFormat: FakeTokenFormat;
   /**
    * Whether the ETag of a list page also covers its `Link` header. False
    * models a host that digests the body only: a page whose items did not
@@ -288,6 +301,7 @@ export class FakeGitHub {
     this.basePath = options.basePath ?? '';
     this.webOrigin = options.webOrigin ?? null;
     this.tokenTtlMs = options.tokenTtlMs ?? 60 * 60 * 1000;
+    this.tokenFormat = options.tokenFormat ?? 'legacy';
     this.privateKeyPem = keys.privateKeyPem;
     this.publicKey = keys.publicKey;
     this.server = createServer((request, response) => {
@@ -561,7 +575,7 @@ export class FakeGitHub {
     permissions: FakePermissions = installation.permissions,
   ): FakeToken {
     const token: FakeToken = {
-      token: `ghs_${randomBytes(27).toString('base64url')}`,
+      token: this.newToken(),
       installationId: installation.id,
       repositoryIds: repositories.map((repository) => repository.id),
       permissions: { ...permissions, metadata: 'read' },
@@ -570,6 +584,18 @@ export class FakeGitHub {
     };
     this.tokens.push(token);
     return token;
+  }
+
+  /** A new token value in the current {@link FakeTokenFormat}. Random: it carries no claim. */
+  private newToken(): string {
+    if (this.tokenFormat === 'legacy') {
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+      const characters = Array.from(randomBytes(36), (byte) => alphabet[byte % alphabet.length]);
+      return `ghs_${characters.join('')}`;
+    }
+    const part = (bytes: number): string => randomBytes(bytes).toString('base64url');
+    const header = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
+    return `ghs_${this.appId}_${header}.${part(96)}.${part(256)}`;
   }
 
   /** Revokes a token: the next request with it is refused. */
@@ -712,7 +738,10 @@ export class FakeGitHub {
     if (header === undefined) return { kind: 'none' };
     const credential = /^(?:Bearer|token)\s+(\S+)$/i.exec(header)?.[1];
     if (credential === undefined) return { kind: 'rejected', message: 'Bad credentials' };
-    if (credential.split('.').length === 3) return this.verifyAppJwt(credential);
+    // A stateless installation token holds a JWT, but is not an App JWT.
+    if (!credential.startsWith('ghs_') && credential.split('.').length === 3) {
+      return this.verifyAppJwt(credential);
+    }
     const token = this.tokens.find((candidate) => candidate.token === credential);
     if (token === undefined || token.revoked || token.expiresAt <= this.now()) {
       return { kind: 'rejected', message: 'Bad credentials' };

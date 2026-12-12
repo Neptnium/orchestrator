@@ -793,6 +793,129 @@ describe('git credentials on a server with a GitHub App', () => {
     expect(JSON.stringify(page)).not.toContain(issued.token);
   });
 
+  it('redacts a live token it does not remember, as after a restart', async () => {
+    // What a restarted server faces: tokens of the host that are still valid
+    // and that this process never saw issued. In both formats GitHub issues.
+    const installation = fake.installations[0];
+    if (installation === undefined) throw new Error('missing installation');
+    const legacy = fake.issueToken(installation, [widgets], { contents: 'write' }).token;
+    fake.tokenFormat = 'stateless';
+    const stateless = fake.issueToken(installation, [widgets], { contents: 'write' }).token;
+    fake.tokenFormat = 'legacy';
+    expect(legacy).toMatch(/^ghs_[A-Za-z0-9]{36}$/);
+    expect(stateless).toMatch(/^ghs_\d+_[\w-]+\.[\w-]+\.[\w-]+$/);
+    expect(stateless.length).toBeGreaterThan(450);
+    for (const token of [legacy, stateless]) {
+      expect(await use(token, 'GET', '/repos/acme/widgets/git/ref/heads/main')).toBe(200);
+    }
+
+    // Its sandbox reconnects and delivers the output its runner had buffered.
+    const from = await worker('reconnects after a restart');
+    const runner = new FakeRunner(server.url, from.sandboxId, from.runnerToken);
+    await runner.connect();
+    await runner.nextCommand('session.attach');
+    const remote = `https://x-access-token:${stateless}@github.example/acme/widgets.git`;
+    const sent = await runner.emit(from.session.id, 2, [
+      { type: 'turn.started', payload: { turnId: 't1' } },
+      {
+        type: 'tool.call',
+        payload: {
+          turnId: 't1',
+          toolCallId: 'call-1',
+          name: 'Bash',
+          title: `git push with ${legacy}`,
+          kind: 'execute',
+          input: { command: `git push ${remote}`, env: { [`TOKEN_${legacy}`]: legacy } },
+        },
+      },
+      {
+        type: 'tool.result',
+        payload: {
+          turnId: 't1',
+          toolCallId: 'call-1',
+          status: 'completed',
+          output: `password=${legacy}\norigin\t${remote} (push)`,
+          truncated: false,
+          blobKey: null,
+        },
+      },
+    ]);
+    const stored = async (): Promise<string> =>
+      JSON.stringify(
+        EventsPageSchema.parse(await api.json('GET', `/api/sessions/${from.session.id}/events`)),
+      );
+    const page = EventsPageSchema.parse(JSON.parse(await stored()));
+    expect(page.events.find((event) => event.type === 'tool.result')?.payload).toMatchObject({
+      output:
+        'password=[redacted]\norigin\thttps://x-access-token:[redacted]@github.example/acme/widgets.git (push)',
+    });
+    expect(page.events.find((event) => event.type === 'tool.call')?.payload).toMatchObject({
+      title: 'git push with [redacted]',
+      input: {
+        command: 'git push https://x-access-token:[redacted]@github.example/acme/widgets.git',
+        env: { 'TOKEN_[redacted]': '[redacted]' },
+      },
+    });
+    for (const token of [legacy, stateless]) expect(await stored()).not.toContain(token);
+
+    // The runner resends what was not acked when the server went away: the
+    // same events are still the same events, not a conflict.
+    runner.send({ type: 'events', sessionId: from.session.id, events: sent });
+    await runner.emit(from.session.id, 5, [{ type: 'turn.started', payload: { turnId: 't2' } }]);
+    expect(runner.received.filter((message) => message.type === 'error')).toEqual([]);
+
+    // A command its runner refuses, with the token in the reason.
+    const { commandId } = await api.json<{ commandId: string }>(
+      'POST',
+      `/api/sessions/${from.session.id}/prompts`,
+      { text: 'go on' },
+    );
+    await waitFor(
+      () =>
+        runner.received.find(
+          (message) => message.type === 'command' && message.command.commandId === commandId,
+        ) ?? undefined,
+      'the prompt command',
+    );
+    runner.send({
+      type: 'command.reject',
+      commandId,
+      message: `cannot run with ${stateless}`,
+    });
+    const rejected = await waitFor(async () => {
+      const [row] = await query<{ status: string; error: string | null }>(
+        database.url,
+        'select status, error from runner_commands where id = $1',
+        [commandId],
+      );
+      return row?.status === 'rejected' ? row : undefined;
+    }, 'the rejection to be stored');
+    expect(rejected.error).toBe('cannot run with [redacted]');
+    await runner.close();
+    // The last test of this file also looks for these two in every table and log line.
+  });
+
+  it('issues the long tokens the host issues today, like the short ones', async () => {
+    const from = await worker('stateless token');
+    fake.tokenFormat = 'stateless';
+    try {
+      const answer = await credential(from);
+      expect(answer.status).toBe(200);
+      const issued = GitCredentialResponseSchema.parse(answer.body);
+      // `ghs_<app id>_<JWT>`, about 520 characters instead of 40.
+      expect(issued.token.startsWith(`ghs_${fake.appId}_`)).toBe(true);
+      expect(issued.token.length).toBeGreaterThan(450);
+      expect(fake.tokens.find((token) => token.token === issued.token)).toMatchObject({
+        repositoryIds: [widgets.id],
+        permissions: { contents: 'write', metadata: 'read' },
+      });
+      expect(await use(issued.token, 'GET', '/repos/acme/widgets/git/ref/heads/main')).toBe(200);
+      expect(await use(issued.token, 'GET', '/repos/acme/gadgets')).toBe(404);
+    } finally {
+      fake.tokenFormat = 'legacy';
+    }
+  });
+
   // After every test that needs a credential: a rate limit of the host holds
   // back every later request of the App until it ends, as the client intends.
   it('answers the failures of the git host with their codes, and records them', async () => {

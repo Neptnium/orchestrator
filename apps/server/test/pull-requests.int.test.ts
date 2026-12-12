@@ -896,6 +896,60 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     expect(JSON.stringify(widgets.pulls)).not.toContain(token);
   });
 
+  it('never forwards a token of the host to a pull request, even one it does not remember', async () => {
+    // Tokens that are valid and that this server process never saw issued:
+    // what a server that restarted faces. In both forms the host issues (the
+    // long one of today does not fit in a title).
+    const installation = fake.installations[0];
+    if (installation === undefined) throw new Error('missing installation');
+    const short = fake.issueToken(installation, [widgets], { contents: 'write' }).token;
+    fake.tokenFormat = 'stateless';
+    const long = fake.issueToken(installation, [widgets], { contents: 'write' }).token;
+    fake.tokenFormat = 'legacy';
+    expect(short).toHaveLength(40);
+    expect(long.length).toBeGreaterThan(450);
+
+    // Asked by the agent: the event is stored without them, and so is what is opened.
+    const agent = await worker('quotes old tokens');
+    push(agent);
+    await agent.emit({
+      type: 'pull_request.requested',
+      payload: {
+        requestId: 'old-tokens',
+        turnId: null,
+        toolCallId: null,
+        title: `fix: use ${short}`,
+        body: `It was ${long}.`,
+        draft: false,
+      },
+    });
+    expect(await agent.runner.nextCommand('session.link_pull_request')).toMatchObject({
+      requestId: 'old-tokens',
+      title: 'fix: use [redacted]',
+    });
+    expect(widgets.pulls.find((pull) => pull.head.ref === agent.branch)).toMatchObject({
+      title: 'fix: use [redacted]',
+      body: 'It was [redacted].',
+    });
+    const stored = JSON.stringify(
+      EventsPageSchema.parse(await api.json('GET', `/api/sessions/${agent.id}/events`)),
+    );
+    expect(stored).toContain('fix: use [redacted]');
+    for (const token of [short, long]) expect(stored).not.toContain(token);
+
+    // Asked by the user, who pasted them.
+    const user = await worker('pastes old tokens');
+    push(user);
+    const response = await open(user.id, { title: `feat: ${short}`, body: `It was ${long}.` });
+    expect(response.status).toBe(201);
+    expect(PullRequestDetailSchema.parse(await response.json()).title).toBe('feat: [redacted]');
+    expect(widgets.pulls.find((pull) => pull.head.ref === user.branch)).toMatchObject({
+      title: 'feat: [redacted]',
+      body: 'It was [redacted].',
+    });
+    for (const token of [short, long]) expect(JSON.stringify(widgets.pulls)).not.toContain(token);
+  });
+
   it('drops an agent request from a runner that never announced pull requests', async () => {
     // A sandbox can write the event without announcing anything.
     const silent = await worker('silent runner', ['git.branches']);

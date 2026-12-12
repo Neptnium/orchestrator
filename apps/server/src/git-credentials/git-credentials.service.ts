@@ -144,7 +144,8 @@ interface PreparedIssuance {
  * - the token is registered for redaction, and is neither written to
  *   Postgres nor logged: it leaves the server in the answer only. (The
  *   redaction registry holds its value in memory, to replace it by
- *   `[redacted]`, until a day after it expires.)
+ *   `[redacted]`, until a day after it expires; a server that restarts has
+ *   lost it, and then redacts the token by its format, see `SecretFormat`.)
  *
  * Ending a session ends issuance at once (`session_closed`). The tokens it
  * already received are not revoked: nothing records which tokens a session

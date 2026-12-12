@@ -12,6 +12,7 @@ import { GitHostError, type GitHostProvider } from './git-host-provider.js';
 export class UnconfiguredGitHostProvider implements GitHostProvider {
   readonly name = 'none';
   readonly configured = false;
+  readonly credentialFormats = [];
 
   /**
    * No URL designates a repository of a host that is not configured.

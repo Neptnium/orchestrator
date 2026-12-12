@@ -12,8 +12,10 @@ import { UnconfiguredGitHostProvider } from './unconfigured-git-host-provider.js
  *
  * @remarks
  * The one place that connects a provider to the server's secret registry:
- * every token a provider issues is registered for redaction, and host
- * messages are redacted before they enter an error. Adding a host means a
+ * every token a provider issues is registered for redaction, the formats of
+ * its tokens are registered too (so a token is redacted even by a process
+ * that never saw it issued), and host messages are redacted before they
+ * enter an error. Adding a host means a
  * value for `ORCH_GIT_HOST`, a branch here, and an implementation of the
  * interface.
  *
@@ -34,7 +36,7 @@ export function createGitHostProvider(config: GitHostConfig, logger: JsonLogger)
         logger.warn('the GitHub API URL is not HTTPS: tokens are sent in clear text', { apiUrl });
       }
       logger.info('git host configured', { host: 'github', apiUrl, repositoryHost: host });
-      return new GitHubGitHostProvider({
+      const provider = new GitHubGitHostProvider({
         appId,
         privateKey: parseAppPrivateKey(privateKey),
         apiUrl,
@@ -46,6 +48,11 @@ export function createGitHostProvider(config: GitHostConfig, logger: JsonLogger)
           secrets.addExpiring(token, expiresAt);
         },
       });
+      // By their shape too: the values above are all this process remembers,
+      // and a server that restarts has forgotten the tokens it issued while
+      // they are still valid.
+      for (const format of provider.credentialFormats) secrets.addFormat(format);
+      return provider;
     }
   }
 }

@@ -11,6 +11,7 @@ import {
   type GitHostErrorKind,
   type GitHostProvider,
 } from '../git-host/git-host-provider.js';
+import { GITHUB_INSTALLATION_TOKEN_FORMAT } from './github-installation-tokens.js';
 import {
   GITHUB_TOKEN_USERNAME,
   GitHubGitHostProvider,
@@ -101,6 +102,30 @@ describe('GitHubGitHostProvider: repository credentials', () => {
     expect(provider.name).toBe('github');
     expect(provider.configured).toBe(true);
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it('says what its tokens look like, in every form the host issues them', async () => {
+    const provider = github();
+    expect(provider.credentialFormats).toEqual([GITHUB_INSTALLATION_TOKEN_FORMAT]);
+    const [format] = provider.credentialFormats;
+    if (format === undefined) throw new Error('missing format');
+    for (const tokenFormat of ['legacy', 'stateless'] as const) {
+      fake.tokenFormat = tokenFormat;
+      const { token } = await provider.issueRepositoryCredential({
+        repository: WIDGETS,
+        permissions: { contents: 'read' },
+        exclusive: true,
+      });
+      // The whole token is what the format matches, alone and inside a remote URL.
+      expect(token.replace(format.pattern, ''), tokenFormat).toBe('');
+      expect(`https://x-access-token:${token}@github.example/`.replace(format.pattern, '#')).toBe(
+        'https://x-access-token:#@github.example/',
+      );
+      expect(format.partialTail.test(token.slice(0, 12))).toBe(true);
+      expect(await use(token, 'GET', '/repos/acme/widgets')).toBe(200);
+    }
+    // The form of today is the long one.
+    expect(fake.tokens.map((issued) => issued.token.length > 400)).toEqual([false, true]);
   });
 
   it('names the repository of a URL on its own host, and of no other host', () => {

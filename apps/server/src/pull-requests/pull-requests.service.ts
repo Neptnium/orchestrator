@@ -3,6 +3,7 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   cutToLength,
   isTerminalSessionStatus,
+  MAX_PULL_REQUEST_BODY_LENGTH,
   MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
   type PullRequestDetail,
@@ -14,6 +15,7 @@ import { sql } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
@@ -374,14 +376,19 @@ export class PullRequestsService {
         `Branch ${head} is not on the git host yet: push it, then ask again`,
       );
     }
+    // What leaves for the git host is redacted here, whatever redacted it
+    // before: a stored event is, but one stored by an older server, or the
+    // user's own text, may still quote a credential.
+    const title = cutToLength(secrets.redact(input.title), MAX_PULL_REQUEST_TITLE_LENGTH);
+    const body = cutToLength(secrets.redact(input.body), MAX_PULL_REQUEST_BODY_LENGTH);
     try {
       const details = await this.gitHost.createPullRequest(
         repository,
         {
-          title: input.title,
+          title,
           head,
           base,
-          body: input.body === '' ? undefined : input.body,
+          body: body === '' ? undefined : body,
           draft: input.draft,
         },
         { signal },

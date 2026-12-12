@@ -17,6 +17,30 @@ export type GitHubPermissionName =
 export type GitHubPermissions = Readonly<Partial<Record<GitHubPermissionName, 'read' | 'write'>>>;
 
 /**
+ * What an installation access token looks like, for redaction that does not
+ * depend on the server remembering the token (see `SecretFormat`).
+ *
+ * @remarks
+ * Every installation token starts with `ghs_`. GitHub has issued two forms
+ * and tells integrators to treat tokens as opaque and not to assume a
+ * length:
+ * - 40 characters: `ghs_` and 36 letters and digits;
+ * - since 2026, by default: `ghs_<app id>_<JWT>`, about 520 characters, with
+ *   the `_`, `-` and `.` of a JWT.
+ *
+ * So the format is the prefix followed by a run of token characters of any
+ * length from 20, not one of the two forms: a rule written for the 40
+ * character form would let every token of today through. A final `.` is
+ * left out of the match: it ends a sentence more often than a token.
+ * `partialTail` is the prefix and whatever follows it up to the end of a
+ * text.
+ */
+export const GITHUB_INSTALLATION_TOKEN_FORMAT = {
+  pattern: /ghs_[A-Za-z0-9_.-]{19,}[A-Za-z0-9_-]/g,
+  partialTail: /ghs_[A-Za-z0-9_.-]*$/,
+} as const;
+
+/**
  * How long before its expiry a cached token stops being handed out.
  *
  * @remarks

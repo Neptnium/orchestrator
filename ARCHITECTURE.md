@@ -347,7 +347,12 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   values and identifiers stay as they are, so an event stays valid even when
   a secret equals a protocol value. Only known values are caught: a
   credential the server and runner never held (for example one a tool
-  prints from a file) is not.
+  prints from a file) is not. One exception, in the server: the tokens of
+  its git host are also recognised by their format (`ghs_…` for GitHub), in
+  the same places. The values are held in memory, so a server that restarts
+  has forgotten the tokens it issued while they are still valid; their
+  format is what keeps them out of the history then. See docs/github.md,
+  "Secrets".
 
 ## Known limitations
 

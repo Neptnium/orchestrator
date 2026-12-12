@@ -196,7 +196,9 @@ enforced by the server; a runner is not trusted to apply any of them.
    issues it, and leaves the server in the answer only: it is not written to
    Postgres, to a log line or to an event. In the server it lives in one
    place, the redaction registry: in memory, as a value to replace by
-   `[redacted]`, until a day after it expires ("Secrets" below). What GitHub
+   `[redacted]`, until a day after it expires. A server that restarts has
+   lost those values, so tokens are also redacted by their format ("Secrets"
+   below). What GitHub
    said about a failure goes to the server's log; the sandbox gets one fixed
    sentence per error code.
 
@@ -333,6 +335,21 @@ Every failure is a `GitHostError` with a `kind`:
 - Tokens stay registered until one day after they expire, then are dropped,
   so a long-running server does not search for thousands of dead values in
   every log line.
+- **By format too.** The registry of values lives in server memory: a server
+  that restarts has forgotten every token it issued, while those tokens stay
+  valid for the rest of their hour and a sandbox can still deliver output
+  that quotes them. So installation tokens are also recognised by their
+  shape (`GITHUB_INSTALLATION_TOKEN_FORMAT`, registered when the provider is
+  created): `ghs_` followed by a run of token characters, whoever issued the
+  token and whenever. That covers both forms GitHub issues, the 40 character
+  one and, since 2026, `ghs_<app id>_<JWT>` of about 520 characters; the
+  rule assumes no length, as GitHub asks. It applies wherever the values do:
+  log lines, every event before it is stored (so an event resent after a
+  restart is still the event that was stored), a command's rejection reason,
+  and the title and description of a pull request before GitHub gets them.
+  What it does not catch: a token cut in two by the stream it travels in
+  (the end of one stored chunk and the start of the next), and a token
+  inside an identifier, which redaction keeps as it is.
 - Error messages are built from the method, the path and GitHub's `message`
   field. Request headers and response bodies never enter an error or a log
   line, and the underlying error is not attached as `cause`.
@@ -365,7 +382,9 @@ State is scripted with `addInstallation`, `addRepository`, `addBranch`,
 `addPullRequest`, `addCommit`, `addCheckRun`, `addStatus`, `addReview` and
 `addReviewComment`. `webOrigin` sets the origin of the pages it reports (a
 real host reports `https` pages, the fake listens on plain HTTP), and
-`clearFaults` drops the faults no request consumed. The file imports only
+`clearFaults` drops the faults no request consumed, and `tokenFormat` makes
+it issue tokens in either form GitHub has used (40 characters, or the
+`ghs_<app id>_<JWT>` of today). The file imports only
 `node:` modules and runs under plain Node, so a later change can start it as
 its own process for the end-to-end test.
 
