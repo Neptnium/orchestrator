@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
@@ -6,12 +7,21 @@ import {
   AGENT_EFFORTS,
   AgentModelSchema,
   choosePermissionOption,
+  DEFAULT_PLAN_ID,
+  MAX_PLAN_ENTRIES,
+  MAX_TOOL_PATHS,
+  MAX_USAGE_METERS,
+  UsageMeterSchema,
+  ToolPathSchema,
+  type ToolFileLines,
+  type UsageMeter,
   MAX_AGENT_MODELS,
   ModelIdSchema,
   type AgentModel,
   type EventPayload,
 } from '@app/protocol';
 import { z } from 'zod';
+import { ToolOutput } from './timeline-details.js';
 import { AgentProcess, agentEnvironment, agentFailure } from './agent-process.js';
 import {
   type AgentDriver,
@@ -45,6 +55,11 @@ export const CODEX_THREAD_SETTINGS = {
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
 const MAX_EARLY_TURN_BYTES = 8 * 1024 * 1024;
 const MAX_EARLY_TURN_MESSAGES = 256;
+const TERMINAL_POLL_MS = 2000;
+const OPTIONAL_READ_DEADLINE_MS = 5000;
+const TERMINAL_STOP_DEADLINE_MS = 5000;
+const TERMINAL_PAGE_SIZE = 100;
+const MAX_TERMINAL_PAGES = 4;
 const EARLY_TURN_OVERFLOW = { code: -32000, message: 'too many messages before turn/start reply' };
 
 /** Options of {@link CodexDriver}. */
@@ -70,6 +85,7 @@ export interface CodexDriverOptions {
 
 // The projections below cover the fields the driver reads from Codex 0.176.0.
 const Id = z.string().min(1);
+const LocalId = Id.max(200);
 const InitializeResult = z.object({
   userAgent: z.string(),
   codexHome: z.string(),
@@ -77,7 +93,13 @@ const InitializeResult = z.object({
   platformOs: z.string(),
 });
 const AccountResult = z.object({
-  account: z.object({ type: z.enum(['apiKey', 'chatgpt', 'amazonBedrock', 'gcp']) }).nullish(),
+  account: z
+    .object({
+      type: z.enum(['apiKey', 'chatgpt', 'amazonBedrock', 'gcp']),
+      email: z.string().nullish(),
+      planType: z.string().nullish(),
+    })
+    .nullish(),
   requiresOpenaiAuth: z.boolean(),
 });
 const ThreadStartResult = z.object({
@@ -114,21 +136,59 @@ const LoginCompleted = z.object({
   error: z.string().nullish(),
 });
 
+const RateWindow = z.object({
+  usedPercent: z.number().min(0).nullish(),
+  windowDurationMins: z
+    .int()
+    .positive()
+    .max(Math.floor(Number.MAX_SAFE_INTEGER / 60))
+    .nullish(),
+  resetsAt: z.int().min(0).max(253402300799).nullish(),
+});
+const RateLimit = z.object({
+  limitId: Id.nullish(),
+  limitName: z.string().nullish(),
+  normalModelSlug: z.string().nullish(),
+  primary: RateWindow.nullish(),
+  secondary: RateWindow.nullish(),
+  planType: z.string().nullish(),
+});
+const RateLimitUpdate = z.object({ rateLimits: RateLimit });
+const RateLimitResult = RateLimitUpdate.extend({
+  rateLimitsByLimitId: z.record(Id, RateLimit).nullish(),
+});
+
+const BackgroundTerminal = z.object({ itemId: LocalId, processId: Id, command: z.string() });
+const BackgroundTerminals = z.object({
+  data: z.array(BackgroundTerminal).max(TERMINAL_PAGE_SIZE),
+  nextCursor: Id.nullish(),
+});
+const Terminated = z.object({ terminated: z.boolean() });
+const FileChange = z.object({
+  path: z.string(),
+  diff: z.string(),
+  kind: z
+    .object({ type: z.enum(['add', 'delete', 'update']), movePath: z.string().nullish() })
+    .optional(),
+});
+
 const Item = z.object({
   type: Id,
-  id: Id,
+  id: LocalId,
   text: z.string().optional(),
   command: z.string().optional(),
   cwd: z.string().optional(),
   status: z.string().optional(),
   aggregatedOutput: z.string().nullish(),
-  changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional(),
+  exitCode: z.int().nullish(),
+  changes: z.array(FileChange).optional(),
+  commandActions: z.array(z.object({ path: z.string().nullish() })).optional(),
   server: z.string().optional(),
   tool: z.string().optional(),
   query: z.string().optional(),
 });
 const TurnScope = z.object({ threadId: Id, turnId: Id });
-const Delta = TurnScope.extend({ itemId: Id, delta: z.string() });
+const Delta = TurnScope.extend({ itemId: LocalId, delta: z.string() });
 const TurnError = z.object({ message: z.string() });
 const CompletedTurn = z.object({
   id: Id,
@@ -149,6 +209,23 @@ const TurnNotification = z.discriminatedUnion('method', [
     params: TurnScope.extend({ item: Item }),
   }),
   z.object({
+    method: z.literal('item/commandExecution/outputDelta'),
+    params: Delta,
+  }),
+  z.object({
+    method: z.literal('item/fileChange/patchUpdated'),
+    params: TurnScope.extend({ itemId: Id, changes: z.array(FileChange) }),
+  }),
+  z.object({
+    method: z.literal('turn/plan/updated'),
+    params: TurnScope.extend({
+      explanation: z.string().nullish(),
+      plan: z.array(
+        z.object({ step: z.string(), status: z.enum(['pending', 'inProgress', 'completed']) }),
+      ),
+    }),
+  }),
+  z.object({
     method: z.literal('error'),
     params: TurnScope.extend({ error: TurnError, willRetry: z.boolean() }),
   }),
@@ -157,10 +234,14 @@ const TurnNotification = z.discriminatedUnion('method', [
     params: z.object({ threadId: Id, turn: CompletedTurn }),
   }),
 ]);
-const Approval = TurnScope.extend({ itemId: Id, reason: z.string().nullish() });
+const Approval = TurnScope.extend({ itemId: LocalId, reason: z.string().nullish() });
 const CommandApproval = Approval.extend({ command: z.string().nullish() });
 
 type CodexItem = z.infer<typeof Item>;
+type CodexRateLimit = z.infer<typeof RateLimit>;
+type CodexTerminal = z.infer<typeof BackgroundTerminal>;
+type ToolDetails = Pick<EventPayload<'tool.updated'>, 'title' | 'input' | 'command' | 'paths'>;
+
 type TurnInfo = z.infer<typeof CompletedTurn>;
 
 type ToolKind = EventPayload<'tool.call'>['kind'];
@@ -264,6 +345,18 @@ class CodexSession implements AgentSession {
   private stopping: Promise<void> | null = null;
   private threadId: string | null = null;
   private loggedIn = false;
+  private account: z.infer<typeof AccountResult>['account'];
+  private rateLimits = new Map<string, CodexRateLimit>();
+  private rateRevision = 0;
+  private terminals = new Map<string, CodexTerminal>();
+  private readonly terminalTurns = new Map<
+    string,
+    { turnId: string; agentTurnId: string | null }
+  >();
+  private readonly terminating = new Map<string, { exitCode?: number }>();
+  private terminalPoll: ReturnType<typeof setInterval> | undefined;
+  private polling = false;
+  private terminalRevision = 0;
   private turn: CodexTurn | null = null;
   private models = new Map<string, { model: AgentModel; defaultEffort: string }>();
   private modelsKnown = false;
@@ -322,13 +415,14 @@ class CodexSession implements AgentSession {
       'initialize',
       {
         clientInfo: { name: 'orch-runner', title: 'Orchestrator runner', version: RUNNER_VERSION },
-        capabilities: { experimentalApi: false },
+        capabilities: { experimentalApi: true },
       },
       InitializeResult,
     );
     rpc.notify('initialized', {});
     const account = await rpc.request('account/read', {}, AccountResult);
     this.loggedIn = account.account != null || !account.requiresOpenaiAuth;
+    this.account = account.account;
     const started = await rpc.request(
       'thread/start',
       {
@@ -342,6 +436,13 @@ class CodexSession implements AgentSession {
     this.currentModel = this.defaultModel;
     this.defaultEffort = started.reasoningEffort ?? null;
     await this.refreshModels(rpc);
+    if (this.ctx.emit !== undefined) {
+      if (this.loggedIn) void this.readRateLimits(rpc);
+      this.terminalPoll = setInterval(() => {
+        if (this.turn !== null || this.terminals.size > 0) void this.pollTerminals();
+      }, TERMINAL_POLL_MS);
+      this.terminalPoll.unref();
+    }
     this.ctx.log.info('codex thread started', {
       sessionId: this.ctx.sessionId,
       loggedIn: this.loggedIn,
@@ -492,6 +593,166 @@ class CodexSession implements AgentSession {
     }
   }
 
+  private async readRateLimits(rpc: JsonLineRpc): Promise<void> {
+    this.reportUsage();
+    const revision = this.rateRevision;
+    try {
+      const result = await rpc.request(
+        'account/rateLimits/read',
+        {},
+        RateLimitResult,
+        OPTIONAL_READ_DEADLINE_MS,
+      );
+      if (this.rpc !== rpc) return;
+      const limits = Object.entries(result.rateLimitsByLimitId ?? {});
+      const snapshot = new Map<string, CodexRateLimit>(
+        limits.length ? limits : [[result.rateLimits.limitId ?? 'codex', result.rateLimits]],
+      );
+      if (revision !== this.rateRevision) {
+        for (const [id, limit] of this.rateLimits)
+          snapshot.set(id, mergeRateLimit(snapshot.get(id), limit));
+      }
+      this.rateLimits = snapshot;
+      this.reportUsage();
+    } catch {
+      // Unavailable quota data does not prevent using the agent.
+    }
+  }
+
+  private reportUsage(): void {
+    if (this.account == null && this.rateLimits.size === 0) return;
+    const limits = [...this.rateLimits.entries()].sort(([a], [b]) => a.localeCompare(b));
+    const meters: UsageMeter[] = [];
+    for (const [id, limit] of limits) {
+      for (const slot of ['primary', 'secondary'] as const) {
+        const window = limit[slot];
+        if (window == null || meters.length === MAX_USAGE_METERS) continue;
+        const meter = UsageMeterSchema.safeParse({
+          meterId: `${id}/${slot}`,
+          label: limit.limitName?.slice(0, 200) ?? null,
+          model: limit.normalModelSlug?.slice(0, 200) ?? null,
+          windowSeconds: window.windowDurationMins == null ? null : window.windowDurationMins * 60,
+          usedPercent: window.usedPercent ?? null,
+          resetsAt: window.resetsAt == null ? null : new Date(window.resetsAt * 1000).toISOString(),
+          status: null,
+        });
+        if (meter.success) meters.push(meter.data);
+      }
+    }
+    const plan =
+      this.account?.planType ?? limits.find(([, limit]) => limit.planType != null)?.[1].planType;
+    this.ctx.emit?.({
+      type: 'usage.updated',
+      payload: {
+        driver: 'codex',
+        accountLabel: this.account?.email?.slice(0, 320) ?? null,
+        planLabel: plan?.slice(0, 200) ?? null,
+        meters,
+      },
+    });
+  }
+
+  private async pollTerminals(): Promise<void> {
+    const rpc = this.rpc;
+    const threadId = this.threadId;
+    if (rpc === null || threadId === null || this.polling || this.ctx.emit === undefined) return;
+    this.polling = true;
+    const revision = this.terminalRevision;
+    try {
+      const terminals = new Map<string, CodexTerminal>();
+      let cursor: string | null = null;
+      for (let page = 0; page < MAX_TERMINAL_PAGES; page++) {
+        const result: z.infer<typeof BackgroundTerminals> = await rpc.request(
+          'thread/backgroundTerminals/list',
+          {
+            threadId,
+            cursor,
+            limit: TERMINAL_PAGE_SIZE,
+          },
+          BackgroundTerminals,
+          OPTIONAL_READ_DEADLINE_MS,
+        );
+        for (const terminal of result.data) terminals.set(terminal.itemId, terminal);
+        cursor = result.nextCursor ?? null;
+        if (cursor === null) break;
+      }
+      if (this.rpc !== rpc || revision !== this.terminalRevision) return;
+      for (const [taskId, terminal] of terminals) {
+        if (this.terminals.has(taskId)) continue;
+        this.terminals.set(taskId, terminal);
+        this.ctx.emit({
+          type: 'task.started',
+          payload: {
+            taskId,
+            toolCallId: terminal.itemId,
+            turnId: this.terminalTurns.get(terminal.itemId)?.turnId ?? null,
+            kind: 'shell',
+            title: terminal.command,
+            command: terminal.command,
+            canStop: true,
+          },
+        });
+      }
+      if (cursor !== null) return;
+      for (const taskId of this.terminals.keys()) {
+        if (terminals.has(taskId) || this.terminating.has(taskId)) continue;
+        // The list reports only live processes. A disappearance has no exit status.
+        this.endTerminal(taskId, null);
+      }
+    } catch {
+      // Unavailable or incomplete polls leave existing tasks intact.
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private endTerminal(taskId: string, exitCode: number | null): void {
+    const pending = this.terminating.get(taskId);
+    if (pending !== undefined) {
+      if (exitCode !== null) pending.exitCode = exitCode;
+      return;
+    }
+    if (!this.terminals.delete(taskId)) return;
+    this.terminalRevision++;
+    this.ctx.emit?.({
+      type: 'task.ended',
+      payload: {
+        taskId,
+        exitCode,
+        commandId: null,
+        summary: null,
+        status: exitCode === null ? 'lost' : exitCode === 0 ? 'completed' : 'failed',
+      },
+    });
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    const rpc = this.rpc;
+    const threadId = this.threadId;
+    const terminal = this.terminals.get(taskId);
+    if (rpc === null || threadId === null || terminal === undefined)
+      throw new Error('Codex terminal is unavailable');
+    const pending: { exitCode?: number } = {};
+    this.terminating.set(taskId, pending);
+    try {
+      const result = await rpc.request(
+        'thread/backgroundTerminals/terminate',
+        {
+          threadId,
+          processId: terminal.processId,
+        },
+        Terminated,
+        TERMINAL_STOP_DEADLINE_MS,
+      );
+      if (!result.terminated) throw new Error('Codex could not stop the terminal');
+      this.terminalRevision++;
+      this.terminals.delete(taskId);
+    } finally {
+      this.terminating.delete(taskId);
+      if (pending.exitCode !== undefined) this.endTerminal(taskId, pending.exitCode);
+    }
+  }
+
   async runTurn(turn: TurnContext): Promise<TurnResult> {
     this.throwIfFatal();
     turn.signal.throwIfAborted();
@@ -501,11 +762,23 @@ class CodexSession implements AgentSession {
     if (!this.loggedIn) {
       await this.login(rpc, turn);
       turn.signal.throwIfAborted();
+      if (this.ctx.emit !== undefined) {
+        this.account = (await rpc.request('account/read', {}, AccountResult)).account;
+        void this.readRateLimits(rpc);
+      }
       await this.refreshModels(rpc);
       turn.signal.throwIfAborted();
       this.throwIfFatal();
     }
-    const state = new CodexTurn(turn);
+    const state: CodexTurn = new CodexTurn(turn, (item) => {
+      if (item.type !== 'commandExecution') return;
+      this.terminalTurns.set(item.id, { turnId: turn.turnId, agentTurnId: state.codexTurnId });
+      if (this.terminalTurns.size > 1000) {
+        const oldest = this.terminalTurns.keys().next().value;
+        if (oldest !== undefined) this.terminalTurns.delete(oldest);
+      }
+      if (item.exitCode != null) this.endTerminal(item.id, item.exitCode);
+    });
     this.turn = state;
     const onAbort = (): void => {
       if (state.codexTurnId !== null) {
@@ -538,10 +811,12 @@ class CodexSession implements AgentSession {
       turn.signal.removeEventListener('abort', onAbort);
       this.turn = null;
       state.flushEarlyMessages();
+      void this.pollTerminals();
     }
   }
 
   async close(): Promise<void> {
+    clearInterval(this.terminalPoll);
     const rpc = this.rpc;
     this.rpc = null;
     rpc?.close();
@@ -638,6 +913,33 @@ class CodexSession implements AgentSession {
       }
       return;
     }
+    if (method === 'account/rateLimits/updated') {
+      const update = RateLimitUpdate.safeParse(params).data?.rateLimits;
+      if (update === undefined) return;
+      const id = update.limitId ?? 'codex';
+      this.rateRevision++;
+      this.rateLimits.set(id, mergeRateLimit(this.rateLimits.get(id), update));
+      this.reportUsage();
+      return;
+    }
+    // A background execution can report its final item after its own turn closed.
+    if (method === 'item/completed') {
+      const ended = TurnScope.extend({ item: Item }).safeParse(params).data;
+      if (
+        ended?.threadId === this.threadId &&
+        ended.item.type === 'commandExecution' &&
+        ended.item.exitCode != null
+      ) {
+        const originatingTurn = this.terminalTurns.get(ended.item.id);
+        // Current-turn messages still go through the checked early-message queue.
+        if (
+          originatingTurn?.agentTurnId === ended.turnId &&
+          originatingTurn.turnId !== this.turn?.turn.turnId
+        ) {
+          this.endTerminal(ended.item.id, ended.item.exitCode);
+        }
+      }
+    }
     const state = this.turn;
     if (state === null) return;
     const notification = TurnNotification.safeParse({ method, params });
@@ -731,10 +1033,16 @@ class CodexTurn {
   private readonly earlyMessages: (() => void)[] = [];
   private earlyBytes = 0;
   private readonly streamedMessages = new Set<string>();
-  private readonly openTools = new Set<string>();
+  private readonly openTools = new Map<
+    string,
+    { details: ToolDetails; output: ToolOutput; item: CodexItem }
+  >();
   private readonly announcedTools = new Set<string>();
 
-  constructor(readonly turn: TurnContext) {
+  constructor(
+    readonly turn: TurnContext,
+    private readonly onTool: (item: CodexItem) => void,
+  ) {
     this.completed = new Promise((resolve) => {
       this.resolveCompleted = resolve;
     });
@@ -804,6 +1112,7 @@ class CodexTurn {
         this.emitText('reasoning.delta', params.itemId, params.delta);
         return;
       case 'item/started':
+        this.onTool(params.item);
         this.ensureTool(params.item);
         return;
       case 'item/completed': {
@@ -811,9 +1120,36 @@ class CodexTurn {
         if (item.type === 'agentMessage' && !this.streamedMessages.has(item.id)) {
           this.emitText('assistant.delta', item.id, item.text);
         }
-        if (this.openTools.has(item.id)) this.emitResult(item);
+        this.onTool(item);
+        if (toolKind(item.type) !== null) {
+          this.ensureTool(item);
+          if (this.openTools.has(item.id)) this.emitResult(item);
+        }
         return;
       }
+      case 'item/commandExecution/outputDelta':
+        if (this.openTools.get(params.itemId)?.item.type === 'commandExecution') {
+          this.openTools.get(params.itemId)?.output.add(params.delta);
+        }
+        return;
+      case 'item/fileChange/patchUpdated':
+        this.ensureTool({ type: 'fileChange', id: params.itemId, changes: params.changes });
+        return;
+      case 'turn/plan/updated':
+        this.turn.emit({
+          type: 'plan.updated',
+          payload: {
+            turnId,
+            planId: DEFAULT_PLAN_ID,
+            explanation: params.explanation ?? null,
+            entries: params.plan.slice(0, MAX_PLAN_ENTRIES).map(({ step, status }) => ({
+              content: step,
+              status: status === 'inProgress' ? 'in_progress' : status,
+              priority: null,
+            })),
+          },
+        });
+        return;
       case 'error': {
         if (params.willRetry) return;
         this.turn.emit({
@@ -840,17 +1176,33 @@ class CodexTurn {
    */
   ensureTool(item: CodexItem): void {
     const kind = toolKind(item.type);
-    if (kind === null || this.announcedTools.has(item.id)) return;
+    if (kind === null) return;
+    const turnId = this.turn.turnId;
+    const toolCallId = item.id;
+    const previous = this.openTools.get(item.id);
+    if (previous !== undefined) {
+      const merged = { ...previous.item, ...item };
+      const details = codexToolDetails(merged);
+      if (!isDeepStrictEqual(previous.details, details)) {
+        this.turn.emit({ type: 'tool.updated', payload: { turnId, toolCallId, ...details } });
+      }
+      previous.item = merged;
+      previous.details = details;
+      return;
+    }
+    if (this.announcedTools.has(item.id)) return;
     this.announcedTools.add(item.id);
-    this.openTools.add(item.id);
+    const details = codexToolDetails(item);
+    this.openTools.set(item.id, { details, output: new ToolOutput(), item });
     this.turn.emit({
       type: 'tool.call',
       payload: {
-        turnId: this.turn.turnId,
-        toolCallId: item.id,
-        name: item.type,
-        title: toolTitle(item),
+        turnId,
+        toolCallId,
+        name: item.tool ?? item.type,
         kind,
+        ...details,
+        title: toolTitle(item),
         input: toolInput(item),
       },
     });
@@ -858,9 +1210,9 @@ class CodexTurn {
 
   /** Closes tools still open when the turn ends. */
   finishOpenTools(): void {
-    for (const id of [...this.openTools]) {
+    for (const [id, state] of this.openTools) {
       this.emitResult({
-        type: 'unknown',
+        ...state.item,
         id,
         status: 'failed',
         aggregatedOutput: 'No result: the turn ended',
@@ -869,19 +1221,26 @@ class CodexTurn {
   }
 
   private emitResult(item: CodexItem): void {
+    const state = this.openTools.get(item.id);
     this.openTools.delete(item.id);
     const failed = item.status === 'failed' || item.status === 'declined';
+    const changes = item.changes ?? state?.item.changes ?? [];
     let output = item.aggregatedOutput ?? '';
-    if (item.type === 'fileChange')
-      output = (item.changes ?? []).map((change) => change.diff).join('\n');
+    if (item.type === 'fileChange') output = changes.map((change) => change.diff).join('\n');
     if (item.status === 'declined' && output === '') output = 'Declined';
+    const result =
+      item.aggregatedOutput == null && state !== undefined
+        ? state.output.result(output)
+        : { output };
     this.turn.emit({
       type: 'tool.result',
       payload: {
         turnId: this.turn.turnId,
         toolCallId: item.id,
         status: failed ? 'failed' : 'completed',
-        output,
+        ...result,
+        ...(item.exitCode == null ? {} : { exitCode: item.exitCode }),
+        ...(!failed && changes.length > 0 ? { files: fileLineCounts(changes) } : {}),
       },
     });
   }
@@ -894,6 +1253,71 @@ class CodexTurn {
     if (typeof text !== 'string' || text === '') return;
     this.turn.emit({ type, payload: { turnId: this.turn.turnId, messageId, text } });
   }
+}
+
+function mergeRateLimit(
+  before: CodexRateLimit | undefined,
+  update: CodexRateLimit,
+): CodexRateLimit {
+  return {
+    limitId: update.limitId ?? before?.limitId,
+    limitName: update.limitName ?? before?.limitName,
+    normalModelSlug: update.normalModelSlug ?? before?.normalModelSlug,
+    planType: update.planType ?? before?.planType,
+    primary: mergeWindow(before?.primary, update.primary),
+    secondary: mergeWindow(before?.secondary, update.secondary),
+  };
+}
+
+function mergeWindow(
+  before: z.infer<typeof RateWindow> | null | undefined,
+  update: z.infer<typeof RateWindow> | null | undefined,
+) {
+  if (update == null) return before;
+  return {
+    usedPercent: update.usedPercent ?? before?.usedPercent,
+    windowDurationMins: update.windowDurationMins ?? before?.windowDurationMins,
+    resetsAt: update.resetsAt ?? before?.resetsAt,
+  };
+}
+
+function codexToolDetails(item: CodexItem): ToolDetails {
+  const values =
+    item.changes?.flatMap(({ path, kind }) => (kind?.movePath ? [path, kind.movePath] : [path])) ??
+    item.commandActions?.flatMap(({ path }) => (path == null ? [] : [path]));
+  const paths =
+    values === undefined
+      ? undefined
+      : [...new Set(values)].slice(0, MAX_TOOL_PATHS).flatMap((path) => {
+          const parsed = ToolPathSchema.safeParse({ path, line: null });
+          return parsed.success ? [parsed.data] : [];
+        });
+  return { title: toolTitle(item), input: toolInput(item), command: item.command, paths };
+}
+
+function fileLineCounts(changes: z.infer<typeof FileChange>[]): ToolFileLines[] {
+  return changes.slice(0, MAX_TOOL_PATHS).flatMap(({ path, diff, kind }) => {
+    if (!ToolPathSchema.safeParse({ path, line: null }).success) return [];
+    if (kind?.type === 'add' || kind?.type === 'delete') {
+      const lines = diff === '' ? 0 : diff.split('\n').length - Number(diff.endsWith('\n'));
+      return [
+        {
+          path,
+          added: kind.type === 'add' ? lines : 0,
+          removed: kind.type === 'delete' ? lines : 0,
+        },
+      ];
+    }
+    let inHunk = false;
+    let added = 0;
+    let removed = 0;
+    for (const line of diff.split('\n')) {
+      if (line.startsWith('@@ ')) inHunk = true;
+      if (inHunk && line.startsWith('+')) added++;
+      if (inHunk && line.startsWith('-')) removed++;
+    }
+    return [{ path, added: inHunk ? added : null, removed: inHunk ? removed : null }];
+  });
 }
 
 function toolKind(type: string): ToolKind | null {

@@ -1,5 +1,5 @@
-import * as acp from '@agentclientprotocol/sdk';
-import { describe, expect, it } from 'vitest';
+import * as acp from '@agentclientprotocol/sdk/unstable';
+import { describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../log.js';
 import {
   type DriverEvent,
@@ -55,6 +55,7 @@ interface AgentOptions {
   exitPlan?: boolean;
   modelSettings?: boolean;
   stopWithOpenTool?: acp.StopReason;
+  timeline?: boolean;
 }
 
 function scriptedAgent(options: AgentOptions = {}) {
@@ -63,6 +64,8 @@ function scriptedAgent(options: AgentOptions = {}) {
     cancels: 0,
     prompts: [] as string[],
     cwd: '',
+    capabilities: undefined as acp.ClientCapabilities | undefined,
+    stopped: [] as string[],
     modes: [] as string[],
     settings: [] as string[],
     /** Option selected for each permission request (null when cancelled). */
@@ -97,10 +100,47 @@ function scriptedAgent(options: AgentOptions = {}) {
   ];
   const app = acp
     .agent({ name: 'scripted' })
-    .onRequest(acp.methods.agent.initialize, () => {
+    .onRequest(acp.methods.agent.initialize, ({ params }) => {
       seen.initialize += 1;
-      return { protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] };
+      seen.capabilities = params.clientCapabilities ?? undefined;
+      return {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        agentCapabilities: options.timeline === true ? { auth: { status: {} }, quota: {} } : {},
+        authMethods: [],
+      };
     })
+    .onRequest(acp.methods.agent.auth.status, () => ({
+      state: 'authenticated',
+      accounts: [
+        {
+          label: 'Claude Max',
+          email: 'claude@example.test',
+          active: true,
+          _meta: { claudeCode: { plan: 'max' } },
+        },
+      ],
+    }))
+    .onRequest(acp.methods.agent.quota.status, () => ({
+      pools: [
+        { poolId: 'plan', meters: [{ meterId: 'five_hour', usedPercent: 12, window: 'PT5H' }] },
+      ],
+    }))
+    .onRequest(
+      '_session/async_task/stop',
+      (input: unknown) => input as { sessionId: string; asyncTaskId: string },
+      async ({ client, params }) => {
+        seen.stopped.push(params.asyncTaskId);
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'async_task_state_update',
+            asyncTaskId: params.asyncTaskId,
+            state: 'stopped',
+          },
+        });
+        return { stopped: true };
+      },
+    )
     .onRequest(acp.methods.agent.session.new, ({ params }) => {
       if (options.failSessionNew === true) {
         throw acp.RequestError.authRequired();
@@ -168,6 +208,107 @@ function scriptedAgent(options: AgentOptions = {}) {
           sessionId: params.sessionId,
           update: u,
         });
+      // The pinned adapter sends these through the raw wire method outside the SDK union.
+      const taskUpdate = (update: Record<string, unknown>) =>
+        client.notify<{ sessionId: string; update: Record<string, unknown> }>('session/update', {
+          sessionId: params.sessionId,
+          update,
+        });
+      if (options.timeline === true) {
+        const entry = {
+          content: 'Write a note',
+          priority: 'medium' as const,
+          status: 'pending' as const,
+        };
+        await update({ sessionUpdate: 'plan', entries: [entry] });
+        await update({
+          sessionUpdate: 'plan_update',
+          plan: {
+            type: 'items',
+            planId: 'todo-write',
+            entries: [{ ...entry, status: 'in_progress' }],
+          },
+        });
+        await update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'write-1',
+          title: 'Preparing file…',
+          kind: 'edit',
+          status: 'in_progress',
+          _meta: { claudeCode: { toolName: 'Write' } },
+        });
+        await update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'write-1',
+          title: 'Write r5.md',
+          rawInput: { file_path: '/data/workspace/r5.md' },
+          locations: [{ path: '/data/workspace/r5.md' }],
+        });
+        await update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'write-1',
+          status: 'completed',
+          content: [
+            {
+              type: 'diff',
+              path: '/data/workspace/r5.md',
+              oldText: 'keep\nbefore\n',
+              newText: 'keep\nafter\n',
+            },
+          ],
+        });
+        await update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'bash-bg',
+          title: 'watch',
+          kind: 'execute',
+          rawInput: { command: 'watch', description: 'Watch files' },
+          _meta: { claudeCode: { toolName: 'Bash' } },
+        });
+        await taskUpdate({
+          sessionUpdate: 'async_task_spawned',
+          asyncTaskId: 'watch-1',
+          name: 'Shell',
+          taskType: 'shell',
+          description: 'Watch files',
+          toolCallId: 'bash-bg',
+          canStop: true,
+        });
+        await taskUpdate({
+          sessionUpdate: 'async_task_progress',
+          asyncTaskId: 'watch-1',
+          summary: 'Watching files\nExtra output that the strip discards',
+        });
+        await update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'bash-bg',
+          _meta: { terminal_output: { terminal_id: 'bash-bg', data: 'watch started\n' } },
+        });
+        await update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'bash-bg',
+          status: 'completed',
+        });
+        await client.notify(acp.methods.client.quota.statusUpdate, {
+          pools: [
+            {
+              poolId: 'seven_day_opus',
+              label: 'Opus weekly',
+              meters: [
+                {
+                  meterId: 'seven_day',
+                  window: 'P7D',
+                  usedPercent: 23,
+                  resetsAt: '2026-12-19T13:00:00Z',
+                  status: 'warning',
+                },
+              ],
+            },
+          ],
+        });
+        await update({ sessionUpdate: 'plan_removed', planId: 'todo-write' });
+        return { stopReason: 'end_turn' as const };
+      }
       if (options.exitPlan === true) {
         // EnterPlanMode was approved earlier in the turn.
         await update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
@@ -306,12 +447,13 @@ async function runTurn(
   controller = new AbortController(),
 ) {
   const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });
+  const events: DriverEvent[] = [];
   const session = await driver.startSession({
     sessionId: 's',
     workdir: '/data/workspace',
     log: createLogger('silent'),
+    emit: (event) => events.push(event),
   });
-  const events: DriverEvent[] = [];
   const requests: PermissionRequest[] = [];
   const result = session.runTurn({
     turnId: 't-1',
@@ -327,6 +469,79 @@ async function runTurn(
 }
 
 describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
+  it('maps pinned plan operations, late tool details, async tasks, and quota', async () => {
+    const agent = scriptedAgent({ timeline: true });
+    const run = await runTurn(agent, () => Promise.resolve({ decision: 'allow', optionId: null }));
+    try {
+      await run.result;
+      expect(agent.seen.capabilities).toMatchObject({
+        plan: {},
+        _meta: { jetbrains: { air: { capabilities: ['asyncTasks', 'backgroundSubagents'] } } },
+      });
+      const events = (type: DriverEvent['type']) =>
+        run.events.filter((event) => event.type === type);
+      expect(events('plan.updated').map((event) => event.payload)).toMatchObject([
+        { turnId: 't-1', planId: 'plan', entries: [{ status: 'pending', priority: 'medium' }] },
+        { turnId: 't-1', planId: 'todo-write', entries: [{ status: 'in_progress' }] },
+        { turnId: 't-1', planId: 'todo-write', entries: [] },
+      ]);
+      expect(events('tool.call')).toMatchObject([
+        { payload: { name: 'Write', title: 'Preparing file…', kind: 'edit' } },
+        { payload: { name: 'Bash', command: 'watch', description: 'Watch files' } },
+      ]);
+      expect(events('tool.updated')).toMatchObject([
+        {
+          payload: {
+            toolCallId: 'write-1',
+            title: 'Write r5.md',
+            paths: [{ path: '/data/workspace/r5.md', line: null }],
+          },
+        },
+      ]);
+      expect(events('tool.result')).toMatchObject([
+        { payload: { files: [{ path: '/data/workspace/r5.md', added: 1, removed: 1 }] } },
+        { payload: { output: 'watch started\n', status: 'completed' } },
+      ]);
+      expect(events('tool.result')[1]?.payload).not.toHaveProperty('exitCode');
+      expect(events('task.started')).toMatchObject([
+        {
+          payload: {
+            taskId: 'watch-1',
+            turnId: 't-1',
+            toolCallId: 'bash-bg',
+            command: 'watch',
+            canStop: true,
+          },
+        },
+      ]);
+      expect(events('task.updated')).toMatchObject([{ payload: { summary: 'Watching files' } }]);
+      await run.session.stopTask?.('watch-1');
+      expect(agent.seen.stopped).toEqual(['watch-1']);
+      expect(events('task.ended')).toMatchObject([
+        { payload: { taskId: 'watch-1', status: 'stopped' } },
+      ]);
+      await vi.waitFor(() => {
+        expect(events('usage.updated').at(-1)?.payload).toMatchObject({
+          driver: 'claude-code',
+          accountLabel: 'claude@example.test',
+          planLabel: 'max',
+          meters: [
+            {
+              meterId: 'seven_day_opus/seven_day',
+              model: 'Opus',
+              windowSeconds: 604800,
+              usedPercent: 23,
+              resetsAt: '2026-12-19T13:00:00.000Z',
+              status: 'warning',
+            },
+          ],
+        });
+      });
+    } finally {
+      await run.session.close();
+    }
+  });
+
   it('uses the ACP model and thought-level selects while keeping Manual mode', async () => {
     const agent = scriptedAgent({ modelSettings: true });
     const driver = new ClaudeCodeDriver({ connect: () => ({ target: agent.app, process: null }) });

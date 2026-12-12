@@ -269,6 +269,8 @@ it('authenticates, limits, stores and resolves attachment references with the ow
     server = await startTestServer(config, provider);
     api = new ApiClient(server.url);
     await api.login();
+    other = new ApiClient(server.url);
+    await other.login('composer-other@example.com', 'composer-other-password');
     expect((await api.json<DriverInfo[]>('GET', '/api/drivers'))[0]).toMatchObject({
       models: [model],
       modelsSource: 'reported',
@@ -311,6 +313,78 @@ it('authenticates, limits, stores and resolves attachment references with the ow
     } finally {
       await restarted.close();
     }
+  } finally {
+    await runner.close();
+  }
+});
+
+it('stops only running, stoppable tasks owned by the caller when the runner supports tasks', async () => {
+  const session = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'background tasks',
+  });
+  const sandboxId = session.sandboxId!;
+  await waitForSandboxStart(api, session.id);
+  const path = `/api/sessions/${session.id}/tasks/process%3A1/stop`;
+  const start = {
+    type: 'task.started' as const,
+    payload: {
+      taskId: 'process:1',
+      turnId: null,
+      toolCallId: null,
+      kind: 'shell' as const,
+      title: 'watch files',
+      command: 'watch',
+      canStop: true,
+    },
+  };
+  const legacy = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  try {
+    await legacy.connect();
+    await legacy.nextCommand('session.attach');
+    await legacy.emit(session.id, 2, [
+      { type: 'session.ready', payload: { workdir: '/w', runnerVersion: 'test', driver: 'fake' } },
+      start,
+    ]);
+    expect((await api.request('POST', path)).status).toBe(409);
+  } finally {
+    await legacy.close();
+  }
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  try {
+    await runner.connect([{ sessionId: session.id, lastSeq: 3 }], ['tasks']);
+    await runner.emit(session.id, 4, [
+      { ...start, payload: { ...start.payload, taskId: 'monitor', canStop: false } },
+    ]);
+    expect((await other.request('POST', path)).status).toBe(404);
+    expect(
+      (await api.request('POST', path, undefined, { origin: 'https://other.example.test' })).status,
+    ).toBe(403);
+    expect(
+      (await api.request('POST', path, 'not JSON', { 'content-type': 'text/plain' })).status,
+    ).toBe(415);
+    expect((await api.request('POST', path.replace('process%3A1', 'monitor'))).status).toBe(409);
+    expect((await api.request('POST', path.replace('process%3A1', 'missing'))).status).toBe(409);
+    const response = await api.request('POST', path);
+    expect(response.status).toBe(202);
+    const { commandId } = (await response.json()) as CommandAccepted;
+    expect(await runner.nextCommand('session.stop_task')).toMatchObject({
+      sessionId: session.id,
+      commandId,
+      taskId: 'process:1',
+    });
+    await runner.emit(session.id, 5, [
+      {
+        type: 'task.ended',
+        payload: {
+          taskId: 'process:1',
+          status: 'stopped',
+          commandId,
+          summary: null,
+          exitCode: null,
+        },
+      },
+    ]);
+    expect((await api.request('POST', path)).status).toBe(409);
   } finally {
     await runner.close();
   }

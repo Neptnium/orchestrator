@@ -46,6 +46,9 @@ class FakeAppServer {
   approvalDecision: unknown = null;
   accountResponse: unknown;
   loginScript?: (reply: (result: unknown) => void) => void;
+  rateLimits: unknown;
+  terminals: { itemId: string; processId: string; command: string }[] = [];
+  stallTerminalStop = false;
   turnScript?: (reply: (result: unknown) => void) => void;
   private nextServerId = 100;
   private readonly waiting = new Map<number, (result: unknown) => void>();
@@ -97,6 +100,28 @@ class FakeAppServer {
           },
         );
         return;
+      case 'account/rateLimits/read':
+        reply(this.rateLimits ?? { rateLimits: {} });
+        return;
+      case 'thread/backgroundTerminals/list': {
+        const secondPage = message.params?.cursor === 'next';
+        reply({
+          data: secondPage ? this.terminals.slice(1) : this.terminals.slice(0, 1),
+          nextCursor: !secondPage && this.terminals.length > 1 ? 'next' : null,
+        });
+        return;
+      }
+      case 'thread/backgroundTerminals/terminate': {
+        if (this.stallTerminalStop) return;
+        const terminal = this.terminals.find(
+          ({ processId }) => processId === message.params?.processId,
+        );
+        this.terminals = this.terminals.filter(
+          ({ processId }) => processId !== message.params?.processId,
+        );
+        reply({ terminated: terminal !== undefined });
+        return;
+      }
       case 'account/login/start':
         if (this.loginScript !== undefined) {
           this.loginScript(reply);
@@ -239,7 +264,11 @@ async function runTurn(
   server: FakeAppServer,
   answer: (request: PermissionRequest) => Promise<PermissionDecision>,
   controller = new AbortController(),
-  options: { process?: AgentProcess; onFatal?: DriverSessionContext['onFatal'] } = {},
+  options: {
+    process?: AgentProcess;
+    onFatal?: DriverSessionContext['onFatal'];
+    emit?: DriverSessionContext['emit'];
+  } = {},
 ) {
   const driver = new CodexDriver(dataDir, {
     connect: () => ({
@@ -253,6 +282,7 @@ async function runTurn(
     workdir: '/w',
     log: createLogger('silent'),
     onFatal: options.onFatal,
+    emit: options.emit,
   });
   const events: DriverEvent[] = [];
   const requests: PermissionRequest[] = [];
@@ -270,6 +300,221 @@ async function runTurn(
 }
 
 describe('CodexDriver (app-server, scripted)', () => {
+  it('times out a stalled terminal stop without losing the connection or other terminals', async () => {
+    const server = new FakeAppServer();
+    server.terminals = [
+      { itemId: 'cmd-1', processId: 'process-1', command: 'watch' },
+      { itemId: 'cmd-2', processId: 'process-2', command: 'listen' },
+    ];
+    const sessionEvents: DriverEvent[] = [];
+    const onFatal = vi.fn();
+    const run = await runTurn(
+      server,
+      () => Promise.resolve({ decision: 'deny', optionId: null }),
+      new AbortController(),
+      { emit: (event) => sessionEvents.push(event), onFatal },
+    );
+    try {
+      await run.result;
+      await vi.waitFor(() => {
+        expect(sessionEvents.filter((event) => event.type === 'task.started')).toHaveLength(2);
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      server.stallTerminalStop = true;
+      const rejected = vi.fn<(error: unknown) => void>();
+      void run.session.stopTask?.('cmd-1').catch(rejected);
+      await vi.advanceTimersByTimeAsync(5000);
+      const rejectedAtDeadline = rejected.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(25_000);
+
+      expect(onFatal).not.toHaveBeenCalled();
+      expect(rejectedAtDeadline).toBe(1);
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ error: { code: -32000, message: 'request timed out' } }),
+      );
+      expect(sessionEvents.filter((event) => event.type === 'task.ended')).toEqual([]);
+      server.stallTerminalStop = false;
+      await expect(run.session.stopTask?.('cmd-2')).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await run.session.close();
+    }
+  });
+
+  it('reports the plan, evolving tool details, quota and a paged background terminal lifecycle', async () => {
+    const server = new FakeAppServer();
+    server.accountResponse = {
+      account: { type: 'chatgpt', email: 'codex@example.test', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    };
+    server.rateLimits = {
+      rateLimits: {
+        limitId: 'codex',
+        primary: { usedPercent: 18, windowDurationMins: 300, resetsAt: 1797100000 },
+      },
+      rateLimitsByLimitId: {
+        codex: {
+          limitName: 'Codex',
+          primary: { usedPercent: 18, windowDurationMins: 300, resetsAt: 1797100000 },
+        },
+        'model-a': {
+          normalModelSlug: 'model-a',
+          secondary: { usedPercent: 30, windowDurationMins: 10080 },
+        },
+      },
+    };
+    server.terminals = [
+      { itemId: 'cmd-1', processId: 'process-1', command: 'watch' },
+      { itemId: 'cmd-2', processId: 'process-2', command: 'listen' },
+    ];
+    server.turnScript = (reply) => {
+      const scope = { threadId: 'thr-1', turnId: 'turn-1' };
+      server.notify('turn/plan/updated', {
+        ...scope,
+        threadId: 'foreign-thread',
+        plan: [{ step: 'Ignore me', status: 'pending' }],
+      });
+      server.notify('turn/plan/updated', {
+        ...scope,
+        explanation: 'Do the work',
+        plan: [{ step: 'Edit', status: 'inProgress' }],
+      });
+      reply({ turn: { id: 'turn-1', status: 'inProgress' } });
+      server.notify('item/started', { ...scope, item: { type: 'commandExecution', id: 'cmd-1' } });
+      server.notify('item/commandExecution/outputDelta', {
+        ...scope,
+        itemId: 'cmd-1',
+        delta: 'live output\n',
+      });
+      server.notify('item/completed', {
+        ...scope,
+        item: { type: 'commandExecution', id: 'cmd-1', command: 'watch', status: 'completed' },
+      });
+      server.notify('item/started', {
+        ...scope,
+        item: { type: 'fileChange', id: 'edit-1', changes: [] },
+      });
+      const changes = [
+        { path: '/w/new.md', kind: { type: 'add' }, diff: 'a\nb\n' },
+        {
+          path: '/w/old.md',
+          kind: { type: 'update', movePath: '/w/moved.md' },
+          diff: '@@ -1 +1 @@\n-old\n+new\n',
+        },
+      ];
+      server.notify('item/fileChange/patchUpdated', { ...scope, itemId: 'edit-1', changes });
+      server.notify('item/completed', {
+        ...scope,
+        item: { type: 'fileChange', id: 'edit-1', status: 'completed', changes },
+      });
+      server.notify('item/completed', {
+        ...scope,
+        item: {
+          type: 'commandExecution',
+          id: 'cmd-final',
+          status: 'failed',
+          command: 'make check',
+          exitCode: 2,
+          aggregatedOutput: 'failed',
+        },
+      });
+      server.notify('turn/completed', {
+        threadId: scope.threadId,
+        turn: { id: scope.turnId, status: 'completed' },
+      });
+    };
+    const sessionEvents: DriverEvent[] = [];
+    const run = await runTurn(
+      server,
+      () => Promise.resolve({ decision: 'deny', optionId: null }),
+      new AbortController(),
+      { emit: (event) => sessionEvents.push(event) },
+    );
+    try {
+      await run.result;
+      expect(run.events.filter((event) => event.type === 'plan.updated')).toMatchObject([
+        {
+          payload: {
+            turnId: 't-1',
+            explanation: 'Do the work',
+            entries: [{ content: 'Edit', status: 'in_progress', priority: null }],
+          },
+        },
+      ]);
+      expect(run.events.filter((event) => event.type === 'tool.updated')).toMatchObject([
+        { payload: { toolCallId: 'cmd-1', command: 'watch', title: 'Run `watch`' } },
+        {
+          payload: {
+            toolCallId: 'edit-1',
+            paths: [{ path: '/w/new.md' }, { path: '/w/old.md' }, { path: '/w/moved.md' }],
+          },
+        },
+      ]);
+      expect(run.events.filter((event) => event.type === 'tool.result')).toMatchObject([
+        { payload: { toolCallId: 'cmd-1', output: 'live output\n' } },
+        {
+          payload: {
+            toolCallId: 'edit-1',
+            files: [
+              { path: '/w/new.md', added: 2, removed: 0 },
+              { path: '/w/old.md', added: 1, removed: 1 },
+            ],
+          },
+        },
+        { payload: { toolCallId: 'cmd-final', output: 'failed', exitCode: 2 } },
+      ]);
+      await vi.waitFor(() => {
+        expect(sessionEvents.filter((event) => event.type === 'task.started')).toMatchObject([
+          { payload: { taskId: 'cmd-1', turnId: 't-1', command: 'watch', canStop: true } },
+          { payload: { taskId: 'cmd-2', turnId: null } },
+        ]);
+      });
+      server.notify('account/rateLimits/updated', {
+        rateLimits: { limitId: 'codex', primary: { usedPercent: 24 } },
+      });
+      await vi.waitFor(() => {
+        expect(
+          sessionEvents.findLast((event) => event.type === 'usage.updated')?.payload,
+        ).toMatchObject({
+          accountLabel: 'codex@example.test',
+          planLabel: 'plus',
+          meters: [
+            {
+              meterId: 'codex/primary',
+              usedPercent: 24,
+              windowSeconds: 18000,
+              status: null,
+              label: 'Codex',
+            },
+            {
+              meterId: 'model-a/secondary',
+              usedPercent: 30,
+              windowSeconds: 604800,
+              resetsAt: null,
+              model: 'model-a',
+            },
+          ],
+        });
+      });
+      await run.session.stopTask?.('cmd-1');
+      expect(
+        server.received.find((message) => message.method === 'thread/backgroundTerminals/terminate')
+          ?.params,
+      ).toEqual({ threadId: 'thr-1', processId: 'process-1' });
+      server.terminals = [];
+      await vi.waitFor(
+        () => {
+          expect(sessionEvents.filter((event) => event.type === 'task.ended')).toMatchObject([
+            { payload: { taskId: 'cmd-2', status: 'lost', exitCode: null } },
+          ]);
+        },
+        { timeout: 3500 },
+      );
+    } finally {
+      await run.session.close();
+    }
+  });
+
   it('performs the handshake and opens a thread with the container-as-sandbox settings', async () => {
     const server = new FakeAppServer();
     const run = await runTurn(server, () => Promise.resolve({ decision: 'allow', optionId: null }));

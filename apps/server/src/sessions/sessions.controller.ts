@@ -19,6 +19,7 @@ import {
   CreateSessionRequestSchema,
   type EventsPage,
   IdSchema,
+  LocalIdSchema,
   type Me,
   PermissionAnswerRequestSchema,
   PromptRequestSchema,
@@ -245,6 +246,28 @@ export class SessionsController {
       user,
       parseInput(IdSchema, id),
       parseInput(IdSchema, commandId),
+    );
+  }
+
+  /**
+   * Requests a stop for a running background task.
+   * @param user - Authenticated owner.
+   * @param id - Session id.
+   * @param taskId - Opaque task id.
+   * @returns The stop command id (202).
+   */
+  @BodylessMutation()
+  @Post(':id/tasks/:taskId/stop')
+  @HttpCode(202)
+  stopTask(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('taskId') taskId: string,
+  ): Promise<CommandAccepted> {
+    return this.sessions.stopTask(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(LocalIdSchema, taskId),
     );
   }
 

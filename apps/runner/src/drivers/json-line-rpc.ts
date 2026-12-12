@@ -72,7 +72,7 @@ interface Pending {
  * Messages are processed in arrival order. Requests from the peer run
  * concurrently (an approval request waits for the user while notifications
  * keep flowing). Frames are limited to 8 MiB of UTF-8 before the newline.
- * A stream failure, an oversized frame or an unanswered request closes the connection.
+ * A stream failure, an oversized frame or an unanswered required request closes the connection.
  */
 export class JsonLineRpc {
   private nextId = 1;
@@ -119,16 +119,28 @@ export class JsonLineRpc {
    * @param method - Method name.
    * @param params - Parameters.
    * @param schema - Optional schema for the reply payload.
+   * @param deadlineMs - When provided, a timeout rejects only this request.
    * @returns The validated result, or the opaque result when there is no schema.
    * @throws RpcRequestError on an invalid reply, a peer error, a timeout or connection closure.
    */
-  request<T = unknown>(method: string, params: unknown, schema?: z.ZodType<T>): Promise<T> {
+  request<T = unknown>(
+    method: string,
+    params: unknown,
+    schema?: z.ZodType<T>,
+    deadlineMs?: number,
+  ): Promise<T> {
     if (this.closed !== null) return Promise.reject(new RpcRequestError(method, this.closed));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.fail({ code: -32000, message: 'request timed out' });
-      }, REQUEST_TIMEOUT_MS);
+        const error = { code: -32000, message: 'request timed out' };
+        if (deadlineMs === undefined) {
+          this.fail(error);
+        } else {
+          this.pending.delete(id);
+          reject(new RpcRequestError(method, error));
+        }
+      }, deadlineMs ?? REQUEST_TIMEOUT_MS);
       this.pending.set(id, {
         method,
         resolve: (value) => {

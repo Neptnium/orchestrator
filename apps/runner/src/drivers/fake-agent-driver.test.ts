@@ -6,6 +6,7 @@ import { createLogger } from '../log.js';
 import type { DriverEvent, PermissionDecision, PermissionRequest } from './agent-driver.js';
 import { ClaudeCodeDriver } from './claude-code-driver.js';
 import { CodexDriver } from './codex-driver.js';
+import { FakeAgentDriver } from './fake-agent-driver.js';
 import { createDriver } from './registry.js';
 
 let workdir: string;
@@ -49,7 +50,19 @@ describe('FakeAgentDriver', () => {
   it('lists the workspace, runs echo when allowed and ends the turn', async () => {
     const run = await runFakeTurn(() => Promise.resolve({ decision: 'allow', optionId: 'allow' }));
     await expect(run.result).resolves.toMatchObject({ stopReason: 'end_turn' });
-    const tools = run.events.filter((event) => event.type !== 'assistant.delta');
+    const plans = run.events.filter((event) => event.type === 'plan.updated');
+    expect(plans.map((event) => event.payload.entries.map((entry) => entry.status))).toEqual([
+      ['in_progress', 'pending'],
+      ['completed', 'in_progress'],
+      ['completed', 'completed'],
+    ]);
+    expect(run.events.find((event) => event.type === 'tool.updated')?.payload).toMatchObject({
+      toolCallId: 't-1-c1',
+      title: 'List files in the workspace',
+    });
+    const tools = run.events.filter(
+      (event) => event.type === 'tool.call' || event.type === 'tool.result',
+    );
     expect(tools.map((event) => event.type)).toEqual([
       'tool.call',
       'tool.result',
@@ -66,6 +79,7 @@ describe('FakeAgentDriver', () => {
     expect(tools[3]!.payload).toMatchObject({
       status: 'completed',
       output: 'hello from the sandbox\n',
+      exitCode: 0,
     });
     expect(run.requests).toHaveLength(1);
     expect(run.requests[0]!.options.map((option) => option.kind)).toEqual([
@@ -102,6 +116,23 @@ describe('FakeAgentDriver', () => {
       controller.abort();
     }, 20);
     await expect(run.result).rejects.toThrow();
+  });
+
+  it('reports an account snapshot only when the test supplies one', async () => {
+    const events: DriverEvent[] = [];
+    const ctx = {
+      sessionId: 's',
+      workdir,
+      log: createLogger('silent'),
+      emit: (event: DriverEvent) => events.push(event),
+    };
+    const normal = await new FakeAgentDriver(0).startSession(ctx);
+    expect(events).toEqual([]);
+    await normal.close();
+    const usage = { accountLabel: 'test account', planLabel: null, meters: [] };
+    const scripted = await new FakeAgentDriver(0, usage).startSession(ctx);
+    expect(events).toEqual([{ type: 'usage.updated', payload: { driver: 'fake', ...usage } }]);
+    await scripted.close();
   });
 
   it('registers the real drivers', () => {

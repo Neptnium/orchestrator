@@ -91,6 +91,9 @@ export const SessionStateSchema = z.object({
       cancelledPromptIds: z.array(z.string()).optional(),
       configuredCommandIds: z.array(z.string()).optional(),
       lastModelReport: EventPayloadSchemas['agent.models'].nullable().optional(),
+      openTaskIds: z.array(z.string()).optional(),
+      stoppedTaskCommandIds: z.array(IdSchema).optional(),
+      lastUsage: EventPayloadSchemas['usage.updated'].nullable().optional(),
       detachedEmitted: z.boolean(),
     })
     .optional(),
@@ -141,6 +144,12 @@ export interface LogSummary {
   configuredCommandIds: Set<string>;
   /** Most recent driver model report, if any. */
   lastModelReport: EventPayload<'agent.models'> | null;
+  /** Background tasks with a start and no end in the log. */
+  openTaskIds: Set<string>;
+  /** Stop commands whose terminal event was already written. */
+  stoppedTaskCommandIds: Set<string>;
+  /** Most recent account usage snapshot, if any. */
+  lastUsage: EventPayload<'usage.updated'> | null;
   /** Whether a `session.detached` event was written. */
   detachedEmitted: boolean;
 }
@@ -408,6 +417,8 @@ export class SessionStore {
       this.state.nextSeq += 1;
       if (event.type === 'user.message')
         this.recovered.userMessageCommandIds.add(event.payload.commandId);
+      if (event.type === 'task.ended' && event.payload.commandId !== null)
+        this.recovered.stoppedTaskCommandIds.add(event.payload.commandId);
       return event;
     });
   }
@@ -475,6 +486,9 @@ export class SessionStore {
             ? [pending.payload.commandId]
             : [],
         lastModelReport: summary.lastModelReport,
+        openTaskIds: [...summary.openTaskIds],
+        stoppedTaskCommandIds: [...summary.stoppedTaskCommandIds].slice(-MAX_PROCESSED_COMMAND_IDS),
+        lastUsage: summary.lastUsage,
         detachedEmitted: summary.detachedEmitted,
       };
       // Recovery ignores checkpointed lines if interrupted before the log rename.
@@ -643,7 +657,11 @@ export class SessionStore {
    * @returns True when it was.
    */
   hasCommand(commandId: string): boolean {
-    return this.processed.has(commandId) || this.recovered.userMessageCommandIds.has(commandId);
+    return (
+      this.processed.has(commandId) ||
+      this.recovered.userMessageCommandIds.has(commandId) ||
+      this.recovered.stoppedTaskCommandIds.has(commandId)
+    );
   }
 
   /**
@@ -873,6 +891,9 @@ function checkpointSummary(checkpoint?: SessionState['checkpoint']): LogSummary 
     cancelledPromptIds: new Set(checkpoint?.cancelledPromptIds),
     configuredCommandIds: new Set(checkpoint?.configuredCommandIds),
     lastModelReport: checkpoint?.lastModelReport ?? null,
+    openTaskIds: new Set(checkpoint?.openTaskIds),
+    stoppedTaskCommandIds: new Set(checkpoint?.stoppedTaskCommandIds),
+    lastUsage: checkpoint?.lastUsage ?? null,
     detachedEmitted: checkpoint?.detachedEmitted ?? false,
   };
 }
@@ -913,7 +934,19 @@ function summarizeEvent(summary: LogSummary, event: SessionEvent): void {
     case 'agent.models':
       summary.lastModelReport = event.payload;
       break;
+    case 'usage.updated':
+      summary.lastUsage = event.payload;
+      break;
+    case 'task.started':
+      summary.openTaskIds.add(event.payload.taskId);
+      break;
+    case 'task.ended':
+      summary.openTaskIds.delete(event.payload.taskId);
+      if (event.payload.commandId !== null)
+        summary.stoppedTaskCommandIds.add(event.payload.commandId);
+      break;
     case 'session.detached':
+      summary.openTaskIds.clear();
       summary.detachedEmitted = true;
       break;
     default:

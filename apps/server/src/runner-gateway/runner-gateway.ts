@@ -509,6 +509,16 @@ export class RunnerGateway {
             continue;
           }
           break;
+        case 'session.stop_task':
+          if (!supports('tasks')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support background tasks',
+            );
+            continue;
+          }
+          break;
         case 'session.prompt':
           if (command.attachments !== undefined && !supports('prompt.attachments')) {
             await this.commands.settle(

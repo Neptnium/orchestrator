@@ -52,8 +52,14 @@ export const DRIVER_EVENT_TYPES = [
   'assistant.delta',
   'reasoning.delta',
   'tool.call',
+  'tool.updated',
   'tool.result',
   'agent.error',
+  'plan.updated',
+  'task.started',
+  'task.updated',
+  'task.ended',
+  'usage.updated',
 ] as const;
 
 /** One of {@link DRIVER_EVENT_TYPES}. */
@@ -86,6 +92,12 @@ export interface PermissionRequest {
   /** Options offered to the user; at least one. */
   options: PermissionOption[];
 }
+
+/** Driver events that may arrive independently of the prompt lifecycle. */
+export type DriverSessionEvent = Extract<
+  DriverEvent,
+  { type: 'plan.updated' | 'task.started' | 'task.updated' | 'task.ended' | 'usage.updated' }
+>;
 
 /** The user's answer to a {@link PermissionRequest}. */
 export interface PermissionDecision {
@@ -155,6 +167,8 @@ export interface DriverSessionContext {
   settings?: AgentSettings;
   /** Triggers a new catalog report when the driver receives updated model information. */
   onModelsChanged?: () => void;
+  /** Reports plan, task and account updates during or between turns. */
+  emit?: (event: DriverSessionEvent) => void;
   /** Logger bound to the session. */
   log: Logger;
   /** Aborts the handshake on startup timeout or session shutdown. */
@@ -219,6 +233,8 @@ export interface AgentModelCatalog {
  * agent or `codex app-server`) and one agent-side session.
  */
 export interface AgentSession {
+  /** Stops the requested task; rejects if the agent could not stop it. */
+  stopTask?(taskId: string): Promise<void>;
   /** Latest model catalog, or null until the driver knows its options. */
   modelCatalog?(): AgentModelCatalog | null;
   /**

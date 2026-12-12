@@ -1,9 +1,23 @@
 import { addAbortListener } from 'node:events';
-import * as acp from '@agentclientprotocol/sdk';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import * as acp from '@agentclientprotocol/sdk/unstable';
 import {
   AGENT_EFFORTS,
   AgentModelSchema,
   choosePermissionOption,
+  DEFAULT_PLAN_ID,
+  MAX_PLAN_ENTRIES,
+  LocalIdSchema,
+  MAX_TOOL_PATHS,
+  MAX_USAGE_METERS,
+  PlanEntrySchema,
+  TaskKindSchema,
+  ToolPathSchema,
+  UsageMeterSchema,
+  UsageMeterStatusSchema,
+  type ToolFileLines,
+  type UsageMeter,
   MAX_AGENT_MODELS,
   ModelIdSchema,
   type AgentEffort,
@@ -24,6 +38,7 @@ import {
 } from './agent-driver.js';
 import { RUNNER_VERSION } from '../version.js';
 import { secrets } from '../secrets.js';
+import { replacementLines, ToolOutput } from './timeline-details.js';
 import { sliceText } from '../session/event-bounds.js';
 
 /** Executable of the Claude Code ACP adapter installed in the agents image. */
@@ -70,6 +85,44 @@ export interface ClaudeCodeDriverOptions {
   /** Environment the agent process inherits (default `process.env`). */
   env?: NodeJS.ProcessEnv;
 }
+
+const ACP_OPTIONAL_REQUEST = {
+  stopWaitingOnCancel: true,
+};
+
+const TaskUpdate = z.discriminatedUnion('sessionUpdate', [
+  z.object({
+    sessionUpdate: z.literal('async_task_spawned'),
+    asyncTaskId: LocalIdSchema,
+    name: z.string(),
+    description: z.string().optional(),
+    taskType: z.string(),
+    toolCallId: LocalIdSchema.optional(),
+    canStop: z.boolean(),
+  }),
+  z.object({
+    sessionUpdate: z.literal('async_task_progress'),
+    asyncTaskId: LocalIdSchema,
+    description: z.string().optional(),
+    summary: z.string().optional(),
+  }),
+  z.object({
+    sessionUpdate: z.literal('async_task_state_update'),
+    asyncTaskId: LocalIdSchema,
+    state: z.enum(['running', 'completed', 'failed', 'stopped']),
+    summary: z.string().optional(),
+  }),
+]);
+
+const TaskNotification = z.object({ sessionId: LocalIdSchema, update: TaskUpdate });
+const TASK_UPDATE_METHOD = '_session/async_task/update';
+
+const ToolMeta = z.object({
+  claudeCode: z.object({ toolName: z.string() }).optional(),
+  terminal_output: z.object({ data: z.string() }).optional(),
+  terminal_output_delta: z.object({ data: z.string() }).optional(),
+});
+const ShellInput = z.object({ command: z.string().optional(), description: z.string().optional() });
 
 type ToolKind = EventPayload<'tool.call'>['kind'];
 
@@ -139,6 +192,9 @@ class ClaudeCodeSession implements AgentSession {
   private connection: acp.ClientConnection | null = null;
   private acpSessionId: string | null = null;
   private turn: TurnState | null = null;
+  private account: acp.AuthStatusResponse | null = null;
+  private quota: acp.QuotaStatusResponse | null = null;
+  private readonly recentTools = new Map<string, { turnId: string; command?: string }>();
   private configOptions: acp.SessionConfigOption[] = [];
   private defaultModel: string | null = null;
   private readonly modelEfforts = new Map<string, AgentEffort[]>();
@@ -181,12 +237,24 @@ class ClaudeCodeSession implements AgentSession {
         }
         if (update.sessionUpdate === 'current_mode_update')
           this.onModeReported(update.currentModeId);
+        this.onTimelineUpdate(update);
         this.turn?.onUpdate(update);
+      })
+      .onNotification(TASK_UPDATE_METHOD, TaskNotification, ({ params }) => {
+        if (params.sessionId === this.acpSessionId) this.onTaskUpdate(params.update);
+      })
+      .onNotification(acp.methods.client.auth.statusUpdate, ({ params }) => {
+        this.account = params;
+        this.reportUsage();
+      })
+      .onNotification(acp.methods.client.quota.statusUpdate, ({ params }) => {
+        this.quota = params;
+        this.reportUsage();
       })
       .onRequest(acp.methods.client.session.requestPermission, ({ params }) =>
         this.onPermission(params),
       );
-    const connection = 'writable' in target ? app.connect(target) : app.connect(target);
+    const connection = app.connect(taskAwareStream(target));
     this.connection = connection;
     const signal = this.ctx.startupSignal;
     using _abort =
@@ -195,9 +263,17 @@ class ClaudeCodeSession implements AgentSession {
         : addAbortListener(signal, () => {
             connection.close();
           });
-    await connection.agent.request(acp.methods.agent.initialize, {
+    const initialized = await connection.agent.request(acp.methods.agent.initialize, {
       protocolVersion: acp.PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        plan: {},
+        _meta: {
+          jetbrains: { air: { version: 1, capabilities: ['asyncTasks', 'backgroundSubagents'] } },
+          terminal_output: true,
+        },
+      },
       clientInfo: { name: 'orch-runner', version: RUNNER_VERSION },
     });
     const created = await connection.agent.request(acp.methods.agent.session.new, {
@@ -248,6 +324,9 @@ class ClaudeCodeSession implements AgentSession {
       );
     }
     this.enforcing = true;
+    this.reportUsage();
+    this.readUsage(connection, initialized.agentCapabilities);
+
     this.ctx.log.info('claude code session started', { sessionId: this.ctx.sessionId });
   }
 
@@ -338,6 +417,169 @@ class ClaudeCodeSession implements AgentSession {
     }
   }
 
+  private readUsage(
+    connection: acp.ClientConnection,
+    capabilities: acp.AgentCapabilities | undefined,
+  ): void {
+    if (this.ctx.emit === undefined) return;
+    const deadline = { ...ACP_OPTIONAL_REQUEST, cancellationSignal: AbortSignal.timeout(6000) };
+    if (capabilities?.auth?.status != null) {
+      void connection.agent
+        .request(acp.methods.agent.auth.status, {}, deadline)
+        .then((account) => {
+          this.account ??= account;
+          this.reportUsage();
+        })
+        .catch(() => undefined);
+    }
+    if (capabilities?.quota != null) {
+      void connection.agent
+        .request(acp.methods.agent.quota.status, {}, deadline)
+        .then((quota) => {
+          this.quota ??= quota;
+          this.reportUsage();
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  private reportUsage(): void {
+    if (!this.enforcing || (this.quota === null && this.account === null)) return;
+    const account = this.account?.accounts?.find((entry) => entry.active === true);
+    const plan = z
+      .object({ claudeCode: z.object({ plan: z.string().max(200) }) })
+      .safeParse(account?._meta).data?.claudeCode.plan;
+    const label = account?.email ?? account?.label;
+    const meters: UsageMeter[] = [];
+    for (const pool of this.quota?.pools ?? []) {
+      for (const meter of pool.meters) {
+        if (meters.length === MAX_USAGE_METERS) break;
+        const resetsAt = meter.resetsAt == null ? NaN : Date.parse(meter.resetsAt);
+        const parsed = UsageMeterSchema.safeParse({
+          meterId: `${pool.poolId}/${meter.meterId}`,
+          label: meter.label?.slice(0, 200) ?? null,
+          model: pool.poolId.startsWith('seven_day_')
+            ? (pool.label?.match(/^(.{1,200}) weekly$/)?.[1] ?? null)
+            : null,
+          windowSeconds: durationSeconds(meter.window),
+          usedPercent:
+            meter.usedPercent != null && meter.usedPercent >= 0 ? meter.usedPercent : null,
+          resetsAt: Number.isFinite(resetsAt) ? new Date(resetsAt).toISOString() : null,
+          status: UsageMeterStatusSchema.safeParse(meter.status).data ?? null,
+        });
+        if (parsed.success) meters.push(parsed.data);
+      }
+    }
+    this.ctx.emit?.({
+      type: 'usage.updated',
+      payload: {
+        driver: 'claude-code',
+        accountLabel: label?.slice(0, 320) ?? null,
+        planLabel: plan ?? null,
+        meters,
+      },
+    });
+  }
+
+  private onTimelineUpdate(update: acp.SessionUpdate): void {
+    const turnId = this.turn?.turn.turnId ?? null;
+    if (
+      update.sessionUpdate === 'plan' ||
+      update.sessionUpdate === 'plan_update' ||
+      update.sessionUpdate === 'plan_removed'
+    ) {
+      let planId = DEFAULT_PLAN_ID;
+      let entries: unknown[] = [];
+      if (update.sessionUpdate === 'plan') entries = update.entries;
+      if (update.sessionUpdate === 'plan_removed') planId = update.planId;
+      if (update.sessionUpdate === 'plan_update') {
+        if (update.plan.type !== 'items') return;
+        planId = update.plan.planId;
+        entries = update.plan.entries;
+      }
+      if (!LocalIdSchema.safeParse(planId).success) return;
+      const event = {
+        type: 'plan.updated' as const,
+        payload: {
+          turnId,
+          planId,
+          entries: entries.slice(0, MAX_PLAN_ENTRIES).flatMap((entry) => {
+            const parsed = PlanEntrySchema.safeParse(entry);
+            return parsed.success ? [parsed.data] : [];
+          }),
+          explanation: null,
+        },
+      };
+      if (this.turn !== null) this.turn.turn.emit(event);
+      else this.ctx.emit?.(event);
+      return;
+    }
+  }
+
+  private onTaskUpdate(task: z.infer<typeof TaskUpdate>): void {
+    const taskId = task.asyncTaskId;
+    switch (task.sessionUpdate) {
+      case 'async_task_spawned': {
+        const tool =
+          task.toolCallId === undefined ? undefined : this.recentTools.get(task.toolCallId);
+        this.ctx.emit?.({
+          type: 'task.started',
+          payload: {
+            taskId,
+            turnId: tool?.turnId ?? this.turn?.turn.turnId ?? null,
+            toolCallId: task.toolCallId ?? null,
+            kind: TaskKindSchema.safeParse(task.taskType).data ?? 'other',
+            title: task.description ?? task.name,
+            command: task.taskType === 'shell' ? (tool?.command ?? null) : null,
+            canStop: task.canStop,
+          },
+        });
+        break;
+      }
+      case 'async_task_progress':
+        this.ctx.emit?.({
+          type: 'task.updated',
+          payload: { taskId, title: task.description, summary: firstLine(task.summary) },
+        });
+        break;
+      case 'async_task_state_update':
+        if (task.state === 'running') {
+          if (task.summary !== undefined)
+            this.ctx.emit?.({
+              type: 'task.updated',
+              payload: { taskId, summary: firstLine(task.summary) },
+            });
+          return;
+        }
+        this.ctx.emit?.({
+          type: 'task.ended',
+          payload: {
+            taskId,
+            status: task.state,
+            summary: firstLine(task.summary) ?? null,
+            exitCode: null,
+            commandId: null,
+          },
+        });
+        break;
+    }
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    const connection = this.connection;
+    const sessionId = this.acpSessionId;
+    if (connection === null || sessionId === null)
+      throw new Error('Claude Code session is not open');
+    const result = await connection.agent.request(
+      '_session/async_task/stop',
+      { sessionId, asyncTaskId: taskId },
+      { ...ACP_OPTIONAL_REQUEST, cancellationSignal: AbortSignal.timeout(5000) },
+    );
+    if (!z.object({ stopped: z.literal(true) }).safeParse(result).success) {
+      throw new Error('Claude Code could not stop the task');
+    }
+  }
+
   async runTurn(turn: TurnContext): Promise<TurnResult> {
     this.throwIfFatal();
     if (turn.signal.aborted) return { stopReason: 'cancelled', usage: null };
@@ -345,7 +587,13 @@ class ClaudeCodeSession implements AgentSession {
     const sessionId = this.acpSessionId;
     if (connection === null || sessionId === null)
       throw new Error('Claude Code session is not open');
-    const state = new TurnState(turn);
+    const state = new TurnState(turn, (id, command) => {
+      this.recentTools.set(id, { turnId: turn.turnId, command });
+      if (this.recentTools.size > 1000) {
+        const oldest = this.recentTools.keys().next().value;
+        if (oldest !== undefined) this.recentTools.delete(oldest);
+      }
+    });
     this.turn = state;
     const onAbort = (): void => {
       void connection.agent
@@ -444,14 +692,31 @@ class ClaudeCodeSession implements AgentSession {
 }
 
 /** Translates ACP updates of one turn into protocol events. */
+type AcpTool = acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string });
+type ToolDetails = Pick<
+  EventPayload<'tool.updated'>,
+  'title' | 'input' | 'command' | 'description' | 'paths'
+>;
+
 class TurnState {
   private messageIndex = 0;
   private currentMessage: string | null = null;
   private currentThought: string | null = null;
-  private readonly openTools = new Map<string, string>();
+  private readonly openTools = new Map<
+    string,
+    {
+      details: ToolDetails;
+      output: ToolOutput;
+      files: Map<string, ToolFileLines>;
+      kind: ToolKind;
+    }
+  >();
   private readonly announcedTools = new Set<string>();
 
-  constructor(readonly turn: TurnContext) {}
+  constructor(
+    readonly turn: TurnContext,
+    private readonly onTool: (id: string, command: string | undefined) => void,
+  ) {}
 
   onUpdate(update: acp.SessionUpdate): void {
     switch (update.sessionUpdate) {
@@ -495,11 +760,48 @@ class TurnState {
    * @param call - ACP tool call or tool call update.
    * @returns The tool call id.
    */
-  ensureToolCall(call: acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string })): string {
+  ensureToolCall(call: AcpTool): string {
     const id = call.toolCallId;
-    if (this.announcedTools.has(id)) return id;
+    const meta = ToolMeta.safeParse(call._meta).data;
+    const existing = this.openTools.get(id);
+    if (this.announcedTools.has(id) && existing === undefined) return id;
+    const kind = existing?.kind ?? mapKind(call.kind);
+    const details = toolDetails(call, kind);
+    const state = existing ?? {
+      details: {},
+      output: new ToolOutput(),
+      files: new Map<string, ToolFileLines>(),
+      kind,
+    };
+    if (meta?.terminal_output !== undefined) state.output.add(meta.terminal_output.data, true);
+    if (meta?.terminal_output_delta !== undefined)
+      state.output.add(meta.terminal_output_delta.data);
+    for (const item of call.content ?? []) {
+      if (
+        item.type !== 'diff' ||
+        !ToolPathSchema.safeParse({ path: item.path, line: null }).success
+      )
+        continue;
+      if (!state.files.has(item.path) && state.files.size === MAX_TOOL_PATHS) continue;
+      state.files.set(item.path, {
+        path: item.path,
+        ...replacementLines(item.oldText ?? null, item.newText),
+      });
+    }
+    const previous = state.details;
+    state.details = { ...previous, ...details };
+    this.onTool(id, state.details.command);
+    if (existing !== undefined) {
+      if (!isDeepStrictEqual(previous, state.details)) {
+        this.turn.emit({
+          type: 'tool.updated',
+          payload: { turnId: this.turn.turnId, toolCallId: id, ...details },
+        });
+      }
+      return id;
+    }
     this.announcedTools.add(id);
-    this.openTools.set(id, call.title ?? 'Tool call');
+    this.openTools.set(id, state);
     this.currentMessage = null;
     this.currentThought = null;
     this.turn.emit({
@@ -507,10 +809,11 @@ class TurnState {
       payload: {
         turnId: this.turn.turnId,
         toolCallId: id,
-        name: toolName(call),
+        name: meta?.claudeCode?.toolName ?? call.kind ?? 'tool',
         title: call.title ?? 'Tool call',
-        kind: mapKind(call.kind),
+        kind,
         input: call.rawInput ?? null,
+        ...details,
       },
     });
     return id;
@@ -538,10 +841,27 @@ class TurnState {
   }
 
   private emitResult(id: string, status: 'completed' | 'failed', output: string): void {
+    const state = this.openTools.get(id);
     this.openTools.delete(id);
+    const result = state?.output.result(output) ?? { output };
+    // AIR terminal_exit uses fallback values. A Bash failure may name its actual exit code.
+    const rawExit =
+      state?.kind === 'execute' && status === 'failed'
+        ? /^Exit code (\d+)(?:\r?\n|$)/.exec(result.output)?.[1]
+        : undefined;
+    const exitCode = rawExit === undefined ? undefined : Number(rawExit);
     this.turn.emit({
       type: 'tool.result',
-      payload: { turnId: this.turn.turnId, toolCallId: id, status, output },
+      payload: {
+        turnId: this.turn.turnId,
+        toolCallId: id,
+        status,
+        ...result,
+        ...(Number.isSafeInteger(exitCode) ? { exitCode } : {}),
+        ...(status === 'completed' && state?.files.size
+          ? { files: [...state.files.values()] }
+          : {}),
+      },
     });
   }
 
@@ -561,8 +881,66 @@ function textOf(block: acp.ContentBlock): string {
   return block.type === 'text' ? block.text : '';
 }
 
-function toolName(call: { kind?: acp.ToolKind | null; title?: string | null }): string {
-  return call.kind ?? 'tool';
+// The SDK's session router validates the standard union before calling app handlers.
+// Route the adapter's three validated extensions to an ordinary custom notification.
+function taskAwareStream(target: AcpTarget): acp.Stream {
+  const agentUpdates = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
+    transform(message, controller) {
+      if (
+        'method' in message &&
+        !('id' in message) &&
+        message.method === acp.methods.client.session.update
+      ) {
+        const task = TaskNotification.safeParse(message.params);
+        if (task.success) {
+          controller.enqueue({ ...message, method: TASK_UPDATE_METHOD, params: task.data });
+          return;
+        }
+      }
+      controller.enqueue(message);
+    },
+  });
+  if ('writable' in target) {
+    return { writable: target.writable, readable: target.readable.pipeThrough(agentUpdates) };
+  }
+  const clientMessages = new TransformStream<acp.AnyMessage, acp.AnyMessage>();
+  target.connect({ readable: clientMessages.readable, writable: agentUpdates.writable });
+  return { writable: clientMessages.writable, readable: agentUpdates.readable };
+}
+
+function toolDetails(call: AcpTool, kind: ToolKind): ToolDetails {
+  const shell = kind === 'execute' ? ShellInput.safeParse(call.rawInput).data : undefined;
+  const diffLocations = call.content?.flatMap((item) =>
+    item.type === 'diff' ? [{ path: item.path, line: null }] : [],
+  );
+  const locations = call.locations ?? (diffLocations?.length ? diffLocations : undefined);
+  const paths = locations?.slice(0, MAX_TOOL_PATHS).flatMap(({ path, line }) => {
+    const parsed = ToolPathSchema.safeParse({ path, line: line ?? null });
+    return parsed.success ? [parsed.data] : [];
+  });
+  return {
+    ...(call.title == null ? {} : { title: call.title }),
+    ...(call.rawInput == null ? {} : { input: call.rawInput }),
+    ...(shell?.command === undefined ? {} : { command: shell.command }),
+    ...(shell?.description === undefined ? {} : { description: shell.description }),
+    ...(paths === undefined ? {} : { paths }),
+  };
+}
+
+function firstLine(summary: string | undefined): string | undefined {
+  return summary === undefined ? undefined : secrets.redact(summary).split(/\r?\n/, 1)[0];
+}
+
+function durationSeconds(window: string | null | undefined): number | null {
+  const match = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(
+    window ?? '',
+  );
+  if (match === null) return null;
+  const seconds = [604800, 86400, 3600, 60, 1].reduce(
+    (total, unit, index) => total + Number(match[index + 1] ?? 0) * unit,
+    0,
+  );
+  return seconds > 0 && Number.isSafeInteger(seconds) ? seconds : null;
 }
 
 function mapKind(kind: acp.ToolKind | null | undefined): ToolKind {

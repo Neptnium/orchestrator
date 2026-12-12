@@ -25,6 +25,7 @@ import {
   parseSessionEvent,
   queuedPrompts,
   type ProjectScope,
+  runningTasks,
   type SessionDetail,
   type SessionListQuerySchema,
   sessionSlug,
@@ -546,6 +547,53 @@ export class SessionsService {
     if (!queue.some((prompt) => prompt.commandId === promptCommandId))
       throw new ConflictException('Prompt is not queued');
     return this.send(session, { kind: 'session.cancel_prompt', sessionId, promptCommandId });
+  }
+
+  /**
+   * Stops a task that is running in the persisted event log.
+   * @param actor - Owner.
+   * @param sessionId - Session id.
+   * @param taskId - Agent task id.
+   * @returns The stop command id.
+   * @throws ConflictException when the runner cannot stop the task or the task has ended.
+   */
+  async stopTask(actor: Actor, sessionId: string, taskId: string): Promise<CommandAccepted> {
+    const session = await this.requireAcceptingInput(actor, sessionId);
+    await this.requireCapability(session, 'tasks');
+    const rows = await this.db
+      .selectFrom('session_events')
+      .selectAll()
+      .where('session_id', '=', sessionId)
+      .where((eb) =>
+        eb.or([
+          eb('type', 'in', [
+            'session.detached',
+            'session.stopped',
+            'session.crashed',
+            'session.failed',
+          ]),
+          eb.and([
+            eb('type', 'in', ['task.started', 'task.updated', 'task.ended']),
+            sql<boolean>`payload->>'taskId' = ${taskId}`,
+          ]),
+        ]),
+      )
+      .orderBy('seq')
+      .execute();
+    const tasks = runningTasks(
+      rows.map((row) =>
+        parseSessionEvent({
+          seq: row.seq,
+          type: row.type,
+          payload: row.payload,
+          ts: row.created_at.toISOString(),
+        }),
+      ),
+    );
+    if (!tasks.some((task) => task.taskId === taskId && task.canStop)) {
+      throw new ConflictException('Task is not running or cannot be stopped');
+    }
+    return this.send(session, { kind: 'session.stop_task', sessionId, taskId });
   }
 
   /**

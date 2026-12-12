@@ -22,6 +22,7 @@ import {
   type AgentSettings,
   type AgentModelCatalog,
   type DriverEvent,
+  type DriverSessionEvent,
   type PermissionDecision,
   type PermissionOption,
   type PermissionRequest,
@@ -37,6 +38,7 @@ import { secrets } from '../secrets.js';
 import { turnIdFor, type QueuedPrompt, type SessionStore } from '../store/session-store.js';
 import { RUNNER_VERSION } from '../version.js';
 import { boundEventPayload, EventTooLargeError, sliceText } from './event-bounds.js';
+import { diffTurnFiles, snapshotTurnFiles } from './turn-files.js';
 import { cloneRepository, repoDirName, workspaceRoot } from './workspace.js';
 
 /** Message of the `agent.error` written for a turn interrupted by a runner restart. */
@@ -49,7 +51,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 2000;
 export interface SessionRuntimeDeps {
   /** The session's on-disk buffer. */
   store: SessionStore;
-  /** Serialized size budget for driver event payloads, in UTF-8 bytes. */
+  /** Serialized size budget for driver events and file summaries, in UTF-8 bytes. */
   eventPayloadBytes?: number;
   /** Runner data directory (the workspace lives under it). */
   dataDir: string;
@@ -99,6 +101,11 @@ interface ActiveTurn {
   fatal?: boolean;
 }
 
+interface ActiveTask {
+  canStop: boolean;
+  stopping?: { end?: EventPayload<'task.ended'> };
+}
+
 /**
  * Everything the runner does for one session: workspace preparation, the
  * driver, the prompt queue, turns, permissions, cancel and detach, and
@@ -112,6 +119,8 @@ interface ActiveTurn {
  * nothing more.
  */
 export class SessionRuntime {
+  private readonly tasks = new Map<string, ActiveTask>();
+  private lastUsage: EventPayload<'usage.updated'> | null = null;
   private agent: AgentSession | null = null;
   private closingAgent: Promise<void> | null = null;
   private readonly agentDeadlines: AgentDeadlines;
@@ -131,6 +140,7 @@ export class SessionRuntime {
   private storageError: string | null = null;
   /** Aborts workspace preparation and driver startup (detach, halt). */
   private readonly attachAbort = new AbortController();
+  private readonly filesAbort = new AbortController();
   /** Resolves once the attach procedure (or the driver restart) finished. */
   private readonly ready: Promise<void>;
   private markReady!: () => void;
@@ -167,6 +177,13 @@ export class SessionRuntime {
    */
   async start(): Promise<void> {
     const { state, recovered } = this.store;
+    this.lastUsage = recovered.lastUsage;
+    for (const taskId of recovered.openTaskIds) {
+      await this.emit({
+        type: 'task.ended',
+        payload: { taskId, status: 'lost', exitCode: null, summary: null, commandId: null },
+      });
+    }
     if (recovered.lastModelReport !== null) {
       const { models, currentModelId } = recovered.lastModelReport;
       this.lastModelReport = { models, currentModelId };
@@ -293,6 +310,8 @@ export class SessionRuntime {
         this.cancelTurn();
         return;
       case 'session.stop_task':
+        await this.stopTask(command, reply);
+        return;
       case 'session.link_pull_request':
       case 'session.fail_pull_request':
         reply.reject(`${command.kind} is not supported by this runner`);
@@ -347,6 +366,101 @@ export class SessionRuntime {
         return;
       }
     }
+  }
+
+  /**
+   * Stops a live task and records the result before acknowledging the command.
+   * @param command - The requested stop.
+   * @param reply - Acknowledgement and rejection callbacks.
+   */
+  private async stopTask(
+    command: Extract<RunnerCommand, { kind: 'session.stop_task' }>,
+    reply: CommandReply,
+  ): Promise<void> {
+    const { taskId, commandId } = command;
+    const task = this.tasks.get(taskId);
+    const agent = this.agent;
+    if (
+      this.store.state.detached ||
+      !task?.canStop ||
+      task.stopping !== undefined ||
+      agent?.stopTask === undefined
+    ) {
+      reply.reject('Task is not running or cannot be stopped');
+      return;
+    }
+    const stopping: NonNullable<ActiveTask['stopping']> = {};
+    task.stopping = stopping;
+    let stopped = false;
+    try {
+      await agent.stopTask(taskId);
+      stopped = stopping.end === undefined || stopping.end.status === 'stopped';
+    } catch {
+      // The task may have ended naturally while the stop was in flight.
+    }
+    delete task.stopping;
+    if (this.tasks.get(taskId) !== task) {
+      reply.reject('Task is no longer running');
+      return;
+    }
+    if (!stopped) {
+      if (stopping.end !== undefined)
+        this.onDriverSessionEvent({ type: 'task.ended', payload: stopping.end });
+      reply.reject('Agent could not stop the task');
+      return;
+    }
+    this.tasks.delete(taskId);
+    const written = await this.emit({
+      type: 'task.ended',
+      payload: {
+        taskId,
+        status: 'stopped',
+        exitCode: stopping.end?.exitCode ?? null,
+        summary: stopping.end?.summary ?? null,
+        commandId,
+      },
+    });
+    if (!written) return;
+    await this.recordCommand(commandId);
+    reply.ack();
+  }
+
+  /**
+   * Validates and records updates from the session or active turn.
+   * @param event - An observation from the agent.
+   */
+  private onDriverSessionEvent(event: DriverSessionEvent): void {
+    if (this.halted) return;
+    const body = this.boundedDriverEvent(event, this.turn?.turnId ?? null);
+    if (body === null) return;
+    switch (body.type) {
+      case 'task.started': {
+        const { taskId, canStop } = body.payload;
+        if (this.tasks.has(taskId)) return;
+        this.tasks.set(taskId, { canStop });
+        break;
+      }
+      case 'task.updated':
+        if (!this.tasks.has(body.payload.taskId)) return;
+        break;
+      case 'task.ended': {
+        const task = this.tasks.get(body.payload.taskId);
+        if (task === undefined) return;
+        if (task.stopping !== undefined) {
+          task.stopping.end ??= body.payload;
+          return;
+        }
+        this.tasks.delete(body.payload.taskId);
+        break;
+      }
+      case 'usage.updated':
+        if (isDeepStrictEqual(this.lastUsage, body.payload)) return;
+        this.lastUsage = body.payload;
+        break;
+      default:
+        break;
+    }
+    void this.emit(body);
   }
 
   /**
@@ -459,6 +573,7 @@ export class SessionRuntime {
    */
   async halt(): Promise<void> {
     this.halted = true;
+    this.filesAbort.abort();
     this.queue.length = 0;
     this.attachAbort.abort();
     this.turn?.controller.abort();
@@ -549,6 +664,9 @@ export class SessionRuntime {
         settings: this.settings,
         onModelsChanged: () => {
           if (this.modelReportsEnabled) void this.reportModels();
+        },
+        emit: (event) => {
+          this.onDriverSessionEvent(event);
         },
         log: this.deps.log.child({ driver: session.driver }),
         startupSignal,
@@ -755,6 +873,9 @@ export class SessionRuntime {
     let stopReason: StopReason;
     let usage: TokenUsage | null = null;
     const signal = active.controller.signal;
+    const shutdown = this.attachAbort.signal;
+    const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
+    let before: string | null = null;
     try {
       if (this.agent === null) {
         stopReason = 'error';
@@ -768,7 +889,9 @@ export class SessionRuntime {
           },
         });
       } else {
-        const result = await this.runDriverTurn(this.agent, active, prompt, settings);
+        const agent = this.agent;
+        before = await snapshotTurnFiles(workdir, AbortSignal.any([signal, shutdown]));
+        const result = await this.runDriverTurn(agent, active, prompt, settings);
         stopReason = signal.aborted ? 'cancelled' : result.stopReason;
         usage = result.usage;
       }
@@ -792,8 +915,15 @@ export class SessionRuntime {
         });
       }
     }
-    if (active.fatal === true) stopReason = 'error';
     active.finished = true;
+    if (before !== null && !this.halted) {
+      const after = await snapshotTurnFiles(workdir, this.filesAbort.signal);
+      if (after !== null) {
+        const files = await diffTurnFiles(workdir, turnId, before, after, this.filesAbort.signal);
+        if (files !== null) await this.emitFilesChanged(files);
+      }
+    }
+    if (active.fatal === true) stopReason = 'error';
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
     this.turn = null;
     await this.emit({ type: 'turn.completed', payload: { turnId, stopReason, usage } });
@@ -886,26 +1016,69 @@ export class SessionRuntime {
         if (!(DRIVER_EVENT_TYPES as readonly string[]).includes(event.type)) {
           throw new Error(`Drivers may not emit "${event.type}" events`);
         }
-        const parsed = parseEventPayload(event.type, event.payload);
-        let payload: typeof parsed;
-        try {
-          // Redacted before any cut: a cut secret would not be recognised.
-          payload = boundEventPayload(
-            secrets.redactEventPayload(event.type, parsed),
-            this.deps.eventPayloadBytes,
-          );
-        } catch (error) {
-          if (!(error instanceof EventTooLargeError)) throw error;
-          this.reportOversized(active.turnId, event.type, error);
-          return;
+        switch (event.type) {
+          case 'task.started':
+          case 'task.updated':
+          case 'task.ended':
+          case 'plan.updated':
+          case 'usage.updated':
+            this.onDriverSessionEvent(event);
+            return;
+          default:
+            break;
         }
-        if (event.type === 'tool.call') {
-          active.toolKinds.set(event.payload.toolCallId, event.payload.kind);
-        }
-        void this.emit({ type: event.type, payload } as EventBody);
+        const body = this.boundedDriverEvent(event, active.turnId);
+        if (body === null) return;
+        if (body.type === 'tool.call')
+          active.toolKinds.set(body.payload.toolCallId, body.payload.kind);
+        void this.emit(body);
       },
       requestPermission: (request) => this.requestPermission(active, request),
     };
+  }
+
+  /**
+   * Applies redaction and size limits before a driver event enters the log.
+   * @param event - Event from the driver.
+   * @param turnId - Active turn for any size error, or null between turns.
+   * @returns The event body, or null when it exceeds the budget.
+   * @throws ZodError when the payload violates the protocol.
+   */
+  private boundedDriverEvent(event: DriverEvent, turnId: string | null): EventBody | null {
+    const parsed = parseEventPayload(event.type, event.payload);
+    try {
+      const payload = boundEventPayload(
+        secrets.redactEventPayload(event.type, parsed),
+        this.deps.eventPayloadBytes,
+      );
+      return { type: event.type, payload } as EventBody;
+    } catch (error) {
+      if (!(error instanceof EventTooLargeError)) throw error;
+      this.reportOversized(turnId, event.type, error);
+      return null;
+    }
+  }
+
+  /**
+   * Fits the file summary in the event budget by omitting whole entries.
+   * @param payload - Turn totals and workspace paths before redaction.
+   */
+  private async emitFilesChanged(payload: EventPayload<'files.changed'>): Promise<void> {
+    const clean = secrets.redactEventPayload('files.changed', payload);
+    const budget = this.deps.eventPayloadBytes;
+    if (budget === undefined) {
+      await this.emit({ type: 'files.changed', payload: clean });
+      return;
+    }
+    const files: typeof clean.files = [];
+    const bounded = { ...clean, files };
+    let bytes = Buffer.byteLength(JSON.stringify(bounded));
+    for (const file of clean.files) {
+      bytes += Buffer.byteLength(JSON.stringify(file)) + Number(files.length > 0);
+      if (bytes > budget) break;
+      files.push(file);
+    }
+    await this.emit({ type: 'files.changed', payload: bounded });
   }
 
   /**
@@ -996,7 +1169,7 @@ export class SessionRuntime {
    * @param type - Its type.
    * @param error - Why it could not be bounded.
    */
-  private reportOversized(turnId: string, type: string, error: EventTooLargeError): void {
+  private reportOversized(turnId: string | null, type: string, error: EventTooLargeError): void {
     this.deps.log.warn('Dropping an event too large to deliver', { type, size: error.size });
     void this.emit({
       type: 'agent.error',
@@ -1101,6 +1274,13 @@ export class SessionRuntime {
         });
     }
     await this.closingAgent;
+    for (const taskId of this.tasks.keys()) {
+      this.tasks.delete(taskId);
+      await this.emit({
+        type: 'task.ended',
+        payload: { taskId, status: 'lost', exitCode: null, summary: null, commandId: null },
+      });
+    }
   }
 
   /**
@@ -1148,6 +1328,7 @@ export class SessionRuntime {
       error: this.storageError,
     });
     this.halted = true;
+    this.filesAbort.abort();
     this.queue.length = 0;
     this.attachAbort.abort();
     this.turn?.controller.abort();

@@ -9,6 +9,7 @@ const PROJECT = mustEnv('E2E_PROJECT');
 const COMPOSE_FILE = mustEnv('E2E_COMPOSE_FILE');
 const EMAIL = 'admin@example.com';
 const PASSWORD = 'e2e-password-123';
+const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline fixture';
 const REPO = 'https://github.com/octocat/Hello-World.git';
 
 function mustEnv(name) {
@@ -519,10 +520,35 @@ async function main() {
   log('3a. listed the workspace, previewed README and checked Git state');
 
   // 4 + 5. Prompt, stream the scripted reply, approve the permission request.
-  const turn1 = await runTurn(client, stream, sessionId, 'Please check the project', 'allow');
+  const turn1 = await runTurn(client, stream, sessionId, FIXTURE_PROMPT, 'allow');
   const types1 = turn1.events.map((e) => e.type);
   assert(types1.filter((t) => t === 'assistant.delta').length >= 5, 'streamed message chunks');
   assert(types1.includes('tool.call') && types1.includes('tool.result'), 'tool call with result');
+  const plan = turn1.events.filter((e) => e.type === 'plan.updated').at(-1);
+  assert(
+    plan?.payload.entries.every((step) => step.status === 'completed'),
+    'finished plan',
+  );
+  const firstCall = turn1.events.find((e) => e.type === 'tool.call');
+  const titleUpdate = turn1.events.find((e) => e.type === 'tool.updated');
+  assert(
+    titleUpdate?.payload.toolCallId === firstCall.payload.toolCallId &&
+      titleUpdate.payload.title === 'List files in the workspace',
+    'tool title updated',
+  );
+  const files = turn1.events.find((e) => e.type === 'files.changed');
+  assert(
+    files?.payload.turnId === turn1.turnId &&
+      files.payload.files.some(
+        (file) =>
+          file.path.startsWith('fake-timeline-') &&
+          file.path.endsWith('.txt') &&
+          file.change === 'added' &&
+          file.added === 1,
+      ) &&
+      files.seq < turn1.events.find((e) => e.type === 'turn.completed').seq,
+    'workspace file change precedes turn completion',
+  );
   const listing = turn1.events.find(
     (e) => e.type === 'tool.result' && e.payload.status === 'completed',
   );
@@ -563,7 +589,7 @@ async function main() {
 
   // 7. Restart the server container during a running turn: nothing is lost.
   const { commandId } = await client.json('POST', `/api/sessions/${sessionId}/prompts`, {
-    text: 'Please check the project',
+    text: FIXTURE_PROMPT,
   });
   const userMessage = await waitFor(
     () => stream.find((e) => e.type === 'user.message' && e.payload.commandId === commandId),

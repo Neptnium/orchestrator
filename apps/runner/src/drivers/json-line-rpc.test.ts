@@ -110,4 +110,23 @@ describe('F20: Codex JSON-RPC transport', () => {
       rpc.close();
     }
   });
+
+  it('lets an optional read expire without ending the connection', async () => {
+    vi.useFakeTimers();
+    const { input, rpc } = connection();
+    try {
+      const reading = expect(rpc.request('read', {}, undefined, 5000)).rejects.toMatchObject({
+        method: 'read',
+        error: { message: 'request timed out' },
+      });
+      const required = rpc.request('turn/start', {});
+      await vi.advanceTimersByTimeAsync(5000);
+      await reading;
+      input.write('{"id":1,"result":{}}\n');
+      input.write('{"id":2,"result":{"turnId":"t-1"}}\n');
+      await expect(required).resolves.toEqual({ turnId: 't-1' });
+    } finally {
+      rpc.close();
+    }
+  });
 });

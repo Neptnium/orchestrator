@@ -235,6 +235,44 @@ describe('SessionStore', () => {
     }
   });
 
+  it('keeps task and usage recovery metadata when the events are compacted', async () => {
+    const store = await newStore(2, 1024);
+    const commandId = randomUUID();
+    const usage = { driver: 'fake' as const, accountLabel: 'Example', planLabel: null, meters: [] };
+    try {
+      const task = {
+        turnId: 't-1',
+        toolCallId: null,
+        kind: 'shell' as const,
+        title: 'Watch',
+        command: null,
+        canStop: true,
+      };
+      await store.append({ type: 'task.started', payload: { ...task, taskId: 'live' } });
+      await store.append({ type: 'task.started', payload: { ...task, taskId: 'stopped' } });
+      await store.append({
+        type: 'task.ended',
+        payload: { taskId: 'stopped', status: 'stopped', exitCode: null, summary: null, commandId },
+      });
+      await store.append({ type: 'usage.updated', payload: usage });
+      const last = store.lastSeq;
+      store.ack(last);
+      await store.append(delta('x'.repeat(650)));
+      expect(store.state.checkpoint?.throughSeq).toBe(last);
+    } finally {
+      await store.close();
+    }
+
+    const loaded = await SessionStore.load(store.dir, log);
+    try {
+      expect(loaded.recovered.openTaskIds).toEqual(new Set(['live']));
+      expect(loaded.hasCommand(commandId)).toBe(true);
+      expect(loaded.recovered.lastUsage).toEqual(usage);
+    } finally {
+      await loaded.close();
+    }
+  });
+
   it('writes state.json atomically, leaving no temporary file', async () => {
     const store = await newStore();
     store.state.queuedPrompts.push({ commandId: randomUUID(), text: 'hi' });

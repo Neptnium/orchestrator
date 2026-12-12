@@ -32,7 +32,10 @@ export interface RuntimeHarness {
  */
 export async function runtimeHarness(
   turn: (ctx: TurnContext) => Promise<TurnResult>,
-  options: { startSession?: (ctx: DriverSessionContext) => Promise<AgentSession> } = {},
+  options: {
+    startSession?: (ctx: DriverSessionContext) => Promise<AgentSession>;
+    eventPayloadBytes?: number;
+  } = {},
 ): Promise<RuntimeHarness> {
   const root = await mkdtemp(join(tmpdir(), 'orch-runtime-'));
   const sessionId = randomUUID();
@@ -44,6 +47,7 @@ export async function runtimeHarness(
   });
   const runtime = new SessionRuntime({
     store,
+    eventPayloadBytes: options.eventPayloadBytes,
     dataDir: root,
     driverOptions: { fakeSpeed: 0.001, dataDir: root },
     log: testLog,

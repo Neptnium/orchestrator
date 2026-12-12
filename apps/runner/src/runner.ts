@@ -40,6 +40,11 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'approval_modes',
   'agent.models',
   'workspace.rpc',
+  'plan.updated',
+  'tool.updated',
+  'tasks',
+  'files.changed',
+  'usage.updated',
 ];
 
 /** Everything a {@link Runner} needs; only `config` is required. */
