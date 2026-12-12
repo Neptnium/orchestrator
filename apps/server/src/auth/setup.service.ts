@@ -181,7 +181,7 @@ export class SetupService {
     let passwordHash: string;
     this.activeChecks++;
     try {
-      await consumeAuthAttempt(this.db, SETUP_ATTEMPT_BUCKET, THROTTLED_MESSAGE);
+      await consumeAuthAttempt(this.db, SETUP_ATTEMPT_BUCKET, { message: THROTTLED_MESSAGE });
       const stored = await readToken(this.db);
       // Consumed by a setup that committed since the first check: same answer as then.
       if (stored === undefined && !(await this.isNeeded())) throw new SetupUnavailableException();

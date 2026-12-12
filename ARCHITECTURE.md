@@ -236,7 +236,12 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   Logout, cancel, stop and delete also accept empty requests. `AuthService` is
   the only place that knows how users are authenticated (OIDC later). The
   admin password is changed with the `reset-admin-password` command, which
-  also revokes every login session.
+  also revokes every login session. Postgres limits login attempts per client
+  address and per address/email pair. A server allows one password check
+  per address and four in total. Clients sharing an address share its quota.
+  The login address comes from the socket by default. A deployment that
+  restricts access to a trusted reverse proxy can enable `ORCH_TRUST_REAL_IP`
+  and have the proxy overwrite `X-Real-IP` with the client address.
 - **First admin**: set `ORCH_ADMIN_EMAIL` and `ORCH_ADMIN_PASSWORD` together
   (automated installs, the e2e) and the admin is seeded on the first start
   (compose fills in one left out with its former default, so older `.env`
@@ -250,8 +255,8 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   skips redaction (and the log level). `POST /api/setup` with the token, an
   email and a password creates the admin and logs it in. The token is
   compared in constant time after the password rules of a reset (8
-  characters, not the placeholder); attempts go through the login throttle
-  with one global quota (five per 60 s, four checks in flight per server).
+  characters, not the placeholder); setup has a separate global quota
+  (five per 60 s, four checks in flight per server).
   One transaction locks `users` against inserts, checks that no account
   exists and that the locked token row still matches and is live, inserts
   the admin, deletes the token and opens the login session, so concurrent
