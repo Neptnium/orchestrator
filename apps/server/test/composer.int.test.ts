@@ -284,6 +284,7 @@ it('authenticates, limits, stores and resolves attachment references with the ow
       text: 'attached',
       attachmentIds: [ref.id],
     });
+    expect(command.mayBeCancelledOnStop).toBe(true);
     expect(await runner.nextCommand('session.prompt')).toMatchObject({
       commandId: command.commandId,
       attachments: [ref],
