@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type { SessionDetail, SessionEvent } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -57,7 +58,7 @@ async function attached() {
   return { sessionId: session.id, runner, sandboxId };
 }
 
-function output(size: number, seq = 2): SessionEvent {
+function output(size: number, seq = 2): Extract<SessionEvent, { type: 'tool.result' }> {
   return {
     type: 'tool.result',
     seq,
@@ -93,24 +94,71 @@ it('F21: rejects a chunked event above the UTF-8 byte budget before ingest', asy
   expect(await server.app.get(EventLogService).getEvent(sessionId, 2)).toBeNull();
 });
 
-it('F21: rejects an oversized blob and preserves the next sequence number', async () => {
-  const { sessionId, sandboxId } = await attached();
-  const events = server.app.get(EventLogService);
-  expect((await events.ingestRunnerEvents(sandboxId, sessionId, [output(4097)])).rejected).toMatch(
-    /blob.*limit/i,
+it('F21: an oversized blob is acknowledged without interrupting sibling sessions', async () => {
+  const { sessionId, sandboxId, runner } = await attached();
+  const db = server.app.get<Db>(DATABASE);
+  const { owner_id } = await db
+    .selectFrom('sessions')
+    .select('owner_id')
+    .where('id', '=', sessionId)
+    .executeTakeFirstOrThrow();
+  const siblingId = randomUUID();
+  await db
+    .insertInto('sessions')
+    .values({
+      id: siblingId,
+      owner_id,
+      sandbox_id: sandboxId,
+      name: 'sibling',
+      driver: 'fake',
+      status: 'ready',
+      repo_url: null,
+    })
+    .execute();
+  const event = output(4097);
+  runner.send({ type: 'events', sessionId, events: [event] });
+  runner.send({ type: 'events', sessionId: siblingId, events: [output(8, 1)] });
+  await waitFor(
+    () =>
+      runner.acked.get(siblingId) === 1 || runner.received.some((m) => m.type === 'error')
+        ? true
+        : undefined,
+    'runner acknowledgment or error',
   );
-  expect(await events.getEvent(sessionId, 2)).toBeNull();
-  expect((await events.ingestRunnerEvents(sandboxId, sessionId, [output(4096)])).upToSeq).toBe(2);
+  expect(runner.received.filter((m) => m.type === 'error')).toEqual([]);
+  expect(runner.acked.get(sessionId)).toBe(2);
+  expect(runner.acked.get(siblingId)).toBe(1);
+
+  const events = server.app.get(EventLogService);
+  expect(await events.getEvent(sessionId, 2)).toEqual({
+    ...event,
+    payload: { ...event.payload, output: 'x'.repeat(1024), truncated: true },
+  });
+  expect(await events.ingestRunnerEvents(sandboxId, sessionId, [event])).toMatchObject({
+    upToSeq: 2,
+    conflictSeq: null,
+    rejected: null,
+  });
+  const different = { ...event, payload: { ...event.payload, output: `${'x'.repeat(4096)}y` } };
+  expect((await events.ingestRunnerEvents(sandboxId, sessionId, [different])).conflictSeq).toBe(2);
 });
 
-it('F21: counts committed blobs against the session budget', async () => {
+it('F21: keeps the inline preview when the session budget is full and commits later events', async () => {
   const { sessionId, sandboxId } = await attached();
   const events = server.app.get(EventLogService);
   expect((await events.ingestRunnerEvents(sandboxId, sessionId, [output(3500)])).upToSeq).toBe(2);
-  expect(
-    (await events.ingestRunnerEvents(sandboxId, sessionId, [output(3000, 3)])).rejected,
-  ).toMatch(/blob.*limit/i);
-  expect(await events.getEvent(sessionId, 3)).toBeNull();
+  const result = await events.ingestRunnerEvents(sandboxId, sessionId, [
+    output(3000, 3),
+    output(8, 4),
+  ]);
+  expect(result).toMatchObject({ upToSeq: 4, rejected: null });
+  expect(await events.getEvent(sessionId, 2)).toMatchObject({
+    payload: { truncated: true, blobKey: expect.any(String) },
+  });
+  expect(await events.getEvent(sessionId, 3)).toMatchObject({
+    payload: { output: 'x'.repeat(1024), truncated: true, blobKey: null },
+  });
+  expect(await events.getEvent(sessionId, 4)).toMatchObject({ payload: { output: 'x'.repeat(8) } });
 });
 
 it('F21: cleans up rolled-back blobs without deleting the retry at the same sequence', async () => {
