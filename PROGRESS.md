@@ -82,7 +82,7 @@ docker compose -f deploy/compose/docker-compose.yml up --build
 
 ## Pull requests merged during the unattended run (2026-12-11 to 12)
 
-This table records the first five pull requests merged during the run.
+This table records the pull requests merged during the run, in merge order.
 
 | PR  | Topic                                                                                                             | Author (agent / model)                                                     | Reviewer                                                                                                                                                           | Checks                                                                                                                      | Merged (CET)                |
 | --- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
