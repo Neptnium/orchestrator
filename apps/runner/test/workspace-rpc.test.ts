@@ -135,6 +135,41 @@ describe('workspace RPC', () => {
     });
   });
 
+  it('marks files in an untracked nested repository as new', async () => {
+    initRepo();
+    git('commit', '--allow-empty', '-m', 'outer repository');
+    const nested = 'vendor/lib';
+    await mkdir(join(root, nested, 'src'), { recursive: true });
+    await writeFile(join(root, nested, 'README'), 'nested repository');
+    await writeFile(join(root, nested, 'src', 'index.ts'), 'export {};');
+    git('-C', nested, 'init', '-b', 'topic');
+    git('-C', nested, 'add', '.');
+    git(
+      '-C',
+      nested,
+      '-c',
+      'user.email=workspace@example.test',
+      '-c',
+      'user.name=Workspace test',
+      'commit',
+      '-m',
+      'nested repository',
+    );
+
+    expect((await listing(nested)).entries.map(({ name, git }) => [name, git])).toEqual([
+      ['src', 'new'],
+      ['README', 'new'],
+    ]);
+    expect(await file(`${nested}/src/index.ts`)).toMatchObject({
+      status: 'ok',
+      response: { content: 'export {};', git: 'new' },
+    });
+    expect(await rpc({ op: 'git_summary' })).toMatchObject({
+      status: 'ok',
+      response: { changes: { new: 1 }, changedFiles: 1 },
+    });
+  });
+
   it('marks an uninitialized tracked submodule directory as clean', async () => {
     initRepo();
     git('commit', '--allow-empty', '-m', 'submodule target');

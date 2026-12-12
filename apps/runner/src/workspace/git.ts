@@ -207,6 +207,8 @@ export async function inspectGit(
         candidate = candidate.slice(0, Math.max(0, candidate.lastIndexOf('/')))
       ) {
         if (ignored.has(candidate)) return 'ignored';
+        // Git reports an untracked nested repository as a single directory record.
+        if (changed.get(candidate + '/') === 'new') return 'new';
       }
       const change = changed.get(path);
       if (directory) {
