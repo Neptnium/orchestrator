@@ -396,7 +396,10 @@ session and eight requests waiting per runner connection.
   git credentials for them. A session has a Postgres history budget (64 MiB by
   default). A runner event that exceeds the remaining budget fails that session
   with a recorded reason. REST history and SSE replay also limit the bytes per
-  page, with a marker for any event too large to show.
+  page, with a marker for any event too large to show. A batch with an event
+  stamped more than 5 minutes ahead of the server's clock
+  (`ORCH_RUNNER_CLOCK_SKEW_SECONDS`) is refused, so a sandbox cannot pin
+  `last_activity_at` or a usage reading in the future.
 - **Orchestrator tools**: the runner only carries the calls. The server
   believes a request only for a session attached to the sandbox of the
   runner's token, serves it only when that session is an orchestrator

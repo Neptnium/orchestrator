@@ -69,7 +69,10 @@ A session's history is an append-only list of events, stored in
 
 - `seq` starts at 1 and has no gaps.
 - `ts` is when the event happened (the runner's clock for runner events). It
-  is stored as `created_at`.
+  is stored as `created_at`. The server refuses a batch with an event stamped
+  more than `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (300 by default) ahead of its own
+  clock: it closes the connection with `protocol_error` and stores none of the
+  batch, which the runner resends after reconnecting.
 - **Writer** says who may write the type. The server writes only while no
   runner owns the session (before attach, after a terminal event); see
   ARCHITECTURE.md.

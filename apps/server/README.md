@@ -410,6 +410,25 @@ intent with the database deletion. The server processes both kinds of intent in
 the background and retries failures across restarts. Files orphaned before this
 migration require manual cleanup.
 
+## What a sandbox can make the server keep (SEC-09)
+
+Anything in a sandbox holds its runner token, so the server bounds the rows
+and times a runner's events produce. Compose exposes the same settings.
+
+| Variable                         | Default | Scope                                                            |
+| -------------------------------- | ------: | ---------------------------------------------------------------- |
+| `ORCH_RUNNER_CLOCK_SKEW_SECONDS` |   `300` | How far ahead of the server's clock a runner event's `ts` may be |
+
+A batch with an event stamped later than that is refused whole, as a protocol
+error that closes the connection: the event time, `last_activity_at` and the
+order of usage readings all come from `ts`, and a stored event keeps the `ts`
+it was sent with (a resend must match it), so the server does not clamp it.
+The runner resends the batch after reconnecting, and it gets through once its
+clock is within the allowance. Migration `0090-sandbox-volume-caps` deletes
+usage readings stamped more than 5 minutes in the future and brings such a
+`last_activity_at` back to the migration time; the stored events keep their
+`ts`.
+
 ## Pull requests
 
 `src/pull-requests/` follows the pull request of each worker session and

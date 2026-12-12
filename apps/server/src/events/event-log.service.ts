@@ -147,6 +147,11 @@ export class EventLogService {
   /**
    * Stores a batch of events sent by a runner, idempotently.
    *
+   * @remarks
+   * A batch with a blob reference, or with an event stamped more than
+   * `runnerClockSkewSeconds` ahead of the server clock, is refused whole
+   * (`rejected`, nothing stored).
+   *
    * @param sandboxId - Sandbox of the sending runner (authenticated).
    * @param sessionId - Session the events belong to.
    * @param events - Validated events, in seq order.
@@ -174,6 +179,23 @@ export class EventLogService {
         closedReason: null,
         gap: false,
         rejected: 'Runners may not supply blob references',
+        conflictSeq: null,
+        superseded: false,
+      };
+    }
+    // SEC-09: a runner's `ts` becomes the stored event time, `last_activity_at`
+    // and the order of usage readings. Refused rather than clamped: an
+    // identical resend must match the stored `ts`, and the runner resends the
+    // batch after reconnecting, so a clock that catches up gets through.
+    const skewSeconds = this.config.runnerClockSkewSeconds;
+    const latest = Date.now() + skewSeconds * 1000;
+    const early = events.find((event) => Date.parse(event.ts) > latest);
+    if (early !== undefined) {
+      return {
+        upToSeq: 0,
+        closedReason: null,
+        gap: false,
+        rejected: `Event ${String(early.seq)} is stamped more than ${String(skewSeconds)} s ahead of the server clock`,
         conflictSeq: null,
         superseded: false,
       };

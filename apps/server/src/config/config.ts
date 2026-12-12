@@ -179,6 +179,7 @@ const ConfigSchema = z.object({
     .min(1024)
     .default(128 * 1024 ** 2),
   ORCH_RUNNER_INBOUND_TOTAL_FRAMES: z.coerce.number().int().min(1).default(16384),
+  ORCH_RUNNER_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(1).default(300),
   ORCH_WEB_DIST: z.string().default(fileURLToPath(new URL('../../../web/dist', import.meta.url))),
   ORCH_STOP_TIMEOUT_SECONDS: z.coerce.number().int().min(0).default(10),
   ORCH_MONITOR_INTERVAL_MS: z.coerce.number().int().min(100).default(2000),
@@ -326,6 +327,13 @@ export interface AppConfig {
   runnerChunks: { maxEventBytes: number; maxTotalBytes: number };
   /** Runner frames received and not handled yet, per connection and across connections (SEC-02). */
   runnerInbound: InboundLimits;
+  /**
+   * How far ahead of the server's clock a runner event's `ts` may be, in
+   * seconds. A batch with a later event is refused (SEC-09): the runner's
+   * `ts` becomes the event time, `last_activity_at` and the order of usage
+   * readings, so a sandbox must not pin them in the future.
+   */
+  runnerClockSkewSeconds: number;
   /** Directory of the built web app, served at `/`. */
   webDist: string;
   /** Git host integration. */
@@ -460,6 +468,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       totalBytes: c.ORCH_RUNNER_INBOUND_TOTAL_BYTES,
       totalFrames: c.ORCH_RUNNER_INBOUND_TOTAL_FRAMES,
     },
+    runnerClockSkewSeconds: c.ORCH_RUNNER_CLOCK_SKEW_SECONDS,
     webDist: c.ORCH_WEB_DIST,
     gitHost,
     push: loadPushConfig(env.ORCH_PUSH_ENCRYPTION_KEY),
