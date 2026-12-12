@@ -6,7 +6,8 @@
  * requests, session automation, the activity timeline, reviews,
  * notifications, the orchestrator agent's tools, the live browser, project
  * settings, scripts, environment variables, cues, scheduled automations,
- * artifacts, runner token scopes and the agent credential route.
+ * artifacts, runner token scopes, the agent credential route, git host
+ * connections and GitLab merge requests.
  *
  * @packageDocumentation
  */
@@ -25,7 +26,9 @@ export * from './cues.js';
 export * from './environment.js';
 export * from './events.js';
 export * from './frames.js';
+export * from './git-hosts.js';
 export * from './git.js';
+export * from './merge-requests.js';
 export * from './naming.js';
 export * from './notifications.js';
 export * from './orchestrator.js';

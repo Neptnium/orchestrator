@@ -133,7 +133,7 @@ describe('pull request DTO', () => {
     ['a number of 0', { number: 0 }],
     ['an http page', { url: 'http://github.com/example/cctf-2/pull/95' }],
     ['a javascript page', { url: 'javascript:alert(1)' }],
-    ['an unknown host', { host: 'gitlab' }],
+    ['an unknown host', { host: 'bitbucket' }],
     ['an unknown state', { state: 'reopened' }],
     ['an empty repository owner', { repository: { owner: '', name: 'cctf-2' } }],
     ['a head without commit', { head: { ref: 'orch/speed-trap/root' } }],
@@ -187,8 +187,20 @@ describe('pull request DTO', () => {
   });
 
   it('names its git host', () => {
-    expect(GIT_HOSTS).toEqual(['github']);
+    expect(GIT_HOSTS).toEqual(['github', 'gitlab']);
     expect(GIT_HOST_LABELS.github).toBe('GitHub');
+    expect(GIT_HOST_LABELS.gitlab).toBe('GitLab');
+  });
+
+  it('carries a GitLab merge request, whose namespace may be nested', () => {
+    const mergeRequest = {
+      ...detail,
+      host: 'gitlab',
+      repository: { owner: 'example/platform', name: 'cctf-2' },
+      url: 'https://gitlab.com/example/platform/cctf-2/-/merge_requests/95',
+    };
+    expect(PullRequestDetailSchema.parse(mergeRequest).repository.owner).toBe('example/platform');
+    expect(PullRequestDetailSchema.safeParse({ ...detail, host: 'bitbucket' }).success).toBe(false);
   });
 });
 

@@ -116,6 +116,7 @@ docs               protocol reference and guides
 - [docs/protocol.md](docs/protocol.md): every event type and runner message.
 - [docs/design/v2/SPEC.md](docs/design/v2/SPEC.md): V2 interface spec (tokens, components, rules) and static mockups.
 - [docs/github.md](docs/github.md): the optional GitHub App integration (git host).
+- [docs/gitlab.md](docs/gitlab.md): the optional GitLab integration (git host).
 - [CONTRIBUTING.md](CONTRIBUTING.md): local setup, tests, conventions, renaming.
 - [DECISIONS.md](DECISIONS.md): decisions and their alternatives.
 - [CLAUDE.md](CLAUDE.md) / [AGENTS.md](AGENTS.md): instructions for coding agents.

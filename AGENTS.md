@@ -26,7 +26,8 @@ Run the stack: see README.md, "Quick start".
 - `apps/server/src`: see `apps/server/README.md` for the module map. The
   pluggable interfaces: `apps/server/src/sandbox/sandbox-provider.ts`,
   `apps/server/src/bus/event-bus.ts`, `apps/server/src/blob/blob-store.ts`,
-  `apps/server/src/git-host/git-host-provider.ts` (GitHub: `docs/github.md`)
+  `apps/server/src/git-host/git-host-provider.ts` (GitHub: `docs/github.md`,
+  GitLab: `docs/gitlab.md`)
   and `apps/runner/src/drivers/agent-driver.ts`.
 - `apps/runner/src`: `runner.ts` (lifecycle), `connection/` (WebSocket
   client), `store/` (on-disk buffer), `session/` (turn wrapper, workspace),

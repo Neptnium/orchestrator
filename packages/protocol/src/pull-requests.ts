@@ -29,8 +29,16 @@ export const MAX_PULL_REQUEST_TITLE_LENGTH = 256;
 /** Longest pull request description, in characters (the git host's limit). */
 export const MAX_PULL_REQUEST_BODY_LENGTH = 65_536;
 
-/** Git hosts a pull request can live on. */
-export const GIT_HOSTS = ['github'] as const;
+/**
+ * Git hosts a pull request can live on, and kinds of git host connection
+ * (see `git-hosts.ts`).
+ *
+ * @remarks
+ * `gitlab` was added with the git host connections: a client that only
+ * knew `github` fails to parse a GitLab merge request, which only a server
+ * with a GitLab connection sends, and the web app ships with its server.
+ */
+export const GIT_HOSTS = ['github', 'gitlab'] as const;
 
 /** Schema of a git host. */
 export const GitHostSchema = z.enum(GIT_HOSTS);
@@ -39,7 +47,30 @@ export const GitHostSchema = z.enum(GIT_HOSTS);
 export type GitHost = z.infer<typeof GitHostSchema>;
 
 /** Names of the git hosts, as buttons show them ("View on GitHub"). */
-export const GIT_HOST_LABELS: Readonly<Record<GitHost, string>> = { github: 'GitHub' };
+export const GIT_HOST_LABELS: Readonly<Record<GitHost, string>> = {
+  github: 'GitHub',
+  gitlab: 'GitLab',
+};
+
+/** How a git host names what the protocol calls a pull request. */
+export interface PullRequestTerms {
+  /** Full name, lowercase: "pull request", "merge request". */
+  noun: string;
+  /** Short name: "PR", "MR". */
+  abbreviation: string;
+  /** What comes before the number in a reference: `#95`, `!95`. */
+  numberPrefix: string;
+}
+
+/**
+ * The words of each git host for a pull request: GitLab calls it a merge
+ * request (`MR !95`). The protocol, the API and the board keep "pull
+ * request" for both.
+ */
+export const GIT_HOST_PULL_REQUEST_TERMS: Readonly<Record<GitHost, PullRequestTerms>> = {
+  github: { noun: 'pull request', abbreviation: 'PR', numberPrefix: '#' },
+  gitlab: { noun: 'merge request', abbreviation: 'MR', numberPrefix: '!' },
+};
 
 /**
  * How a pull request came to be linked to a session.

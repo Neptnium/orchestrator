@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, RepoUrlSchema, TimestampSchema } from './common.js';
+import { ProjectGitHostSchema } from './git-hosts.js';
 import { ProjectSettingsPatchSchema, ProjectSettingsSchema } from './project-settings.js';
 
 /*
@@ -104,6 +105,14 @@ export const ProjectSchema = z.object({
   updatedAt: TimestampSchema,
   /** When the project was archived, or null. */
   archivedAt: TimestampSchema.nullable().default(null),
+  /**
+   * The git host connection that serves the repository
+   * (`selectGitHostConnection`), or null when none does: no credential, no
+   * pull request. Optional rather than defaulted, so code that builds a
+   * `Project` keeps compiling until it sets the field: absent means the
+   * server does not say (it predates git host connections).
+   */
+  gitHost: ProjectGitHostSchema.nullable().optional(),
 });
 
 /** A project as returned by the API. */
