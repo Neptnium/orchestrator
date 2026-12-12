@@ -326,9 +326,9 @@ describe('script events', () => {
 });
 
 describe('stopping a session with cleanup steps', () => {
-  async function stopAndDetachAfter(
+  async function stopSession(
     cleanup: unknown[],
-    delayMs: number,
+    detachAfterMs?: number,
   ): Promise<{ events: SessionEvent[]; expireSeconds: number }> {
     const project = await projectWith({ cleanup });
     const session = await createSession(test.api, { projectId: project.id });
@@ -340,10 +340,12 @@ describe('stopping a session with cleanup steps', () => {
       select expire_seconds from pgboss.job
       where name = 'sandbox.stop' and singleton_key = ${`stop:${session.id}`}
     `.execute(test.db);
-    await sleep(delayMs);
-    await runner.emit(session.id, 4, [
-      { type: 'session.detached', payload: { reason: detach.reason } },
-    ]);
+    if (detachAfterMs !== undefined) {
+      await sleep(detachAfterMs);
+      await runner.emit(session.id, 4, [
+        { type: 'session.detached', payload: { reason: detach.reason } },
+      ]);
+    }
     await waitForStatus(test.api, session.id, 'stopped');
     return {
       events: await history(test.api, session.id),
@@ -353,7 +355,7 @@ describe('stopping a session with cleanup steps', () => {
 
   it('waits the usual deadline plus the cleanup time limits for session.detached', async () => {
     // ORCH_STOP_TIMEOUT_SECONDS is 3 in tests; the cleanup allows one more minute.
-    const { events, expireSeconds } = await stopAndDetachAfter(CLEANUP, 4_500);
+    const { events, expireSeconds } = await stopSession(CLEANUP, 4_500);
     expect(events.map((event) => event.type)).not.toContain('session.history_incomplete');
     expect(events.map((event) => event.type).slice(-2)).toEqual([
       'session.detached',
@@ -363,7 +365,7 @@ describe('stopping a session with cleanup steps', () => {
   });
 
   it('forces the stop at the usual deadline without cleanup steps', async () => {
-    const { events, expireSeconds } = await stopAndDetachAfter([], 4_500);
+    const { events, expireSeconds } = await stopSession([]);
     expect(events.map((event) => event.type)).toContain('session.history_incomplete');
     expect(expireSeconds).toBe(300);
   });
