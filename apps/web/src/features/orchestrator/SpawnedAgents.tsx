@@ -1,7 +1,7 @@
 import { AGENT_DRIVER_LABELS, type SessionSummary, type SpawnedWorkerView } from '@app/protocol';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ChatRowProps } from '../../shell/extensions';
 import { cx } from '../../ui/cx';
 import { Icon } from '../../ui/Icon';
@@ -11,7 +11,7 @@ import { StatusDot } from '../../ui/StatusDot';
 import { TONE_TEXT_CLASS, type StatusTone } from '../../ui/tone';
 import { useScopeSessions } from '../projects/use-sidebar';
 import { sessionQuery } from '../session/queries';
-import { missingWorkerQuery } from './queries';
+import { missingWorkerQuery, orchestratorKeys } from './queries';
 import { spawnedLabel, spawnedRowView, spawnGroupOf, type SpawnedGlyph } from './spawned-agents';
 
 /**
@@ -57,7 +57,9 @@ interface SpawnedRowProps {
 /**
  * One worker of the block: live from the project's sessions; asked once
  * with `GET /api/sessions/:id` when they do not list it (archived, deleted,
- * or older than what the stream lists), then not live.
+ * or older than what the stream lists), then not live. Each absence gets its
+ * own lookup: the answer is forgotten whenever the stream lists it again (a
+ * worker restored, then deleted, reads "Removed").
  *
  * @param props - Worker and the project's sessions.
  * @returns The row: a link to the worker, or plain text once it was removed.
@@ -66,6 +68,15 @@ function SpawnedRow({ worker, sessions }: SpawnedRowProps) {
   const listed = sessions?.find((session) => session.id === worker.workerSessionId);
   const missing = sessions !== undefined && listed === undefined;
   const fetched = useQuery({ ...missingWorkerQuery(worker.workerSessionId), enabled: missing });
+  const queryClient = useQueryClient();
+  const isListed = listed !== undefined;
+  useEffect(() => {
+    if (!isListed) return;
+    queryClient.removeQueries({
+      queryKey: orchestratorKeys.worker(worker.workerSessionId),
+      exact: true,
+    });
+  }, [isListed, queryClient, worker.workerSessionId]);
   const session = listed ?? (missing ? fetched.data : undefined);
   const view = spawnedRowView(worker, session);
   const details = [AGENT_DRIVER_LABELS[worker.driver], worker.branch].filter(Boolean).join(' · ');

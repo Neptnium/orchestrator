@@ -4,6 +4,7 @@ import {
   type ProjectSnapshot,
   type SessionSummary,
 } from '@app/protocol';
+import { focusManager } from '@tanstack/react-query';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -31,6 +32,7 @@ import {
   ORCHESTRATOR_SESSION_ID,
   REMOVED_WORKER_ID,
   STARTED_ORCHESTRATOR_ID,
+  emptyHome,
   orchestratorSession,
 } from '../../../test/fixtures/v2/orchestrator/data';
 import { error, json } from '../../../test/fixtures/v2/responses';
@@ -48,7 +50,27 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
 });
+
+/** The user comes back to the window: stale queries refresh. */
+function refocus(): void {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+}
+
+/**
+ * The `GET` requests of the cctf-2 orchestrator home so far.
+ *
+ * @param app - The rendered app.
+ * @returns How many.
+ */
+function homeReads(app: RenderedApp): number {
+  return app.requests.filter((request) => request.method === 'GET' && request.path === HOME_PATH)
+    .length;
+}
 
 /**
  * The composer's message box in the content panel.
@@ -290,6 +312,73 @@ describe('orchestrator home', () => {
     expect(requests.indexOf(prompt!)).toBeGreaterThan(requests.indexOf(third!));
   });
 
+  it('locks the draft while the first prompt is on its way, and gives it back on failure', async () => {
+    let answer = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await renderApp({
+      route: ROUTE,
+      respond: async (request) => {
+        if (request.method !== 'POST' || request.pathname !== HOME_PATH) return undefined;
+        await held;
+        return error(503, 'Service Unavailable', 'No sandbox can start right now');
+      },
+    });
+    await sendFromHome(PROMPT);
+    // Nothing the request does not carry can be changed meanwhile.
+    await waitFor(() => messageBox()?.disabled);
+    expect(named<HTMLButtonElement>('main button', 'Add tests')?.disabled).toBe(true);
+    expect(named<HTMLButtonElement>('main button', 'Attach files')?.disabled).toBe(true);
+    answer();
+    await waitFor(() => hasText('The orchestrator did not start'));
+    expect(messageBox()?.disabled).toBe(false);
+    expect(messageBox()?.value).toBe(PROMPT);
+    expect(named<HTMLButtonElement>('main button', 'Add tests')?.disabled).toBe(false);
+    await waitFor(() => document.activeElement === messageBox());
+  });
+
+  it('keeps the home and its draft when a refresh fails', async () => {
+    let failing = false;
+    const app = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        failing && request.method === 'GET' && request.pathname === HOME_PATH
+          ? error(503, 'Service Unavailable', 'The database is not reachable')
+          : undefined,
+    });
+    typeInto(await waitFor(messageBox), PROMPT);
+    failing = true;
+    refocus();
+    await waitFor(() => homeReads(app) >= 2);
+    await settle();
+    expect(hasText('could not be loaded')).toBe(false);
+    expect(messageBox()?.value).toBe(PROMPT);
+  });
+
+  it('keeps the draft when a refresh finds the session its failed prompt created', async () => {
+    let failPrompt = true;
+    const app = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        failPrompt && request.method === 'POST' && request.pathname.endsWith('/prompts')
+          ? error(500, 'Internal Server Error', 'The runner did not answer')
+          : undefined,
+    });
+    await sendFromHome(PROMPT);
+    await waitFor(() => hasText('your message was not sent'));
+    // The next read of the home names the session the first send created.
+    refocus();
+    await waitFor(() => homeReads(app) >= 2);
+    await settle();
+    expect(hasText('What do you want to work on?')).toBe(true);
+    expect(messageBox()?.value).toBe(PROMPT);
+
+    failPrompt = false;
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => app.streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+  });
+
   it('sends the prompt again to the session it created when the prompt failed', async () => {
     let failPrompt = true;
     const { requests, streams } = await renderApp({
@@ -412,6 +501,77 @@ describe('entry points', () => {
 });
 
 describe('orchestrator chat', () => {
+  it('goes back to the home when its orchestrator ends', async () => {
+    let ended = false;
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      projectStreams: streamsWithOrchestrator(),
+      respond: (request) =>
+        ended && request.method === 'GET' && request.pathname === HOME_PATH
+          ? json(200, emptyHome)
+          : undefined,
+    });
+    await waitFor(() => hasText('Spawned 3 agents'));
+    // Stopped from its Info panel: the streams say so, the home's query does not.
+    ended = true;
+    cctfStream(app).send('session', {
+      session: { ...orchestratorSummary(), status: 'stopped', activity: 'stopped' },
+      archivedSessionCount: 1,
+    });
+    await waitFor(() => hasText('What do you want to work on?'));
+  });
+
+  it('goes back to the home when its orchestrator is deleted', async () => {
+    let removed = false;
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      projectStreams: streamsWithOrchestrator(),
+      respond: (request) =>
+        removed && request.method === 'GET' && request.pathname === HOME_PATH
+          ? json(200, emptyHome)
+          : undefined,
+    });
+    await waitFor(() => hasText('Spawned 3 agents'));
+    removed = true;
+    cctfStream(app).send('session-removed', {
+      sessionId: ORCHESTRATOR_SESSION_ID,
+      archivedSessionCount: 1,
+    });
+    await waitFor(() => hasText('What do you want to work on?'));
+  });
+
+  it('asks again about a worker that comes back to the stream and leaves it again', async () => {
+    const giftWrap = workerBySlug('gift-wrap').summary;
+    let deleted = false;
+    const app = await renderApp({
+      route: ROUTE,
+      mock: { orchestrator: 'active' },
+      respond: (request) =>
+        deleted && request.pathname === `/api/sessions/${giftWrap.id}`
+          ? error(404, 'Not Found', 'Session not found')
+          : undefined,
+    });
+    const row = (): string | undefined =>
+      rowTexts(spawnLists()[0]).find((text) => text.includes('(gift-wrap)'));
+    await waitFor(() => row()?.endsWith('Archived'));
+    // Restored: the stream lists it again, live.
+    cctfStream(app).send('session', {
+      session: { ...giftWrap, archivedAt: null },
+      archivedSessionCount: 0,
+    });
+    await waitFor(() => row()?.endsWith('Idle'));
+    // Then deleted: it leaves the stream again, and this absence gets its own lookup.
+    deleted = true;
+    cctfStream(app).send('session-removed', { sessionId: giftWrap.id, archivedSessionCount: 0 });
+    await waitFor(() => row()?.endsWith('Removed'));
+    const lookups = app.requests.filter(
+      (request) => request.path === `/api/sessions/${giftWrap.id}`,
+    );
+    expect(lookups).toHaveLength(2);
+  });
+
   it('draws the spawned agents, live from the project stream', async () => {
     const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
     await waitFor(() => hasText('Awaiting review'));
