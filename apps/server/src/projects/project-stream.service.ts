@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { NO_PROJECT, type ProjectScope } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
@@ -59,24 +59,12 @@ export class ProjectStreamService {
     response.write('retry: 2000\n\n');
 
     const source: ProjectStreamSource = {
-      project: async () => {
-        try {
-          const project = await this.sessions.requireScope(actor, scope);
-          return project === null ? null : toProject(project);
-        } catch (error) {
-          if (error instanceof NotFoundException) return undefined;
-          throw error;
-        }
+      readScope: async (pick) => {
+        const read = await this.sessions.readScope(actor, scope, pick);
+        if (read === undefined) return undefined;
+        return { ...read, project: read.project === null ? null : toProject(read.project) };
       },
-      // A project that is gone ends the stream through `project()`.
-      activeSessions: () =>
-        this.sessions.list(actor, { projectId: scope, archived: false }).catch((error: unknown) => {
-          if (error instanceof NotFoundException) return [];
-          throw error;
-        }),
-      archived: () => this.sessions.archivedOf(actor, scope),
-      archivedCount: () => this.sessions.countArchived(actor, scope),
-      sessionsByIds: (ids) => this.sessions.listByIds(actor, scope, ids),
+      readSessions: (ids) => this.sessions.readSessions(actor, scope, ids),
       authorized: async () => (await this.auth.userForToken(token))?.id === actor.id,
     };
     const unsubscribe: (() => void)[] = [];

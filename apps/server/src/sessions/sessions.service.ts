@@ -36,7 +36,7 @@ import type { z } from 'zod';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
@@ -62,6 +62,18 @@ export const MAX_LISTED_SESSIONS = 500;
 
 /** Most archived session ids the project stream reads to notice deletions. */
 const MAX_ARCHIVED_IDS = 5_000;
+
+/** A project scope read in one snapshot, see {@link SessionsService.readScope}. */
+export interface ScopeRead {
+  /** The project, or null for the `none` scope. */
+  project: ProjectRow | null;
+  /** Sessions that are not archived, newest first (bounded). */
+  sessions: SessionSummary[];
+  /** Exact archived count, and the ids of the newest archived sessions (bounded). */
+  archived: { count: number; ids: string[] };
+  /** The sessions `pick` asked for that exist in the scope. */
+  others: SessionSummary[];
+}
 
 /** Statuses in which a prompt or a permission answer can be accepted. */
 const ACCEPTS_INPUT = ['provisioning', 'ready', 'running', 'waiting_permission'] as const;
@@ -251,79 +263,62 @@ export class SessionsService {
     query: z.output<typeof SessionListQuerySchema>,
   ): Promise<SessionSummary[]> {
     if (query.projectId !== undefined) await this.requireScope(actor, query.projectId);
-    let select = selectSessions(this.db).where('sessions.owner_id', '=', actor.id);
-    if (query.projectId === NO_PROJECT) select = select.where('sessions.project_id', 'is', null);
-    else if (query.projectId !== undefined) {
-      select = select.where('sessions.project_id', '=', query.projectId);
-    }
-    select = select.where('sessions.archived_at', query.archived ? 'is not' : 'is', null);
-    const rows = await select
-      .orderBy('sessions.created_at', 'desc')
-      .orderBy('sessions.id', 'desc')
-      .limit(MAX_LISTED_SESSIONS)
-      .execute();
-    return rows.map(toSessionSummary);
+    return this.listIn(this.db, actor, query.projectId, query.archived);
   }
 
   /**
-   * Reads sessions of a scope by id, archived or not (for the project stream).
+   * Reads a project scope for the project stream, in one database snapshot.
+   *
+   * @remarks
+   * The project, the active sessions, the archived count and ids, and the
+   * other sessions `pick` asks for are read in one repeatable-read
+   * transaction, so they agree with each other: an archive or a deletion
+   * committed meanwhile is in all of them or in none.
+   *
+   * @param actor - Owner.
+   * @param scope - A project id, or `none`.
+   * @param pick - Given the ids of the active sessions and of the archived
+   *   ones just read, returns the ids of other sessions to read in the same
+   *   snapshot (archived or not).
+   * @returns The read, or undefined when the project is gone or not the actor's.
+   */
+  async readScope(
+    actor: Actor,
+    scope: ProjectScope,
+    pick: (
+      active: ReadonlySet<string>,
+      archived: readonly string[],
+    ) => readonly string[] | Promise<readonly string[]>,
+  ): Promise<ScopeRead | undefined> {
+    return this.snapshot(async (db) => {
+      const project = scope === NO_PROJECT ? null : await this.projectOf(db, actor, scope);
+      if (project === undefined) return undefined;
+      const sessions = await this.listIn(db, actor, scope, false);
+      const archived = await this.archivedIn(db, actor, scope);
+      const ids = await pick(new Set(sessions.map((session) => session.id)), archived.ids);
+      const others = await this.listByIds(db, actor, scope, ids);
+      return { project, sessions, archived, others };
+    });
+  }
+
+  /**
+   * Reads sessions of a scope by id (archived or not) and the scope's
+   * archived count, in one database snapshot (for the project stream).
    *
    * @param actor - Owner.
    * @param scope - A project id, or `none`.
    * @param ids - Session ids; those outside the scope or deleted are left out.
-   * @returns The sessions found, in no particular order.
+   * @returns The sessions found, in no particular order, and the count.
    */
-  async listByIds(
+  async readSessions(
     actor: Actor,
     scope: ProjectScope,
     ids: readonly string[],
-  ): Promise<SessionSummary[]> {
-    if (ids.length === 0) return [];
-    const rows = await selectSessions(this.db)
-      .where('sessions.owner_id', '=', actor.id)
-      .where(
-        'sessions.project_id',
-        scope === NO_PROJECT ? 'is' : '=',
-        scope === NO_PROJECT ? null : scope,
-      )
-      .where('sessions.id', 'in', ids)
-      .execute();
-    return rows.map(toSessionSummary);
-  }
-
-  /**
-   * Reads the archived sessions of a scope: their exact count, and the ids
-   * of the newest ones (for the project stream, to notice deletions).
-   *
-   * @param actor - Owner.
-   * @param scope - A project id, or `none`.
-   * @returns The count and up to 5,000 ids, newest first.
-   */
-  async archivedOf(actor: Actor, scope: ProjectScope): Promise<{ count: number; ids: string[] }> {
-    const [count, rows] = await Promise.all([
-      this.countArchived(actor, scope),
-      this.archivedInScope(actor, scope)
-        .select('id')
-        .orderBy('created_at', 'desc')
-        .orderBy('id', 'desc')
-        .limit(MAX_ARCHIVED_IDS)
-        .execute(),
-    ]);
-    return { count, ids: rows.map((row) => row.id) };
-  }
-
-  /**
-   * Counts the archived sessions of a scope.
-   *
-   * @param actor - Owner.
-   * @param scope - A project id, or `none`.
-   * @returns The count.
-   */
-  async countArchived(actor: Actor, scope: ProjectScope): Promise<number> {
-    const row = await this.archivedInScope(actor, scope)
-      .select((eb) => eb.fn.countAll<string>().as('count'))
-      .executeTakeFirstOrThrow();
-    return Number(row.count);
+  ): Promise<{ sessions: SessionSummary[]; archivedCount: number }> {
+    return this.snapshot(async (db) => ({
+      sessions: await this.listByIds(db, actor, scope, ids),
+      archivedCount: (await this.archivedIn(db, actor, scope, 0)).count,
+    }));
   }
 
   /**
@@ -337,12 +332,7 @@ export class SessionsService {
    */
   async requireScope(actor: Actor, scope: ProjectScope): Promise<ProjectRow | null> {
     if (scope === NO_PROJECT) return null;
-    const project = await this.db
-      .selectFrom('projects')
-      .selectAll()
-      .where('id', '=', scope)
-      .where('owner_id', '=', actor.id)
-      .executeTakeFirst();
+    const project = await this.projectOf(this.db, actor, scope);
     if (project === undefined) throw new NotFoundException('Project not found');
     return project;
   }
@@ -698,12 +688,102 @@ export class SessionsService {
     await this.blobs.deletePrefix(`sessions/${sessionId}`);
   }
 
-  private archivedInScope(actor: Actor, scope: ProjectScope) {
+  /**
+   * Runs reads in one repeatable-read, read-only transaction: every query
+   * sees the same snapshot.
+   *
+   * @param read - The reads.
+   * @returns What they return.
+   */
+  private snapshot<T>(read: (db: DbOrTx) => Promise<T>): Promise<T> {
     return this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .setAccessMode('read only')
+      .execute(read);
+  }
+
+  private projectOf(db: DbOrTx, actor: Actor, projectId: string): Promise<ProjectRow | undefined> {
+    return db
+      .selectFrom('projects')
+      .selectAll()
+      .where('id', '=', projectId)
+      .where('owner_id', '=', actor.id)
+      .executeTakeFirst();
+  }
+
+  private async listIn(
+    db: DbOrTx,
+    actor: Actor,
+    scope: ProjectScope | undefined,
+    archived: boolean,
+  ): Promise<SessionSummary[]> {
+    let select = selectSessions(db).where('sessions.owner_id', '=', actor.id);
+    if (scope === NO_PROJECT) select = select.where('sessions.project_id', 'is', null);
+    else if (scope !== undefined) select = select.where('sessions.project_id', '=', scope);
+    select = select.where('sessions.archived_at', archived ? 'is not' : 'is', null);
+    const rows = await select
+      .orderBy('sessions.created_at', 'desc')
+      .orderBy('sessions.id', 'desc')
+      .limit(MAX_LISTED_SESSIONS)
+      .execute();
+    return rows.map(toSessionSummary);
+  }
+
+  private async listByIds(
+    db: DbOrTx,
+    actor: Actor,
+    scope: ProjectScope,
+    ids: readonly string[],
+  ): Promise<SessionSummary[]> {
+    if (ids.length === 0) return [];
+    const rows = await selectSessions(db)
+      .where('sessions.owner_id', '=', actor.id)
+      .where(
+        'sessions.project_id',
+        scope === NO_PROJECT ? 'is' : '=',
+        scope === NO_PROJECT ? null : scope,
+      )
+      .where('sessions.id', 'in', ids)
+      .execute();
+    return rows.map(toSessionSummary);
+  }
+
+  /**
+   * Reads the archived sessions of a scope in one statement: their exact
+   * count, and the ids of the newest ones (to notice deletions).
+   *
+   * @param db - Connection or snapshot transaction.
+   * @param actor - Owner.
+   * @param scope - A project id, or `none`.
+   * @param maxIds - Most ids to return; 0 counts only.
+   * @returns The count and the ids, newest first.
+   */
+  private async archivedIn(
+    db: DbOrTx,
+    actor: Actor,
+    scope: ProjectScope,
+    maxIds = MAX_ARCHIVED_IDS,
+  ): Promise<{ count: number; ids: string[] }> {
+    const inScope = db
       .selectFrom('sessions')
       .where('owner_id', '=', actor.id)
       .where('project_id', scope === NO_PROJECT ? 'is' : '=', scope === NO_PROJECT ? null : scope)
       .where('archived_at', 'is not', null);
+    if (maxIds === 0) {
+      const row = await inScope
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .executeTakeFirstOrThrow();
+      return { count: Number(row.count), ids: [] };
+    }
+    // The window count is computed before the limit: the exact total.
+    const rows = await inScope
+      .select(['id', sql<string>`count(*) over ()`.as('total')])
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(maxIds)
+      .execute();
+    return { count: Number(rows[0]?.total ?? 0), ids: rows.map((row) => row.id) };
   }
 
   private async send(

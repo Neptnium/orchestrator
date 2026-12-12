@@ -8,40 +8,49 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 
-/** Where a project stream reads its data: always fresh from Postgres. */
+/** A project scope read in one database snapshot. */
+export interface ScopeRead {
+  /** The project, or null for the `none` scope. */
+  project: Project | null;
+  /** Sessions that are not archived, newest first (bounded, see `MAX_LISTED_SESSIONS`). */
+  sessions: SessionSummary[];
+  /** Exact archived count, and the ids of the newest archived sessions (bounded). */
+  archived: { count: number; ids: string[] };
+  /** The other sessions the stream asked for, as they are in the same snapshot. */
+  others: SessionSummary[];
+}
+
+/**
+ * Chooses the other sessions a scope read must include, from the active
+ * and archived ids it just read.
+ */
+export type PickSessions = (
+  active: ReadonlySet<string>,
+  archived: readonly string[],
+) => readonly string[];
+
+/**
+ * Where a project stream reads its data: always fresh from Postgres, each
+ * read in one snapshot so its parts agree with each other.
+ */
 export interface ProjectStreamSource {
   /**
-   * Reads the scope's project.
+   * Reads the scope.
    *
-   * @returns The project, null for the `none` scope, or undefined when the
-   *   project is gone or no longer the user's (the stream then ends).
+   * @param pick - Chooses the other sessions to read with it.
+   * @returns The read, or undefined when the project is gone or no longer
+   *   the user's (the stream then ends).
    */
-  project(): Promise<Project | null | undefined>;
+  readScope(pick: PickSessions): Promise<ScopeRead | undefined>;
   /**
-   * Reads the scope's sessions that are not archived.
-   *
-   * @returns Sessions, newest first (bounded, see `MAX_LISTED_SESSIONS`).
-   */
-  activeSessions(): Promise<SessionSummary[]>;
-  /**
-   * Reads the scope's archived sessions.
-   *
-   * @returns Their exact count, and the ids of the newest ones (bounded).
-   */
-  archived(): Promise<{ count: number; ids: string[] }>;
-  /**
-   * Counts the scope's archived sessions.
-   *
-   * @returns The count.
-   */
-  archivedCount(): Promise<number>;
-  /**
-   * Reads sessions of the scope by id, archived or not.
+   * Reads sessions of the scope by id (archived or not) and its archived count.
    *
    * @param ids - Session ids.
-   * @returns The sessions that exist in the scope.
+   * @returns The sessions that exist in the scope, and the count.
    */
-  sessionsByIds(ids: readonly string[]): Promise<SessionSummary[]>;
+  readSessions(
+    ids: readonly string[],
+  ): Promise<{ sessions: SessionSummary[]; archivedCount: number }>;
   /**
    * Checks the login session that opened the stream.
    *
@@ -286,15 +295,12 @@ export class ProjectStream {
   }
 
   private async sendSnapshot(): Promise<void> {
-    const [project, sessions, archived] = await Promise.all([
-      this.source.project(),
-      this.source.activeSessions(),
-      this.source.archived(),
-    ]);
-    if (project === undefined || !(await this.checkAuth())) {
+    const read = await this.source.readScope(() => []);
+    if (read === undefined || !(await this.checkAuth())) {
       this.close();
       return;
     }
+    const { project, sessions, archived } = read;
     const snapshot: ProjectSnapshot = { project, sessions, archivedSessionCount: archived.count };
     this.write(this.frame(PROJECT_SSE_EVENT_NAMES.snapshot, snapshot));
     for (const session of sessions) {
@@ -308,33 +314,44 @@ export class ProjectStream {
     this.snapshotSent = true;
   }
 
-  /** Compares a full read of the scope with what the client holds. */
-  private async refreshScope(): Promise<void> {
-    const [project, sessions, archived] = await Promise.all([
-      this.source.project(),
-      this.source.activeSessions(),
-      this.source.archived(),
-    ]);
-    if (project === undefined) {
-      this.close();
-      return;
-    }
-    const active = new Set(sessions.map((session) => session.id));
-    const archivedNow = new Set(archived.ids);
-    // Held sessions that left the active list, and archived ones that left
-    // the archived list: archived, deleted, or past a list bound.
+  /**
+   * Sorts the ids of a scope read against what the client holds.
+   *
+   * @param active - Ids of the active sessions read.
+   * @param archived - Ids of the archived sessions read.
+   * @returns `moved`: held sessions that left the active list, and archived
+   *   ones that left the archived list (archived, deleted, or past a list
+   *   bound); `unseen`: archived sessions the client never saw (created and
+   *   archived between two reads, or while it was behind).
+   */
+  private classify(
+    active: ReadonlySet<string>,
+    archived: readonly string[],
+  ): { moved: string[]; unseen: string[] } {
+    const archivedNow = new Set(archived);
     const moved = [...new Set([...this.held.keys(), ...this.archivedIds])].filter(
       (id) => !active.has(id) && !(archivedNow.has(id) && !this.held.has(id)),
     );
-    // Archived sessions the client never saw: created and archived between
-    // two reads (or while it was behind). Their frame carries the new count.
-    const unseen = archived.ids.filter((id) => !this.held.has(id) && !this.archivedIds.has(id));
-    const found = new Map(
-      (await this.source.sessionsByIds([...moved, ...unseen])).map((session) => [
-        session.id,
-        session,
-      ]),
+    const unseen = archived.filter((id) => !this.held.has(id) && !this.archivedIds.has(id));
+    return { moved, unseen };
+  }
+
+  /** Compares a full read of the scope with what the client holds. */
+  private async refreshScope(): Promise<void> {
+    const read = await this.source.readScope((active, archived) => {
+      const { moved, unseen } = this.classify(active, archived);
+      return [...moved, ...unseen];
+    });
+    if (read === undefined) {
+      this.close();
+      return;
+    }
+    const { project, sessions, archived } = read;
+    const { moved, unseen } = this.classify(
+      new Set(sessions.map((session) => session.id)),
+      archived.ids,
     );
+    const found = new Map(read.others.map((session) => [session.id, session]));
     if (!(await this.checkAuth())) return;
     const projectJson = JSON.stringify(project);
     if (project !== null && projectJson !== this.projectJson) {
@@ -366,10 +383,7 @@ export class ProjectStream {
    * @param ids - The sessions.
    */
   private async refreshSessions(ids: readonly string[]): Promise<void> {
-    const [sessions, count] = await Promise.all([
-      this.source.sessionsByIds(ids),
-      this.source.archivedCount(),
-    ]);
+    const { sessions, archivedCount: count } = await this.source.readSessions(ids);
     if (!(await this.checkAuth())) return;
     const found = new Map(sessions.map((session) => [session.id, session]));
     const now = Date.now();

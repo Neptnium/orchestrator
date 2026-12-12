@@ -10,6 +10,7 @@ import {
   type CreateSessionRequest,
   defaultProjectColor,
   type EventBody,
+  type Me,
   type Project,
   ProjectSchema,
   type ProjectSessionFrame,
@@ -26,6 +27,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
 import { DATABASE, type Db } from '../src/db/database.js';
+import { SessionsService } from '../src/sessions/sessions.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -613,6 +615,27 @@ describe('project stream', () => {
     );
     expect(removed.archivedSessionCount).toBe(1);
     expect(sessionFrames(stream, archived.id)).toEqual([]);
+  });
+
+  it('reads a scope in one snapshot', async () => {
+    const project = await createProject();
+    const kept = await createSession({ projectId: project.id });
+    const archivedMeanwhile = await createSession({ projectId: project.id });
+    const me = await api.json<Me>('GET', '/api/auth/me');
+    const read = await server.app.get(SessionsService).readScope(me, project.id, async () => {
+      // Committed by another connection between the reads of one refresh.
+      await db
+        .updateTable('sessions')
+        .set({ archived_at: new Date() })
+        .where('id', '=', archivedMeanwhile.id)
+        .execute();
+      return [archivedMeanwhile.id];
+    });
+    expect(read?.archived).toEqual({ count: 0, ids: [] });
+    expect(read?.sessions.map((s) => s.id).sort()).toEqual([kept.id, archivedMeanwhile.id].sort());
+    expect(read?.others).toMatchObject([{ id: archivedMeanwhile.id, archivedAt: null }]);
+    const after = await server.app.get(SessionsService).readSessions(me, project.id, []);
+    expect(after.archivedCount).toBe(1);
   });
 
   it('recovers a change whose signal was lost with a re-read', async () => {

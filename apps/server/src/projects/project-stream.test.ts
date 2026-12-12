@@ -7,10 +7,12 @@ import {
 } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type PickSessions,
   ProjectStream,
   type ProjectStreamSink,
   type ProjectStreamSource,
   type ProjectStreamTimings,
+  type ScopeRead,
 } from './project-stream.js';
 
 const TIMINGS: ProjectStreamTimings = {
@@ -88,31 +90,34 @@ class FakeScope implements ProjectStreamSource {
     this.rows.set(id, { ...row, ...changes });
   }
 
-  project(): Promise<Project | null | undefined> {
+  readScope(pick: PickSessions): Promise<ScopeRead | undefined> {
     this.reads++;
-    return Promise.resolve(this.projectValue);
-  }
-
-  activeSessions(): Promise<SessionSummary[]> {
-    return Promise.resolve(
-      [...this.rows.values()]
-        .filter((row) => row.archivedAt === null)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    const rows = [...this.rows.values()];
+    const sessions = rows
+      .filter((row) => row.archivedAt === null)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const archived = rows.filter((row) => row.archivedAt !== null);
+    const ids = pick(
+      new Set(sessions.map((row) => row.id)),
+      archived.map((row) => row.id),
     );
+    if (this.projectValue === undefined) return Promise.resolve(undefined);
+    return Promise.resolve({
+      project: this.projectValue,
+      sessions,
+      archived: { count: archived.length, ids: archived.map((row) => row.id) },
+      others: ids.flatMap((id) => this.rows.get(id) ?? []),
+    });
   }
 
-  archived(): Promise<{ count: number; ids: string[] }> {
-    const archived = [...this.rows.values()].filter((row) => row.archivedAt !== null);
-    return Promise.resolve({ count: archived.length, ids: archived.map((row) => row.id) });
-  }
-
-  async archivedCount(): Promise<number> {
-    return (await this.archived()).count;
-  }
-
-  sessionsByIds(ids: readonly string[]): Promise<SessionSummary[]> {
+  readSessions(
+    ids: readonly string[],
+  ): Promise<{ sessions: SessionSummary[]; archivedCount: number }> {
     this.reads++;
-    return Promise.resolve(ids.flatMap((id) => this.rows.get(id) ?? []));
+    return Promise.resolve({
+      sessions: ids.flatMap((id) => this.rows.get(id) ?? []),
+      archivedCount: [...this.rows.values()].filter((row) => row.archivedAt !== null).length,
+    });
   }
 
   authorized(): Promise<boolean> {
@@ -362,15 +367,15 @@ describe('ProjectStream', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const activeSessions = scope.activeSessions.bind(scope);
+    const readScope = scope.readScope.bind(scope);
     let first = true;
-    scope.activeSessions = async () => {
-      const rows = await activeSessions();
+    scope.readScope = async (pick) => {
+      const read = await readScope(pick);
       if (first) {
         first = false;
         await gate;
       }
-      return rows;
+      return read;
     };
     const opening = open();
     await settle();
@@ -495,13 +500,13 @@ describe('ProjectStream', () => {
   it('retries after a failed read', async () => {
     const flaky = scope.put(session());
     await open();
-    const sessionsByIds = scope.sessionsByIds.bind(scope);
-    scope.sessionsByIds = () => Promise.reject(new Error('database down'));
+    const readSessions = scope.readSessions.bind(scope);
+    scope.readSessions = () => Promise.reject(new Error('database down'));
     scope.change(flaky.id, { title: 'later' });
     stream.onSessionChanged(flaky.id);
     await settle();
     expect(errors).toHaveLength(1);
-    scope.sessionsByIds = sessionsByIds;
+    scope.readSessions = readSessions;
     await vi.advanceTimersByTimeAsync(TIMINGS.safetyPollMs);
     expect(sink.sessionFrames(flaky.id).map((f) => f.session.title)).toEqual(['later']);
   });
