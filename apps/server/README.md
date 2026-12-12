@@ -87,7 +87,10 @@ project and get their activity from their history.
   30 s without `drain` the stream ends (the client reconnects and gets a new
   snapshot). The login
   session is checked before every write and every second; the stream ends
-  after logout or expiry. Keep-alive comment every 15 s.
+  after logout or expiry. It also ends when newer sessions push a session
+  the client holds out of the 500-session list, so the client reconnects to
+  the bounded list. Each refresh reads its data in one repeatable-read
+  transaction. Keep-alive comment every 15 s.
 
 ## Commands
 

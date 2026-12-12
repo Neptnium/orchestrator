@@ -77,6 +77,8 @@ class FakeScope implements ProjectStreamSource {
   readonly rows = new Map<string, SessionSummary>();
   allowed = true;
   authCheck: Promise<boolean> | null = null;
+  /** Bound of the active list, as `MAX_LISTED_SESSIONS` in Postgres. */
+  limit = Number.POSITIVE_INFINITY;
   reads = 0;
 
   put(row: SessionSummary): SessionSummary {
@@ -95,7 +97,8 @@ class FakeScope implements ProjectStreamSource {
     const rows = [...this.rows.values()];
     const sessions = rows
       .filter((row) => row.archivedAt === null)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, this.limit);
     const archived = rows.filter((row) => row.archivedAt !== null);
     const ids = pick(
       new Set(sessions.map((row) => row.id)),
@@ -327,6 +330,19 @@ describe('ProjectStream', () => {
     expect(sink.sessionFrames(brief.id)).toMatchObject([
       { session: { id: brief.id }, archivedSessionCount: 1 },
     ]);
+  });
+
+  it('ends the stream when a held session falls out of the list bound', async () => {
+    scope.limit = 2;
+    scope.put(session());
+    scope.put(session());
+    await open();
+    scope.put(session());
+    stream.onProjectChanged();
+    await settle();
+    // The client reconnects and gets the bounded list in a new snapshot.
+    expect(sink.ended).toBe(true);
+    expect(closed).toBe(1);
   });
 
   it('sends an unarchived session back as an upsert', async () => {

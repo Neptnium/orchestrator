@@ -129,6 +129,9 @@ interface HeldSession {
  *   sends what changed meanwhile. At most one frame beyond the response's
  *   buffer is held in memory. A response that does not drain within
  *   `drainTimeoutMs` ends the stream, as on the session stream.
+ * - The active list is bounded (`MAX_LISTED_SESSIONS`). When newer
+ *   sessions push a session the client holds out of it, the stream ends:
+ *   the client reconnects and gets the bounded list in a new snapshot.
  * - The login session is checked before every write and once per
  *   `authPollMs`; the stream ends after logout or expiry, or when the
  *   check fails or stalls.
@@ -352,6 +355,13 @@ export class ProjectStream {
       archived.ids,
     );
     const found = new Map(read.others.map((session) => [session.id, session]));
+    // A held session still active but past the list bound (newer sessions
+    // pushed it out): the stream could no longer follow the client's copy.
+    // Ending it makes the client reconnect to the bounded list.
+    if (moved.some((id) => this.held.has(id) && found.get(id)?.archivedAt === null)) {
+      this.close();
+      return;
+    }
     if (!(await this.checkAuth())) return;
     const projectJson = JSON.stringify(project);
     if (project !== null && projectJson !== this.projectJson) {
@@ -361,12 +371,9 @@ export class ProjectStream {
     for (const id of moved) {
       const session = found.get(id);
       if (session === undefined) this.removed(id, archived.count);
-      else if (session.archivedAt === null) {
-        // Active but past the list bound: the client keeps its copy.
-        this.held.delete(id);
-        this.archivedIds.delete(id);
-      } else if (!this.held.has(id)) {
-        // Archived, past the archived ids bound.
+      else if (!this.held.has(id)) {
+        // Known archived, now past the archived ids bound (or unarchived
+        // past the list bound): the client holds no row for it.
         this.archivedIds.delete(id);
       } else this.offer(session, archived.count, now);
     }
