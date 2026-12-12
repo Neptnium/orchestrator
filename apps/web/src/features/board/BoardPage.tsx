@@ -19,12 +19,13 @@ import { Spinner } from '../../ui/Spinner';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
 import { projectQuery, scopeSessionsQuery } from '../projects/queries';
 import { useProjectBoard } from '../projects/use-project-stream';
-import { handleCardNavigation, useKeepCardFocus } from './board-focus';
+import { handleCardNavigation, selectedStageTab, useKeepCardFocus } from './board-focus';
 import { filterBoard } from './board-filter';
 import { boardMoves, describeBoardMoves } from './board-moves';
 import { sessionCount } from './board-state';
 import { BoardColumn } from './BoardColumn';
 import { BoardSearch } from './BoardSearch';
+import { ArchivedProjectNotice } from './ArchivedProjectNotice';
 import { MobileBoard } from './MobileBoard';
 
 /**
@@ -128,13 +129,14 @@ export interface BoardPageProps {
 export function BoardPage({ projectId }: BoardPageProps) {
   const { isMobile } = useShellLayout();
   const { stream, board: liveBoard } = useProjectBoard(projectId);
-  const project = stream.data?.project ?? null;
   const streamDown = stream.data === null && stream.failures > 0;
   // The project-less sessions (`none`) are a scope, not a project: they have no board.
   const projectless = projectId === NO_PROJECT;
   // Shared with the top bar's "+ Task", which reads the same query.
   const projectCheck = useQuery({ ...projectQuery(projectId), enabled: !projectless });
   const notFound = isNotFound(projectCheck.error);
+  // The stream's project frames update that query, and so does a restore, at once.
+  const project = projectCheck.data ?? stream.data?.project ?? null;
   // While the stream is down: the scope's polled sessions (every few seconds,
   // and updated in place by pin and archive), built like the stream's board.
   const polled = useQuery({
@@ -148,6 +150,8 @@ export function BoardPage({ projectId }: BoardPageProps) {
   const board = liveBoard ?? (streamDown ? fallbackBoard : null);
   const missing = projectless || (board === null && (notFound || isNotFound(polled.error)));
   const failed = board === null && streamDown && polled.isError && !missing;
+  // `/projects/$projectId` opens the board: it must offer the restore the project page had.
+  const archivedProject = !missing && project?.archivedAt != null ? project : null;
 
   const [query, setQuery] = useState('');
   const [stage, setStage] = useState<BoardStage>('building');
@@ -159,7 +163,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
   );
   const announcement = useMoveAnnouncement(board);
   const containerRef = useRef<HTMLDivElement>(null);
-  useKeepCardFocus(containerRef, board);
+  useKeepCardFocus(containerRef, board, selectedStageTab);
 
   const projectName = project?.name ?? null;
   useEffect(() => {
@@ -217,7 +221,7 @@ export function BoardPage({ projectId }: BoardPageProps) {
       <div
         aria-busy={loading}
         onKeyDown={handleCardNavigation}
-        className="grid min-w-0 flex-1 grid-cols-[repeat(4,minmax(240px,1fr))] grid-rows-[minmax(0,1fr)] overflow-x-auto"
+        className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(4,minmax(240px,1fr))] grid-rows-[minmax(0,1fr)] overflow-x-auto"
       >
         {BOARD_STAGES.map((columnStage, index) => {
           const column = view?.columns.find((candidate) => candidate.stage === columnStage);
@@ -265,7 +269,16 @@ export function BoardPage({ projectId }: BoardPageProps) {
               </span>
             </div>
           )}
-          {content}
+          {archivedProject === null ? (
+            content
+          ) : (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="flex-none p-3 pb-0">
+                <ArchivedProjectNotice project={archivedProject} />
+              </div>
+              {content}
+            </div>
+          )}
         </div>
       </ContentPanel>
     </>

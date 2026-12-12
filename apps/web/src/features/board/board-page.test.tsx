@@ -13,12 +13,16 @@ import {
 } from '../../../test/app';
 import { button, cleanup, click, focused, press, render } from '../../../test/dom';
 import {
+  FIXTURE_NOW,
   LONG_TITLE,
   emptyProject,
   fixtureId,
   project,
+  projectRecord,
+  projectSnapshot,
   stateWorkers,
   statesProject,
+  projectStreams as fixtureProjectStreams,
   workerBySlug,
   type MockRequest,
   type MockResponse,
@@ -375,6 +379,31 @@ describe('board page', () => {
     expect(cards()).toHaveLength(8);
   });
 
+  it('offers to restore an archived project from its board', async () => {
+    const archived = { ...projectRecord(), archivedAt: FIXTURE_NOW };
+    const respond = (request: MockRequest): MockResponse | undefined =>
+      request.method === 'GET' && request.pathname === `/api/projects/${project.id}`
+        ? { status: 200, contentType: 'application/json', body: JSON.stringify(archived) }
+        : undefined;
+    const { requests } = await renderApp({
+      route: boardPath(project.id),
+      projectStreams: {
+        ...fixtureProjectStreams(),
+        [project.id]: { ...projectSnapshot(project.id)!, project: archived },
+      },
+      respond,
+    });
+    await waitFor(() => hasText('This project is archived'));
+    expect(cards()).toHaveLength(9);
+    click(button('Restore project'));
+    await waitFor(() => !hasText('This project is archived'));
+    expect(requests.find((request) => request.method === 'PATCH')).toEqual({
+      method: 'PATCH',
+      path: `/api/projects/${project.id}`,
+      body: { archived: false },
+    });
+  });
+
   it('says when the board cannot be loaded', async () => {
     const respond = (request: MockRequest): MockResponse | undefined =>
       request.pathname === '/api/sessions' && request.searchParams.get('projectId') === project.id
@@ -453,6 +482,16 @@ describe('board page on phones', () => {
     expect(selectedTab().textContent).toContain('Ready');
     press(selectedTab(), 'Home');
     expect(selectedTab().textContent).toContain('Building');
+  });
+
+  it('gives focus to the selected tab when a focused card leaves its stage', async () => {
+    const { projectStreams } = await renderBoard({ mobile: true });
+    click(tabs()[2]!);
+    workerCard('star-trails').focus();
+    await pushSession(projectStream(projectStreams, project.id), approvedStarTrails());
+    expect(cardOf(workerBySlug('star-trails').summary.id)).toBeNull();
+    expect(selectedTab().textContent).toContain('In review');
+    expect(focused()).toBe(selectedTab());
   });
 
   it('moves between the cards of a stage with Up and Down', async () => {
