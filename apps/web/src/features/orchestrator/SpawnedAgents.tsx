@@ -57,8 +57,8 @@ interface SpawnedRowProps {
 /**
  * One worker of the block: live from the project's sessions; asked once
  * with `GET /api/sessions/:id` when they do not list it (archived, deleted,
- * or older than what the stream lists), then not live. Each absence gets its
- * own lookup: the block forgets the answer whenever the stream lists the
+ * or older than what the list includes), then not live. Each absence gets its
+ * own lookup: the block forgets the answer whenever the poll lists the
  * worker again (see {@link SpawnedAgents}).
  *
  * @param props - Worker and the project's sessions.
@@ -110,9 +110,7 @@ function SpawnedRow({ worker, sessions }: SpawnedRowProps) {
  * Starts expanded; the header folds it to one line.
  *
  * @remarks
- * The rows read the project's sessions from its stream (the orchestrator's
- * page holds it), or from the polled list until the stream's first
- * snapshot: no stream or request of their own, except one
+ * The rows share the sidebar's polled project list, with one
  * `GET /api/sessions/:id` per worker the list lacks.
  *
  * @param props - The orchestrator session and the block's row.
@@ -126,10 +124,10 @@ export function SpawnedAgents({ sessionId, row }: ChatRowProps) {
   // The orchestrator's session (the session page loaded it) gives the project.
   const { data: session } = useQuery({ ...sessionQuery(sessionId), enabled: false });
   const projectId = session?.projectId ?? null;
-  const scope = useScopeSessions(projectId ?? 'none', true, projectId !== null);
+  const scope = useScopeSessions(projectId ?? 'none', false, projectId !== null);
   // Until the project is known there is no list: the rows wait, and ask nothing.
   const sessions = projectId === null ? undefined : scope.sessions;
-  // A worker back in the stream loses its lookup, so its next absence gets one
+  // A worker back in the list loses its lookup, so its next absence gets one
   // of its own: here, mounted while the rows are folded away.
   const listed = (group?.workers ?? [])
     .filter((worker) => sessions?.some((entry) => entry.id === worker.workerSessionId) === true)

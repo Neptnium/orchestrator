@@ -10,8 +10,7 @@ import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { Button } from '../../ui/Button';
 import { Spinner } from '../../ui/Spinner';
-import { projectQuery } from '../projects/queries';
-import { useProjectStream } from '../projects/use-project-stream';
+import { projectQuery, scopeSessionsQuery, SCOPE_SESSIONS_REFRESH_MS } from '../projects/queries';
 import { sessionQuery } from '../session/queries';
 import { SessionPage } from '../session/SessionPage';
 import { isNotFound } from './api';
@@ -88,11 +87,11 @@ export interface OrchestratorPageProps {
  * orchestrator session.
  *
  * @remarks
- * The page holds the project's stream (`useProjectStream`), which the
- * sidebar shares: the rows of "Spawned N agents" and the violet dot read
- * the project's sessions from it. When that stream says the orchestrator
- * ended or left the project's sessions (archived, deleted), the home is
- * read again, which brings back the home. A server without the orchestrator
+ * The chat holds its own session stream. The project's sessions use the
+ * sidebar's shared poll to keep one SSE connection per tab. Session status
+ * or a change in that list can prompt a home refresh. The home also polls
+ * while the open session falls outside the list's newest entries, so it
+ * can detect deletion there. A server without the orchestrator
  * routes (404) gets a message and a link to the project; its other pages
  * work as before. Once the home loaded, a refresh that fails keeps it, and
  * so does a refresh that finds a session while the home holds an unsent
@@ -103,8 +102,16 @@ export interface OrchestratorPageProps {
  */
 export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   const queryClient = useQueryClient();
-  const stream = useProjectStream(projectId);
-  const home = useQuery(orchestratorHomeQuery(projectId));
+  const { data: sessions } = useQuery(scopeSessionsQuery(projectId));
+  const home = useQuery({
+    ...orchestratorHomeQuery(projectId),
+    refetchInterval: (query) => {
+      const id = query.state.data?.session?.id;
+      return id !== undefined && sessions?.some((session) => session.id === id) !== true
+        ? SCOPE_SESSIONS_REFRESH_MS
+        : false;
+    },
+  });
   const project = useQuery(projectQuery(projectId));
   const [started, setStarted] = useState(false);
   const [draftHeld, setDraftHeld] = useState(false);
@@ -112,25 +119,19 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
   const sessionId = home.data?.session?.id ?? null;
   const showChat = sessionId !== null && !draftHeld;
 
-  // The orchestrator ended, or left the project's sessions: read the home again.
-  // The project stream may not list it (it lists the newest sessions only), so
-  // its own session, which its chat's stream keeps current, says so too.
-  const sessions = stream?.data?.sessions;
+  // The orchestrator ended or left the scoped list. Its chat's session stream
+  // also reports when it ends or is archived, including outside that list.
   const current = sessions?.find((session) => session.id === sessionId);
-  const leftStream =
-    sessionId !== null &&
-    sessions !== undefined &&
-    (current === undefined || isTerminalSessionStatus(current.status));
+  const missing = sessionId !== null && sessions !== undefined && current === undefined;
   const { data: open } = useQuery({ ...sessionQuery(sessionId ?? ''), enabled: false });
   const ended =
-    sessionId !== null &&
-    open !== undefined &&
-    (isTerminalSessionStatus(open.status) || open.archivedAt !== null);
+    (current !== undefined && isTerminalSessionStatus(current.status)) ||
+    (open !== undefined && (isTerminalSessionStatus(open.status) || open.archivedAt !== null));
   useEffect(() => {
-    if (leftStream || ended) {
+    if (sessionId !== null && (missing || ended)) {
       void queryClient.invalidateQueries({ queryKey: orchestratorKeys.home(projectId) });
     }
-  }, [leftStream, ended, projectId, queryClient]);
+  }, [sessionId, missing, ended, projectId, queryClient]);
 
   useEffect(() => {
     if (showChat) return;

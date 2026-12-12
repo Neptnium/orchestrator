@@ -8,8 +8,8 @@ export const orchestratorKeys = {
 };
 
 /**
- * Query of a project's orchestrator home. Not refreshed by itself: the
- * session it names lives on in its own stream once the chat shows.
+ * Query of a project's orchestrator home. The page decides when to refresh
+ * it based on the session's stream and the scoped session list.
  *
  * @param projectId - Project id.
  * @returns Query options for `GET /api/projects/:id/orchestrator`.
@@ -22,7 +22,7 @@ export function orchestratorHomeQuery(projectId: string) {
 }
 
 /**
- * Query of a spawned worker the project stream does not list: asked once
+ * Query of a spawned worker the project list does not include: asked once
  * (docs/protocol.md "In the timelines"), so its row shows the state of that
  * moment and is not live. A 404 answers null ("Removed"). Forgotten as soon
  * as no row shows it, so a block shown again asks afresh.
