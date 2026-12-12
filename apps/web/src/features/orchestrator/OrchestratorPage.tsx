@@ -1,0 +1,192 @@
+import { APP_DISPLAY_NAME, SESSION_ROLE_LABELS } from '@app/protocol';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { useEffect, useState, type ReactNode } from 'react';
+import { errorMessage } from '../../lib/http';
+import { ContentPanel } from '../../shell/ContentPanel';
+import { MAIN_CONTENT_ID } from '../../shell/focus-targets';
+import { useShellLayout } from '../../shell/layout';
+import { TopBar } from '../../shell/TopBar';
+import { AgentBadge } from '../../ui/AgentBadge';
+import { Button } from '../../ui/Button';
+import { Spinner } from '../../ui/Spinner';
+import { projectQuery } from '../projects/queries';
+import { useProjectStream } from '../projects/use-project-stream';
+import { SessionPage } from '../session/SessionPage';
+import { isNotFound } from './api';
+import { OrchestratorHome } from './OrchestratorHome';
+import { orchestratorHomeQuery } from './queries';
+
+/** The orchestrator's name, as tabs and chat authors show it (a role, not the product). */
+const ORCHESTRATOR_LABEL = SESSION_ROLE_LABELS.orchestrator;
+
+/**
+ * The tab of the desktop top bar on the home (V2OrchestratorHome.html): the
+ * orchestrator badge and its name, in the active tab look.
+ *
+ * @returns The tab.
+ */
+function OrchestratorTab() {
+  return (
+    <div className="inline-flex h-[34px] max-w-[260px] min-w-0 items-center gap-2 rounded-[9px] border border-white/[0.06] bg-selected px-2.5 text-ui text-ink">
+      <AgentBadge agent="orchestrator" />
+      <span className="clip min-w-0">{ORCHESTRATOR_LABEL}</span>
+    </div>
+  );
+}
+
+/**
+ * Top bar of the home and of its loading and error states: the tab on
+ * desktop; on phones the name over the project's.
+ *
+ * @param props - Project id and name (unknown while loading).
+ * @returns The top bar.
+ */
+function HomeTopBar({ projectId, projectName }: { projectId: string; projectName?: string }) {
+  const { isMobile } = useShellLayout();
+  return (
+    <TopBar page={{ kind: 'project', projectId }}>
+      {isMobile ? (
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="clip text-[15px]/5 font-semibold">{ORCHESTRATOR_LABEL}</span>
+          {projectName !== undefined && (
+            <span className="clip text-meta text-ink-3">{projectName}</span>
+          )}
+        </div>
+      ) : (
+        <OrchestratorTab />
+      )}
+    </TopBar>
+  );
+}
+
+/**
+ * A centred message in the content panel (loading, error, unavailable).
+ *
+ * @param props - Title and body.
+ * @returns The message.
+ */
+function PanelMessage({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
+      <h1 className="m-0 text-title">{title}</h1>
+      {children}
+    </div>
+  );
+}
+
+/** Props of {@link OrchestratorPage}. */
+export interface OrchestratorPageProps {
+  /** The project; mount with `key={projectId}`. */
+  projectId: string;
+}
+
+/**
+ * The project's orchestrator (`/projects/$projectId/orchestrator`): its home
+ * while it has no session, then its chat, which is the session page of the
+ * orchestrator session.
+ *
+ * @remarks
+ * The page holds the project's stream (`useProjectStream`), which the
+ * sidebar shares: the rows of "Spawned N agents" and the violet dot read
+ * the project's sessions from it. A server without the orchestrator routes
+ * (404) gets a message and a link to the project; its other pages work as
+ * before.
+ *
+ * @param props - Project id.
+ * @returns The page.
+ */
+export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
+  useProjectStream(projectId);
+  const home = useQuery(orchestratorHomeQuery(projectId));
+  const project = useQuery(projectQuery(projectId));
+  const [started, setStarted] = useState(false);
+  const projectName = project.data?.name;
+  const sessionId = home.data?.session?.id ?? null;
+
+  useEffect(() => {
+    if (sessionId !== null) return;
+    document.title = [ORCHESTRATOR_LABEL, projectName, APP_DISPLAY_NAME]
+      .filter(Boolean)
+      .join(' · ');
+  }, [projectName, sessionId]);
+
+  // Sent from the home: the chat replaces it, and focus goes to its composer.
+  useEffect(() => {
+    if (!started || sessionId === null) return;
+    const frame = requestAnimationFrame(() => {
+      const main = document.getElementById(MAIN_CONTENT_ID);
+      const box = main?.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)');
+      (box ?? main)?.focus();
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [started, sessionId]);
+
+  if (sessionId !== null) return <SessionPage key={sessionId} sessionId={sessionId} />;
+
+  let content: ReactNode;
+  if (home.isPending) {
+    content = (
+      <div role="status" className="m-auto inline-flex items-center gap-2 text-ui text-ink-3">
+        <Spinner tone="idle" size={14} />
+        Loading the orchestrator…
+      </div>
+    );
+  } else if (home.isError && isNotFound(home.error) && isNotFound(project.error)) {
+    content = (
+      <PanelMessage title="This project does not exist">
+        <p className="m-0 text-ink-3">It may have been deleted, or the link is wrong.</p>
+        <Link to="/" className="text-ui">
+          Back to home
+        </Link>
+      </PanelMessage>
+    );
+  } else if (home.isError) {
+    content = isNotFound(home.error) ? (
+      <PanelMessage title={`No ${ORCHESTRATOR_LABEL.toLowerCase()} on this server`}>
+        <p className="m-0 text-ink-3">
+          This server does not offer one yet. The project’s sessions and board still work.
+        </p>
+        <Link to="/projects/$projectId" params={{ projectId }} className="text-ui">
+          Open {projectName ?? 'the project'}
+        </Link>
+      </PanelMessage>
+    ) : (
+      <PanelMessage title="The orchestrator could not be loaded">
+        <p role="alert" className="m-0 text-ink-3">
+          {errorMessage(home.error)}
+        </p>
+        <Button
+          icon="refresh"
+          disabled={home.isFetching}
+          onClick={() => {
+            void home.refetch();
+          }}
+        >
+          {home.isFetching ? 'Retrying…' : 'Retry'}
+        </Button>
+      </PanelMessage>
+    );
+  } else {
+    content = (
+      <OrchestratorHome
+        projectId={projectId}
+        home={home.data}
+        onStarted={() => {
+          setStarted(true);
+        }}
+      />
+    );
+  }
+
+  return (
+    <>
+      <HomeTopBar projectId={projectId} projectName={projectName} />
+      <ContentPanel>
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto">{content}</div>
+      </ContentPanel>
+    </>
+  );
+}

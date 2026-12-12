@@ -1,0 +1,501 @@
+// @vitest-environment jsdom
+import {
+  DEFAULT_ORCHESTRATOR_SUGGESTIONS,
+  type ProjectSnapshot,
+  type SessionSummary,
+} from '@app/protocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  hasText,
+  named,
+  renderApp,
+  settle,
+  typeInto,
+  waitFor,
+  type RenderedApp,
+} from '../../../test/app';
+import { cleanup, click } from '../../../test/dom';
+import {
+  fixtureId,
+  project,
+  projectSnapshot,
+  projectStreams,
+  workerBySlug,
+} from '../../../test/fixtures/v2';
+import {
+  MESSAGED_WORKER_ID,
+  ORCHESTRATOR_SESSION_ID,
+  REMOVED_WORKER_ID,
+  STARTED_ORCHESTRATOR_ID,
+  orchestratorSession,
+} from '../../../test/fixtures/v2/orchestrator/data';
+import { error } from '../../../test/fixtures/v2/responses';
+
+/** The cctf-2 orchestrator's page. */
+const ROUTE = `/projects/${project.id}/orchestrator`;
+
+/** Its REST home. */
+const HOME_PATH = `/api/projects/${project.id}/orchestrator`;
+
+/** The first prompt the tests send. */
+const PROMPT = 'Ajoute des tests au solveur de star-trails.';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+/**
+ * The composer's message box in the content panel.
+ *
+ * @returns The textarea, or null.
+ */
+function messageBox(): HTMLTextAreaElement | null {
+  return document.querySelector<HTMLTextAreaElement>('main textarea');
+}
+
+/**
+ * Waits for the home's agent to be known, then writes and sends a prompt.
+ *
+ * @param text - The prompt.
+ */
+async function sendFromHome(text: string): Promise<void> {
+  await waitFor(() => named('main button', 'Model: Claude Code, Opus 5.5'));
+  typeInto(await waitFor(messageBox), text);
+  click(named<HTMLButtonElement>('main button', 'Send')!);
+}
+
+/**
+ * The summary of the working orchestrator, as the project stream lists it.
+ *
+ * @returns The summary.
+ */
+function orchestratorSummary(): SessionSummary {
+  const { sandbox: _sandbox, ...summary } = orchestratorSession.detail;
+  return summary;
+}
+
+/**
+ * The fixtures' project streams, with the working orchestrator in cctf-2's.
+ *
+ * @returns The snapshots, by scope.
+ */
+function streamsWithOrchestrator(): Record<string, ProjectSnapshot> {
+  const snapshot = projectSnapshot(project.id)!;
+  return {
+    ...projectStreams(),
+    [project.id]: { ...snapshot, sessions: [orchestratorSummary(), ...snapshot.sessions] },
+  };
+}
+
+/**
+ * The newest cctf-2 project stream the app opened.
+ *
+ * @param app - The rendered app.
+ * @returns The stream.
+ */
+function cctfStream(app: RenderedApp) {
+  const stream = app.projectStreams
+    .filter((candidate) => candidate.url === `/api/projects/${project.id}/stream`)
+    .at(-1);
+  if (stream === undefined) throw new Error('No cctf-2 stream');
+  return stream;
+}
+
+/**
+ * The lists of the "Spawned N agents" blocks, in chat order.
+ *
+ * @returns The lists.
+ */
+function spawnLists(): HTMLUListElement[] {
+  return Array.from(document.querySelectorAll<HTMLUListElement>('main ul[aria-label^="Spawned"]'));
+}
+
+/**
+ * The text of each row of a spawned list.
+ *
+ * @param list - The list.
+ * @returns One text per worker.
+ */
+function rowTexts(list: HTMLUListElement | undefined): string[] {
+  return Array.from(list?.querySelectorAll('li') ?? []).map((row) => row.textContent);
+}
+
+/**
+ * The link of the top bar to the cctf-2 orchestrator.
+ *
+ * @returns The link, or null.
+ */
+function topBarLink(): HTMLAnchorElement | null {
+  return document.querySelector<HTMLAnchorElement>(`header a[href="${ROUTE}"]`);
+}
+
+describe('orchestrator home', () => {
+  it('shows the suggestions, and a suggestion fills the composer without sending', async () => {
+    const { requests } = await renderApp({ route: ROUTE });
+    await waitFor(() => hasText('What do you want to work on?'));
+    const chips = Array.from(
+      document.querySelectorAll('ul[aria-label="Suggestions"] button'),
+      (chip) => chip.textContent,
+    );
+    expect(chips).toEqual(DEFAULT_ORCHESTRATOR_SUGGESTIONS.map((suggestion) => suggestion.label));
+    expect(messageBox()?.placeholder).toBe('Ask anything about this project');
+
+    click(named<HTMLButtonElement>('main button', 'Add tests')!);
+    expect(messageBox()?.value).toBe(DEFAULT_ORCHESTRATOR_SUGGESTIONS[1]?.prompt);
+    await settle();
+    // Opening the home and choosing a suggestion start nothing.
+    expect(requests.filter((request) => request.method !== 'GET')).toEqual([]);
+    expect(document.title).toContain('cctf-2');
+  });
+
+  it('creates the orchestrator with the first prompt, then shows its chat', async () => {
+    const { requests, router, streams } = await renderApp({ route: ROUTE });
+    await sendFromHome(PROMPT);
+    await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    const posts = requests.filter((request) => request.method === 'POST');
+    expect(posts.map((request) => request.path)).toEqual([
+      HOME_PATH,
+      `/api/sessions/${STARTED_ORCHESTRATOR_ID}/prompts`,
+    ]);
+    // The first agent the server can run that is not the scripted one, its defaults.
+    expect(posts[0]?.body).toEqual({
+      driver: 'claude-code',
+      model: null,
+      effort: null,
+      approvalMode: 'approve_for_me',
+    });
+    expect(posts[1]?.body).toEqual({ text: PROMPT });
+    // The chat replaces the home at the same address, and takes the focus.
+    expect(router.state.location.pathname).toBe(ROUTE);
+    await waitFor(() => !hasText('What do you want to work on?'));
+    await waitFor(() => document.activeElement?.closest('main') !== null);
+  });
+
+  it('keeps the home and the text when the orchestrator cannot start', async () => {
+    const { requests } = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        request.method === 'POST' && request.pathname === HOME_PATH
+          ? error(503, 'Service Unavailable', 'No sandbox can start right now')
+          : undefined,
+    });
+    await sendFromHome(PROMPT);
+    await waitFor(() => hasText('The orchestrator did not start: No sandbox can start right now'));
+    expect(messageBox()?.value).toBe(PROMPT);
+    expect(requests.some((request) => request.path.endsWith('/prompts'))).toBe(false);
+  });
+
+  it('sends the prompt again to the session it created when the prompt failed', async () => {
+    let failPrompt = true;
+    const { requests, streams } = await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        failPrompt && request.method === 'POST' && request.pathname.endsWith('/prompts')
+          ? error(500, 'Internal Server Error', 'The runner did not answer')
+          : undefined,
+    });
+    await sendFromHome(PROMPT);
+    await waitFor(() =>
+      hasText('The orchestrator started, but your message was not sent: The runner did not answer'),
+    );
+    expect(hasText('What do you want to work on?')).toBe(true);
+    expect(messageBox()?.value).toBe(PROMPT);
+
+    failPrompt = false;
+    click(named<HTMLButtonElement>('main button', 'Send')!);
+    await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
+    // The second POST finds the session the first one created (200), and the prompt goes to it.
+    expect(
+      requests.filter((request) => request.method === 'POST').map((request) => request.path),
+    ).toEqual([
+      HOME_PATH,
+      `/api/sessions/${STARTED_ORCHESTRATOR_ID}/prompts`,
+      HOME_PATH,
+      `/api/sessions/${STARTED_ORCHESTRATOR_ID}/prompts`,
+    ]);
+  });
+
+  it('degrades to a message and a link to the project when the server has no orchestrator', async () => {
+    const { requests } = await renderApp({ route: ROUTE, mock: { orchestrator: 'unavailable' } });
+    await waitFor(() => hasText('No orchestrator on this server'));
+    const link = named<HTMLAnchorElement>('main a', 'Open cctf-2');
+    expect(link?.getAttribute('href')).toBe(`/projects/${project.id}`);
+    expect(messageBox()).toBeNull();
+    expect(requests.filter((request) => request.method !== 'GET')).toEqual([]);
+    // The rest of the project still works: its row and its top bar.
+    expect(named('nav button', 'Open orchestrator')).not.toBeNull();
+    expect(topBarLink()?.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('tells a project that does not exist', async () => {
+    await renderApp({ route: `/projects/${fixtureId(5, 99)}/orchestrator` });
+    await waitFor(() => hasText('This project does not exist'));
+    expect(named('main a', 'Back to home')?.getAttribute('href')).toBe('/');
+  });
+
+  it('reports a failing server and loads the home on retry', async () => {
+    let failing = true;
+    await renderApp({
+      route: ROUTE,
+      respond: (request) =>
+        failing && request.pathname === HOME_PATH
+          ? error(500, 'Internal Server Error', 'The database is not reachable')
+          : undefined,
+    });
+    await waitFor(() => hasText('The orchestrator could not be loaded'));
+    expect(hasText('The database is not reachable')).toBe(true);
+    failing = false;
+    click(named<HTMLButtonElement>('main button', 'Retry')!);
+    await waitFor(() => hasText('What do you want to work on?'));
+  });
+});
+
+describe('entry points', () => {
+  it("opens the orchestrator from its project's row", async () => {
+    const { router } = await renderApp({ route: '/' });
+    click(await waitFor(() => named<HTMLButtonElement>('nav button', 'Open orchestrator')));
+    await waitFor(() => router.state.location.pathname === ROUTE);
+    await waitFor(() => hasText('What do you want to work on?'));
+  });
+
+  it('links the top bar to the orchestrator, with the violet dot while it works', async () => {
+    const app = await renderApp({
+      route: `/projects/${project.id}/board`,
+      projectStreams: streamsWithOrchestrator(),
+    });
+    // On the board: the text button, active, not the current page.
+    const link = await waitFor(() => topBarLink());
+    await waitFor(() => link.getAttribute('aria-label') === 'Orchestrator, active');
+    expect(link.textContent).toBe('Orchestrator');
+    expect(link.getAttribute('aria-current')).toBeNull();
+    expect(named('nav button', 'Open orchestrator, active')).not.toBeNull();
+
+    // The orchestrator goes idle: no more dot.
+    cctfStream(app).send('session', {
+      session: { ...orchestratorSummary(), activity: 'idle', status: 'ready' },
+      archivedSessionCount: 1,
+    });
+    await waitFor(() => topBarLink()?.getAttribute('aria-label') === 'Orchestrator');
+    expect(named('nav button', 'Open orchestrator')).not.toBeNull();
+  });
+
+  it("marks the orchestrator's own page in the top bar", async () => {
+    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => hasText('Spawned 3 agents'));
+    const link = await waitFor(() => topBarLink());
+    expect(link.getAttribute('aria-current')).toBe('page');
+    // Icon only there: the tab says "Orchestrator".
+    expect(link.textContent).toBe('');
+  });
+
+  it("links a worker's top bar to its project's orchestrator, and no other session's", async () => {
+    await renderApp({ route: `/sessions/${workerBySlug('elf-run').summary.id}` });
+    await waitFor(() => topBarLink());
+    cleanup();
+    await renderApp({ route: `/sessions/${workerBySlug('challenge-list').summary.id}` });
+    await waitFor(() => hasText('Liste des challenges', document.querySelector('header')!));
+    await settle();
+    expect(document.querySelector('header a[href$="/orchestrator"]')).toBeNull();
+  });
+
+  it('leaves the phone top bar to the drawer', async () => {
+    await renderApp({ route: `/sessions/${workerBySlug('elf-run').summary.id}`, mobile: true });
+    await waitFor(() => named('header a', 'Back to sessions'));
+    await settle();
+    expect(topBarLink()).toBeNull();
+  });
+});
+
+describe('orchestrator chat', () => {
+  it('draws the spawned agents, live from the project stream', async () => {
+    const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => hasText('Awaiting review'));
+    const latest = spawnLists()[1];
+    expect(rowTexts(latest)).toEqual([
+      "OSINT multi : traînées d'étoiles, durée et latitude (star-trails)Awaiting review",
+      'Forensics medium : reflet dans la boule de Noël (christmas-bauble)Approved',
+      "OSINT easy : footing de l'elfe en GPX (elf-run)Working",
+    ]);
+    const elfRun = workerBySlug('elf-run').summary;
+    const links = Array.from(latest?.querySelectorAll('a') ?? [], (a) => a.getAttribute('href'));
+    expect(links.at(-1)).toBe(`/sessions/${elfRun.id}`);
+
+    cctfStream(app).send('session', {
+      session: { ...elfRun, status: 'waiting_permission', activity: 'needs_input' },
+      archivedSessionCount: 1,
+    });
+    await waitFor(() => rowTexts(spawnLists()[1]).at(-1)?.endsWith('Needs your input'));
+  });
+
+  it('shows the workers that left the stream, asking the server once', async () => {
+    const app = await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => hasText('Removed'));
+    const first = spawnLists()[0];
+    expect(rowTexts(first)).toEqual([
+      'IoT easy : port de debug UART (toy-debug-port)Needs your input',
+      'Crypto easy : papier cadeau XOR (gift-wrap)Archived',
+      "Crypto easy : calendrier de l'Avent chiffré (advent-cipher)Removed",
+    ]);
+    // A removed worker has no session to open.
+    const rows = Array.from(first?.querySelectorAll('li') ?? []);
+    expect(rows.map((row) => row.querySelector('a') !== null)).toEqual([true, true, false]);
+    // The block stays in sight while its turn is folded under "Worked for".
+    const turn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
+    ).find((button) => button.textContent.startsWith('Worked for 31s'));
+    expect(turn?.getAttribute('aria-expanded')).toBe('false');
+
+    cctfStream(app).send('session', {
+      session: { ...workerBySlug('elf-run').summary, activity: 'idle', status: 'ready' },
+      archivedSessionCount: 1,
+    });
+    await settle();
+    const lookups = app.requests.filter(
+      (request) =>
+        request.path === `/api/sessions/${REMOVED_WORKER_ID}` ||
+        request.path === `/api/sessions/${workerBySlug('gift-wrap').summary.id}`,
+    );
+    expect(lookups).toHaveLength(2);
+  });
+
+  it('folds a group to its header and opens it again', async () => {
+    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => hasText('Awaiting review'));
+    const headers = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
+    ).filter((button) => button.textContent === 'Spawned 3 agents');
+    const header = headers.at(-1)!;
+    const list = document.getElementById(header.getAttribute('aria-controls')!) as HTMLUListElement;
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(rowTexts(list)).toHaveLength(3);
+    click(header);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(list.hidden).toBe(true);
+    expect(rowTexts(list)).toEqual([]);
+    click(header);
+    await waitFor(() => rowTexts(list).length === 3);
+  });
+
+  it('labels its tool calls, never with their raw names', async () => {
+    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    await waitFor(() => hasText('Listed workers'));
+    const groups = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('main button[aria-expanded]'),
+    ).filter((button) => button.textContent === 'Ran 3 tool calls');
+    click(groups.at(-1)!);
+    await waitFor(() =>
+      hasText("Created worker OSINT multi : traînées d'étoiles, durée et latitude (star-trails)"),
+    );
+    expect(document.querySelector('main')?.textContent).not.toContain('mcp__');
+  });
+
+  it('links the line of a waiting worker to it', async () => {
+    await renderApp({ route: ROUTE, mock: { orchestrator: 'active' } });
+    const line = await waitFor(() =>
+      named<HTMLAnchorElement>(
+        'main a',
+        'IoT easy : port de debug UART (toy-debug-port) needs your input',
+      ),
+    );
+    expect(line.getAttribute('href')).toBe(
+      `/sessions/${workerBySlug('toy-debug-port').summary.id}`,
+    );
+    // A notice of the server, not the user's bubble.
+    expect(line.closest('li')?.textContent).not.toContain('You:');
+  });
+});
+
+describe("the orchestrator's messages in a worker's chat", () => {
+  /** Restores the layout getters a test replaced. */
+  let restore = (): void => undefined;
+
+  afterEach(() => {
+    restore();
+  });
+
+  /**
+   * Gives elements a height (jsdom has no layout): a long text overflows the
+   * folded height of a message.
+   */
+  function stubHeights(): void {
+    const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    const client = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.textContent.length > 300 ? 240 : 48;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get: () => 96,
+    });
+    restore = () => {
+      if (scroll !== undefined)
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scroll);
+      if (client !== undefined)
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', client);
+      restore = () => undefined;
+    };
+  }
+
+  /**
+   * The orchestrator's messages on the page.
+   *
+   * @returns The blocks.
+   */
+  function messages(): HTMLElement[] {
+    return Array.from(
+      document.querySelectorAll<HTMLElement>('article[aria-label="Message from the orchestrator"]'),
+    );
+  }
+
+  it('shows the orchestrator as their author, linking to its chat, never as the user', async () => {
+    await renderApp({ route: `/sessions/${MESSAGED_WORKER_ID}` });
+    await waitFor(() => messages().length === 2);
+    for (const message of messages()) {
+      const author = message.querySelector('a');
+      expect(author?.textContent).toBe('Orchestrator');
+      expect(author?.getAttribute('href')).toBe(`/sessions/${ORCHESTRATOR_SESSION_ID}`);
+      expect(message.querySelector('time')?.getAttribute('datetime')).not.toBeNull();
+    }
+    expect(messages()[0]?.textContent).toContain('Orchestrator Crée le challenge OSINT multi');
+    // No bubble of the user in this chat: every prompt came from the orchestrator.
+    expect(hasText('You:', document.querySelector('main')!)).toBe(false);
+  });
+
+  it('folds a long message under "Show more"', async () => {
+    stubHeights();
+    await renderApp({ route: `/sessions/${MESSAGED_WORKER_ID}` });
+    await waitFor(() => messages().length === 2);
+    const [short, long] = messages();
+    expect(short?.querySelector('button')).toBeNull();
+    const more = await waitFor(() => long?.querySelector('button'));
+    expect(more.textContent).toBe('Show more');
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    const body = document.getElementById(more.getAttribute('aria-controls')!)!;
+    expect(body.style.maxHeight).toBe('96px');
+    click(more);
+    expect(more.textContent).toBe('Show less');
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    expect(body.style.maxHeight).toBe('');
+  });
+
+  it('heads the message with the author and the time on phones', async () => {
+    stubHeights();
+    await renderApp({ route: `/sessions/${MESSAGED_WORKER_ID}`, mobile: true });
+    await waitFor(() => messages().length === 2);
+    const long = messages()[1]!;
+    const head = long.firstElementChild;
+    expect(head?.querySelector('a')?.textContent).toBe('Orchestrator');
+    expect(head?.querySelector('time')).not.toBeNull();
+    // The text starts below the head, folded to three lines.
+    expect(head?.textContent).not.toContain("L'utilisateur");
+    const body = document.getElementById(
+      long.querySelector('button')!.getAttribute('aria-controls')!,
+    )!;
+    expect(body.style.maxHeight).toBe('72px');
+  });
+});

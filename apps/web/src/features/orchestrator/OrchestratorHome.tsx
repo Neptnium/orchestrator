@@ -1,0 +1,272 @@
+import {
+  DEFAULT_APPROVAL_MODE,
+  PromptRequestSchema,
+  type ApprovalMode,
+  type DriverInfo,
+  type OrchestratorHome as OrchestratorHomeData,
+  type OrchestratorSuggestion,
+  type SessionSummary,
+} from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
+import { errorMessage } from '../../lib/http';
+import { Icon, type IconName } from '../../ui/Icon';
+import { ApprovalMenu } from '../session/composer/ApprovalMenu';
+import { AttachmentChips } from '../session/composer/AttachmentChips';
+import { sendComposedPrompt } from '../session/composer/api';
+import { draftsReady } from '../session/composer/attachments';
+import { agentChoices } from '../session/composer/catalog';
+import { Composer } from '../session/composer/Composer';
+import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
+import { useAttachmentDrafts } from '../session/composer/use-attachment-drafts';
+import { driversQuery } from '../session/queries';
+import { ensureOrchestrator, isNotFound } from './api';
+import { orchestratorKeys } from './queries';
+
+/** Placeholder of the home's composer (V2OrchestratorHome.html). */
+export const HOME_PLACEHOLDER = 'Ask anything about this project';
+
+/** Icon of each default suggestion (V2OrchestratorHome.html); others get the sparkle. */
+const SUGGESTION_ICONS: Readonly<Record<string, IconName>> = {
+  'review-changes': 'scan',
+  'add-tests': 'flask',
+  'trace-request': 'route',
+  'simplify-code': 'sparkle',
+};
+
+/** What the picker says while a driver's model list is unknown. */
+const UNKNOWN_MODELS_HINT =
+  'It appears once a session of this agent has started. The orchestrator uses the default model.';
+
+/**
+ * The agent the home starts with: the first one the server can run, the
+ * scripted `fake` driver only when it is the only one; the driver's default
+ * model and effort.
+ *
+ * @param drivers - The catalog, or undefined while it loads.
+ * @returns The selection.
+ */
+export function defaultSelection(drivers: readonly DriverInfo[] | undefined): ModelSelection {
+  const available = (drivers ?? []).filter((driver) => driver.available);
+  const driver = available.find((entry) => entry.id !== 'fake') ?? available[0];
+  return { driver: driver?.id ?? 'fake', model: null, effort: null };
+}
+
+/** Which request of the first prompt failed. */
+type StartStage = 'start' | 'send';
+
+/** Failure of the first prompt, with the request that failed. */
+class StartFailure extends Error {
+  /**
+   * Wraps the error of one of the two requests.
+   *
+   * @param stage - `start`: creating the session; `send`: posting the prompt.
+   * @param cause - The request's error.
+   */
+  constructor(
+    readonly stage: StartStage,
+    override readonly cause: unknown,
+  ) {
+    super(errorMessage(cause));
+  }
+}
+
+/**
+ * The line the composer shows for a failed first prompt.
+ *
+ * @param error - What the mutation threw.
+ * @returns The message.
+ */
+function failureText(error: unknown): string {
+  if (!(error instanceof StartFailure))
+    return `The orchestrator did not start: ${errorMessage(error)}`;
+  if (error.stage === 'send') {
+    return `The orchestrator started, but your message was not sent: ${error.message}`;
+  }
+  return isNotFound(error.cause)
+    ? 'This server has no orchestrator for this project.'
+    : `The orchestrator did not start: ${error.message}`;
+}
+
+/** What the first prompt sends. */
+interface FirstPrompt {
+  /** The prompt, trimmed. */
+  text: string;
+  /** Uploaded attachments, in display order. */
+  attachmentIds: string[];
+  /** Keys of the drafts it carries, released once sent. */
+  draftKeys: string[];
+}
+
+/** Props of {@link OrchestratorHome}. */
+export interface OrchestratorHomeProps {
+  /** The project. */
+  projectId: string;
+  /** The home: suggestions; `session` is null. */
+  home: OrchestratorHomeData;
+  /** Called once the first prompt was accepted, with the orchestrator session. */
+  onStarted: (session: SessionSummary) => void;
+}
+
+/**
+ * The orchestrator's home (V2OrchestratorHome.html): "What do you want to
+ * work on?", the suggestions, and the composer with the orchestrator's
+ * agent, model, effort and approval mode.
+ *
+ * @remarks
+ * Opening the home starts nothing. Sending creates the session
+ * (`POST /api/projects/:id/orchestrator`, which returns the existing one
+ * when there is one) and then posts the prompt to it, as to any session. A
+ * suggestion only fills the composer. When the prompt fails after the
+ * session was created, the home stays with the text: sending again finds
+ * that session and posts the prompt once more.
+ *
+ * @param props - Project, home and the callback for the started session.
+ * @returns The home.
+ */
+export function OrchestratorHome({ projectId, home, onStarted }: OrchestratorHomeProps) {
+  const queryClient = useQueryClient();
+  const drivers = useQuery(driversQuery());
+  const drafts = useAttachmentDrafts();
+  const [text, setText] = useState('');
+  const [chosen, setChosen] = useState<ModelSelection | null>(null);
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const selection = chosen ?? defaultSelection(drivers.data);
+
+  const start = useMutation({
+    mutationFn: async (prompt: FirstPrompt) => {
+      let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
+      try {
+        started = await ensureOrchestrator(projectId, { ...selection, approvalMode });
+      } catch (error) {
+        throw new StartFailure('start', error);
+      }
+      try {
+        await sendComposedPrompt(started.session.id, prompt.text, prompt.attachmentIds);
+      } catch (error) {
+        throw new StartFailure('send', error);
+      }
+      return started;
+    },
+    onSuccess: (started, prompt) => {
+      drafts.release(prompt.draftKeys);
+      setText('');
+      queryClient.setQueryData(orchestratorKeys.home(projectId), started);
+      onStarted(started.session);
+    },
+  });
+
+  const parsed = PromptRequestSchema.safeParse({ text });
+  const filesReady = draftsReady(drafts.drafts);
+  const canSubmit = parsed.success && filesReady && !start.isPending;
+  const errors = [
+    ...drafts.notices,
+    ...drafts.drafts.flatMap((draft) =>
+      draft.status === 'failed'
+        ? [`${draft.name} could not be uploaded: ${draft.error ?? ''}`]
+        : [],
+    ),
+    ...(start.isError ? [failureText(start.error)] : []),
+  ];
+
+  const choose = (suggestion: OrchestratorSuggestion): void => {
+    setText(suggestion.prompt);
+    // The user reads and sends it: put them in the box, at the end of the text.
+    requestAnimationFrame(() => {
+      const box = composerRef.current?.querySelector('textarea');
+      if (box === null || box === undefined) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    });
+  };
+
+  return (
+    <div className="flex min-h-full w-full flex-1 flex-col items-center justify-center gap-[22px] px-8 pt-10 pb-[110px] mobile:justify-end mobile:gap-4 mobile:px-3 mobile:pt-6 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
+      <h1 className="m-0 text-center text-display mobile:text-[24px] mobile:leading-8">
+        What do you want to work on?
+      </h1>
+      {home.suggestions.length > 0 && (
+        <ul
+          aria-label="Suggestions"
+          className="m-0 flex list-none flex-wrap justify-center gap-2 p-0 mobile:gap-1"
+        >
+          {home.suggestions.map((suggestion) => (
+            <li key={suggestion.id}>
+              <button
+                type="button"
+                title={suggestion.prompt}
+                onClick={() => {
+                  choose(suggestion);
+                }}
+                className="hov inline-flex h-9 max-w-full items-center gap-2 rounded-control border-0 bg-transparent px-3 text-chat whitespace-nowrap text-ink-2 mobile:h-10"
+              >
+                <Icon
+                  name={SUGGESTION_ICONS[suggestion.id] ?? 'sparkle'}
+                  className="flex-none text-ink-3"
+                />
+                <span className="clip">{suggestion.label}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div ref={composerRef} className="mt-1 w-full max-w-chat">
+        <Composer
+          text={text}
+          onTextChange={setText}
+          placeholder={HOME_PLACEHOLDER}
+          action="send"
+          canSubmit={canSubmit}
+          submitHint={filesReady ? undefined : 'Wait for the files to finish uploading'}
+          busy={start.isPending}
+          onSubmit={() => {
+            if (!parsed.success) return;
+            const sent = drafts.drafts.filter((draft) => draft.ref !== null);
+            start.mutate({
+              text: parsed.data.text,
+              attachmentIds: sent.flatMap((draft) => (draft.ref === null ? [] : [draft.ref.id])),
+              draftKeys: sent.map((draft) => draft.key),
+            });
+          }}
+          onStop={() => undefined}
+          onFiles={drafts.add}
+          attachments={
+            <AttachmentChips
+              drafts={drafts.drafts}
+              onRemove={drafts.remove}
+              onRetry={drafts.retry}
+            />
+          }
+          modelControl={
+            <ModelPicker
+              agents={agentChoices({
+                catalog: { drivers: drivers.data, failed: drivers.isError },
+                include: selection.driver,
+              })}
+              value={selection}
+              onChange={setChosen}
+              disabled={start.isPending}
+              unknownHint={UNKNOWN_MODELS_HINT}
+              onRetry={() => {
+                void drivers.refetch();
+              }}
+            />
+          }
+          approvalControl={
+            <ApprovalMenu
+              value={approvalMode}
+              onChange={setApprovalMode}
+              disabled={start.isPending}
+            />
+          }
+          errors={errors}
+          onDismissErrors={() => {
+            drafts.dismissNotices();
+            if (start.isError) start.reset();
+          }}
+        />
+      </div>
+    </div>
+  );
+}

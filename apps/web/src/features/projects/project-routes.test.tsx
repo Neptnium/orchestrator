@@ -63,19 +63,24 @@ const orchestratorRoute = createRoute({
 });
 
 /**
- * Tells whether a route is the board's (the board feature registers it; this
- * holds whether it is registered yet or not).
+ * Tells whether a route is one this file stands in for (the board and the
+ * orchestrator features register them; this holds whether they are
+ * registered yet or not).
  *
  * @param route - A registered route.
- * @returns True for the route at {@link PROJECT_BOARD_PATH}.
+ * @returns True for the routes at {@link PROJECT_BOARD_PATH} and
+ *   {@link PROJECT_ORCHESTRATOR_PATH}.
  */
-function isBoardRoute(route: { options: object }): boolean {
-  return 'path' in route.options && route.options.path === PROJECT_BOARD_PATH;
+function isStoodIn(route: { options: object }): boolean {
+  return (
+    'path' in route.options &&
+    (route.options.path === PROJECT_BOARD_PATH || route.options.path === PROJECT_ORCHESTRATOR_PATH)
+  );
 }
 
-// The app may register the real board already: replace it with the stand-in.
+// The app may register the real pages already: replace them with the stand-ins.
 shellRoute.addChildren([
-  ...shellRoutes.filter((route) => !isBoardRoute(route)),
+  ...shellRoutes.filter((route) => !isStoodIn(route)),
   boardRoute,
   orchestratorRoute,
 ]);

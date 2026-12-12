@@ -146,8 +146,8 @@ describe('projects in the sidebar', () => {
     expect(projectLink.getAttribute('aria-current')).toBe('page');
     expect(named('nav button', 'Collapse cctf-2')?.getAttribute('aria-expanded')).toBe('true');
     expect(named('nav button', 'cctf-2 actions')?.getAttribute('aria-haspopup')).toBe('menu');
-    // No orchestrator page is registered: no orchestrator button.
-    expect(named('nav button', 'Open orchestrator')).toBeNull();
+    // The orchestrator feature registers its page: the row has its button (no dot: none works).
+    expect(named('nav button', 'Open orchestrator')).not.toBeNull();
 
     // Workers on the board show their board state; six rows, newest first.
     expect(projectRowIds()).toHaveLength(6);
