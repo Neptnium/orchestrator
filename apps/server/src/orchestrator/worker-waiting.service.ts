@@ -253,9 +253,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
         .execute();
       // The row is the truth: a status set without an event (`stopping`) is
       // not in the log, and such a worker does not wait.
-      if (wait === null || worker.archived_at !== null || worker.activity !== state.activity) {
-        return null;
-      }
+      if (wait === null || worker.activity !== state.activity) return null;
       return this.tell(tx, worker, wait);
     });
   }
@@ -281,7 +279,6 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
       parent.project_id === null ||
       parent.project_id !== worker.project_id ||
       parent.sandbox_id === null ||
-      parent.archived_at !== null ||
       parent.status === 'stopping' ||
       isTerminalSessionStatus(parent.status)
     ) {

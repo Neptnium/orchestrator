@@ -1735,6 +1735,16 @@ describe('Automatically fix CI failures', () => {
         // A check that prints a secret the server knows: it never reaches the prompt.
         summary: `deploy failed with key ${WEBHOOK_SECRET}`,
       });
+      const tests = fake.addCheckRun(widgets, pull.head.sha, {
+        name: 'tests',
+        status: 'in_progress',
+      });
+      expect((await syncNow(worker.id)).checks_state).toBe('failing');
+      expect(await commandsOf(worker.id, 'session.prompt')).toEqual([]);
+      expect(await notificationsFor(stack.api, worker.id)).toEqual([]);
+
+      tests.status = 'completed';
+      tests.conclusion = 'success';
       const stored = await syncNow(worker.id);
       const [sent, ...more] = await commandsOf(worker.id, 'session.prompt');
       expect(more).toEqual([]);

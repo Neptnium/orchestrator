@@ -1726,6 +1726,7 @@ describe('a worker waits', () => {
       const archivedRunner = await startWorker(archived);
       const prompt = await archivedRunner.nextPrompt();
       await api.json('PATCH', `/api/sessions/${archived.sessionId}`, { archived: true });
+      await api.json('PATCH', `/api/sessions/${next.lead.sessionId}`, { archived: true });
       await archivedRunner.emit(
         userMessage(prompt),
         turnStarted('archived', prompt.commandId),
@@ -1734,7 +1735,14 @@ describe('a worker waits', () => {
       await settled();
       const archivedNotices = await notificationsFor(api, archived.sessionId);
       expect(archivedNotices).toMatchObject([{ type: 'needs_input', readAt: null }]);
-      expect(await notices(next.lead.sessionId)).toEqual([]);
+      expect(await notices(next.lead.sessionId)).toMatchObject([
+        {
+          kind: 'worker_waiting',
+          sessionId: archived.sessionId,
+          reason: 'needs_input',
+          notificationId: archivedNotices[0]?.id,
+        },
+      ]);
       await subscription.expectOne(db, archivedNotices[0]!);
     } finally {
       await subscription.close(api);

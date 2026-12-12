@@ -929,9 +929,15 @@ export class PullRequestSyncService {
         await this.act(tx, session, action, memory, patch, outcome);
         archived = action.kind === 'archive';
       }
-      if (copy.host_state === 'open' && copy.checks_state === 'failing' && copy.head_sha !== null) {
-        // A superseded read can already have stored the failing state. Let the
-        // durable receipt decide whether this confirmed read is the first.
+      // Wait for the complete check set so the same sync can queue a CI fix.
+      if (
+        copy.host_state === 'open' &&
+        copy.checks_state === 'failing' &&
+        !pr.checks.pending &&
+        copy.head_sha !== null
+      ) {
+        // Earlier reads can already have stored the failing state. The receipt
+        // deduplicates confirmed reads once all checks are done.
         const fixing =
           outcome.autoFixStarted &&
           action?.kind === 'prompt' &&
