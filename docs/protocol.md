@@ -69,10 +69,10 @@ A session's history is an append-only list of events, stored in
 
 - `seq` starts at 1 and has no gaps.
 - `ts` is when the event happened (the runner's clock for runner events). It
-  is stored as `created_at`. The server refuses a batch with an event stamped
-  more than `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (300 by default) ahead of its own
-  clock: it closes the connection with `protocol_error` and stores none of the
-  batch, which the runner resends after reconnecting.
+  is stored as `created_at`. An event stamped more than
+  `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (300 by default) ahead of the server's
+  clock fails its session as the history budget does (see `error` below): the
+  events before it are stored, then `session.failed` (`protocol_error`).
 - **Writer** says who may write the type. The server writes only while no
   runner owns the session (before attach, after a terminal event); see
   ARCHITECTURE.md.
@@ -889,9 +889,10 @@ session and can continue to serve its other sessions on the same connection.
 ```
 
 `error`: a protocol error. Connection-level errors close the socket. When
-a batch exceeds the session history budget, the server sends an `error` with
-code `protocol_error`, then `session.closed` for the affected session, and
-keeps the socket open for other sessions.
+a batch exceeds the session history budget, or carries an event stamped too
+far ahead of the server's clock, the server sends an `error` with code
+`protocol_error`, then `session.closed` for the affected session, and keeps
+the socket open for other sessions.
 
 ```json
 { "type": "error", "code": "unauthorized", "message": "Invalid runner token" }

@@ -330,8 +330,8 @@ export interface AppConfig {
   runnerInbound: InboundLimits;
   /**
    * How far ahead of the server's clock a runner event's `ts` may be, in
-   * seconds. A batch with a later event is refused (SEC-09): the runner's
-   * `ts` becomes the event time, `last_activity_at` and the order of usage
+   * seconds. A later event fails its session (SEC-09): the runner's `ts`
+   * becomes the event time, `last_activity_at` and the order of usage
    * readings, so a sandbox must not pin them in the future.
    */
   runnerClockSkewSeconds: number;

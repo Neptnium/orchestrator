@@ -148,9 +148,10 @@ export class EventLogService {
    * Stores a batch of events sent by a runner, idempotently.
    *
    * @remarks
-   * A batch with a blob reference, or with an event stamped more than
-   * `runnerClockSkewSeconds` ahead of the server clock, is refused whole
-   * (`rejected`, nothing stored).
+   * A batch with a blob reference is refused whole (`rejected`, nothing
+   * stored). An event over the history budget, or stamped more than
+   * `runnerClockSkewSeconds` ahead of the server clock, fails the session
+   * after the events before it (`rejected` and `closedReason`).
    *
    * @param sandboxId - Sandbox of the sending runner (authenticated).
    * @param sessionId - Session the events belong to.
@@ -184,22 +185,12 @@ export class EventLogService {
       };
     }
     // SEC-09: a runner's `ts` becomes the stored event time, `last_activity_at`
-    // and the order of usage readings. Refused rather than clamped: an
-    // identical resend must match the stored `ts`, and the runner resends the
-    // batch after reconnecting, so a clock that catches up gets through.
+    // and the order of usage readings. An event stamped beyond the allowed
+    // skew fails the session, as the history budget does: clamping would
+    // store a `ts` an identical resend no longer matches, and a refusal that
+    // only closed the connection would be resent at every reconnection.
     const skewSeconds = this.config.runnerClockSkewSeconds;
     const latest = Date.now() + skewSeconds * 1000;
-    const early = events.find((event) => Date.parse(event.ts) > latest);
-    if (early !== undefined) {
-      return {
-        upToSeq: 0,
-        closedReason: null,
-        gap: false,
-        rejected: `Event ${String(early.seq)} is stamped more than ${String(skewSeconds)} s ahead of the server clock`,
-        conflictSeq: null,
-        superseded: false,
-      };
-    }
     const nothing = {
       gap: false,
       changed: false,
@@ -292,6 +283,7 @@ export class EventLogService {
         )
           ? await pendingSessionPermissions(tx, sessionId, lastSeq)
           : new Set<string>();
+        let stopReason: 'history_budget' | 'clock_skew' = 'history_budget';
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
           if (event.seq !== lastSeq + 1) {
@@ -305,6 +297,11 @@ export class EventLogService {
               seq: event.seq,
             });
             gap = true;
+            break;
+          }
+          if (Date.parse(event.ts) > latest) {
+            rejected = `Event ${String(event.seq)} is stamped more than ${String(skewSeconds)} s ahead of the server clock.`;
+            stopReason = 'clock_skew';
             break;
           }
           // Offloaded only now: the sandbox owns the session, the session is
@@ -412,8 +409,11 @@ export class EventLogService {
           await this.commands.cancelPendingForSession(tx, sessionId);
           await this.jobs.send(
             'sandbox.stop',
-            { sandboxId, sessionId, reason: 'history_budget' },
-            { db: tx, singletonKey: `history-budget:${sessionId}` },
+            { sandboxId, sessionId, reason: stopReason },
+            {
+              db: tx,
+              singletonKey: `${stopReason === 'history_budget' ? 'history-budget' : 'clock-skew'}:${sessionId}`,
+            },
           );
           notificationOwner = session.owner_id;
         }

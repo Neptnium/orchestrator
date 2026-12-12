@@ -396,9 +396,9 @@ session and eight requests waiting per runner connection.
   git credentials for them. A session has a Postgres history budget (64 MiB by
   default). A runner event that exceeds the remaining budget fails that session
   with a recorded reason. REST history and SSE replay also limit the bytes per
-  page, with a marker for any event too large to show. A batch with an event
-  stamped more than 5 minutes ahead of the server's clock
-  (`ORCH_RUNNER_CLOCK_SKEW_SECONDS`) is refused, so a sandbox cannot pin
+  page, with a marker for any event too large to show. An event stamped more
+  than 5 minutes ahead of the server's clock (`ORCH_RUNNER_CLOCK_SKEW_SECONDS`)
+  fails its session the same way, so a sandbox cannot pin
   `last_activity_at` or a usage reading in the future, and the usage
   projection keeps 10 accounts per user and driver
   (`ORCH_USAGE_ACCOUNTS_PER_DRIVER`).

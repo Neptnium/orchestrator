@@ -420,12 +420,16 @@ and times a runner's events produce. Compose exposes the same settings.
 | `ORCH_RUNNER_CLOCK_SKEW_SECONDS` |   `300` | How far ahead of the server's clock a runner event's `ts` may be |
 | `ORCH_USAGE_ACCOUNTS_PER_DRIVER` |    `10` | Usage readings (account labels) kept per user and driver         |
 
-A batch with an event stamped later than that is refused whole, as a protocol
-error that closes the connection: the event time, `last_activity_at` and the
-order of usage readings all come from `ts`, and a stored event keeps the `ts`
-it was sent with (a resend must match it), so the server does not clamp it.
-The runner resends the batch after reconnecting, and it gets through once its
-clock is within the allowance. Migration `0020-sandbox-volume-caps` deletes
+An event stamped later than that fails its session, as the history budget
+does: the server stores the events before it, records `session.failed`
+(`protocol_error`, "Event N is stamped more than 300 s ahead of the server
+clock."), cancels the session's pending commands, sends `protocol_error` and
+`session.closed` to the runner (which drops the session and its buffer) and
+releases the sandbox if no live session is left. The event time,
+`last_activity_at` and the order of usage readings all come from `ts`. The
+server neither clamps it (a stored event keeps the `ts` it was sent with, which
+an identical resend must match) nor only refuses the batch (the runner would
+resend it at every reconnection). Migration `0020-sandbox-volume-caps` deletes
 usage readings stamped more than 5 minutes in the future and brings such a
 `last_activity_at` back to the migration time; the stored events keep their
 `ts`.

@@ -24,11 +24,11 @@ export interface JobPayloads {
   'automation.run': { automationId: string };
   /** Launch a recorded run and queue its prompt. */
   'automation.launch': { runId: string };
-  /** Drain a stopping session or clean up after history budget exhaustion. */
+  /** Drain a stopping session, or clean up after ingest failed it (history budget, clock skew). */
   'sandbox.stop': {
     sandboxId: string;
     sessionId: string;
-    reason: 'user' | 'driver_failed' | 'history_budget';
+    reason: 'user' | 'driver_failed' | 'history_budget' | 'clock_skew';
   };
   /** Reconcile a finished review or scan for incomplete lifecycle work. */
   'reviews.reconcile': { stage: 'scan' } | { stage: 'recover' | 'effects' | 'stop'; runId: string };
