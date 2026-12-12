@@ -9,17 +9,17 @@ expired logins. `AccountFooter` shows the account and provides the logout button
 
 The login route's `beforeLoad` (`redirectToSetupWhenNeeded` in
 `setup-route.tsx`) asks `GET /api/setup` (never cached, not retried, sent even
-offline so it cannot pause) and opens `/setup` instead while the server has no account; every way to the
-login page (the login guard, the 401 handler, logout) passes there. When the
-answer cannot be read, the login page opens as before. `/setup` sends to the
-login page once an account exists. `SetupPage` takes the one-time token from
-the server logs, the email, the password and its confirmation, checks length
-(8) and confirmation before sending, and shows the server's message for a
-wrong or expired token, a refused password or throttling (with a link to the
-login page on 409). On success the server has already logged the new admin
-in (it sets the session cookie, as login does): the page stores the user and
-opens the home page, without a second login. The setup DTOs live in `api.ts`,
-not in `@app/protocol`.
+offline so it cannot pause) and opens `/setup` instead while the server has no
+account; every way to the login page (the login guard, the 401 handler,
+logout) passes there. When the answer cannot be read, the login page opens as
+before. `/setup` sends to the login page once an account exists. `SetupPage`
+takes the one-time token from the server logs, the email, the password and its
+confirmation, checks length (8) and confirmation before sending, and shows the
+server's message for a wrong or expired token, a refused password or
+throttling (with a link to the login page on 409). On success the server has
+already logged the new admin in (it sets the session cookie, as login does):
+the page stores the user and opens the home page, without a second login. The
+setup DTOs live in `api.ts`, not in `@app/protocol`.
 
 ## Registration and fixtures
 
