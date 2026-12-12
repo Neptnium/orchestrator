@@ -71,6 +71,20 @@ export interface SidePanelTabProps {
   sessionId: string;
 }
 
+/** Count badge of a side panel tab's top-bar switch. */
+export interface SidePanelTabBadge {
+  /** Number in the badge. */
+  count: number;
+  /** What it counts, read after the number: "changed" names the switch "Files, 50 changed". */
+  description: string;
+}
+
+/** Props of a {@link SidePanelTab}'s `Toolbar`. */
+export interface SidePanelToolbarProps extends SidePanelTabProps {
+  /** Where it is drawn: the desktop top bar, or the top of the sheet. */
+  placement: 'top-bar' | 'sheet';
+}
+
 /** A view of the session side panel (Info, later Files, Review, Browser). */
 export interface SidePanelTab {
   /** Stable key, also stored as the last chosen tab. */
@@ -81,6 +95,18 @@ export interface SidePanelTab {
   icon: IconName;
   /** The view, inside a scrolling 400px column (a full-width sheet on phones). */
   Component: ComponentType<SidePanelTabProps>;
+  /**
+   * Hook giving the count badge of the tab's top-bar switch (Files: changed
+   * files), or null for none. Called on every render of the switch.
+   */
+  useBadge?: (sessionId: string) => SidePanelTabBadge | null;
+  /**
+   * Controls of the shown tab (Files: its filter): in the desktop top bar
+   * between the switches and the panel toggle, or above the content in the sheet.
+   */
+  Toolbar?: ComponentType<SidePanelToolbarProps>;
+  /** The view fills its column edge to edge and scrolls by itself (no padding, no column scroll). */
+  fill?: boolean;
 }
 
 /** Everything registered with the shell. */

@@ -24,6 +24,7 @@ import { TONE_TEXT_CLASS } from '../../ui/tone';
 import { unstartedPrompts } from './composer/queue';
 import { SessionComposer } from './composer/SessionComposer';
 import { NewTaskButton } from './NewTaskButton';
+import { useWorkspaceAutoRefresh } from './panels/files/use-workspace-refresh';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { ChatTimeline, type QueuedPrompt } from './timeline/ChatTimeline';
 import { JumpToLatest } from './timeline/JumpToLatest';
@@ -177,6 +178,7 @@ export interface SessionPageProps {
 export function SessionPage({ sessionId }: SessionPageProps) {
   const { session, error, events, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
+  useWorkspaceAutoRefresh(sessionId);
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
@@ -220,7 +222,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
       panelButtonRef={panelButtonRef}
     />
   ) : (
-    <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches />}>
+    <TopBar page={{ kind: 'session', sessionId }} end={<SidePanelSwitches sessionId={sessionId} />}>
       <SessionTab title={title} driver={session?.driver} />
       <NewTaskButton variant="tab" />
     </TopBar>

@@ -34,6 +34,8 @@ export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, '
   pressed?: boolean;
   /** Count in a light circle at the top right (Files 48); added to the accessible name. */
   count?: number;
+  /** What the count counts, read after it in the accessible name ("Files, 48 changed"). */
+  countLabel?: string;
   /** Small activity dot at the icon's top right; ring colour from `--v2-dot-ring`. */
   dot?: StatusTone;
 }
@@ -54,15 +56,17 @@ export function IconButton({
   muted = false,
   pressed,
   count,
+  countLabel,
   dot,
   type = 'button',
   className,
   ...rest
 }: IconButtonProps) {
+  const suffix = countLabel === undefined ? '' : ` ${countLabel}`;
   return (
     <button
       type={type}
-      aria-label={count === undefined ? label : `${label}, ${count}`}
+      aria-label={count === undefined ? label : `${label}, ${count}${suffix}`}
       aria-pressed={pressed}
       className={cx(
         'hov relative inline-flex flex-none items-center justify-center rounded-control border-0 disabled:text-ink-4',

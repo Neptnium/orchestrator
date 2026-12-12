@@ -1,8 +1,9 @@
 import { useId, type RefObject } from 'react';
+import { cx } from '../ui/cx';
 import { IconButton } from '../ui/IconButton';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Tooltip } from '../ui/Tooltip';
-import { useShellExtensions, type SidePanelTab } from './extensions';
+import { useShellExtensions, type SidePanelTab, type SidePanelTabBadge } from './extensions';
 import { useShellLayout } from './layout';
 import { Sheet } from './Sheet';
 
@@ -32,14 +33,75 @@ export function useSidePanelTabs(): SidePanelTabs {
 }
 
 /**
+ * Badge hook of a tab without one.
+ *
+ * @returns Null.
+ */
+function useNoBadge(): SidePanelTabBadge | null {
+  return null;
+}
+
+/** Props of {@link TabSwitch}. */
+interface TabSwitchProps {
+  /** The tab. */
+  tab: SidePanelTab;
+  /** Session of the page. */
+  sessionId: string;
+  /** Whether the tab is the one shown. */
+  shown: boolean;
+  /** `aria-controls` of the switch. */
+  controls: string | undefined;
+  /** `aria-haspopup` of the switch. */
+  popup: 'dialog' | undefined;
+  /** Called on press. */
+  onPress: () => void;
+}
+
+/**
+ * One top-bar switch of a side panel tab, with the tab's count badge.
+ *
+ * @param props - See {@link TabSwitchProps}.
+ * @returns The switch.
+ */
+function TabSwitch({ tab, sessionId, shown, controls, popup, onPress }: TabSwitchProps) {
+  const useBadge = tab.useBadge ?? useNoBadge;
+  const badge = useBadge(sessionId);
+  return (
+    <Tooltip content={tab.label}>
+      {(tooltip) => (
+        <IconButton
+          {...tooltip}
+          icon={tab.icon}
+          label={tab.label}
+          count={badge?.count}
+          countLabel={badge?.description}
+          pressed={shown}
+          aria-controls={controls}
+          aria-haspopup={popup}
+          onClick={onPress}
+        />
+      )}
+    </Tooltip>
+  );
+}
+
+/** Props of {@link SidePanelSwitches}. */
+export interface SidePanelSwitchesProps {
+  /** Session of the page, for the tabs' badges and toolbar. */
+  sessionId: string;
+}
+
+/**
  * Desktop top-bar controls of the side panel (SPEC.md "Top bar", session
  * pages): one switch per registered tab (pressed when it is shown; pressing
- * the shown one closes the panel), then, 16px apart, the panel toggle. They
- * drive the inline panel when it fits beside the chat, else the sheet.
+ * the shown one closes the panel), the shown tab's toolbar while the panel is
+ * beside the chat, then, 16px apart, the panel toggle. They drive the inline
+ * panel when it fits beside the chat, else the sheet.
  *
+ * @param props - Session id.
  * @returns The controls, or nothing when no tab is registered.
  */
-export function SidePanelSwitches() {
+export function SidePanelSwitches({ sessionId }: SidePanelSwitchesProps) {
   const { panelInline, panelOpen, setPanelOpen, sheetOpen, setSheetOpen, setPanelTab } =
     useShellLayout();
   const { tabs, active } = useSidePanelTabs();
@@ -49,31 +111,31 @@ export function SidePanelSwitches() {
   const controls = panelInline && open ? SIDE_PANEL_ID : undefined;
   const popup = panelInline ? undefined : 'dialog';
   const toggleLabel = open ? 'Hide side panel' : 'Show side panel';
+  const { Toolbar } = active;
   return (
     <div className="flex items-center gap-4">
       <div role="group" aria-label="Side panel view" className="flex items-center gap-0.5">
         {tabs.map((tab) => {
           const shown = open && tab.id === active.id;
           return (
-            <Tooltip key={tab.id} content={tab.label}>
-              {(tooltip) => (
-                <IconButton
-                  {...tooltip}
-                  icon={tab.icon}
-                  label={tab.label}
-                  pressed={shown}
-                  aria-controls={controls}
-                  aria-haspopup={popup}
-                  onClick={() => {
-                    setPanelTab(tab.id);
-                    setOpen(!shown);
-                  }}
-                />
-              )}
-            </Tooltip>
+            <TabSwitch
+              key={tab.id}
+              tab={tab}
+              sessionId={sessionId}
+              shown={shown}
+              controls={controls}
+              popup={popup}
+              onPress={() => {
+                setPanelTab(tab.id);
+                setOpen(!shown);
+              }}
+            />
           );
         })}
       </div>
+      {panelInline && open && Toolbar !== undefined && (
+        <Toolbar sessionId={sessionId} placement="top-bar" />
+      )}
       <Tooltip content={toggleLabel}>
         {(tooltip) => (
           <IconButton
@@ -116,7 +178,10 @@ export function SidePanel({ sessionId }: SidePanelProps) {
     <aside
       id={SIDE_PANEL_ID}
       aria-label={active.label}
-      className="flex w-side-panel flex-none flex-col overflow-y-auto border-l border-line bg-white/[0.015] px-5 pt-[18px] pb-6"
+      className={cx(
+        'flex w-side-panel flex-none flex-col border-l border-line bg-white/[0.015]',
+        active.fill === true ? 'min-h-0 overflow-hidden' : 'overflow-y-auto px-5 pt-[18px] pb-6',
+      )}
     >
       <Component sessionId={sessionId} />
     </aside>
@@ -144,7 +209,7 @@ export function SidePanelSheet({ sessionId, returnFocusRef }: SidePanelSheetProp
   const { tabs, active } = useSidePanelTabs();
   const panelId = useId();
   if (panelInline || active === undefined) return null;
-  const { Component } = active;
+  const { Component, Toolbar } = active;
   const close = (): void => {
     setSheetOpen(false);
   };
@@ -159,11 +224,19 @@ export function SidePanelSheet({ sessionId, returnFocusRef }: SidePanelSheetProp
           className="grid! w-full grid-flow-col auto-cols-[minmax(0,1fr)] rounded-card [&>button]:h-11 [&>button]:rounded-[9px]"
         />
       </div>
+      {Toolbar !== undefined && (
+        <div className="flex-none px-4 pb-1">
+          <Toolbar sessionId={sessionId} placement="sheet" />
+        </div>
+      )}
       <div
         id={panelId}
         role="tabpanel"
         aria-label={active.label}
-        className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-6"
+        className={cx(
+          'min-h-0 flex-1',
+          active.fill === true ? 'flex flex-col overflow-hidden' : 'overflow-y-auto px-4 pt-3 pb-6',
+        )}
       >
         <Component sessionId={sessionId} />
       </div>
