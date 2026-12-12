@@ -1054,6 +1054,79 @@ describe('state mapping onto the protocol enums', () => {
     });
     expect((await detailOf(session.id)).title).toBe('second try');
   });
+
+  it('follows a second pull request of the branch after the first was merged', async () => {
+    // "Archive on merge" is off: the worker goes on, on the same branch.
+    const worker = await startWorker('second round');
+    try {
+      const first = openPull(worker.branch, { title: 'first round' });
+      expect((await syncNow(worker.id)).number).toBe(first.number);
+      merge(first);
+      expect(await syncNow(worker.id)).toMatchObject({
+        number: first.number,
+        state: 'merged',
+        next_sync_at: null,
+      });
+      expect(await cardOf(worker.id)).toMatchObject({ stage: 'ready', state: 'merged' });
+      expect((await sessionOf(worker.id)).archivedAt).toBeNull();
+
+      // It pushes again and a second pull request is opened; GitHub says so.
+      const second = openPull(worker.branch, { title: 'second round' });
+      fake.addCheckRun(widgets, second.head.sha, { name: 'build', conclusion: 'failure' });
+      const delivery = await deliver('pull_request', {
+        action: 'opened',
+        number: second.number,
+        pull_request: {
+          number: second.number,
+          head: { ref: worker.branch, sha: second.head.sha },
+        },
+        repository: { name: 'widgets', owner: { login: 'acme' } },
+      });
+      expect(await delivery.json()).toEqual({ accepted: true, sessions: 1 });
+      await waitFor(
+        async () => ((await existingRow(worker.id)).number === second.number ? true : undefined),
+        'the second pull request to be linked',
+      );
+      await settle(worker.id);
+      expect(await existingRow(worker.id)).toMatchObject({
+        number: second.number,
+        link_origin: 'detected',
+        host_state: 'open',
+        checks_state: 'failing',
+      });
+      expect(await existingRow(worker.id).then((row) => row.next_sync_at)).not.toBeNull();
+      // On the board again, and the automation works for it.
+      expect(await detailOf(worker.id)).toMatchObject({ title: 'second round', state: 'open' });
+      expect(await cardOf(worker.id)).toMatchObject({
+        stage: 'validating',
+        pullRequest: { number: second.number },
+      });
+      const prompts = await commandsOf(worker.id, 'session.prompt');
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]?.source).toMatchObject({
+        kind: 'ci_failure',
+        pullRequestNumber: second.number,
+        headCommit: second.head.sha,
+        attempt: 1,
+      });
+      const links = await commandsOf(worker.id, 'session.link_pull_request');
+      expect(links.map((command) => command.number)).toEqual([first.number, second.number]);
+
+      // Without a new pull request, a merged one that is asked about stays linked.
+      const quiet = await createSession('merged and quiet');
+      const only = openPull(quiet.branch ?? '');
+      await syncNow(quiet.id);
+      merge(only);
+      await syncNow(quiet.id);
+      expect(await syncNow(quiet.id)).toMatchObject({
+        number: only.number,
+        state: 'merged',
+        next_sync_at: null,
+      });
+    } finally {
+      await worker.runner.close();
+    }
+  });
 });
 
 describe('cost and failures', () => {

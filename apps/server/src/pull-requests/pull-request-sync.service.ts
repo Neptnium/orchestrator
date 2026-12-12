@@ -489,7 +489,7 @@ export class PullRequestSyncService {
    * @remarks
    * In order: the repository, once, to check that the session's URL and the
    * git host name the same place; the open pull request of the session's
-   * branch, while none is linked (or the linked one was closed); then the
+   * branch, while none is linked or the linked one is closed or merged; then the
    * pull request, its commits, the check runs and statuses of its head
    * commit, its reviews and, for "Automatically fix review comments", its
    * review comments. One call after the other: a host asks integrations not
@@ -516,7 +516,9 @@ export class PullRequestSyncService {
       }
       let number = row.number;
       let discovered = false;
-      if (number === null || row.host_state === 'closed') {
+      // Also when the linked one is closed or merged: the worker may have gone
+      // on, on the same branch, and a new pull request replaces it.
+      if (number === null || row.host_state !== 'open') {
         const open = await this.provider.findPullRequestsByHead(
           repository,
           { branch, state: 'open' },

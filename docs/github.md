@@ -378,9 +378,9 @@ same owner and name) is never read again (`sync_error_kind = unsupported`).
 pull requests whose head is the session's branch in that repository (forks
 excluded) and links the newest. The runner is told once
 (`session.link_pull_request`, origin `detected`) when it announced
-`pull_requests`. When the linked pull request was closed and a sync is asked
-for, the branch is searched again, so a new pull request of the same branch
-replaces it.
+`pull_requests`. When the linked pull request is closed or merged and a sync
+is asked for, the branch is searched again, so a new pull request of the same
+branch replaces it (a worker that goes on after a merge).
 
 **What one sync reads**, one call after the other:
 
@@ -517,8 +517,9 @@ GitHub and a scripted runner.
   branch, in the repository of its URL. Pull requests from forks, and a
   second pull request of the same branch while the first is open, are not
   followed.
-- A closed pull request is read again only when something asks (a webhook
-  delivery, a toggle): without webhooks a reopened one stays "closed".
+- A closed or merged pull request is read again only when something asks (a
+  webhook delivery, a toggle): without webhooks a reopened one stays
+  "closed", and a second pull request of the same branch is not seen.
 - GitHub does not say which checks a branch requires, nor whether a review
   is required: every check counts, and a review is always expected.
 - Review threads cannot be told resolved through this API: "Automatically
