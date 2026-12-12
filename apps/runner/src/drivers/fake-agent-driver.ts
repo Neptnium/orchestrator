@@ -1,7 +1,11 @@
 import { DEFAULT_PLAN_ID, type AgentModel, type EventPayload, type PlanEntry } from '@app/protocol';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, readdir, writeFile } from 'node:fs/promises';
+import { appendFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -47,6 +51,32 @@ export const FAKE_PULL_REQUEST_TITLE = 'Fake agent change';
 
 /** Deadline of each command of the fake agent's git flow, in milliseconds. */
 const FAKE_GIT_COMMAND_TIMEOUT_MS = 120_000;
+
+/**
+ * Prompt that runs the scripted browsing flow instead of the default script:
+ * `browse`, or `browse <address>` to open an address and read it.
+ */
+export const FAKE_BROWSE_PROMPT = /^browse(?:\s+(\S+))?$/i;
+
+/** Command the fake agent drives the sandbox's browser with, as a real agent would. */
+const BROWSER_COMMAND = 'orch-browser';
+
+/** The page the browsing flow serves from inside the sandbox when it is given no address. */
+const FAKE_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fake agent page</title>
+<style>body{font-family:sans-serif;margin:48px;background:#f4f1ea;color:#1c1c1c}
+input,button{font-size:18px;padding:8px 12px}#out{margin-top:24px;font-size:24px}</style></head>
+<body><h1>Served from the sandbox</h1>
+<p><input id="name" placeholder="Your name"> <button id="greet">Greet</button></p>
+<p id="out"></p><p><a id="next" href="/done">Next page</a></p>
+<script>document.getElementById('greet').addEventListener('click', () => {
+  document.getElementById('out').textContent = 'Hello, ' + document.getElementById('name').value + '!';
+});</script></body></html>`;
+
+/** The second page of the browsing flow. */
+const FAKE_DONE_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fake agent page: done</title></head>
+<body style="font-family:sans-serif;margin:48px"><h1>Done</h1><p>The fake agent got here by a click.</p></body></html>`;
 
 /**
  * Scripted driver for development and tests: the same script for every
@@ -165,6 +195,15 @@ class FakeAgentSession implements AgentSession {
         outputChars += chunk.length;
       }
     };
+
+    const browse = FAKE_BROWSE_PROMPT.exec(turn.text.trim());
+    if (browse !== null) {
+      await this.browse(turn, browse[1] ?? null, say, wait);
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 900, outputTokens: Math.ceil(outputChars / 4) },
+      };
+    }
 
     const fixturePath = turn.text === FIXTURE_PROMPT ? `fake-timeline-${randomUUID()}.txt` : null;
     const plan = (first: PlanEntry['status'], second: PlanEntry['status']): void => {
@@ -443,6 +482,101 @@ class FakeAgentSession implements AgentSession {
     }
   }
 
+  /**
+   * Runs the scripted browsing flow.
+   *
+   * @param turn - Turn context.
+   * @param address - Address to open, or null to serve a page from the sandbox.
+   * @param say - Streams an assistant message.
+   * @param wait - Waits, scaled by the driver's speed.
+   * @throws AbortError when the turn is cancelled.
+   */
+  private async browse(
+    turn: TurnContext,
+    address: string | null,
+    say: (text: string, chunkCount: number, chunkDelayMs: number) => Promise<void>,
+    wait: (ms: number) => Promise<void>,
+  ): Promise<void> {
+    const { turnId, signal } = turn;
+    let calls = 0;
+    // Runs one `orch-browser` command as a tool call, and reports its result.
+    const tool = async (...args: string[]): Promise<{ ok: boolean; output: string }> => {
+      calls += 1;
+      const toolCallId = `${turnId}-b${calls}`;
+      const commandLine = [BROWSER_COMMAND, ...args.map(shellQuote)].join(' ');
+      await wait(200);
+      turn.emit({
+        type: 'tool.call',
+        payload: {
+          turnId,
+          toolCallId,
+          name: BROWSER_COMMAND,
+          title: `Run \`${commandLine}\``,
+          kind: 'execute',
+          input: { command: commandLine },
+        },
+      });
+      let ok = true;
+      let output: string;
+      try {
+        const { stdout } = await execFileAsync(BROWSER_COMMAND, args, {
+          cwd: this.workdir,
+          signal,
+          timeout: 120_000,
+          env: { ...withoutSecrets(process.env), ...this.env },
+        });
+        output = stdout;
+      } catch (error) {
+        signal.throwIfAborted();
+        ok = false;
+        const failed = error as { stderr?: string; message?: string };
+        output = failed.stderr?.trim() || failed.message || 'The command failed';
+      }
+      turn.emit({
+        type: 'tool.result',
+        payload: { turnId, toolCallId, status: ok ? 'completed' : 'failed', output },
+      });
+      return { ok, output };
+    };
+
+    await say("I'll look at a page in the sandbox's browser.", 4, 100);
+    if (address !== null) {
+      if ((await tool('open', address)).ok) await tool('text');
+      await say(`That is what ${address} shows from this sandbox.`, 4, 100);
+      return;
+    }
+
+    const pages = createServer((request, response) => {
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      response.end(request.url === '/done' ? FAKE_DONE_PAGE : FAKE_PAGE);
+    });
+    await new Promise<void>((resolve) => pages.listen(0, '127.0.0.1', resolve));
+    const shot = join(tmpdir(), `orch-fake-browse-${turnId.replace(/[^A-Za-z0-9-]/g, '')}.png`);
+    try {
+      const origin = `http://127.0.0.1:${(pages.address() as AddressInfo).port}`;
+      if (!(await tool('open', `${origin}/`)).ok) {
+        await say('The browser is not available in this sandbox, so I stopped there.', 4, 100);
+        return;
+      }
+      await tool('text', 'h1');
+      await tool('type', '#name', 'sandbox');
+      await tool('click', '#greet');
+      const greeting = await tool('text', '#out');
+      await tool('click', 'text=Next page');
+      await tool('screenshot', shot);
+      await tool('status');
+      await say(
+        `I typed a name, clicked the button and the page answered "${greeting.output.split('\n')[0] ?? ''}". Then I followed a link. This is a scripted fake agent.`,
+        8,
+        100,
+      );
+    } finally {
+      pages.close();
+      pages.closeAllConnections();
+      await rm(shot, { force: true });
+    }
+  }
+
   /** Nothing to release. */
   close(): Promise<void> {
     return Promise.resolve();
@@ -453,6 +587,18 @@ class FakeAgentSession implements AgentSession {
 interface CommandOutcome {
   exitCode: number;
   output: string;
+}
+
+/**
+ * Quotes an argument for display in a command line.
+ *
+ * @param argument - The argument.
+ * @returns The argument, in single quotes when it has characters a shell reads.
+ */
+function shellQuote(argument: string): string {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(argument)
+    ? argument
+    : `'${argument.replaceAll("'", "'\\''")}'`;
 }
 
 /**

@@ -22,6 +22,8 @@ import {
   type RunnerCommand,
 } from '@app/protocol';
 import type { ArtifactUploads } from '../artifacts/uploads.js';
+import type { SessionBrowserHooks } from '../browser/browser-manager.js';
+import type { BrowserSessionPort } from '../browser/session-browser.js';
 import { DEFAULT_AGENT_DEADLINES, type AgentDeadlines } from '../config.js';
 import {
   DRIVER_EVENT_TYPES,
@@ -139,6 +141,8 @@ export interface SessionRuntimeDeps {
   git?: SessionGitDeps;
   /** HTTP route serving each session's project environment. */
   environmentEndpoint?: EnvironmentEndpoint;
+  /** The session's browser, when the sandbox has one (see `browser/`). */
+  browser?: SessionBrowserHooks;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -290,6 +294,21 @@ export class SessionRuntime {
   /** Session id. */
   get sessionId(): string {
     return this.deps.store.sessionId;
+  }
+
+  /**
+   * Returns what the session's browser needs from this runtime: a way to
+   * write its `browser.*` events (redacted and ordered like every event), the
+   * running turn, and whether the session may have a browser.
+   *
+   * @returns The port.
+   */
+  browserPort(): BrowserSessionPort {
+    return {
+      emit: (body) => this.emit(body),
+      turnId: () => this.turn?.turnId ?? null,
+      attached: () => this.store.state.attached && !this.store.state.detached && !this.halted,
+    };
   }
 
   /**
@@ -858,6 +877,7 @@ export class SessionRuntime {
     await this.ready;
     await this.loop;
     await this.closeAgent();
+    await this.deps.browser?.sessionClosing();
     await this.cue?.finished;
     await this.detaching;
     this.projectEnvironment = null;
@@ -1348,6 +1368,7 @@ export class SessionRuntime {
                 this.deps.git.orchestratorTools === true &&
                   this.store.state.session.role === 'orchestrator',
               )),
+          ...this.deps.browser?.env(),
         },
         settings: this.settings,
         onModelsChanged: () => {
@@ -1649,6 +1670,8 @@ export class SessionRuntime {
       }
     }
     for (const pending of active.permissions.values()) pending.settle('deny', null, 'cancelled');
+    // "Agent is browsing" turns off before the turn ends, and names it.
+    await this.deps.browser?.turnEnding();
     this.turn = null;
     this.reviews.end(turnId);
     // A push of this turn is reported within it.
@@ -2088,6 +2111,8 @@ export class SessionRuntime {
     await this.ready;
     await this.loop;
     await this.closeAgent();
+    // Closed without an event: `session.detached` says the browser is gone.
+    await this.deps.browser?.sessionClosing();
     await this.cancelDetachedPrompts();
     await this.cue?.finished;
     const workspace = this.scriptWorkspace();
@@ -2200,6 +2225,7 @@ export class SessionRuntime {
     this.settlePullRequests({ kind: 'stopped' });
     this.credentials?.clear();
     void this.closeAgent();
+    void this.deps.browser?.sessionClosing();
     this.deps.onStorageFailed?.(this.sessionId);
   }
 }

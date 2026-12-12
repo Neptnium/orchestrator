@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentDriverId, RunnerCommand, SessionEvent } from '@app/protocol';
 import { expect, inject, vi } from 'vitest';
+import type { BrowserOverrides } from '../src/browser/browser-manager.js';
 import { DEFAULT_AGENT_DEADLINES, type RunnerConfig } from '../src/config.js';
 import { DriverUnavailableError } from '../src/drivers/agent-process.js';
 import { createDriver, type DriverFactory } from '../src/drivers/registry.js';
@@ -152,6 +153,8 @@ export class Harness {
       // Git and tool overrides; the tools bundled by test/global-setup.ts by default.
       git?: RunnerOptions['git'];
       log?: RunnerOptions['log'];
+      // Browser launcher, binary and delays; by default no browser (see below).
+      browser?: BrowserOverrides;
     } = {},
   ): Promise<Runner> {
     const hellos = this.storage.hellos.length;
@@ -164,6 +167,9 @@ export class Harness {
       },
       driverFactory: options.driverFactory ?? fakeOnlyDriverFactory,
       storageRetry: { initialDelayMs: 20, maxDelayMs: 200 },
+      // No test starts the browser installed on the machine by accident: only
+      // the browser tests give a binary (a real one or the fake endpoint's).
+      browser: options.browser ?? { executable: null },
       timings: {
         reconnectInitialDelayMs: 50,
         reconnectMaxDelayMs: 200,

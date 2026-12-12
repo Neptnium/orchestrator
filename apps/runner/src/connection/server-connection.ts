@@ -127,6 +127,27 @@ export class ServerConnection {
     return true;
   }
 
+  /** Bytes waiting in the socket's send buffer; infinite when not connected. */
+  get bufferedBytes(): number {
+    const socket = this.socket;
+    return socket?.readyState === WebSocket.OPEN ? socket.bufferedAmount : Infinity;
+  }
+
+  /**
+   * Sends one binary frame (a browser frame, see docs/protocol.md) if the
+   * socket is open. Never queued by the caller: it checks
+   * {@link ServerConnection.bufferedBytes} first and drops the frame otherwise.
+   *
+   * @param frame - The encoded frame.
+   * @returns False when not connected.
+   */
+  sendBinary(frame: Uint8Array): boolean {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN) return false;
+    socket.send(frame, { binary: true });
+    return true;
+  }
+
   /**
    * Stops reconnecting and closes the socket (gracefully, then forcibly
    * after one second).

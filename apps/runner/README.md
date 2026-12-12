@@ -60,6 +60,8 @@ for the wire format.
     last. Later prompts are rejected.
 - **`session.closed`** (or a session in `welcome.closed`): stops the
   session's driver and turn, stops sending its events and deletes its buffer.
+- **Live browser.** A headless Chromium per session, started on demand, that
+  the agent drives and the user watches. See "Live browser" below.
 - **Restart recovery.** On start, every session buffer is reloaded. A turn
   that was running when the previous process died gets `agent.error`
   ("runner restarted during the turn", code `runner_restarted`) and
@@ -264,6 +266,87 @@ socket, no-prompt variables) and add it to their agent's environment. They
 do not tell the agent about `orch-pr` in its instructions yet: neither real
 driver passes instructions today.
 
+The prompt `browse` runs another script: the fake agent serves a small page
+from inside the sandbox and drives the browser on it with the `orch-browser`
+command, as a real agent would from its shell (open, read, type, click,
+follow a link, screenshot). `browse <address>` opens that address and reads
+it. Every other prompt runs the default script, unchanged.
+
+## Live browser
+
+`src/browser/` implements the runner side of docs/protocol.md, "Live
+browser". The runner announces the `browser` capability only when a Chromium
+binary is installed; it never downloads one.
+
+| File                 | Role                                                                                                  |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| `browser-manager.ts` | One per runner: answers `browser.request`, owns the agent socket, closes browsers with their session  |
+| `session-browser.ts` | The browser of one session: lifecycle, the page shown, `browser.*` events, screencast, user commands  |
+| `launcher.ts`        | Starts and stops the Chromium process (own process group, loopback DevTools port, pipe as a lifeline) |
+| `cdp.ts`             | Minimal DevTools protocol client over `ws`                                                            |
+| `frames.ts`          | `FrameSender`: the latest frame only, by the protocol's rate and backpressure rule                    |
+| `agent-tool.ts`      | What each `orch-browser` subcommand does                                                              |
+| `agent-socket.ts`    | The Unix socket the command talks to                                                                  |
+| `cli.ts`             | The `orch-browser` command itself (Node built-ins only; bundled alone)                                |
+| `config.ts`          | `ORCH_BROWSER_*` settings and where the binary is looked for                                          |
+
+- **Start and stop.** The browser starts at the agent's first `orch-browser`
+  command or at a user's navigate (`browser.opened`). It runs headless, with
+  DevTools on `127.0.0.1` and a random port (a browser that listens anywhere
+  else is refused), in its own process group. It stops when the agent closes
+  it, after `ORCH_BROWSER_IDLE_CLOSE_MS` without use or viewer, when it
+  crashes (`browser.closed` with the reason), and without an event when the
+  session is detached, closed or the runner stops. Stopping signals the
+  whole group (SIGTERM, then SIGKILL) and removes the profile. The runner
+  also holds the browser's DevTools pipe open and never uses it: Chromium
+  exits when that pipe closes, so a runner that is killed takes its browser
+  with it.
+- **State.** `browser.navigated` follows the page shown (the one the agent
+  last acted on; a page that opens another moves there), at most one event
+  per second with the latest state. `source` is `user` for a navigation a
+  user's command started, `agent` for everything else. The empty page a
+  browser starts on is not reported and is not a page to go back to.
+  `browser.agent_browsing` turns on at an `orch-browser` command and off 10 s
+  after the last one, or before `turn.completed`. Addresses and titles are
+  redacted like every event text.
+- **User commands** (`navigate`, `back`, `forward`, `reload`) arrive as
+  `browser.request`. The address is checked again here
+  (`isBrowserNavigateUrl`). A navigation has 10 s to commit, then the answer
+  is `navigation_failed`.
+- **Frames.** Nothing is captured without a started stream. The browser's
+  screencast frames are acknowledged at once; the runner keeps the latest
+  and sends it when the socket has at most 256 KiB waiting and 100 ms passed
+  since the previous frame. Pictures are JPEG at quality 70, 1280 × 800. One
+  above 512 KiB is dropped and the stream restarts at quality 50, 30, 15,
+  then at 75 %, 50 %, 35 % of the size. A screencast the browser refuses
+  during a navigation is asked for again.
+
+### The `orch-browser` command
+
+```text
+orch-browser open <url>               orch-browser text [selector]
+orch-browser click <selector>         orch-browser wait <selector> [secs]
+orch-browser type <selector> <text>   orch-browser scroll up|down|top|bottom|<px>
+orch-browser press <key>              orch-browser eval <javascript>
+orch-browser screenshot [file]        orch-browser back | forward | reload
+orch-browser status                   orch-browser close
+```
+
+A selector is a CSS selector, or `text=<label>` for a link or button by its
+visible text. A command that acts on the page prints the page it ends on;
+`orch-browser --help` is the full description, written for an agent. Exit status: 0 done, 1 the
+command failed, 2 the runner cannot be reached or the command line was not
+understood. The command sends one JSON line to `ORCH_BROWSER_SOCKET` (default
+`/data/runner/browser.sock`) for the session `ORCH_BROWSER_SESSION` (not
+needed when the sandbox has one session), and prints the runner's answer.
+The runner passes both variables to the drivers, which pass them to their
+agent's process. Unlike a user's command it accepts any scheme (`file:`
+included): it is the agent's own browser, in a sandbox where it has a shell.
+
+The socket is the smallest local channel for commands of the sandbox's
+agents: one line in, one line out. Another runner command (the git task's)
+can share it; the two are meant to be unified.
+
 The Codex driver validates inbound JSON-RPC and handles pipe failures. It limits
 frames to 8 MiB, enforces a 30-second RPC reply deadline, and scopes turn events
 and approvals by both thread and turn. The per-request deadline also applies
@@ -272,20 +355,23 @@ ends a device-code login wait immediately. See [Real agents](../../docs/real-age
 
 ## Configuration
 
-| Variable                          | Default     | Meaning                                                                             |
-| --------------------------------- | ----------- | ----------------------------------------------------------------------------------- |
-| `ORCH_SERVER_URL`                 | required    | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)          |
-| `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                   |
-| `ORCH_RUNNER_TOKEN`               | required    | Sandbox bearer token. Filtered from child environments, still readable via `/proc`. |
-| `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                   |
-| `ORCH_FAKE_SPEED`                 | `1`         | Multiplier of every fake driver delay (`0.02` in tests)                             |
-| `ORCH_LOG_LEVEL`                  | `info`      | `debug`, `info`, `warn`, `error` or `silent`                                        |
-| `ORCH_AGENT_STARTUP_TIMEOUT_MS`   | `30000`     | Time to start the driver and open the agent session after workspace preparation.    |
-| `ORCH_AGENT_CANCEL_GRACE_MS`      | `15000`     | Time for a cancelled turn to finish while the session stays attached.               |
-| `ORCH_AGENT_DETACH_GRACE_MS`      | `2000`      | Time for an active turn to finish when detaching or halting.                        |
-| `ORCH_AGENT_STOP_GRACE_MS`        | `3000`      | Time between SIGTERM and SIGKILL when closing an agent process.                     |
-| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` | Per-session JSONL buffer budget (256 MiB)                                           |
-| `ORCH_RUNNER_CHUNK_MAX_BYTES`     | `33554432`  | UTF-8 byte budget for events sent in chunks (32 MiB)                                |
+| Variable                          | Default     | Meaning                                                                                  |
+| --------------------------------- | ----------- | ---------------------------------------------------------------------------------------- |
+| `ORCH_SERVER_URL`                 | required    | Server base URL, `ws://server:3000` (`http(s)://` is mapped to `ws(s)://`)               |
+| `ORCH_SANDBOX_ID`                 | required    | Sandbox id (UUID)                                                                        |
+| `ORCH_RUNNER_TOKEN`               | required    | Sandbox bearer token. Filtered from child environments, still readable via `/proc`.      |
+| `ORCH_DATA_DIR`                   | `/data`     | Persistent volume (absolute path)                                                        |
+| `ORCH_FAKE_SPEED`                 | `1`         | Multiplier of every fake driver delay (`0.02` in tests)                                  |
+| `ORCH_LOG_LEVEL`                  | `info`      | `debug`, `info`, `warn`, `error` or `silent`                                             |
+| `ORCH_AGENT_STARTUP_TIMEOUT_MS`   | `30000`     | Time to start the driver and open the agent session after workspace preparation.         |
+| `ORCH_AGENT_CANCEL_GRACE_MS`      | `15000`     | Time for a cancelled turn to finish while the session stays attached.                    |
+| `ORCH_AGENT_DETACH_GRACE_MS`      | `2000`      | Time for an active turn to finish when detaching or halting.                             |
+| `ORCH_AGENT_STOP_GRACE_MS`        | `3000`      | Time between SIGTERM and SIGKILL when closing an agent process.                          |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES` | `268435456` | Per-session JSONL buffer budget (256 MiB)                                                |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`     | `33554432`  | UTF-8 byte budget for events sent in chunks (32 MiB)                                     |
+| `ORCH_BROWSER_EXECUTABLE`         | (lookup)    | Absolute path of the Chromium binary. Unset: the usual places and names in `PATH`.       |
+| `ORCH_BROWSER_NO_SANDBOX`         | `0`         | `1` starts Chromium with `--no-sandbox`. Set by the sandbox image (see ARCHITECTURE.md). |
+| `ORCH_BROWSER_IDLE_CLOSE_MS`      | `600000`    | Close a browser nobody used or watched for this long.                                    |
 
 With Compose, set the deadlines in `deploy/compose/.env` and recreate the
 server. It passes those values to newly created sandbox runners. For a
@@ -320,6 +406,8 @@ ${ORCH_DATA_DIR}/
   runner/tools.sock              the tool socket (git's credential helper, orch-pr), mode 0600
   runner/bin/orch-pr             the pull request command, on the agents' PATH
   runner/bin/submit_review       the review submission command, on the agents' PATH
+  runner/browser.sock            socket of the orch-browser command (mode 0600)
+  runner/browser-profiles/       one temporary Chromium profile per open browser; emptied when the runner starts
 ```
 
 `state.json` is replaced atomically (temporary file, fsync, rename). On load,
@@ -357,6 +445,7 @@ backup that includes the compacted prefix.
 
 ```bash
 pnpm --filter @app/runner bundle   # dist/runner.mjs (every dependency inlined) and dist/tools.mjs
+                                   # dist/orch-browser.cjs: the orch-browser command
 node apps/runner/dist/runner.mjs   # needs the ORCH_* variables above
 ```
 
@@ -367,7 +456,8 @@ and `orch-pr` at it.
 The bundle is built with `esbuild-wasm` (same API as `esbuild`, no install
 script to approve under pnpm 11). `@app/protocol` is bundled from its
 TypeScript source, so it does not need to be built first. The sandbox image
-copies `dist/runner.mjs` and `dist/tools.mjs` to `/opt/runner/`.
+copies `dist/runner.mjs` and `dist/tools.mjs` to `/opt/runner/`, and
+`dist/orch-browser.cjs` to `/usr/local/bin/orch-browser`.
 
 ## Tests
 
@@ -403,3 +493,21 @@ configuration (`GIT_CONFIG_NOSYSTEM`, a test `GIT_CONFIG_GLOBAL`).
 
 `TEST_FAKE_SPEED` (default `0.02`) changes the fake driver speed in tests and
 `TEST_LOG_LEVEL` (default `silent`) shows runner logs.
+
+The live browser is tested at three levels, and no test downloads a browser:
+
+- `browser-session.test.ts`, `browser-cli.test.ts`, `browser-cdp.test.ts` and
+  `browser-frames.test.ts` run everywhere, against `test/fake-cdp.ts`, a
+  small fake of a DevTools endpoint on a real WebSocket.
+- `browser-launcher.test.ts` runs everywhere too: shell scripts stand in for
+  the binary (arguments, environment, group kill, a browser that listens
+  outside the loopback interface, one that exits, one that says nothing).
+- `browser-real.test.ts` runs the whole runner against a real headless
+  Chromium when one is installed (the sandbox image, most developer
+  machines), and is skipped otherwise. `ORCH_TEST_BROWSER=<path>` chooses
+  the binary, `ORCH_TEST_BROWSER=none` skips on purpose, and
+  `ORCH_TEST_BROWSER_NO_SANDBOX=1` starts it without its sandbox (a CI
+  container). It includes a runner process that is killed, whose browser
+  must exit.
+
+The other test runners start no browser: the harness gives them none.
