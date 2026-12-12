@@ -3,7 +3,7 @@ import type {
   AgentEffort,
   AgentModel,
   ApprovalMode,
-  ProjectSettings,
+  ProjectSettingsInput,
   SandboxStatus,
   SessionActivity,
   SessionRole,
@@ -54,8 +54,8 @@ export interface ProjectsTable {
   branch_prefix: string;
   color: string;
   initial: string;
-  /** `ProjectSettings` as JSON. */
-  settings: ColumnType<ProjectSettings, string | undefined, string>;
+  /** `ProjectSettings` as stored JSON; `toProject` parses it with its defaults. */
+  settings: ColumnType<ProjectSettingsInput, string | undefined, string>;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
   archived_at: NullableTimestamp;
