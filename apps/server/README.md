@@ -72,7 +72,7 @@ rules and their reasons are in `docs/github.md`; in short:
   `branch.created` and `branch.pushed` into `session_branches` in the
   transaction that stores the event. That table is what a sandbox reported:
   read it to know when the git host is worth asking, never to decide.
-- **Pull requests** (`src/pull-requests/`). `PullRequestOpeningService.open` is
+- **Pull requests** (`src/pull-requests/`). `PullRequestsService.open` is
   shared by the user's route and by the job `pull_request.open`, which
   `EventLogService` enqueues in the transaction that stores a
   `pull_request.requested` event. The answer to an agent is a command, stored
@@ -81,14 +81,13 @@ rules and their reasons are in `docs/github.md`; in short:
   before it is stored, since a runner refuses a frame it cannot parse. The
   job handles a request only for a live session whose runner announced
   `pull_requests`, and lets at most 10 per session through in 10 minutes
-  (`PullRequestOpeningService.admit`). A request reserves its place in
+  (`PullRequestsService.admit`). A request reserves its place in
   `session_pull_request_admissions` before the git host is asked, under a
   per-session advisory lock, and finds it again when the job retries; only
   those rows are counted.
-- **Adopting the link.** `session_pull_request_links` is written in one
-  place (`PullRequestsService.link`). A table that stores the state of pull
-  requests can reference it by `session_id`, or copy its rows and replace
-  that one write.
+- **Adopting the link.** Migration `0013-pull-requests` renames and extends
+  `session_pull_request_links`. Opening and sync write the same
+  `pull_requests` row for each session.
 
 ## Projects and session metadata
 
@@ -303,18 +302,17 @@ are in `docs/protocol.md`.
 | --------------------------- | ------------------------------------------------------------------------ |
 | `pull-request-sync.service` | Dispatcher pass, the `pull_request.sync` job, the automatic fix          |
 |                             | projection, webhook matching                                             |
-| `pull-requests.service`     | Reads for the API, `link()` for a request that opens a pull request,     |
-|                             | sync requests, signals                                                   |
+| `pull-requests.service`     | Opening jobs, stored detail, links, sync requests and signals            |
 | `pull-request-mapping`      | Git host answers to the stored copy, the summary and `PullRequestDetail` |
 | `pull-request-automation`   | Which action a reading calls for, the prompt texts, a prompt's progress  |
 | `pull-request-schedule`     | When to read next, and how long to wait after a failure                  |
-| `pull-requests.controller`  | `GET /api/sessions/:id/pull-request`                                     |
+| `pull-requests.controller`  | GET and POST pull request routes and the activity route                  |
 | `github-webhook.controller` | `POST /api/webhooks/github`                                              |
 | `session-activity.service`  | `GET /api/sessions/:id/activity`: the Activity section from the log      |
 | `session-automation`        | Reads the session's toggles (`sessions.automation`)                      |
 
-Migration `0012-pull-requests` adds `pull_requests` and
-`pull_request_actions` and seeds sync from links recorded by `0011-git`.
+Migration `0013-pull-requests` extends the table from `0011-git` in place
+and adds `pull_request_actions`.
 The toggles are a column of `sessions` that the session API owns; the sync
 only reads it (`automationOf`), and a dispatcher pass notices a session whose
 toggles changed (`pull_requests.automation_seen`) and reads its pull request.

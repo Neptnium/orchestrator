@@ -23,8 +23,8 @@ import { DATABASE, type Db } from '../src/db/database.js';
 import {
   PULL_REQUEST_REQUEST_LIMIT,
   PULL_REQUEST_REQUEST_WINDOW_MS,
-  PullRequestOpeningService,
-} from '../src/pull-requests/pull-request-opening.service.js';
+  PullRequestsService,
+} from '../src/pull-requests/pull-requests.service.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
@@ -196,9 +196,9 @@ describe('pull requests on a server without a git host', () => {
       code: 'not_configured',
     });
     await runner.close();
-    expect(await query(database.url, 'select session_id from session_pull_request_links')).toEqual(
-      [],
-    );
+    expect(
+      await query(database.url, 'select session_id from pull_requests where number is not null'),
+    ).toEqual([]);
   });
 });
 
@@ -296,9 +296,11 @@ describe('branches and pull requests on a server with a GitHub App', () => {
   }
 
   function link(sessionId: string): Promise<Record<string, unknown>[]> {
-    return query(database.url, 'select * from session_pull_request_links where session_id = $1', [
-      sessionId,
-    ]);
+    return query(
+      database.url,
+      'select *, link_origin as origin, host as git_host, repo_owner as repository_owner, repo_name as repository_name from pull_requests where session_id = $1 and number is not null',
+      [sessionId],
+    );
   }
 
   beforeAll(async () => {
@@ -528,7 +530,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     expect(await link(from.id)).toMatchObject([{ number: 1, origin: 'agent' }]);
 
     // The job of a request running again, and a request id used twice: no second answer.
-    const pullRequests = server.app.get(PullRequestOpeningService);
+    const pullRequests = server.app.get(PullRequestsService);
     await pullRequests.answerRequest({ sessionId: from.id, seq: 2 }, attempt(1));
     await from.request('pr-1', 'another title');
     await from.request('pr-3');
@@ -695,7 +697,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     expect(seq).toBe(2);
     fake.failNext({ method: 'GET', path: /\/pulls$/, status: 503, times: 100 });
     try {
-      const pullRequests = server.app.get(PullRequestOpeningService);
+      const pullRequests = server.app.get(PullRequestsService);
       // Not the event of a request: nothing to answer.
       await pullRequests.answerRequest({ sessionId: down.id, seq: 2 }, attempt(3));
       expect(await answers(down.id)).toEqual([]);
@@ -1121,7 +1123,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
 
   it('reserves a place in the quota before the git host is asked, and keeps it over retries', async () => {
     const from = await worker('host fails in a loop');
-    const pullRequests = server.app.get(PullRequestOpeningService);
+    const pullRequests = server.app.get(PullRequestsService);
     const all = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT + 1 }, (_, index) => index);
     for (const index of all) await storeRequest(from.id, 2 + index, `failing-${index}`);
     // The host refuses the server's token: an attempt fails, and the job will try again.
@@ -1158,7 +1160,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
 
   it('only lets the admitted event reuse a pull request reservation', async () => {
     const from = await worker('repeats a request id while its job is waiting to retry');
-    const pullRequests = server.app.get(PullRequestOpeningService);
+    const pullRequests = server.app.get(PullRequestsService);
     const original = { sessionId: from.id, seq: 2 };
     const duplicate = { sessionId: from.id, seq: 3 };
     await storeRequest(from.id, original.seq, 'reused');
@@ -1185,7 +1187,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
   it('admits exactly the quota when requests are handled at the same moment', async () => {
     // Two server instances, or two workers of one, taking jobs together.
     const from = await worker('asks from everywhere');
-    const pullRequests = server.app.get(PullRequestOpeningService);
+    const pullRequests = server.app.get(PullRequestsService);
     const all = Array.from({ length: PULL_REQUEST_REQUEST_LIMIT + 5 }, (_, index) => index);
     for (const index of all) await storeRequest(from.id, 2 + index, `together-${index}`);
     await Promise.all(
@@ -1202,7 +1204,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
 
   it('serves the agent again at the time it was told, whatever it asked meanwhile', async () => {
     const from = await worker('asks far too often');
-    const pullRequests = server.app.get(PullRequestOpeningService);
+    const pullRequests = server.app.get(PullRequestsService);
     const handle = async (index: number): Promise<void> => {
       await storeRequest(from.id, 2 + index, `burst-${index}`);
       await pullRequests.answerRequest({ sessionId: from.id, seq: 2 + index }, attempt(0));
@@ -1296,24 +1298,10 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     ).rejects.toThrow(/runner_commands_pull_request_answer_idx/);
   });
 
-  it('keeps the link in a table of its own, with what a pull request table needs', async () => {
-    const columns = await query<{ column_name: string }>(
-      database.url,
-      `select column_name from information_schema.columns
-       where table_name = 'session_pull_request_links' order by column_name`,
-    );
-    expect(columns.map((column) => column.column_name)).toEqual([
-      'base_ref',
-      'git_host',
-      'head_ref',
-      'linked_at',
-      'number',
-      'origin',
-      'repository_name',
-      'repository_owner',
-      'session_id',
-      'url',
-    ]);
+  it('keeps one shared pull request row and removes it with the session', async () => {
+    expect(
+      await query(database.url, "select to_regclass('session_pull_request_links') as legacy"),
+    ).toEqual([{ legacy: null }]);
     // One pull request per session, and the link goes with its session.
     const from = await worker('deleted later');
     push(from);

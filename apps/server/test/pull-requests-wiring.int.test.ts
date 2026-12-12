@@ -27,7 +27,7 @@ import {
   MIGRATIONS,
   migrateToLatest,
 } from '../src/db/database.js';
-import * as pullRequestsMigration from '../src/db/migrations/0012-pull-requests.js';
+import * as pullRequestsMigration from '../src/db/migrations/0013-pull-requests.js';
 import type { JobPayloads } from '../src/jobs/jobs.service.js';
 import {
   PullRequestSyncService,
@@ -653,7 +653,7 @@ describe('a GitHub App without a webhook secret', () => {
   });
 });
 
-describe('migration 0012-pull-requests', () => {
+describe('migration 0013-pull-requests', () => {
   let database: TestDatabase | undefined;
   let db: Db | undefined;
   let server: RunningServer | undefined;
@@ -688,22 +688,16 @@ describe('migration 0012-pull-requests', () => {
     const old = randomUUID();
     await sql`insert into sessions (id, owner_id, name, driver, status, role)
       values (${old}, ${ownerId}, 'before the toggles', 'fake', 'stopped', 'worker')`.execute(db);
-    await db
-      .insertInto('session_pull_request_links')
-      .values({
-        session_id: old,
-        git_host: 'github',
-        repository_owner: 'acme',
-        repository_name: 'widgets',
-        number: 12,
-        url: 'https://github.example/acme/widgets/pull/12',
-        head_ref: 'feature',
-        base_ref: 'main',
-        origin: 'user',
-      })
-      .execute();
+    await sql`insert into session_pull_request_links
+      (session_id, git_host, repository_owner, repository_name, number, url, head_ref, base_ref, origin)
+      values (${old}, 'github', 'acme', 'widgets', 12, 'https://github.example/acme/widgets/pull/12', 'feature', 'main', 'user')
+    `.execute(db);
 
     expect(await migrateToLatest(db)).toContain(name);
+    const adopted = await sql<{ legacy: string | null }>`
+      select to_regclass('session_pull_request_links')::text as legacy
+    `.execute(db);
+    expect(adopted.rows[0]?.legacy).toBeNull();
     expect(await db.selectFrom('pull_requests').selectAll().execute()).toMatchObject([
       {
         session_id: old,
@@ -741,10 +735,6 @@ describe('migration 0012-pull-requests', () => {
         .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })
         .execute(),
     ).rejects.toThrow(/pull_request_actions_once_idx/);
-    expect((await api.request('DELETE', `/api/sessions/${old}`)).status).toBe(204);
-    expect(await pool.selectFrom('pull_requests').selectAll().execute()).toEqual([]);
-    expect(await pool.selectFrom('pull_request_actions').selectAll().execute()).toEqual([]);
-
     // And the migration can be undone.
     const migrator = new Migrator({
       db: pool,
@@ -764,7 +754,20 @@ describe('migration 0012-pull-requests', () => {
       where table_schema = current_schema() and table_name like 'pull_request%'
     `.execute(pool);
     expect(tables.rows).toEqual([]);
-    await expect(pool.selectFrom('sessions').select('automation').execute()).resolves.toEqual([]);
+    const restored = await sql<{ number: number; origin: string }>`
+      select number, origin from session_pull_request_links where session_id = ${old}
+    `.execute(pool);
+    expect(restored.rows).toEqual([{ number: 12, origin: 'user' }]);
+    expect(await pool.selectFrom('sessions').select('automation').execute()).toEqual([
+      { automation: SESSION_AUTOMATION_OFF },
+    ]);
     expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    await pool
+      .insertInto('pull_request_actions')
+      .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })
+      .execute();
+    expect((await api.request('DELETE', `/api/sessions/${old}`)).status).toBe(204);
+    expect(await pool.selectFrom('pull_requests').selectAll().execute()).toEqual([]);
+    expect(await pool.selectFrom('pull_request_actions').selectAll().execute()).toEqual([]);
   });
 });

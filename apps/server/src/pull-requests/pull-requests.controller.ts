@@ -1,26 +1,32 @@
+import { STATUS_CODES } from 'node:http';
 import {
+  Body,
   Controller,
   Get,
   HttpException,
   Inject,
   NotFoundException,
   Param,
+  Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import {
   type ActivityEntry,
   IdSchema,
   MAX_ACTIVITY_ENTRIES,
   type Me,
+  OpenPullRequestRequestSchema,
   PULL_REQUEST_ERROR_HTTP_STATUS,
   type PullRequestApiError,
   type PullRequestDetail,
 } from '@app/protocol';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
 import { SessionsService } from '../sessions/sessions.service.js';
-import { PullRequestsService } from './pull-requests.service.js';
+import { PullRequestFailure, PullRequestsService } from './pull-requests.service.js';
 import { SessionActivityService } from './session-activity.service.js';
 
 const ActivityLimitSchema = z.coerce
@@ -31,9 +37,8 @@ const ActivityLimitSchema = z.coerce
   .default(MAX_ACTIVITY_ENTRIES);
 
 /**
- * The data of the Info panel that is not the session itself: its pull
- * request and its activity. Requires a login session; another user's
- * session is "not found".
+ * Opens and reads a session's pull request and provides its activity.
+ * All routes require the session's owner.
  */
 @Controller('api/sessions')
 export class PullRequestsController {
@@ -98,5 +103,48 @@ export class PullRequestsController {
     const detail = await this.pullRequests.detail(sessionId);
     if (detail === null) throw new NotFoundException('The session has no pull request');
     return detail;
+  }
+
+  /**
+   * Opens the pull request of a session: from its branch to its project's
+   * default branch, which the body cannot change.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param body - `OpenPullRequestRequest`: `{ title, body?, draft? }`.
+   * @param response - Receives 201 when opened, 200 when the branch already
+   *   had an open pull request (which is then linked).
+   * @returns The pull request.
+   * @throws HttpException with a `PullRequestApiError` body and the status
+   *   of its code.
+   */
+  @Post(':id/pull-request')
+  async open(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<PullRequestDetail> {
+    const sessionId = parseInput(IdSchema, id);
+    const request = parseInput(OpenPullRequestRequestSchema, body);
+    try {
+      const { created, pullRequest } = await this.pullRequests.openForUser(
+        user,
+        sessionId,
+        request,
+      );
+      response.status(created ? 201 : 200);
+      return pullRequest;
+    } catch (error) {
+      if (!(error instanceof PullRequestFailure)) throw error;
+      const statusCode = PULL_REQUEST_ERROR_HTTP_STATUS[error.code];
+      const answer: PullRequestApiError = {
+        statusCode,
+        error: STATUS_CODES[statusCode] ?? 'Pull request error',
+        message: error.message,
+        code: error.code,
+      };
+      throw new HttpException(answer, statusCode);
+    }
   }
 }

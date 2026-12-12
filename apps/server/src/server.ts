@@ -18,7 +18,7 @@ import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
-import { PullRequestOpeningService } from './pull-requests/pull-request-opening.service.js';
+import { PullRequestsService } from './pull-requests/pull-requests.service.js';
 import type { ReviewInputs } from './reviews/review-inputs.js';
 import { ReviewReconciler } from './reviews/review-reconciler.js';
 import { PullRequestSyncService } from './pull-requests/pull-request-sync.service.js';
@@ -109,7 +109,7 @@ export async function startServer(
   await sandboxes.start();
   const reviews = app.get(ReviewReconciler);
   await reviews.start();
-  await app.get(PullRequestOpeningService).start();
+  await app.get(PullRequestsService).start();
   const pullRequests = app.get(PullRequestSyncService);
   await pullRequests.start();
 

@@ -6,7 +6,6 @@ import type {
   ApprovalMode,
   GitCredentialOperation,
   ProjectSettingsInput,
-  PullRequestLinkOrigin,
   SandboxStatus,
   SessionActivity,
   SessionAutomation,
@@ -268,30 +267,6 @@ export interface SessionBranchesTable {
 }
 
 /**
- * Table `session_pull_request_links`: the pull request of a session, one per
- * session.
- *
- * @remarks
- * The link only (which pull request, how it came to be linked). Its state
- * on the git host is not stored here.
- */
-export interface SessionPullRequestLinksTable {
-  session_id: string;
-  /** Name of the git host provider, for example `github`. */
-  git_host: string;
-  repository_owner: string;
-  repository_name: string;
-  /** Number of the pull request in its repository. */
-  number: number;
-  /** Page of the pull request, as the git host gave it. */
-  url: string;
-  head_ref: string;
-  base_ref: string;
-  origin: PullRequestLinkOrigin;
-  linked_at: GeneratedTimestamp;
-}
-
-/**
  * Table `session_pull_request_admissions`: the requests of a session's agent
  * for a pull request that the server let through to the git host.
  *
@@ -327,7 +302,6 @@ export interface Database extends NotificationTables {
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
   session_branches: SessionBranchesTable;
-  session_pull_request_links: SessionPullRequestLinksTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;

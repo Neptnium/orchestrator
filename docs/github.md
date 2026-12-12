@@ -257,10 +257,10 @@ Code: `apps/server/src/pull-requests/`.
   by the database, not by what events say. The user's route has no such
   limit, and still opens the pull request of a session that ended or whose
   runner is older.
-- **The link and snapshot.** `session_pull_request_links` records which pull
-  request creation linked. The same transaction gives the sync an initial
-  snapshot for the Info panel. The POST response reflects the open or
-  lookup response from GitHub. Sync fills in its commits, checks and reviews.
+- **The link and snapshot.** Opening and sync share one `pull_requests`
+  row per session. The opening transaction links the PR and writes an
+  initial snapshot for the Info panel. The POST response reflects the open
+  or lookup response from GitHub. Sync fills in commits, checks and reviews.
 
 | What happened                                                                 | Code                             |
 | ----------------------------------------------------------------------------- | -------------------------------- |

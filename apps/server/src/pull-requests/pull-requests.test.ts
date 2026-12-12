@@ -15,7 +15,7 @@ import {
   PULL_REQUEST_OPEN_TIMEOUT_MS,
   PullRequestFailure,
   pullRequestFailureOf,
-} from './pull-request-opening.service.js';
+} from './pull-requests.service.js';
 
 const HEAD = 'b'.repeat(40);
 const BASE = 'a'.repeat(40);
