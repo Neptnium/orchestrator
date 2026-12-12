@@ -175,6 +175,11 @@ session's project, for reads too.
   issued), and every token of a session when the session ends. GitLab's own
   expiry is a date (00:00 UTC) and only a backstop. A push request after the
   revocation gets a fresh token; one before it rotates the session's token.
+  A 404 to the revocation counts only when the server then sees the project
+  but not the token (or sees it revoked). A user who lost the project gets
+  the same 404, and the token may still work, so the revocation stays
+  pending, and the connection keeps its grant for it, until it is confirmed
+  or the token's date passes.
 
 **What this does not give**, compared with GitHub:
 

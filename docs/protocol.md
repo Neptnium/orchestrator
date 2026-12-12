@@ -2434,8 +2434,12 @@ its authorization until the sandbox tokens it issued can no longer be used.
      on GitHub it is the hour of an installation token, which GitHub cannot
      revoke by id, so its rows simply wait for that hour.
    - **The retry:** each revocation is a pg-boss job, retried with backoff
-     (30 s doubling to 15 min) until the provider confirms (a 404 counts) or
-     the token's provider expiry passes.
+     (30 s doubling to 15 min) until it is settled
+     (`sandboxTokenRevocationState`). That means the provider confirmed it,
+     or confirmed the token absent or inactive after a 404, or the token's
+     provider expiry passed. An ambiguous 404 (the user lost access to the
+     project) stays pending, so the grant is kept for the retries
+     ("Repository credentials on GitLab", "Issuing and revoking").
 3. **Then the cleanup job** deletes the row and its secrets. A GitLab
    connection's grant is revoked first (`POST /oauth/revoke` for the access
    and refresh tokens).
@@ -2900,9 +2904,24 @@ limitation `push_not_confined`. **What the product does then:**
   - `DELETE /projects/:id/access_tokens/:token_id` for a project access
     token.
 
-  The job is retried until GitLab confirms. A token already revoked (404)
-  counts as done. The token's id, never its value, is on the
-  `git_credential_issuances` row for that. So a session that pushes once
+  The job is retried until the revocation is settled
+  (`sandboxTokenRevocationState`):
+  - **Confirmed:** a 2xx answer.
+  - **A 404 that identifies the token as missing.** GitLab also answers
+    `404 Project Not Found` when the connection's user can no longer see the
+    project, before it looks the token up, and the token, which has its own
+    authorization, may still work. So after a 404 the server looks: the
+    project must answer (`GET /projects/:id`), and the token lookup
+    (`GET /projects/:id/access_tokens/:token_id` or
+    `…/deploy_tokens/:token_id`) must answer 404, or show the token revoked
+    or expired (`SandboxTokenLookup`: `absent` or `inactive`).
+  - **Anything else stays pending:** a project that does not answer, a
+    lookup that fails, a token still active. The job keeps retrying, so a
+    restored access lets it finish, until the token's provider expiry (its
+    `expires_at` date) passes.
+
+  The token's id, never its value, is on the `git_credential_issuances` row
+  for that. So a session that pushes once
   and stays open loses its credential at the advertised expiry, not at the
   date.
 

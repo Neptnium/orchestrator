@@ -14,6 +14,7 @@ import {
   REPOSITORY_PUSH_REFUSAL_KINDS,
   REPOSITORY_PUSH_REFUSAL_RETRY_MS,
   REQUEST_PUSH_FAILURE_KINDS,
+  sandboxTokenRevocationState,
   GIT_HOST_LABELS,
   GIT_HOSTS,
   GITHUB_APP_CALLBACK_PATH,
@@ -279,6 +280,33 @@ describe('source control providers', () => {
     }
     expect(REPOSITORY_PUSH_REFUSAL_KINDS).toEqual(['forbidden', 'not_found']);
     expect(REQUEST_PUSH_FAILURE_KINDS).toEqual(['validation']);
+  });
+
+  it('settle a token revocation only when the token is known to be unusable', () => {
+    const now = Date.parse(TS);
+    const later = '2026-12-14T00:00:00.000Z';
+    const state = (
+      deleteStatus: number | null,
+      lookup: Parameters<typeof sandboxTokenRevocationState>[0]['lookup'],
+    ) => sandboxTokenRevocationState({ deleteStatus, lookup, providerExpiresAt: later, now });
+    expect(state(204, null)).toBe('settled');
+    expect(state(404, 'absent')).toBe('settled');
+    expect(state(404, 'inactive')).toBe('settled');
+    // "404 Project Not Found": the user lost the project, the token may live on.
+    expect(state(404, 'unknown')).toBe('pending');
+    expect(state(404, null)).toBe('pending');
+    expect(state(404, 'active')).toBe('pending');
+    expect(state(500, null)).toBe('pending');
+    expect(state(null, null)).toBe('pending');
+    // Past the provider's own expiry, the token is unusable whatever was answered.
+    expect(
+      sandboxTokenRevocationState({
+        deleteStatus: 404,
+        lookup: 'unknown',
+        providerExpiresAt: TS,
+        now,
+      }),
+    ).toBe('settled');
   });
 
   it('retry push for a repository an hour after the provider refused it', () => {

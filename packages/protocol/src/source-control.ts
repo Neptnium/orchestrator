@@ -229,6 +229,60 @@ export function isPushRefusalActive(refusedAt: string | null, now: number): bool
 }
 
 /**
+ * What the server learned about a sandbox token when its revocation was
+ * answered 404: the provider says "not found" both for a missing token and
+ * for a project the connection's user can no longer see (GitLab answers
+ * `404 Project Not Found` before it looks the token up), and only the first
+ * means the token is gone.
+ *
+ * @remarks
+ * - `absent`: the project answers (`GET /projects/:id`), and the token
+ *   lookup (`GET /projects/:id/access_tokens/:token_id`, or
+ *   `…/deploy_tokens/:token_id`) answers 404: the token does not exist.
+ * - `inactive`: the lookup shows the token revoked or expired.
+ * - `active`: the lookup shows the token still valid.
+ * - `unknown`: the project itself does not answer, or the lookup failed:
+ *   nothing is known about the token.
+ */
+export type SandboxTokenLookup = 'absent' | 'inactive' | 'active' | 'unknown';
+
+/**
+ * Tells whether the revocation of a sandbox token is settled: the token can
+ * no longer be used.
+ *
+ * @remarks
+ * Settled when the provider confirmed the revocation (2xx), when a 404 was
+ * confirmed by a lookup that found the token absent or inactive, or when
+ * the token's own provider expiry (GitLab's `expires_at` date) has passed.
+ * Anything else, an ambiguous 404 included, stays pending: the job retries,
+ * and a removed connection keeps its authorization for it ("Removing a
+ * connection").
+ *
+ * @param input - `deleteStatus`: HTTP status of the revocation's answer,
+ *   or null when none came; `lookup`: what a lookup found after a 404, or
+ *   null when none was made; `providerExpiresAt`: when the provider stops
+ *   accepting the token (ISO 8601); `now`: current time, in milliseconds
+ *   since the epoch.
+ * @returns `settled` or `pending`.
+ */
+export function sandboxTokenRevocationState(input: {
+  deleteStatus: number | null;
+  lookup: SandboxTokenLookup | null;
+  providerExpiresAt: string;
+  now: number;
+}): 'settled' | 'pending' {
+  const expiry = Date.parse(input.providerExpiresAt);
+  if (!Number.isNaN(expiry) && input.now >= expiry) return 'settled';
+  if (input.deleteStatus !== null && input.deleteStatus >= 200 && input.deleteStatus < 300) {
+    return 'settled';
+  }
+  if (input.deleteStatus === 404 && (input.lookup === 'absent' || input.lookup === 'inactive')) {
+    return 'settled';
+  }
+  return 'pending';
+}
+
+/**
  * Caps the repository access a git credential may carry by what the
  * connection that serves the repository declares, and by what the provider
  * refused for that repository.
