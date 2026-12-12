@@ -104,3 +104,18 @@ export function unstartedPrompts(events: readonly SessionEvent[]): Set<string> {
   for (const id of queue) never.add(id);
   return never;
 }
+
+/**
+ * Whether a prompt's turn has started, according to the events.
+ *
+ * @param events - The session's events, in seq order.
+ * @param commandId - Command id of the prompt.
+ * @returns True once the runner echoed it and started its turn (not when it
+ *   is still queued, was cancelled or was dropped).
+ */
+export function promptStarted(events: readonly SessionEvent[], commandId: string): boolean {
+  const echoed = events.some(
+    (event) => event.type === 'user.message' && event.payload.commandId === commandId,
+  );
+  return echoed && !unstartedPrompts(events).has(commandId);
+}

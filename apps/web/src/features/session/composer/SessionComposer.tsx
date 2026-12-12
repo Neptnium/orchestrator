@@ -8,7 +8,7 @@ import {
 } from '@app/protocol';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { ApiRequestError, errorMessage } from '../../../lib/http';
+import { errorMessage } from '../../../lib/http';
 import { canSendPrompt, isTurnRunning } from '../../../lib/status';
 import { cancelTurn } from '../api';
 import { driversQuery } from '../queries';
@@ -19,7 +19,7 @@ import { draftsReady } from './attachments';
 import { agentChoices, latestModelReport } from './catalog';
 import { Composer, type ComposerAction } from './Composer';
 import { ModelPicker } from './ModelPicker';
-import { promptQueue, type SentPrompt } from './queue';
+import { promptQueue, promptStarted, type SentPrompt } from './queue';
 import { QueueStrip } from './QueueStrip';
 import { useAttachmentDrafts, type Uploader } from './use-attachment-drafts';
 import { useSessionSettings } from './use-session-settings';
@@ -189,7 +189,9 @@ export function SessionComposer({
     ...(cancelPrompt.error === null
       ? []
       : [
-          cancelPrompt.error instanceof ApiRequestError && cancelPrompt.error.status === 409
+          // A 409 has several causes (runner without the feature, session not
+          // taking input...): "already started" only when the events say so.
+          promptStarted(events, cancelPrompt.variables)
             ? 'That message has already started, it can no longer be cancelled.'
             : failure('The message could not be cancelled', cancelPrompt.error),
         ]),

@@ -343,6 +343,20 @@ describe('composer attachments', () => {
 });
 
 /**
+ * A 409 answer with the server's message.
+ *
+ * @param message - The message.
+ * @returns The response.
+ */
+function conflict(message: string): MockResponse {
+  return {
+    status: 409,
+    contentType: 'application/json',
+    body: JSON.stringify({ statusCode: 409, error: 'Conflict', message }),
+  };
+}
+
+/**
  * Route of a composer fixture session.
  *
  * @param slug - Fixture slug.
@@ -572,27 +586,53 @@ describe('composer on a session page', () => {
     await waitFor(() => named('button', 'Approval mode: Approve for me'));
   });
 
-  it('says when a prompt already started and can no longer be cancelled', async () => {
-    await renderApp({
+  it('says a prompt already started only when its turn did start', async () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    let answer: (() => void) | undefined;
+    const { streams } = await renderApp({
       route: routeOf('composer-queued'),
       respond: (request) =>
         request.method === 'DELETE'
-          ? {
-              status: 409,
-              contentType: 'application/json',
-              body: JSON.stringify({
-                statusCode: 409,
-                error: 'Conflict',
-                message: 'Prompt is not queued',
-              }),
-            }
+          ? new Promise((resolve) => {
+              answer = () => {
+                resolve(conflict('Prompt is not queued'));
+              };
+            })
           : undefined,
     });
     await waitFor(() => queueStrip());
     click(queueStrip()!.querySelector<HTMLButtonElement>('button')!);
-    await waitFor(() => alertText().includes('already started'));
+    await waitFor(() => answer);
+    // Its turn starts while the cancel is on its way; the server then refuses.
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'turn.started', {
+        turnId: 'turn-2',
+        commandId: fixtureId(4, 2012),
+      }),
+    );
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
+    answer!();
+    await waitFor(() => alertText() !== '');
     expect(alertText()).toBe('That message has already started, it can no longer be cancelled.');
-    expect(queueStrip()?.textContent).not.toContain('Cancelling…');
+  });
+
+  it("gives the server's reason when a cancel is refused for another cause (review: 409 reason)", async () => {
+    await renderApp({
+      route: routeOf('composer-queued'),
+      respond: (request) =>
+        request.method === 'DELETE'
+          ? conflict('The runner does not support this feature')
+          : undefined,
+    });
+    await waitFor(() => queueStrip());
+    click(queueStrip()!.querySelector<HTMLButtonElement>('button')!);
+    await waitFor(() => alertText() !== '');
+    expect(alertText()).toBe(
+      'The message could not be cancelled: The runner does not support this feature',
+    );
+    // Still queued, and it can be tried again.
+    expect(queueStrip()?.getAttribute('aria-label')).toBe('2 queued messages');
+    expect(queueStrip()!.querySelector<HTMLButtonElement>('button')!.disabled).toBe(false);
   });
 
   it('stops the running turn with the stop button', async () => {
