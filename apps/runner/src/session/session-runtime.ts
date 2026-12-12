@@ -313,8 +313,8 @@ export class SessionRuntime {
 
   /**
    * Starts the session: after a runner restart, first closes what the
-   * previous process left unfinished (interrupted turn, unannounced prompts,
-   * pending detach); then prepares the workspace and starts the driver (new
+   * previous process left unfinished (browser, interrupted turn, unannounced
+   * prompts, pending detach); then prepares the workspace and starts the driver (new
    * session) or restarts the driver (attached session), in the background.
    *
    * @returns Resolves once recovery events are written; attach continues in the background.
@@ -322,6 +322,9 @@ export class SessionRuntime {
   async start(): Promise<void> {
     const { state, recovered } = this.store;
     this.lastUsage = recovered.lastUsage;
+    if (recovered.browserOpen && !state.detached) {
+      await this.emit({ type: 'browser.closed', payload: { reason: 'crashed' } });
+    }
     for (const taskId of recovered.openTaskIds) {
       await this.emit({
         type: 'task.ended',

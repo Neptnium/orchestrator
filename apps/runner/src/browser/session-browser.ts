@@ -15,6 +15,7 @@ import {
 } from '@app/protocol';
 import { setTimeout as delay } from 'node:timers/promises';
 import { errorMessage, type Logger } from '../log.js';
+import { secrets } from '../secrets.js';
 import { sliceText } from '../session/event-bounds.js';
 import { CDP_COMMAND_TIMEOUT_MS, CdpConnection, CdpError, type CdpEvent } from './cdp.js';
 import type { BrowserConfig } from './config.js';
@@ -1248,8 +1249,8 @@ export class SessionBrowser {
       await this.emit({
         type: 'browser.navigated',
         payload: {
-          url: sliceText(shown.url, MAX_BROWSER_URL_LENGTH) || 'about:blank',
-          title: sliceText(shown.title, MAX_BROWSER_TITLE_LENGTH),
+          url: sliceText(secrets.redact(shown.url), MAX_BROWSER_URL_LENGTH) || 'about:blank',
+          title: sliceText(secrets.redact(shown.title), MAX_BROWSER_TITLE_LENGTH),
           canGoBack: shown.canGoBack,
           canGoForward: shown.canGoForward,
           source: live.source,
@@ -1271,12 +1272,13 @@ export class SessionBrowser {
    * Starts the screencast of the page shown, and stops the one of another page.
    *
    * @param live - The browser.
+   * @param restart - Replace even a running cast to apply updated picture settings.
    */
-  private async cast(live: LiveBrowser): Promise<void> {
+  private async cast(live: LiveBrowser, restart = false): Promise<void> {
     if (this.stream === null || this.live !== live) return;
     const page = live.current;
     const previous = live.casting;
-    if (previous === page) return;
+    if (previous === page && !restart) return;
     live.casting = page;
     live.lastCaptured = null;
     this.stream.discard();
@@ -1342,18 +1344,13 @@ export class SessionBrowser {
       });
       return;
     }
-    const page = live.casting;
     live.adjusting = true;
-    void (async () => {
-      await live.cdp.send('Page.stopScreencast', {}, page.session).catch(() => undefined);
-      if (this.live === live && live.casting === page) await this.startScreencast(live, page);
-    })()
-      .catch((error: unknown) => {
-        this.deps.log.warn('Could not restart the screencast', { error: errorMessage(error) });
-      })
-      .finally(() => {
+    this.detached(
+      'adjusting the screencast',
+      this.cast(live, true).finally(() => {
         live.adjusting = false;
-      });
+      }),
+    );
   }
 
   /**

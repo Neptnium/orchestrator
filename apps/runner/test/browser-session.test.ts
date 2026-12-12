@@ -9,6 +9,8 @@ import {
   browserState,
   decodeBrowserFrame,
   MAX_BROWSER_FRAME_BYTES,
+  MAX_BROWSER_TITLE_LENGTH,
+  MAX_BROWSER_URL_LENGTH,
   type BrowserRequest,
   type BrowserRpcResult,
   type SessionEvent,
@@ -17,8 +19,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager, type SessionBrowserHooks } from '../src/browser/browser-manager.js';
 import { FRAME_QUALITIES } from '../src/browser/frames.js';
 import type { BrowserEventBody, BrowserTimings } from '../src/browser/session-browser.js';
+import { secrets } from '../src/secrets.js';
 import { FakeCdpBrowser } from './fake-cdp.js';
-import { delay, testLog, waitFor } from './helpers.js';
+import { delay, Harness, testLog, waitFor } from './helpers.js';
 
 // Short, but with margins a busy machine does not eat: a timer that is late
 // must not change what a test observes.
@@ -111,6 +114,31 @@ afterEach(async () => {
   await manager.close();
   await fake.close();
   await rm(dataDir, { recursive: true, force: true });
+});
+
+it('closes the recorded browser after its runner restarts', async () => {
+  const harness = await Harness.create();
+  const browser = { executable: '/fake/chromium', launcher: fake.launcher, timings: TIMINGS };
+  try {
+    const runner = await harness.startRunner({ browser });
+    await harness.attach(sessionId);
+    expect(
+      await harness.server.browser(sessionId, { op: 'navigate', url: 'http://localhost/' }),
+    ).toEqual({ status: 'ok' });
+    await harness.nth(sessionId, 'browser.navigated');
+    expect(browserState(harness.storage.list(sessionId)).open).toBe(true);
+
+    await harness.stopRunner(runner);
+    const restarted = await harness.startRunner({ browser });
+    expect((await harness.nth(sessionId, 'browser.closed')).payload).toEqual({ reason: 'crashed' });
+    expect(browserState(harness.storage.list(sessionId)).open).toBe(false);
+
+    await harness.stopRunner(restarted);
+    await harness.startRunner({ browser });
+    expect(harness.storage.ofType(sessionId, 'browser.closed')).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 describe('user commands', () => {
@@ -222,6 +250,21 @@ describe('user commands', () => {
 });
 
 describe('browser.navigated', () => {
+  it('redacts known secrets across the URL and title length limits', async () => {
+    const secret = randomUUID();
+    secrets.add(secret);
+    const urlPrefix = 'http://localhost/'.padEnd(MAX_BROWSER_URL_LENGTH - 12, 'a');
+    const titlePrefix = 'A page '.padEnd(MAX_BROWSER_TITLE_LENGTH - 12, 'a');
+    await ask({ op: 'navigate', url: 'http://localhost/' });
+    await waitFor(() => lastNavigated() !== undefined, 'the first page');
+    fake.pageNavigates(urlPrefix + secret, titlePrefix + secret);
+    await waitFor(() => ofType('browser.navigated').length === 2, 'the long URL and title');
+    expect(lastNavigated()).toMatchObject({
+      url: urlPrefix + '[redacted]',
+      title: titlePrefix + '[redacted]',
+    });
+  });
+
   it('writes at most one event per interval, with the latest state', async () => {
     await ask({ op: 'navigate', url: 'http://localhost/start' });
     await waitFor(() => ofType('browser.navigated').length === 1, 'the first page');
@@ -521,6 +564,19 @@ describe('frames', () => {
     await waitFor(() => frames.length === 1, 'a frame after the browser accepted', 5000);
     expect(fake.sent('Page.startScreencast')).toHaveLength(3);
     expect(fake.casts).toHaveLength(1);
+  });
+
+  it('retries when Chromium refuses the lower-quality screencast', async () => {
+    await ask({ op: 'navigate', url: 'http://localhost/' });
+    await ask({ op: 'screencast_start', streamId: randomUUID() });
+    await waitFor(() => frames.length >= 1, 'a frame before adjustment');
+
+    fake.refuse.set('Page.startScreencast', 1);
+    fake.paint(MAX_BROWSER_FRAME_BYTES + 1);
+    await waitFor(() => fake.casts.length === 2, 'Chromium to accept a retry', 2000);
+    expect(fake.sent('Page.startScreencast')).toHaveLength(3);
+    expect(fake.casts[1]?.quality).toBe(FRAME_QUALITIES[1]);
+    await waitFor(() => frames.length >= 2, 'a frame after recovery');
   });
 
   it('stops asking for a refused screencast once nobody watches', async () => {
