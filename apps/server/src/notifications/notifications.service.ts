@@ -25,6 +25,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { CommandsService } from '../sessions/commands.service.js';
 import type { WorkerPermissionWait } from '../orchestrator/worker-notifications.js';
 import type { NotificationTables } from './notification-tables.js';
 
@@ -51,6 +52,7 @@ export class NotificationsService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
@@ -104,17 +106,18 @@ export class NotificationsService {
    * Projects permission requests and their resolution in the event log transaction.
    * @param tx - Transaction holding the owning session row.
    * @param session - Session the event belongs to.
-   * @param event - Newly appended event, or null for a server status change.
+   * @param event - Newly appended event.
    * @param projection - Status and activity after the change.
    * @returns Whether visible notifications changed.
    */
   async projectSessionEvent(
     tx: Tx,
     session: SessionRow,
-    event: SessionEvent | null,
+    event: SessionEvent,
     projection: { status: SessionStatus; activity: SessionActivity },
   ): Promise<boolean> {
-    if (event?.type === 'permission.requested' && projection.activity === 'needs_input') {
+    if (event.type === 'permission.requested' && projection.activity === 'needs_input') {
+      if (await this.commands.findDetach(tx, session.id)) return false;
       if (await this.isAutomaticallyAllowed(tx, session.id, event)) return false;
       const row = await this.raise(
         {
@@ -126,7 +129,7 @@ export class NotificationsService {
       );
       return row !== null;
     }
-    if (event?.type === 'permission.resolved' && event.payload.source === 'approval_mode') {
+    if (event.type === 'permission.resolved' && event.payload.source === 'approval_mode') {
       // The resolution also covers requests whose approval context was incomplete.
       const result = await tx
         .deleteFrom('notifications')
@@ -140,14 +143,8 @@ export class NotificationsService {
         .executeTakeFirst();
       return result.numDeletedRows > 0n;
     }
-    const pending = tx
-      .updateTable('notifications')
-      .set('read_at', sql`clock_timestamp()`)
-      .where('session_id', '=', session.id)
-      .where('type', '=', 'needs_input')
-      .where('read_at', 'is', null);
-    if (event?.type === 'permission.resolved') {
-      const result = await pending
+    if (event.type === 'permission.resolved') {
+      const result = await this.unreadPermissions(tx, session.id)
         .where(
           'dedupe_key',
           '=',
@@ -157,14 +154,33 @@ export class NotificationsService {
       return result.numUpdatedRows > 0n;
     }
     if (
-      event?.type === 'turn.completed' ||
-      event?.type === 'session.detached' ||
-      (event === null && projection.activity === 'stopping') ||
+      event.type === 'turn.completed' ||
+      event.type === 'session.detached' ||
       isTerminalSessionStatus(projection.status)
     ) {
-      return (await pending.executeTakeFirst()).numUpdatedRows > 0n;
+      return this.clearSessionPermissions(tx, session.id);
     }
     return false;
+  }
+
+  /**
+   * Marks the session's unanswered permission notifications read.
+   *
+   * @param tx - Transaction holding the session row.
+   * @param sessionId - Session that no longer takes answers.
+   * @returns Whether visible notifications changed.
+   */
+  async clearSessionPermissions(tx: Tx, sessionId: string): Promise<boolean> {
+    return (await this.unreadPermissions(tx, sessionId).executeTakeFirst()).numUpdatedRows > 0n;
+  }
+
+  private unreadPermissions(tx: Tx, sessionId: string) {
+    return tx
+      .updateTable('notifications')
+      .set('read_at', sql`clock_timestamp()`)
+      .where('session_id', '=', sessionId)
+      .where('type', '=', 'needs_input')
+      .where('read_at', 'is', null);
   }
 
   /**

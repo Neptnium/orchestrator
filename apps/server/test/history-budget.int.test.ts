@@ -20,7 +20,8 @@ import {
   waitForSandboxStart,
 } from './harness.js';
 
-it.each([false, true])('enforces the history limit with a live sibling: %s', async (shared) => {
+it.each(['sole', 'shared', 'fatal'])('enforces the history limit (%s)', async (mode) => {
+  const shared = mode === 'shared';
   const database = await createTestDatabase();
   const config = testConfig(database.url, { ORCH_SESSION_HISTORY_MAX_BYTES: '2048' });
   const provider = new StubSandboxProvider();
@@ -77,7 +78,16 @@ it.each([false, true])('enforces the history limit with a live sibling: %s', asy
     });
     const blobs = server.app.get<BlobStore>(BLOB_STORE);
     const put = vi.spyOn(blobs, 'put');
-    const accepted: SessionEvent = { ...body, seq: 3, ts: new Date().toISOString() };
+    const ts = new Date().toISOString();
+    const accepted: SessionEvent =
+      mode === 'fatal'
+        ? {
+            type: 'agent.error',
+            seq: 3,
+            ts,
+            payload: { turnId: 't', message: 'Driver exited', code: 'driver_error', fatal: true },
+          }
+        : { ...body, seq: 3, ts };
     const rejected: SessionEvent = {
       type: 'tool.result',
       seq: 4,

@@ -932,16 +932,20 @@ describe('orchestrator tools', () => {
   it('stops a worker as the user does; stopping it again is not an error', async () => {
     const { lead } = await startOrchestrator();
     const worker = await spawn(lead);
+    const attached = await startWorker(worker);
     const stop: OrchestratorToolRequest = { op: 'stop_worker', workerSessionId: worker.sessionId };
     const stopped = okOf(await lead.ask(stop), 'stop_worker');
     expect(stopped.worker).toMatchObject({
       sessionId: worker.sessionId,
-      status: 'stopping',
-      activity: 'stopping',
+      status: 'ready',
+      activity: 'idle',
     });
-    expect(['stopping', 'stopped']).toContain(
-      okOf(await lead.ask(stop), 'stop_worker').worker.status,
-    );
+    expect(okOf(await lead.ask(stop), 'stop_worker')).toEqual(stopped);
+    expect((await attached.runner.nextCommand('session.detach')).sessionId).toBe(worker.sessionId);
+    const detail = await detailOf(worker.sessionId);
+    await attached.runner.emit(worker.sessionId, detail.lastSeq + 1, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
     await waitForStatus(worker.sessionId, 'stopped');
     expect(okOf(await lead.ask(stop), 'stop_worker').worker).toMatchObject({
       status: 'stopped',
@@ -1521,7 +1525,7 @@ describe('idempotency by request id', () => {
     const stopId = randomUUID();
     const stop: OrchestratorToolRequest = { op: 'stop_worker', workerSessionId: worker.sessionId };
     const stopped = await lead.ask(stop, stopId);
-    expect(okOf(stopped, 'stop_worker').worker.status).toBe('stopping');
+    expect(okOf(stopped, 'stop_worker').worker.sessionId).toBe(worker.sessionId);
     await waitForStatus(worker.sessionId, 'stopped');
     // Its answer again, as it was: the worker ended since.
     expect(await lead.ask(stop, stopId)).toEqual(stopped);

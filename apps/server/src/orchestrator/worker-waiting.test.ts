@@ -54,13 +54,13 @@ function fold(bodies: EventBody[], state: WorkerFoldState = INITIAL_WORKER_FOLD)
 describe('foldWorkerWait', () => {
   it('does not report a worker that becomes idle because its agent started', () => {
     const { state, wait } = fold([ready]);
-    expect(state).toEqual({ checkedSeq: 1, status: 'ready', activity: 'idle' });
+    expect(state).toMatchObject({ checkedSeq: 1, status: 'ready', activity: 'idle' });
     expect(wait).toBeNull();
   });
 
   it('reports idle after a turn, at the event that ended it', () => {
     const { state, wait } = fold([ready, started('t1'), text, completed('t1')]);
-    expect(state).toEqual({ checkedSeq: 4, status: 'ready', activity: 'idle' });
+    expect(state).toMatchObject({ checkedSeq: 4, status: 'ready', activity: 'idle' });
     expect(wait).toMatchObject({ reason: 'idle', event: { seq: 4, type: 'turn.completed' } });
   });
 
@@ -75,6 +75,9 @@ describe('foldWorkerWait', () => {
     // Folded in one pass, the wait is still the one of the first request.
     const both = fold([ready, started('t1'), requested('r1'), requested('r2')]);
     expect(both.wait).toMatchObject({ event: { seq: 3 } });
+    const one = fold([resolved('r1'), resolved('unknown')], both.state);
+    expect(one.state.activity).toBe('needs_input');
+    expect(fold([resolved('r2')], one.state).state.activity).toBe('working');
   });
 
   it('forgets a wait the worker left, and reports the one it is in', () => {

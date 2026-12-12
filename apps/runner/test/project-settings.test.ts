@@ -54,12 +54,12 @@ function cue(command: string): Extract<RunnerCommand, { kind: 'session.run_scrip
   };
 }
 
-function detach(): void {
+function detach(reason = 'stopped'): void {
   h.server.sendCommand({
     sessionId,
     commandId: randomUUID(),
     kind: 'session.detach',
-    reason: 'stopped',
+    reason,
   });
 }
 
@@ -193,7 +193,7 @@ it('runs Setup before the fake agent, passes the environment without persisting 
   for (const fragment of multiline.split('\n')) expect(persisted.includes(fragment)).toBe(false);
 });
 
-it('stops at a failed Setup step, rejects cues and still fails later prompts after a restart', async () => {
+it('preserves a failed Setup across restart and cancels queued prompts on failure detach', async () => {
   environment();
   const first = await h.startRunner();
   h.server.sendCommand(settings([step('Broken install', 'exit 7'), step('Skip me', 'exit 0')]));
@@ -208,12 +208,17 @@ it('stops at a failed Setup step, rejects cues and still fails later prompts aft
   );
   await h.stopRunner(first);
   await h.startRunner();
-  h.server.sendCommand(promptCommand(sessionId));
-  expect((await h.nth(sessionId, 'turn.completed')).payload.stopReason).toBe('error');
-  expect(h.storage.ofType(sessionId, 'agent.error').map(({ payload }) => payload.code)).toEqual([
-    'setup_failed',
-    'driver_unavailable',
-  ]);
+  const queued = promptCommand(sessionId);
+  h.server.sendCommand(queued);
+  await h.nth(sessionId, 'user.message');
+  detach('driver_failed');
+  expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
+    commandId: queued.commandId,
+    reason: 'detached',
+  });
+  expect((await h.nth(sessionId, 'session.detached')).payload.reason).toBe('driver_failed');
+  expect(h.storage.ofType(sessionId, 'agent.error')).toEqual([failure]);
+  expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(0);
   expect(h.storage.ofType(sessionId, 'script.started')).toHaveLength(1);
   expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(0);
 });

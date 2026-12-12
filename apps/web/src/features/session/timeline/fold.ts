@@ -1,5 +1,6 @@
 import {
   nextSessionStatus,
+  trackSessionPermissions,
   type RunningTaskView,
   type SessionEvent,
   type SessionStatus,
@@ -104,6 +105,7 @@ interface FoldState {
   activeTurnId: string | null;
   terminal: TerminalItem | null;
   status: SessionStatus;
+  pendingPermissionIds: Set<string>;
   lastSeq: number;
   /** Number of events folded. */
   count: number;
@@ -164,6 +166,7 @@ function emptyState(rich: boolean): FoldState {
     activeTurnId: null,
     terminal: null,
     status: 'provisioning',
+    pendingPermissionIds: new Set(),
     lastSeq: 0,
     count: 0,
     streamingIndex: -1,
@@ -287,7 +290,8 @@ function publish(state: FoldState, events: readonly SessionEvent[]): TimelineFol
   state.itemsOwned = false;
   state.fresh = new WeakSet();
   for (const event of events) {
-    state.status = nextSessionStatus(state.status, event.type);
+    trackSessionPermissions(state.pendingPermissionIds, event);
+    state.status = nextSessionStatus(state.status, event.type, state.pendingPermissionIds.size > 0);
     applyEvent(state, event);
     state.lastSeq = event.seq;
   }

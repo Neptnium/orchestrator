@@ -11,6 +11,7 @@ import {
   type SessionActivity,
   type SessionEvent,
   type SessionStatus,
+  trackSessionPermissions,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { BLOB_STORE, BlobLimitError, type BlobStore } from '../blob/blob-store.js';
@@ -26,6 +27,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { projectUsageReports } from '../usage/usage-projection.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { pendingSessionPermissions } from './pending-permissions.js';
 
 const HISTORY_BUDGET_EXCEEDED = 'Session history byte budget exceeded.';
 
@@ -68,9 +70,7 @@ interface StoredEvent {
  * Every append locks the session row, applies the status and activity
  * projections ({@link nextSessionStatus}, {@link nextSessionActivity}),
  * moves `last_activity_at` to the event's `ts` and advances the seq and byte
- * totals in the same transaction. A status the server sets
- * without an event goes through {@link EventLogService.setStatusWithoutEvent}:
- * this class is the only writer of the status and the activity.
+ * totals in the same transaction.
  */
 @Injectable()
 export class EventLogService {
@@ -143,34 +143,6 @@ export class EventLogService {
   }
 
   /**
-   * Sets a status the server decides without an event (a stop request sets
-   * `stopping`), with the activity it implies.
-   *
-   * @remarks
-   * The caller holds the session row lock (`select … for update`) and
-   * publishes {@link notifyAppended} after its transaction commits.
-   *
-   * @param tx - Open transaction.
-   * @param session - The locked session row.
-   * @param status - New status.
-   */
-  async setStatusWithoutEvent(tx: Tx, session: SessionRow, status: SessionStatus): Promise<void> {
-    const activity = nextSessionActivity(session.activity, status, null);
-    await tx
-      .updateTable('sessions')
-      .set({
-        status,
-        activity,
-        last_activity_at: sql<Date>`now()`,
-        updated_at: sql<Date>`now()`,
-        ended_at: isTerminalSessionStatus(status) ? sql<Date>`now()` : session.ended_at,
-      })
-      .where('id', '=', session.id)
-      .execute();
-    await this.notifications.projectSessionEvent(tx, session, null, { status, activity });
-  }
-
-  /**
    * Stores a batch of events sent by a runner, idempotently.
    *
    * @param sandboxId - Sandbox of the sending runner (authenticated).
@@ -215,6 +187,7 @@ export class EventLogService {
       superseded: false,
       notificationOwner: null as string | null,
       rejected: null as string | null,
+      stopRequested: false,
     };
     const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
     const clean = events.map(
@@ -262,6 +235,14 @@ export class EventLogService {
         let notificationOwner: string | null = null;
         let reviewWorkerId: string | null = null;
         let rejected: string | null = null;
+        let stopRequested = false;
+        // Only a batch with a permission resolution needs the prefix's open requests.
+        // Requests alone move the status to waiting regardless of the previous set.
+        const pending = clean.some(
+          (event) => event.seq > lastSeq && event.type === 'permission.resolved',
+        )
+          ? await pendingSessionPermissions(tx, sessionId, lastSeq)
+          : new Set<string>();
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
           if (event.seq !== lastSeq + 1) {
@@ -338,6 +319,13 @@ export class EventLogService {
               { sessionId, seq: event.seq },
               { db: tx, singletonKey: `${sessionId}:${event.seq.toString()}` },
             );
+          } else if (event.type === 'agent.error' && event.payload.fatal) {
+            if (await this.commands.requestStop(tx, sandboxId, sessionId, 'driver_failed')) {
+              stopRequested = true;
+              if (await this.notifications.clearSessionPermissions(tx, sessionId)) {
+                notificationOwner = session.owner_id;
+              }
+            }
           }
           lastSeq = event.seq;
           const previous: SessionProjection = projection ?? {
@@ -345,7 +333,8 @@ export class EventLogService {
             activity: session.activity,
             lastActivityAt: event.ts,
           };
-          const status = nextSessionStatus(previous.status, event.type);
+          trackSessionPermissions(pending, event);
+          const status = nextSessionStatus(previous.status, event.type, pending.size > 0);
           projection = {
             status,
             activity: nextSessionActivity(previous.activity, status, event),
@@ -391,6 +380,7 @@ export class EventLogService {
           changed,
           notificationOwner,
           reviewWorkerId,
+          stopRequested,
         };
       });
     const writing = needsBlobs ? this.blobCleanup.stage(sessionId, write) : write(null);
@@ -399,6 +389,7 @@ export class EventLogService {
       throw error;
     });
     if (result.changed) this.notifyAppended(sessionId, result.notificationOwner);
+    if (result.stopRequested) this.commands.notify(sandboxId);
     if (result.reviewWorkerId !== null) {
       this.bus.publish('session.reviews', { sessionId: result.reviewWorkerId });
       this.bus.publish('session.reviews', { sessionId });

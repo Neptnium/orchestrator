@@ -392,6 +392,7 @@ export class ReviewsService {
       worker.status === 'stopping' ||
       isTerminalSessionStatus(worker.status) ||
       sandbox?.status !== 'running' ||
+      (await this.commands.findDetach(tx, worker.id)) !== undefined ||
       !(
         sandbox.runner_capabilities.includes('prompt.source') ||
         sandbox.runner_capabilities.includes('reviews')

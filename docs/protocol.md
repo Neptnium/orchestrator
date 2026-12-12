@@ -111,10 +111,10 @@ A session's history is an append-only list of events, stored in
 | `script.finished`            | runner | unchanged                              |
 | `artifact.created`           | runner | unchanged                              |
 | `permission.requested`       | runner | waiting_permission                     |
-| `permission.resolved`        | runner | running                                |
+| `permission.resolved`        | runner | running when no requests remain        |
 | `turn.completed`             | runner | ready                                  |
 | `agent.error`                | runner | unchanged                              |
-| `session.detached`           | runner | unchanged (stays stopping)             |
+| `session.detached`           | runner | stopping                               |
 | `session.history_incomplete` | server | unchanged                              |
 | `session.stopped`            | server | stopped (terminal)                     |
 | `session.crashed`            | server | crashed (terminal)                     |
@@ -122,6 +122,11 @@ A session's history is an append-only list of events, stored in
 
 A terminal status never changes. While `stopping`, only a terminal event
 changes the status.
+
+Permission state is folded by `(turnId, requestId)`. A matching resolution
+removes just that request. The session keeps `waiting_permission` and
+`needs_input` while requests remain open. The turn boundary clears its
+pending requests.
 
 The writer of an event also assigns its `seq`: the server for server events
 (it writes only while no runner owns the session), the runner for the
@@ -136,6 +141,25 @@ pull request and review events work (see "Branches, pushes and pull
 requests"). The orchestrator's events follow the same rule (see
 "Orchestrator agent"). What the server learns about a session that ended is
 kept in its own rows only: nothing is appended after a terminal event.
+
+### Stop and driver failure
+
+A stop request records the existing `session.detach` command. The API
+returns the current projection, and input is refused once the request is
+queued. `session.detached`, the runner's last event, changes the projected
+status and activity to `stopping`. Cleanup then records `session.stopped`.
+When the detach deadline expires, the server writes
+`session.history_incomplete` and the terminal outcome directly.
+
+A newly ingested fatal `agent.error` queues the same detach command with
+reason `driver_failed`. The runner can finish writing its turn and queued
+prompt cancellations before handing the sequence back. After drain or the
+deadline, the server appends `session.failed` with reason `driver_failed` and
+the recorded error message. The first detach request fixes the cleanup
+outcome. Older runners already copy the command's free-form reason to
+`session.detached`, so delivery needs no capability. All stored event
+payloads retain their original meaning, including fatal errors recorded
+before the server began scheduling this cleanup.
 
 ### Payload examples
 
@@ -627,9 +651,9 @@ turn ends with `error` without running the agent, see "Attachments").
 `setup_failed` (a Setup step failed or timed out; the agent never starts,
 fatal, see "Scripts") and `environment_unavailable` (the project's
 environment could not be fetched; neither the setup nor the agent starts,
-fatal, see "Environment"). A fatal error stops the
-driver and later prompts fail with `driver_unavailable`; it does not change
-the session status. Known secret values in the free-form content of any
+fatal, see "Environment"). A fatal error stops the driver and triggers the
+detach and failure sequence described in "Stop and driver failure".
+Known secret values in the free-form content of any
 event (text, titles, outputs, tool inputs with their property names) are
 replaced by `[redacted]` (runner and server); enum values and identifiers
 are never rewritten. A string with a maximum length (attachment names,
@@ -1434,7 +1458,7 @@ parses.
 | `effort`          | `null`           | `low`, `medium`, `high`, `xhigh`; null is "Default"                                          |
 | `approvalMode`    | `approve_for_me` | See "Approval modes"                                                                         |
 | `activity`        | `idle`           | Sidebar state, below                                                                         |
-| `lastActivityAt`  | `null`           | `ts` of the last event, or time of the last status change; null only from older servers      |
+| `lastActivityAt`  | `null`           | `ts` of the last event; null only from older servers                                         |
 | `pullRequest`     | `null`           | `SessionPullRequest`, see "Board"                                                            |
 | `automation`      | all off          | The toggles of "Session automation"                                                          |
 
@@ -1444,10 +1468,8 @@ applied it.
 
 ### Activity
 
-`activity` is projected like the status (`nextSessionActivity`), in the same
-transaction as the event; a status set without an event (`stopping`, on a
-stop request) applies with `event: null`. `foldSessionActivity` replays a
-whole log, for backfills.
+`activity` is projected alongside the status in the transaction that appends
+the event. `foldSessionActivity` replays the whole log to recover both values.
 
 | Status               | Activity                                                                                                                                                   |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2834,7 +2856,7 @@ WebSocket, answered by one `orchestrator.response` with the same
 | `list_workers`       | `includeArchived`                                                      | `workers` (newest first, at most 200), `truncated`                          |
 | `create_worker`      | `title`, `name`, `prompt`, `driver`, `model`, `effort`, `approvalMode` | `worker`                                                                    |
 | `message_worker`     | `workerSessionId`, `text`                                              | `worker`, `commandId` (the prompt queued for the worker)                    |
-| `stop_worker`        | `workerSessionId`                                                      | `worker` (`stopping`, or already ended)                                     |
+| `stop_worker`        | `workerSessionId`                                                      | `worker` (current projection at the time of the reply)                      |
 | `read_worker_output` | `workerSessionId`, `maxChars` (1 to 50,000)                            | `worker`, `entries` (oldest first, at most 200), `truncated`, `textOmitted` |
 
 - **A worker** (`OrchestratorWorker`, `toOrchestratorWorker`) is what the

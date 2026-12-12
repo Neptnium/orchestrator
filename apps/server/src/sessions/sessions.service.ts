@@ -48,6 +48,7 @@ import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-session.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -151,6 +152,7 @@ export class SessionsService {
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -756,7 +758,7 @@ export class SessionsService {
    *
    * @param actor - Owner.
    * @param sessionId - Session id.
-   * @returns The session, now `stopping` (or already terminal).
+   * @returns The session with its current event-projected state.
    * @throws NotFoundException when absent or not owned.
    */
   async stop(actor: Actor, sessionId: string): Promise<SessionDetail> {
@@ -806,28 +808,19 @@ export class SessionsService {
       locked.status === 'stopping'
     )
       return null;
-    await this.eventLog.setStatusWithoutEvent(tx, locked, 'stopping');
-    await this.commands.enqueue(tx, sandboxId, {
-      kind: 'session.detach',
-      sessionId,
-      reason: 'stop_requested',
-    });
-    await this.jobs.send(
-      'sandbox.stop',
-      { sandboxId, sessionId, reason: 'user' },
-      { db: tx, singletonKey: `stop:${sessionId}` },
-    );
+    if (!(await this.commands.requestStop(tx, sandboxId, sessionId, 'user'))) return null;
+    await this.notifications.clearSessionPermissions(tx, sessionId);
     return sandboxId;
   }
 
   /**
-   * Wakes the runner and session streams after a stop commits.
+   * Wakes the runner and signals notification readers after a stop request commits.
    * @param sessionId - Stopping session.
    * @param sandboxId - Sandbox with a queued detach.
    */
   notifyStopping(sessionId: string, sandboxId: string): void {
     this.commands.notify(sandboxId);
-    this.eventLog.notifyAppended(sessionId);
+    void this.notifications.signalSession(sessionId);
   }
 
   /**
@@ -1009,6 +1002,9 @@ export class SessionsService {
     body: Parameters<CommandsService['enqueue']>[2],
   ): Promise<CommandAccepted> {
     if (session.sandbox_id === null) throw new ConflictException('Session has no sandbox');
+    if (await this.commands.findDetach(this.db, session.id)) {
+      throw new ConflictException('Session is stopping');
+    }
     const command = await this.commands.enqueue(this.db, session.sandbox_id, body);
     this.commands.notify(session.sandbox_id);
     return { commandId: command.commandId };
@@ -1029,6 +1025,9 @@ export class SessionsService {
     const session = await this.requireOwned(actor, sessionId);
     if (!(ACCEPTS_INPUT as readonly string[]).includes(session.status)) {
       throw new ConflictException(`Session is ${session.status}`);
+    }
+    if (await this.commands.findDetach(this.db, sessionId)) {
+      throw new ConflictException('Session is stopping');
     }
     return session;
   }

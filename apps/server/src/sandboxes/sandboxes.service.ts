@@ -14,7 +14,7 @@ import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
@@ -265,6 +265,7 @@ export class SandboxesService {
         worker === undefined ||
         worker.status === 'stopping' ||
         isTerminalSessionStatus(worker.status) ||
+        (await this.commands.findDetach(tx, command.id)) !== undefined ||
         !isCurrent() ||
         !(await this.commands.settle(sandboxId, commandId, message, tx))
       ) {
@@ -333,7 +334,7 @@ export class SandboxesService {
 
   /**
    * Job handler: waits (bounded) for the runner to detach the session, then
-   * removes the container, keeps the volume and writes `session.stopped`.
+   * removes the container, keeps the volume and records the terminal outcome.
    *
    * @remarks
    * For a history budget failure the session has already ended. If the
@@ -362,8 +363,16 @@ export class SandboxesService {
         .select('status')
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', sandboxId)
+        .forUpdate()
         .executeTakeFirst();
-      if (session?.status !== (reason === 'history_budget' ? 'failed' : 'stopping')) return;
+      if (session === undefined) return;
+      const needsCleanup =
+        reason === 'history_budget'
+          ? session.status === 'failed'
+          : !isTerminalSessionStatus(session.status) &&
+            (session.status === 'stopping' ||
+              (await this.commands.findDetach(tx, sessionId)) !== undefined);
+      if (!needsCleanup) return;
       const other = await tx
         .selectFrom('sessions')
         .select('id')
@@ -410,13 +419,28 @@ export class SandboxesService {
           'The session was stopped before the runner confirmed it had sent everything; events may be missing.',
         );
       }
-      await this.eventLog.appendServerEvent(tx, sessionId, {
-        type: 'session.stopped',
-        payload: { reason },
-      });
+      if (reason === 'driver_failed') {
+        const error = await tx
+          .selectFrom('session_events')
+          .select(sql<string>`payload->>'message'`.as('message'))
+          .where('session_id', '=', sessionId)
+          .where('type', '=', 'agent.error')
+          .where(sql<boolean>`payload->'fatal' = 'true'::jsonb`)
+          .orderBy('seq', 'desc')
+          .executeTakeFirst();
+        await this.eventLog.appendServerEvent(tx, sessionId, {
+          type: 'session.failed',
+          payload: { reason, message: error?.message ?? 'Agent driver failed' },
+        });
+      } else {
+        await this.eventLog.appendServerEvent(tx, sessionId, {
+          type: 'session.stopped',
+          payload: { reason },
+        });
+      }
       await this.commands.cancelPendingForSession(tx, sessionId);
       if (attempt !== undefined) await this.jobs.complete(tx, attempt.job, attempt.signal);
-      return 'stopped';
+      return reason === 'driver_failed' ? 'failed' : 'stopped';
     });
     if (result === undefined) return;
     if (result === 'cleanup scheduled') {
@@ -424,10 +448,10 @@ export class SandboxesService {
       await this.notifySessions(sandboxId);
       return;
     }
-    if (result !== 'stopped') throw result.error;
+    if (typeof result !== 'string') throw result.error;
     this.bus.publish('sandbox.ended', { sandboxId });
     this.eventLog.notifyAppended(sessionId);
-    this.logger.info('session stopped', { sessionId, sandboxId });
+    this.logger.info('session ended', { sessionId, sandboxId, status: result });
   }
 
   /**
@@ -472,11 +496,7 @@ export class SandboxesService {
   }
 
   private async reconcileLifecycle(): Promise<void> {
-    const stops = await this.db
-      .selectFrom('sessions')
-      .select(['id', 'sandbox_id'])
-      .where('status', '=', 'stopping')
-      .execute();
+    const stops = await this.stoppingSessions(this.db).select(['id', 'sandbox_id']).execute();
     for (const { id, sandbox_id: sandboxId } of stops) {
       if (
         sandboxId === null ||
@@ -485,7 +505,9 @@ export class SandboxesService {
         continue;
       }
       try {
-        await this.stopForSession({ sandboxId, sessionId: id, reason: 'user' });
+        const request = await this.commands.findDetach(this.db, id);
+        const reason = request?.reason === 'driver_failed' ? 'driver_failed' : 'user';
+        await this.stopForSession({ sandboxId, sessionId: id, reason });
       } catch (error) {
         this.logger.warn('stop reconciliation failed', { sandboxId, error: String(error) });
       }
@@ -524,14 +546,30 @@ export class SandboxesService {
   }
 
   private async hasStoppingSession(tx: Tx, sandboxId: string): Promise<boolean> {
-    const row = await tx
-      .selectFrom('sessions')
+    const row = await this.stoppingSessions(tx)
       .select('id')
       .where('sandbox_id', '=', sandboxId)
-      .where('status', '=', 'stopping')
       .limit(1)
       .executeTakeFirst();
     return row !== undefined;
+  }
+
+  private stoppingSessions(db: DbOrTx) {
+    return db
+      .selectFrom('sessions')
+      .where('status', 'not in', TERMINAL_STATUSES)
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'stopping'),
+          eb.exists(
+            eb
+              .selectFrom('runner_commands')
+              .select('id')
+              .whereRef('session_id', '=', 'sessions.id')
+              .where('kind', '=', 'session.detach'),
+          ),
+        ]),
+      );
   }
 
   /**
@@ -744,16 +782,10 @@ export class SandboxesService {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const detach = await this.db
-      .selectFrom('runner_commands')
-      .select('created_at')
-      .where('session_id', '=', sessionId)
-      .where('kind', '=', 'session.detach')
-      .orderBy('position', 'desc')
-      .executeTakeFirst();
+    const detach = await this.commands.findDetach(this.db, sessionId);
     const deadline =
       (detach?.created_at.getTime() ?? Date.now()) + this.config.sandbox.stopTimeoutSeconds * 1000;
-    while (Date.now() < deadline) {
+    for (;;) {
       signal?.throwIfAborted();
       const detached = await this.db
         .selectFrom('session_events')
@@ -762,6 +794,7 @@ export class SandboxesService {
         .where('type', '=', 'session.detached')
         .executeTakeFirst();
       if (detached !== undefined) return true;
+      if (Date.now() >= deadline) break;
       const sandbox = await this.find(sandboxId);
       if (sandbox === undefined || !sandbox.runner_connected) {
         // Nobody to wait for (never connected, or gone): give a reconnecting runner a moment.

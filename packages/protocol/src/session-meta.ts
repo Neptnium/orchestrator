@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { EventBody } from './events.js';
-import { nextSessionStatus, type SessionStatus } from './status.js';
+import { nextSessionStatus, trackSessionPermissions, type SessionStatus } from './status.js';
 
 /*
  * Session metadata shared by the sidebar, the board and the API: role,
@@ -70,13 +70,12 @@ export type SessionActivity = z.infer<typeof SessionActivitySchema>;
 export const INITIAL_SESSION_ACTIVITY: SessionActivity = 'starting';
 
 /**
- * Computes the activity state after a status change or an event.
+ * Computes the activity state after an event.
  *
  * @remarks
  * A projection like {@link nextSessionStatus}: the server stores it with
  * the status, in the same transaction as the event, and moves
- * `lastActivityAt` to the event's `ts`. Pass `event: null` for a status
- * the server sets without an event (a stop request sets `stopping`).
+ * `lastActivityAt` to the event's `ts`.
  *
  * The status decides, except while `provisioning` and `ready`:
  * - `provisioning`: a fatal `agent.error` gives `failed` (the driver could
@@ -88,7 +87,7 @@ export const INITIAL_SESSION_ACTIVITY: SessionActivity = 'starting';
  *
  * @param previous - Activity before the change.
  * @param status - Session status after the change (after the event, if any).
- * @param event - The event applied, or null.
+ * @param event - The event applied, or null for a legacy migration.
  * @returns Activity after the change.
  */
 export function nextSessionActivity(
@@ -125,9 +124,7 @@ export function nextSessionActivity(
  * Folds a whole event log into the status and activity it ends with.
  *
  * @remarks
- * For backfilling the activity of sessions created before it was stored,
- * and for tests. A status set without an event (`stopping`) is not in the
- * log: apply it afterwards with `nextSessionActivity(activity, status, null)`.
+ * This is the same projection applied as events are stored.
  *
  * @param events - Event bodies, in seq order.
  * @returns The status and activity after the last event.
@@ -138,8 +135,10 @@ export function foldSessionActivity(events: readonly EventBody[]): {
 } {
   let status: SessionStatus = 'provisioning';
   let activity = INITIAL_SESSION_ACTIVITY;
+  const pending = new Set<string>();
   for (const event of events) {
-    status = nextSessionStatus(status, event.type);
+    trackSessionPermissions(pending, event);
+    status = nextSessionStatus(status, event.type, pending.size > 0);
     activity = nextSessionActivity(activity, status, event);
   }
   return { status, activity };

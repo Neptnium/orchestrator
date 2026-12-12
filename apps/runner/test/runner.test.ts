@@ -159,7 +159,7 @@ describe('attach and turns', () => {
     expectCompleteLog(h.storage, sessionId);
   });
 
-  it('reports an unavailable driver as a fatal agent.error, and fails prompts', async () => {
+  it('reports an unavailable driver as fatal and cancels queued prompts on detach', async () => {
     // F24: independent of what is installed. The production driver factory is
     // used, so the real Codex driver tries to start `codex`; the test setup
     // redirects that spawn to a missing path (the "not installed" case). As a
@@ -196,9 +196,21 @@ describe('attach and turns', () => {
     });
     const error = await h.nth(sessionId, 'agent.error');
     expect(error.payload).toMatchObject({ code: 'driver_unavailable', fatal: true, turnId: null });
-    h.server.sendCommand(promptCommand(sessionId));
-    const completed = await h.nth(sessionId, 'turn.completed');
-    expect(completed.payload.stopReason).toBe('error');
+    const queued = promptCommand(sessionId);
+    h.server.sendCommand(queued);
+    await h.nth(sessionId, 'user.message');
+    h.server.sendCommand({
+      kind: 'session.detach',
+      commandId: randomUUID(),
+      sessionId,
+      reason: 'driver_failed',
+    });
+    expect((await h.nth(sessionId, 'prompt.cancelled')).payload).toEqual({
+      commandId: queued.commandId,
+      reason: 'detached',
+    });
+    expect((await h.nth(sessionId, 'session.detached')).payload.reason).toBe('driver_failed');
+    expect(h.storage.ofType(sessionId, 'turn.started')).toHaveLength(0);
     expect(h.storage.ofType(sessionId, 'session.ready')).toHaveLength(0);
     expectCompleteLog(h.storage, sessionId);
   }

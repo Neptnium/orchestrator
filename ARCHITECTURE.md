@@ -111,11 +111,12 @@ belongs to the sandbox.
    `/api/sessions/:id/permissions/:requestId`; it travels as a command; the
    runner resolves the driver's pending request and emits
    `permission.resolved`.
-8. **Stop.** `POST /api/sessions/:id/stop` marks the session `stopping`,
-   stores a `detach` command and enqueues `sandbox.stop`. The runner cancels
-   any turn, emits its final `session.detached` event, the job waits for it
-   (bounded), removes the container (the volume is kept until Delete), and
-   writes `session.stopped`.
+8. **Stop.** `POST /api/sessions/:id/stop` stores a `detach` command and
+   enqueues `sandbox.stop`. The command fences new input. The runner cancels
+   any turn and emits its final `session.detached` event, which projects
+   `stopping`. The job waits for it (bounded), removes the container (the
+   volume is kept until Delete), and writes `session.stopped`. A fatal driver
+   error uses the same drain and cleanup path and ends with `session.failed`.
 9. **Crash.** The sandbox monitor inspects running sandboxes every few seconds.
    A container that exited or was OOM-killed marks the sandbox `crashed` and
    writes `session.crashed {reason, exitCode, oomKilled}` to each of its
@@ -594,7 +595,7 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F13 (rest)** Docker can complete an already accepted mutation after its client request is cancelled. A late mutation can race with reconciliation because container names are reused across provision attempts.
 - **F14 (rest)** A cancel timeout fails the session's agent. A follow-up should restart the driver and resume the agent session. On POSIX, descendants that leave the agent's process group can survive until the sandbox stops. On Windows, cleanup signals the direct child.
 - **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
-- **F19** Session status is not a full projection of history: stopping and fatal driver errors are not events, and one resolved permission sets `running` while others may wait.
+- **F19 (historical)** A fatal error already stored before failure cleanup was introduced keeps its original history; the server schedules cleanup when it first ingests a fatal error.
 - **F10 (rest)** The writer fence is in server memory (one server instance), and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored (two live runner processes sharing one token) treats that event as acknowledged and never sends it.
 - **F23 (rest)** Claude records unfinished tools on cancelled or refused turns as `failed`. Distinct tool outcomes for cancellation and refusal would require extending `tool.result.status`.
 

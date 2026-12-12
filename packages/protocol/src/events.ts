@@ -642,9 +642,9 @@ export const EventPayloadSchemas = {
     oomKilled: z.boolean(),
     message: z.string(),
   }),
-  /** Written by the server when the session could not start (provisioning failed). Terminal. */
+  /** Written by the server when provisioning or the session's driver fails. Terminal. */
   'session.failed': z.object({
-    reason: z.enum(['provision_failed', 'runner_timeout', 'protocol_error']),
+    reason: z.enum(['provision_failed', 'runner_timeout', 'protocol_error', 'driver_failed']),
     message: z.string(),
   }),
 } as const;

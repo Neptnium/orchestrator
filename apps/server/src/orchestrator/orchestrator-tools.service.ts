@@ -303,6 +303,9 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     const caller = this.authorize(session, op, worker);
     // Allowed means the worker exists; said again for the type.
     if (worker === undefined) throw new ToolRefusal('not_found');
+    if (op === 'message_worker' && (await this.commands.findDetach(db, worker.id))) {
+      throw new ToolRefusal('worker_closed');
+    }
     return { caller, worker };
   }
 
@@ -456,6 +459,8 @@ export class OrchestratorToolsService implements OnModuleDestroy {
           if (stored !== null) throw new Replayed(stored);
           const current = await this.findSession(tx, caller.id, true);
           if (current === undefined) throw new ToolRefusal('session_closed');
+          if (await this.commands.findDetach(tx, current.id))
+            throw new ToolRefusal('session_closed');
           this.authorize(
             current,
             'create_worker',
@@ -545,6 +550,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
       if (stored !== null) return { result: stored, sandboxId: null };
       const current = await this.findSession(tx, session.id, true);
       if (current === undefined) throw new ToolRefusal('session_closed');
+      if (await this.commands.findDetach(tx, current.id)) throw new ToolRefusal('session_closed');
       const { caller, worker } = await this.reach(
         tx,
         current,
@@ -599,7 +605,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
    * @param session - The asking session's row.
    * @param requestId - The request id.
    * @param request - The request.
-   * @returns The answer: the worker, `stopping` or already ended.
+   * @returns The worker with its current event-projected state.
    */
   private async stopWorker(
     session: SessionSummaryRow,
@@ -607,6 +613,7 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     request: Extract<OrchestratorToolRequest, { op: 'stop_worker' }>,
   ): Promise<OrchestratorToolResult> {
     const { caller } = await this.reach(this.db, session, 'stop_worker', request.workerSessionId);
+    if (await this.commands.findDetach(this.db, caller.id)) throw new ToolRefusal('session_closed');
     const stopped = await this.sessions
       .stop({ id: caller.owner_id }, request.workerSessionId)
       .catch((error: unknown) => {
