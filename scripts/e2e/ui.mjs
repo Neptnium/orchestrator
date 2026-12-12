@@ -149,9 +149,9 @@ async function desktop() {
   await expect(queuedBubble).toHaveCount(0);
   const reply = `You asked: ${queued}. I'll look at the workspace first.`;
   const turnOrder = main.getByRole('listitem').filter({
-    hasText: new RegExp(`^Worked for|^You asked: ${queued}`),
+    hasText: new RegExp(`^Worked for|^(You: |You asked: )${queued}`),
   });
-  await expect(turnOrder).toHaveText([/^Worked for/, /^Worked for/, reply]);
+  await expect(turnOrder).toHaveText([/^Worked for/, /^Worked for/, `You: ${queued}`, reply]);
   await button(permission(main), 'Allow').click();
   await expect(main.getByText(summary)).toHaveCount(3);
   await expect(row).toHaveAccessibleName(/\bIdle\b/);
