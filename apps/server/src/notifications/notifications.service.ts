@@ -210,20 +210,28 @@ export class NotificationsService {
 
   /**
    * Finds the user's notification for the permission request a worker is waiting on.
+   *
+   * @remarks
+   * A request made while the worker's `needs_input` notification was unread
+   * has no row of its own (SEC-09): the unread one stands for it.
+   *
    * @param tx - Transaction queuing the worker's notice.
    * @param wait - Worker and permission request identifiers.
    * @returns The notification ID, or null if there is no visible row.
    */
   async needsInputNotificationId(tx: Tx, wait: WorkerPermissionWait): Promise<string | null> {
-    const row = await tx
+    const rows = tx
       .selectFrom('notifications')
       .select('id')
       .where('user_id', '=', wait.ownerId)
       .where('session_id', '=', wait.workerSessionId)
-      .where('type', '=', 'needs_input')
+      .where('type', '=', 'needs_input');
+    const own = await rows
       .where('dedupe_key', '=', permissionKey(wait.workerSessionId, wait.turnId, wait.requestId))
       .executeTakeFirst();
-    return row?.id ?? null;
+    if (own !== undefined) return own.id;
+    const unread = await rows.where('read_at', 'is', null).executeTakeFirst();
+    return unread?.id ?? null;
   }
 
   /**
@@ -396,9 +404,27 @@ export class NotificationsService {
     const userId = session.owner_id;
     // Serialize inserts for one user so simultaneous sources cannot exceed the cap.
     await tx.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().execute();
+    if (input.subject.type === 'needs_input') {
+      // SEC-09: one unread `needs_input` per session. While the owner has not
+      // read it, the session is already known to wait: a further request adds
+      // no row, receipt or push.
+      const unread = await tx
+        .selectFrom('notifications')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .where('type', '=', 'needs_input')
+        .where('read_at', 'is', null)
+        .executeTakeFirst();
+      if (unread !== undefined) return null;
+    }
     const receipt = await tx
       .insertInto('notification_receipts')
-      .values({ user_id: userId, type: input.subject.type, dedupe_key: input.dedupeKey })
+      .values({
+        user_id: userId,
+        type: input.subject.type,
+        dedupe_key: input.dedupeKey,
+        session_id: session.id,
+      })
       .onConflict((conflict) => conflict.doNothing())
       .returning('user_id')
       .executeTakeFirst();

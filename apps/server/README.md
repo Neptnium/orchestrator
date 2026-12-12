@@ -415,10 +415,11 @@ migration require manual cleanup.
 Anything in a sandbox holds its runner token, so the server bounds the rows
 and times a runner's events produce. Compose exposes the same settings.
 
-| Variable                         | Default | Scope                                                            |
-| -------------------------------- | ------: | ---------------------------------------------------------------- |
-| `ORCH_RUNNER_CLOCK_SKEW_SECONDS` |   `300` | How far ahead of the server's clock a runner event's `ts` may be |
-| `ORCH_USAGE_ACCOUNTS_PER_DRIVER` |    `10` | Usage readings (account labels) kept per user and driver         |
+| Variable                           | Default | Scope                                                            |
+| ---------------------------------- | ------: | ---------------------------------------------------------------- |
+| `ORCH_RUNNER_CLOCK_SKEW_SECONDS`   |   `300` | How far ahead of the server's clock a runner event's `ts` may be |
+| `ORCH_USAGE_ACCOUNTS_PER_DRIVER`   |    `10` | Usage readings (account labels) kept per user and driver         |
+| `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` |    `10` | Push subscriptions kept per user, the newest                     |
 
 An event stamped later than that fails its session, as the history budget
 does: the server stores the events before it, records `session.failed`
@@ -440,6 +441,21 @@ per user and driver, in the order that replaces a snapshot (event time, seq,
 session), in the transaction that stores them. A flood of invented accounts can
 push an honest one out until it reports again; it cannot grow the table.
 Existing rows over the limit go at the user's next reading for that driver.
+
+A runner also chooses the request id of each `permission.requested`. A session
+has at most one unread `needs_input` notification: while the owner has not read
+it, a further request adds no row, no receipt and no push (the session is
+already known to wait); the orchestrator's notice about such a request links the
+unread one. Once it is read, or its request resolved, the next request raises a
+new one. Each subscription gets one push per notification, so registering a
+push subscription beyond `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` drops the user's
+oldest (by registration). Notification receipts (which make a notification
+appear once even after it was cleared) record their session and are deleted
+with it. The migration marks all but the newest unread `needs_input` of a
+session read, and gives existing receipts their session where it can be known:
+from a permission receipt's key, or from its notification while it is shown.
+Permission receipts of deleted sessions are deleted; other receipts whose
+notification is gone keep no session and stay.
 
 ## Pull requests
 

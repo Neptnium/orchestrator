@@ -2765,6 +2765,8 @@ and is a row the server owns (`packages/protocol/src/notifications.ts`):
 | `ci_failed`        | the checks of a session's pull request fail (head commit)                      | "CI failed on PR #90", "A check failed. The agent is fixing it." when a fix prompt was sent         |
 | `pr_opened`        | a pull request is opened through the product (pull request; not when detected) | "PR #96 opened", "A worker opened a pull request against main."                                     |
 
+- A session has at most one unread `needs_input` notification: a
+  permission request made while it is unread adds none (and no push).
 - The texts are written by the server when the notification is created
   (`notificationText`, `notificationContext`) and never change: a title of
   at most 200 characters, a description of 500, a context line of 300
@@ -2824,7 +2826,9 @@ proxies from closing the stream.
   `endpoint` is `https` with a domain name and no credentials; `p256dh` the
   browser's public key; `auth` its 16-byte authentication secret. 201 with
   `{ id, createdAt }`: no response ever returns an endpoint or a key. The
-  same endpoint again replaces its keys. The server posts to the endpoint,
+  same endpoint again replaces its keys. The server keeps the newest
+  `ORCH_PUSH_SUBSCRIPTIONS_PER_USER` (10 by default) subscriptions of a user:
+  registering one more drops the oldest. The server posts to the endpoint,
   so it must also refuse one that resolves to a private address.
 
 - `POST /api/push/unsubscribe` with `{ "endpoint": … }` removes it. 204,

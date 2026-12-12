@@ -1,12 +1,21 @@
 import { type Kysely, sql } from 'kysely';
 
 /**
- * SEC-09: removes what a runner clock ahead of the server's planted before
- * ingest refused such events. A usage reading stamped in the future would
- * never be replaced by an honest one, so it is deleted (the next reading
- * recreates the row); a `last_activity_at` in the future becomes now. Uses
- * the default allowed skew of `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (5 minutes).
- * The events themselves stay as stored: `session_events` is append-only.
+ * SEC-09: bounds what one sandbox could make the server keep, and repairs
+ * what it may already have planted.
+ *
+ * - A usage reading stamped in the future would never be replaced by an
+ *   honest one, so it is deleted (the next reading recreates the row); a
+ *   `last_activity_at` in the future becomes now. Uses the default allowed
+ *   skew of `ORCH_RUNNER_CLOCK_SKEW_SECONDS` (5 minutes). The events stay as
+ *   stored: `session_events` is append-only.
+ * - One unread `needs_input` notification per session: the newest is kept
+ *   unread, the others are marked read.
+ * - Notification receipts get the session they are about and are deleted
+ *   with it. Permission receipts name their session in their key; others take
+ *   it from their notification while it is shown, and stay without one
+ *   otherwise. Permission receipts of a deleted session are deleted.
+ *
  * @param db - Database to migrate.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
@@ -17,12 +26,45 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     update sessions set last_activity_at = now()
     where last_activity_at > now() + interval '5 minutes'
   `.execute(db);
+  await sql`
+    update notifications set read_at = clock_timestamp()
+    where type = 'needs_input' and read_at is null and session_id is not null
+      and id not in (
+        select distinct on (session_id) id from notifications
+        where type = 'needs_input' and read_at is null and session_id is not null
+        order by session_id, position desc
+      )
+  `.execute(db);
+  await sql`
+    alter table notification_receipts
+      add column session_id uuid references sessions (id) on delete cascade
+  `.execute(db);
+  await sql`
+    create index notification_receipts_session_idx on notification_receipts (session_id)
+  `.execute(db);
+  // Permission keys are JSON.stringify([sessionId, turnId, requestId]).
+  await sql`
+    update notification_receipts receipt set session_id = session.id
+    from sessions session
+    where receipt.type = 'needs_input' and receipt.dedupe_key like '["%'
+      and session.id::text = substring(receipt.dedupe_key from 3 for 36)
+  `.execute(db);
+  await sql`
+    update notification_receipts receipt set session_id = notification.session_id
+    from notifications notification
+    where receipt.session_id is null and notification.session_id is not null
+      and notification.user_id = receipt.user_id and notification.type = receipt.type
+      and notification.dedupe_key = receipt.dedupe_key
+  `.execute(db);
+  await sql`
+    delete from notification_receipts where type = 'needs_input' and session_id is null
+  `.execute(db);
 }
 
 /**
- * Nothing to undo: the deleted readings and the replaced times are not restored.
- * @param _db - Database to migrate back.
+ * Removes the receipts' session column. The repaired rows are not restored.
+ * @param db - Database to migrate back.
  */
-export async function down(_db: Kysely<unknown>): Promise<void> {
-  // Intentionally empty.
+export async function down(db: Kysely<unknown>): Promise<void> {
+  await sql`alter table notification_receipts drop column session_id`.execute(db);
 }
