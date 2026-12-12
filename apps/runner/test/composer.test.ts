@@ -41,6 +41,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'scripts',
     'environment',
     'command.receipts',
+    'agent_credential.fetch',
     'artifacts',
     'orchestrator.tools',
   ]);

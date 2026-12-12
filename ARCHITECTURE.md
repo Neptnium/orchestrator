@@ -475,13 +475,38 @@ session and eight requests waiting per runner connection.
   - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
 - **Agent credentials**: none stored by the server. `CLAUDE_CODE_OAUTH_TOKEN`
   comes from the server's environment (compose loads `.env.secrets`) and is
-  passed only to sandboxes of `claude-code` sessions, only as container
-  environment at creation. The runner passes it directly to the Claude
-  adapter and filters it from ordinary child environments. Any process in a
-  Claude sandbox can still read the operator's token via `/proc`, even
-  without sudo. Codex logs in with a device code inside its sandbox and
-  keeps its credentials on the sandbox volume; the device code is shown in
-  the session history on purpose. See docs/real-agents.md.
+  never in a container's environment (`docker inspect` does not show it).
+  The server serves it on demand behind one interface
+  (`AgentCredentialProvider`, today `EnvAgentCredentialProvider`): before
+  the runner runs Setup and starts the agent of a `claude-code` session, it
+  asks the agent credential route with its runner token, for a session
+  attached to its sandbox. The answer is sealed (X25519, HKDF-SHA256,
+  AES-256-GCM, bound to the session and request) to a key pair the server
+  creates with each container: the private half only in the container's
+  environment, delivered like the runner token, the public half on the
+  sandbox row (a new container gets a new pair). The server never trusts a
+  key from a request, so no other container on the sandbox network, whether
+  it listens or rewrites traffic, can open a credential response or have one
+  sealed to its own key. The WebSocket commands are not authenticated end to
+  end, though: a container able to rewrite traffic (raw sockets) could
+  inject commands into a ready runner, whose agent can read its own
+  credential, so sandboxes created before the `NET_RAW` drop must be stopped
+  before the upgraded server starts (docs/real-agents.md, "Upgrading"). The
+  rest of the runner channel (the runner token, events, commands, git credentials, environment
+  values) is still clear text on the internal Docker network. The runner
+  opens the answer, registers it for redaction before any Setup output is
+  captured, and sets it in the agent process's environment only. It keeps it
+  in memory: never in its own environment, its store, a log line or an
+  event, and git, the credential helper, scripts, cues and the browser never
+  get it. A runner that does this announces `agent_credential.fetch`; in a
+  sandbox the server provisioned with a key, a `claude-code` session is never
+  attached to an older one (it fails with "rebuild the agents image"). Accepted risk: the agent and the commands it
+  runs share one user (with passwordless sudo), so they can still read the
+  token from the agent process, or the key from the container's
+  environment, via `/proc`. Codex logs in with a device code inside its
+  sandbox and keeps its credentials on the sandbox volume; the device code
+  is shown in the session history on purpose. See docs/real-agents.md and
+  docs/protocol.md, "Agent credential".
 - **Git host credentials**: the GitHub App private key and webhook secret
   come from the server's environment and stay in the server. The key only
   signs JWTs that live nine minutes and obtain installation access tokens;
@@ -651,6 +676,10 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   tools in remote sandboxes.
 - Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,
   and the trade-off between sudo and `no-new-privileges`.
+- TLS for the runner channel (WebSocket and runner HTTP routes): today only
+  the agent credential is encrypted on the sandbox network; the runner
+  token, events, git credentials and environment values travel in clear on
+  the internal Docker network.
 - Scheduled and event-triggered automations (pg-boss cron), session handoff,
   dev-server preview, team features (audit log, budgets,
   policies), Redis EventBus for several server instances, S3 BlobStore,

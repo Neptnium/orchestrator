@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  type AgentCredentialRequest,
   type BrowserRequest,
   type BrowserRpcResult,
   EventChunkAssembler,
@@ -98,6 +99,18 @@ export class ServerStorage {
   environmentHandler?: (
     sessionId: string,
     body: RunnerEnvironmentRequest,
+  ) => CredentialAnswer | Promise<CredentialAnswer>;
+  // Agent credential requests received, in order (never the credential answered).
+  readonly agentCredentialRequests: Array<{
+    sessionId: string;
+    authorized: boolean;
+    body: AgentCredentialRequest;
+  }> = [];
+  // Answers the agent credential route; absent: no credential (a session
+  // whose driver needs none), as the real server answers.
+  agentCredentialHandler?: (
+    sessionId: string,
+    body: AgentCredentialRequest,
   ) => CredentialAnswer | Promise<CredentialAnswer>;
   readonly orchestratorRequests: OrchestratorRequestMessage[] = [];
   orchestratorHandler?: (
@@ -379,6 +392,34 @@ export class FakeServer {
     const handler = this.storage.credentialHandler;
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
+    const agentCredential = /^\/api\/runner\/sessions\/([^/]+)\/agent-credential$/.exec(route);
+    if (agentCredential && req.method === 'POST') {
+      const sessionId = agentCredential[1]!;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as AgentCredentialRequest;
+      const authorized = req.headers.authorization === `Bearer ${this.options.token}`;
+      this.storage.agentCredentialRequests.push({ sessionId, authorized, body });
+      const answer = !authorized
+        ? {
+            status: 401,
+            body: {
+              statusCode: 401,
+              error: 'Unauthorized',
+              message: 'Missing or invalid runner token',
+              code: 'unauthorized',
+              requestId: body.requestId,
+            },
+          }
+        : this.storage.agentCredentialHandler === undefined
+          ? { status: 200, body: { requestId: body.requestId, sealed: null } }
+          : await this.storage.agentCredentialHandler(sessionId, body);
+      res
+        .writeHead(answer.status, {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        })
+        .end(JSON.stringify(answer.body));
+      return;
+    }
     const environment = /^\/api\/runner\/sessions\/([^/]+)\/environment$/.exec(route);
     if (environment && req.method === 'POST') {
       const sessionId = environment[1]!;

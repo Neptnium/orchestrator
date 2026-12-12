@@ -3,11 +3,11 @@
 Sessions choose a driver when they are created (`driver` in
 `POST /api/sessions`, or the "Agent" select in the web app):
 
-| Driver           | Agent                                                           | Protocol                                              | Credential                                                 |
-| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------- |
-| `fake` (default) | scripted demo                                                   | none                                                  | none                                                       |
-| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`       |
-| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | ChatGPT subscription, device-code login inside the sandbox |
+| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                            |
+| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                  |
+| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, in the server environment, fetched by the runner at agent start |
+| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | ChatGPT subscription, device-code login inside the sandbox                                                            |
 
 Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
 `agents`, tag `orch-sandbox-agents:local`), which adds both CLIs at pinned
@@ -82,18 +82,98 @@ scripts/real-claude-check.sh
 
 ### How the token travels
 
-`.env.secrets` → server container environment (compose `env_file`) → the
-server passes `CLAUDE_CODE_OAUTH_TOKEN` in the container environment of
-sandboxes whose session uses `claude-code`, and only those, at creation → the
-runner hands it to the adapter, which hands it to Claude Code. It is never
-stored in the database, never sent to the browser and never in an image. Fake
-and Codex sandboxes do not receive it. The runner filters it and the runner
-token from ordinary child environments. Inside a Claude sandbox, any agent,
-tool or shell process can still read both values from the initial environment
-of Docker's init or the runner via `/proc`, even without sudo. The server and
-runner redact the Claude token's exact value in logs, stored event text and
-outgoing runner frames. A tool can still expose it in a transformed form.
-Anyone with Docker inspect access to the container can also read both values.
+`.env.secrets` → server container environment (compose `env_file`) → read
+by the server on demand, never put in a sandbox's environment:
+
+1. The sandbox container's environment does not hold it: `docker inspect`
+   of a sandbox shows the runner token and the sandbox's own key
+   (`ORCH_AGENT_CREDENTIAL_KEY`, made by the server for that container),
+   never the Claude token.
+2. Before the runner runs Setup and starts the agent of a `claude-code`
+   session (at attach, and again after a runner restart), it asks the server
+   for the session's agent credential over its authenticated route
+   (`POST /api/runner/sessions/:id/agent-credential` with the runner token,
+   see [docs/protocol.md, "Agent credential"](protocol.md#agent-credential)).
+   The server answers the token sealed to the sandbox's key (X25519 and
+   AES-256-GCM); it keeps only the public half of that key.
+3. The runner opens it with the private half, registers it for redaction
+   (before any Setup output is captured), and sets it in the environment of
+   the adapter process, and of no other process; the adapter hands it to
+   Claude Code. The runner keeps it in memory only: never in its own
+   environment, its session store, a file, a log line or an event. Git, the
+   credential helper, Setup and Cleanup scripts, command cues and the
+   browser never receive it.
+
+Fake and Codex sessions get no credential from the server. The token is never
+stored in the database, never sent to the browser and never in an image. The
+server and the runner redact its exact value in logs, stored event text and
+outgoing runner frames; a tool can still expose it in a transformed form.
+
+The runner channel is plain `http://` by default, on a network the sandboxes
+share. The seal protects the credential response: the sandbox's private key
+never crosses the network, so another container on it, whether it only
+listens or rewrites traffic, cannot open a captured answer or have one sealed
+to a key of its own. It does not protect the rest of the runner channel: the
+runner token, events, git credentials, project environment values and the
+server's WebSocket commands are clear text on that internal Docker network,
+and a container able to rewrite traffic could inject commands into a ready
+runner, whose agent can read its own credential. Rewriting traffic takes raw
+sockets: no sandbox created since `NET_RAW` was dropped (#60) has them, and
+older ones must be stopped before the upgraded server starts (see
+"Upgrading"). TLS for the runner channel is planned.
+
+What remains, an accepted risk for a single owner in Manual permission mode
+(the same exposure as running the CLI on your own machine): Claude Code and
+every command it runs share the sandbox's `agent` user, which has passwordless
+sudo, so a tool or shell process of the agent can read the token from the
+adapter's environment (`/proc/<pid>/environ`), or the sandbox's key from the
+container's first process, and anyone who can `docker inspect` or `docker
+exec` the sandbox can too.
+
+If the server has no token when an agent starts (it was removed and the
+server restarted), the route answers `not_configured` and the session fails
+with "CLAUDE_CODE_OAUTH_TOKEN is not configured on the server" (a fatal
+`agent.error`, code `agent_credential_missing`). A new token reaches a
+running session at its next agent start: restart the session after changing
+it.
+
+### Upgrading
+
+From a version that passed the Claude token in the container environment,
+before you start the upgraded server:
+
+1. **Rebuild the agents image** (required). The runner is baked into it, and
+   an older image's runner only reads the token from the container
+   environment, which the server no longer sets. The upgraded server refuses
+   to start a Claude Code session on such a runner: the session fails with a
+   reason that says to rebuild the agents image. `--profile agents up
+--build` (as in "Run a real Claude Code session") rebuilds it; if
+   `ORCH_SANDBOX_AGENTS_IMAGE` names a prebuilt or pinned image, replace it
+   with one built from the same version as the server.
+2. **Stop the sessions whose sandbox predates the `NET_RAW` drop (#60)**
+   (required). Such a container keeps raw sockets until it is recreated
+   (Docker applies capabilities at creation). It cannot open a credential
+   response, which is sealed to each sandbox's own key, but it could rewrite
+   the clear-text WebSocket commands of a ready Claude runner, whose agent
+   can read its own token. Stop them (Stop removes the container) while the
+   old server still runs, and start new sessions after the upgrade. To list
+   the running sandboxes that still have raw sockets (no `NET_RAW` in their
+   dropped capabilities):
+
+   ```bash
+   docker ps -q --filter label=orch.managed=true --filter label=orch.sandbox.id \
+     | xargs -r docker inspect --format '{{.Name}} {{.HostConfig.CapDrop}}' \
+     | grep -v NET_RAW
+   ```
+
+   The upgraded server must not start while this prints anything.
+
+Claude sessions whose sandbox was created before the upgrade, but after #60
+(so without raw sockets), keep working until they stop, including one whose
+attach was still pending: the old server put the token in their container
+environment, their runner reads it there, and the upgraded server attaches
+it as before (it refuses an old runner only in a sandbox it provisioned
+itself, with a key).
 
 ## Plug in your Codex subscription
 

@@ -306,7 +306,7 @@ export class CodexDriver implements AgentDriver {
         ctx.workdir,
         agentEnvironment(
           this.options.env ?? globalThis.process.env,
-          { ...ctx.env, CODEX_HOME: codexHome },
+          { ...ctx.env, CODEX_HOME: codexHome, ...ctx.credential },
           ['OPENAI_API_KEY', 'CODEX_API_KEY'],
         ),
         ctx.agentStopGraceMs,

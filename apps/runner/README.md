@@ -35,8 +35,9 @@ for the wire format.
     `git clone` of `repoUrl` into `workspace/<repo name>`, 5 min timeout,
     no prompts, no shell, git credentials through the runner, see "Git"; git clones into `.<repo name>.partial` and the runner renames it once complete, so a clone interrupted by a crash is redone, never reused),
     emits `workspace.cloning` / `workspace.ready`, checks out the session's
-    `branch` when the command has one (`branch.created`), starts the driver
-    and emits `session.ready`. A failed
+    `branch` when the command has one (`branch.created`), fetches the agent
+    credential (see "Agent credential"), starts the driver and emits
+    `session.ready`. A failed
     clone is a non-fatal `agent.error` (`clone_failed`); the session continues
     with the empty workspace. An unavailable driver is a fatal `agent.error`
     (`driver_unavailable`). A driver that misses its startup deadline
@@ -81,22 +82,29 @@ holds them in memory. An unavailable environment ends startup with
 `environment_unavailable`.
 Values shorter than the protocol's redaction minimum cannot be masked.
 
-Setup runs in the prepared checkout before the agent starts. Each step
-produces `script.started` and `script.finished`; the runner uses those
-events to resume an interrupted step and skip previously successful steps.
-A failure blocks agent startup. On detach, Cleanup runs after the driver
-closes and continues past individual failures. An interrupted Cleanup ends
-when the runner stops.
+## Agent credential
 
-A command cue uses the same shell executor. One cue can run at a time per
-session and can be stopped by the user. Commands run in `/bin/sh` with
-empty stdin. They inherit the sandbox environment with credentials and
-runner internals removed, then get the project variables and
-`ORCH_WORKTREE`, `ORCH_PROJECT_ROOT` and `ORCH_BRANCH`. At the deadline the runner signals
-the process group with SIGTERM and gives it ten seconds before SIGKILL.
-The runner captures a redacted tail of up to 1 Mi characters and sends it
-in `script.finished`, where the server can offload a long result as it
-does for tools.
+The runner announces `agent_credential.fetch`. Before Setup, each time it
+prepares a session's agent (attach, restart recovery), it asks the server for
+the agent credential (`runnerAgentCredentialPath`, with the runner token,
+10-second deadline per attempt, up to three attempts within the agent's
+startup deadline). The answer is sealed to the sandbox's key
+(`ORCH_AGENT_CREDENTIAL_KEY`, an X25519 private key the server put in the
+container's environment; the runner removes it from its own environment at
+start), so the plain runner channel never carries the credential in clear.
+The runner opens it, registers each value for redaction before Setup output
+is captured, holds the variables in memory until the driver starts, and
+passes them as `DriverSessionContext.credential`; the Claude and Codex
+drivers set them in their CLI's environment, after everything else, and in
+no other process's. The credential is never in `process.env`, `state.json`,
+an event, a log line or a file, so git, its credential helper, scripts, cues
+and the browser never see it, and a restarted runner asks again. A token in
+the runner's own environment (a sandbox created by an older server) is
+dropped. A `null` answer starts the agent without one (Codex, the fake
+driver; also a server older than the route). A refusal, or an answer that
+does not open, ends startup with a fatal `agent.error`:
+`agent_credential_missing` when the server has none for the driver (its
+reason is the message), `agent_credential_unavailable` otherwise.
 
 ## Git
 

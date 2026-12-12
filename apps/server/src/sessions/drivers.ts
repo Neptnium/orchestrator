@@ -1,4 +1,5 @@
 import { AGENT_DRIVER_IDS, type AgentDriverId, type DriverInfo } from '@app/protocol';
+import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../agent-credentials/env-agent-credential-provider.js';
 import type { AppConfig } from '../config/config.js';
 import type { DbOrTx } from '../db/database.js';
 
@@ -9,9 +10,10 @@ import type { DbOrTx } from '../db/database.js';
  * The fallback catalog is empty until a runner reports its real models.
  *
  * `claude-code` needs a Claude subscription token in the server environment
- * (`CLAUDE_CODE_OAUTH_TOKEN`), passed to its sandboxes at creation. `codex`
- * needs no server-side credential: the user logs in from inside the sandbox
- * (device code flow, see docs/real-agents.md). Both need the agents image.
+ * (`CLAUDE_CODE_OAUTH_TOKEN`), which the runner fetches when it starts the
+ * agent (`EnvAgentCredentialProvider`). `codex` needs no server-side
+ * credential: the user logs in from inside the sandbox (device code flow,
+ * see docs/real-agents.md). Both need the agents image.
  *
  * @param config - Server configuration.
  * @returns One entry per known driver.
@@ -22,7 +24,7 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
       return {
         id,
         available: false,
-        reason: 'CLAUDE_CODE_OAUTH_TOKEN is not configured on the server',
+        reason: CLAUDE_TOKEN_NOT_CONFIGURED,
         models: [],
         modelsSource: 'static',
       };

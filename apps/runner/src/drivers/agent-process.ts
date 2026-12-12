@@ -229,8 +229,10 @@ export class AgentProcess {
  * that make CLIs behave in an unattended container.
  *
  * @param base - The runner's environment.
- * @param extra - Driver-specific additions.
- * @param keep - Secret variables this CLI needs (the Claude adapter keeps its token).
+ * @param extra - Driver-specific additions, last the agent credential the
+ *   server answered (`DriverSessionContext.credential`).
+ * @param keep - Secret variables this CLI takes from the runner's own
+ *   environment (Codex keeps its API keys).
  * @returns The environment for the agent process.
  */
 export function agentEnvironment(

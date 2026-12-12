@@ -107,6 +107,12 @@ export interface SandboxesTable {
    * its end. Only tokens of this generation are valid (`runner_tokens`).
    */
   generation: Generated<number>;
+  /**
+   * Public half of the sandbox's agent credential key (X25519, SPKI DER in
+   * base64); the private half only exists in the container env. Null for a
+   * sandbox created before it existed.
+   */
+  agent_credential_key: string | null;
   runner_connected: Generated<boolean>;
   runner_capabilities: Generated<string[]>;
   /** Whether a failed sandbox still needs its container removed. */

@@ -73,6 +73,7 @@ export const SECRET_ENV_NAMES = [
   'OPENAI_API_KEY',
   'CODEX_API_KEY',
   'ORCH_RUNNER_TOKEN',
+  'ORCH_AGENT_CREDENTIAL_KEY',
   'GITHUB_TOKEN',
   'GH_TOKEN',
 ] as const;

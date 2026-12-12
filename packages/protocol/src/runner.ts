@@ -147,6 +147,7 @@ export const RUNNER_CAPABILITIES = [
   'artifacts',
   'automation.prompts',
   'command.receipts',
+  'agent_credential.fetch',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */

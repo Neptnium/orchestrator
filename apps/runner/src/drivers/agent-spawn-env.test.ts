@@ -1,0 +1,104 @@
+// The environment each real driver hands to its agent process. The process
+// is still spawned for real, but test/setup.ts turns any agent CLI into a
+// path that does not exist (F24): no agent runs, the driver reports itself
+// unavailable, and the recorded environment is the one the CLI would get.
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createLogger } from '../log.js';
+import { DriverUnavailableError } from './agent-process.js';
+import { ClaudeCodeDriver } from './claude-code-driver.js';
+import { CodexDriver } from './codex-driver.js';
+
+const { spawns } = vi.hoisted(() => ({
+  spawns: [] as Array<{ command: string; env: NodeJS.ProcessEnv }>,
+}));
+
+vi.mock('./agent-process.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./agent-process.js')>();
+  class RecordingAgentProcess extends actual.AgentProcess {
+    constructor(
+      command: string,
+      args: string[],
+      cwd: string,
+      env: NodeJS.ProcessEnv,
+      stopGraceMs?: number,
+    ) {
+      spawns.push({ command, env: { ...env } });
+      super(command, args, cwd, env, stopGraceMs);
+    }
+  }
+  return { ...actual, AgentProcess: RecordingAgentProcess };
+});
+
+// Dummy values: real credentials are never used in tests.
+const CREDENTIAL = `dummy-agent-credential-${randomUUID()}`;
+const STALE = `stale-container-token-${randomUUID()}`;
+const RUNNER_ENV: NodeJS.ProcessEnv = {
+  PATH: '/usr/bin:/bin',
+  // What a sandbox created by an older server had in its environment.
+  CLAUDE_CODE_OAUTH_TOKEN: STALE,
+  ORCH_RUNNER_TOKEN: `runner-token-${randomUUID()}`,
+  GITHUB_TOKEN: `github-token-${randomUUID()}`,
+};
+
+let dir: string;
+
+beforeEach(async () => {
+  spawns.length = 0;
+  dir = await mkdtemp(join(tmpdir(), 'orch-spawn-env-'));
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const context = (credential?: Record<string, string>) => ({
+  sessionId: 's',
+  workdir: dir,
+  log: createLogger('silent'),
+  env: { ORCH_SESSION_ID: 's' },
+  ...(credential === undefined ? {} : { credential }),
+});
+
+describe('agent process environment', () => {
+  it('claude-code: the credential the server answered, never a token of the runner environment', async () => {
+    const driver = new ClaudeCodeDriver({ env: RUNNER_ENV });
+    await expect(
+      driver.startSession(context({ CLAUDE_CODE_OAUTH_TOKEN: CREDENTIAL })),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+    await expect(driver.startSession(context())).rejects.toBeInstanceOf(DriverUnavailableError);
+
+    expect(spawns.map(({ command }) => command)).toEqual(['claude-agent-acp', 'claude-agent-acp']);
+    const [withCredential, without] = spawns.map(({ env }) => env);
+    expect(withCredential?.CLAUDE_CODE_OAUTH_TOKEN).toBe(CREDENTIAL);
+    expect(withCredential?.ORCH_SESSION_ID).toBe('s');
+    // No credential from the server: none at all, not the stale one.
+    expect(without).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    for (const env of [withCredential, without]) {
+      expect(JSON.stringify(env)).not.toContain(STALE);
+      expect(env).not.toHaveProperty('ORCH_RUNNER_TOKEN');
+      expect(env).not.toHaveProperty('GITHUB_TOKEN');
+    }
+  });
+
+  it('codex: no credential by default, and whatever the server answers when it does', async () => {
+    const driver = new CodexDriver(dir, { env: RUNNER_ENV, codexHome: join(dir, 'codex-home') });
+    await expect(driver.startSession(context({}))).rejects.toBeInstanceOf(DriverUnavailableError);
+    await expect(
+      driver.startSession(context({ CODEX_API_KEY: CREDENTIAL })),
+    ).rejects.toBeInstanceOf(DriverUnavailableError);
+
+    expect(spawns.map(({ command }) => command)).toEqual(['codex', 'codex']);
+    const [none, withCredential] = spawns.map(({ env }) => env);
+    expect(none).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(none).not.toHaveProperty('CODEX_API_KEY');
+    expect(withCredential?.CODEX_API_KEY).toBe(CREDENTIAL);
+    for (const env of [none, withCredential]) {
+      expect(JSON.stringify(env)).not.toContain(STALE);
+      expect(env).not.toHaveProperty('ORCH_RUNNER_TOKEN');
+    }
+  });
+});

@@ -6,8 +6,9 @@
 #
 #   docker build -f images/sandbox/Dockerfile -t orch-sandbox:<tag> .
 #
-# Nothing secret is ever baked in: the runner token and agent credentials are
-# passed as container environment variables when the server creates a sandbox.
+# Nothing secret is ever baked in: the runner token is passed as a container
+# environment variable when the server creates a sandbox, and the runner
+# fetches the agent credential from the server when it starts the agent.
 
 ARG NODE_IMAGE=node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 
@@ -137,9 +138,10 @@ ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
 # - @openai/codex: the Codex CLI (`codex app-server`), native binary from its
 #   platform package (no install script).
 #
-# Credentials are never baked in: CLAUDE_CODE_OAUTH_TOKEN is passed as a
-# container environment variable at creation; Codex logs in with a device
-# code and keeps its credentials on the sandbox volume.
+# Credentials are never baked in: the runner fetches CLAUDE_CODE_OAUTH_TOKEN
+# from the server when it starts the agent and sets it in the agent process's
+# environment only (never the container's); Codex logs in with a device code
+# and keeps its credentials on the sandbox volume.
 # ---------------------------------------------------------------------------
 FROM runtime AS agents
 

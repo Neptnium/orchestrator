@@ -193,11 +193,17 @@ async function main() {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   assert(!runnerLogs.includes(token), 'token absent from the runner logs');
+  // The runner fetched it when the agent started: never in the container's configuration.
+  const inspected = execFileSync('docker', ['container', 'inspect', container], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert(!inspected.includes(token), 'token absent from docker inspect');
   assert(
     !JSON.stringify(await events(session.id)).includes(token),
     'token absent from the session history',
   );
-  log('the token appears neither in the runner logs nor in the history');
+  log('the token appears neither in docker inspect, the runner logs nor the history');
 
   await api('POST', `/api/sessions/${session.id}/stop`);
   await waitFor(

@@ -1,5 +1,9 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { AGENT_CREDENTIAL_PROVIDER } from './agent-credentials/agent-credential-provider.js';
+import { AgentCredentialsService } from './agent-credentials/agent-credentials.service.js';
+import { EnvAgentCredentialProvider } from './agent-credentials/env-agent-credential-provider.js';
+import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
 import { ArtifactsController } from './artifacts/artifacts.controller.js';
 import { ArtifactsService } from './artifacts/artifacts.service.js';
 import { AuthController } from './auth/auth.controller.js';
@@ -101,8 +105,9 @@ export interface AppModuleOptions {
  * @remarks
  * A dynamic module so the configuration and the selected interface
  * implementations are chosen by the caller (`main.ts` or a test), not by
- * module-level side effects. The EventBus, BlobStore and GitHostProvider
- * implementations are picked from the configuration here.
+ * module-level side effects. The EventBus, BlobStore, GitHostProvider and
+ * AgentCredentialProvider implementations are picked from the configuration
+ * here.
  */
 @Module({})
 export class AppModule {
@@ -140,6 +145,7 @@ export class AppModule {
         GitHubWebhookController,
         EnvironmentController,
         RunnerEnvironmentController,
+        RunnerAgentCredentialController,
         CuesController,
       ],
       providers: [
@@ -178,6 +184,11 @@ export class AppModule {
         AutomationRunsService,
         SandboxesService,
         GitCredentialsService,
+        {
+          provide: AGENT_CREDENTIAL_PROVIDER,
+          useFactory: () => new EnvAgentCredentialProvider(config.agentCredentials),
+        },
+        AgentCredentialsService,
         SessionsService,
         SessionStreamService,
         DefaultBranchResolver,

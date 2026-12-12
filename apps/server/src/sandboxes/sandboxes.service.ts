@@ -3,6 +3,7 @@ import { BlockList, isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  AGENT_CREDENTIAL_KEY_ENV,
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
   SERVER_EVENT_TYPES,
@@ -13,6 +14,7 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
+import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -137,12 +139,15 @@ export class SandboxesService {
       if (sandbox?.status !== 'provisioning') return;
       const signal = await this.jobs.attemptSignal(tx, job);
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
+      // The agent credential is sealed to this key's public half when the
+      // runner asks for it; the private half never leaves the container env.
+      const credentialKey = createSandboxCredentialKey();
       const runnerEnv: Record<string, string> = {
         ...this.config.sandbox.runnerEnv,
         ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
         ORCH_SANDBOX_ID: sandboxId,
         ORCH_RUNNER_TOKEN: token,
-        ...(await this.agentEnv(tx, sandboxId)),
+        [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey,
       };
       let handle: SandboxHandle;
       try {
@@ -189,6 +194,7 @@ export class SandboxesService {
           provider_ref: handle.providerRef,
           volume_ref: handle.volumeRef,
           generation: nextGeneration(),
+          agent_credential_key: credentialKey.publicKey,
           updated_at: sql<Date>`clock_timestamp()`,
         })
         .where('id', '=', sandboxId)
@@ -951,28 +957,6 @@ export class SandboxesService {
     }
     this.logger.warn('runner did not detach in time; stopping anyway', { sandboxId, sessionId });
     return false;
-  }
-
-  /**
-   * Credentials for the drivers used by the sandbox's sessions. Only the
-   * credential a driver needs is passed, and only at container creation.
-   *
-   * @param tx - Open transaction.
-   * @param sandboxId - Sandbox being provisioned.
-   * @returns Environment variables to add to the container.
-   */
-  private async agentEnv(tx: Tx, sandboxId: string): Promise<Record<string, string>> {
-    const sessions = await tx
-      .selectFrom('sessions')
-      .select('driver')
-      .where('sandbox_id', '=', sandboxId)
-      .execute();
-    const env: Record<string, string> = {};
-    const token = this.config.agentCredentials.claudeCodeOauthToken;
-    if (token !== null && sessions.some((session) => session.driver === 'claude-code')) {
-      env.CLAUDE_CODE_OAUTH_TOKEN = token;
-    }
-    return env;
   }
 
   /**

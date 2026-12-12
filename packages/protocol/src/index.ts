@@ -6,11 +6,12 @@
  * requests, session automation, the activity timeline, reviews,
  * notifications, the orchestrator agent's tools, the live browser, project
  * settings, scripts, environment variables, cues, scheduled automations,
- * artifacts and runner token scopes.
+ * artifacts, runner token scopes and the agent credential route.
  *
  * @packageDocumentation
  */
 export * from './activity.js';
+export * from './agent-credential.js';
 export * from './agent.js';
 export * from './api.js';
 export * from './approval.js';

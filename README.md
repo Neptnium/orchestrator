@@ -83,6 +83,16 @@ Sessions can use Claude Code (with a Claude subscription token) or Codex
 `--profile agents` to build the agents image; see
 [docs/real-agents.md](docs/real-agents.md).
 
+Upgrading to the version that delivers the Claude token over the runner
+channel requires rebuilding the agents image (or replacing a pinned
+`ORCH_SANDBOX_AGENTS_IMAGE`) **before** the upgraded server starts: an older
+image's runner only reads the token from the container environment, which the
+server no longer sets, and the server refuses to start a Claude Code session
+on it. Stopping every session whose sandbox predates the `NET_RAW` drop (#60)
+first is required too: such a container could rewrite the clear-text runner
+channel. See
+[docs/real-agents.md, "Upgrading"](docs/real-agents.md#upgrading).
+
 ## Screenshots
 
 _Placeholder: session list and live session view on desktop and phone._

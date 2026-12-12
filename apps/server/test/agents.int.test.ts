@@ -49,7 +49,7 @@ describe('agent drivers and credentials', () => {
     ]);
   });
 
-  it('passes the Claude token only to claude-code sandboxes, with the agents image', async () => {
+  it('never puts the Claude token in a sandbox environment; agent drivers get the agents image', async () => {
     const claude = await api.json<SessionDetail>('POST', '/api/sessions', {
       name: 'claude',
       driver: 'claude-code',
@@ -64,12 +64,14 @@ describe('agent drivers and credentials', () => {
     const claudeSpec = await spec(claude.sandboxId);
     const fakeSpec = await spec(fake.sandboxId);
     const codexSpec = await spec(codex.sandboxId);
-    expect(claudeSpec.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(FAKE_TOKEN);
     expect(claudeSpec.image).toBe('agents-image:test');
     expect(codexSpec.image).toBe('agents-image:test');
     expect(fakeSpec.image).not.toBe('agents-image:test');
-    expect(fakeSpec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-    expect(codexSpec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    // The runner fetches it when it starts the agent (agent-credential.int.test.ts).
+    for (const spec of [claudeSpec, fakeSpec, codexSpec]) {
+      expect(spec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(JSON.stringify(spec)).not.toContain(FAKE_TOKEN);
+    }
     // The token never appears in API responses.
     const body = await (await api.request('GET', `/api/sessions/${claude.id}`)).text();
     expect(body).not.toContain(FAKE_TOKEN);
@@ -83,7 +85,7 @@ describe('agent drivers and credentials', () => {
     const sandboxId = session.sandboxId ?? '';
     await waitForSandboxStart(api, session.id);
     const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
-    await runner.connect();
+    await runner.connect([], ['agent_credential.fetch']);
     await runner.nextCommand('session.attach');
     await runner.emit(session.id, 2, [
       {

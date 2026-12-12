@@ -406,6 +406,7 @@ describe('capabilities', () => {
       'artifacts',
       'automation.prompts',
       'command.receipts',
+      'agent_credential.fetch',
     ]);
   });
 

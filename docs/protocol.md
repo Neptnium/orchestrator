@@ -654,9 +654,13 @@ permission request in that case is denied). `attachment_unavailable` (an
 attachment of the prompt could not be downloaded or failed its check; the
 turn ends with `error` without running the agent, see "Attachments").
 `setup_failed` (a Setup step failed or timed out; the agent never starts,
-fatal, see "Scripts") and `environment_unavailable` (the project's
+fatal, see "Scripts"), `environment_unavailable` (the project's
 environment could not be fetched; neither the setup nor the agent starts,
-fatal, see "Environment"). A fatal error stops the driver and triggers the
+fatal, see "Environment"), `agent_credential_missing` (the server has no
+credential for the session's driver; the agent does not start, fatal, see
+"Agent credential") and `agent_credential_unavailable` (the agent
+credential could not be fetched or opened; the agent does not start,
+fatal). A fatal error stops the driver and triggers the
 detach and failure sequence described in "Stop and driver failure".
 Known secret values in the free-form content of any
 event (text, titles, outputs, tool inputs with their property names) are
@@ -1088,33 +1092,34 @@ not understand only to a runner that announced its capability (an older
 runner fails to parse an unknown command kind, and the command would be
 resent on every connection):
 
-| Capability              | Means the runner                                                                                                  |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `session.configure`     | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach`  |
-| `session.cancel_prompt` | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                     |
-| `prompt.attachments`    | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")               |
-| `approval_modes`        | applies the session's approval mode to permission requests (`decideApproval`)                                     |
-| `agent.models`          | writes `agent.models`                                                                                             |
-| `plan.updated`          | writes `plan.updated`                                                                                             |
-| `tool.updated`          | writes `tool.updated`, and the detail fields of `tool.call` and `tool.result` its driver knows                    |
-| `tasks`                 | writes `task.started`, `task.updated`, `task.ended`, and handles `session.stop_task`                              |
-| `files.changed`         | writes `files.changed` at the end of turns                                                                        |
-| `usage.updated`         | writes `usage.updated` when its driver reports usage                                                              |
-| `workspace.rpc`         | answers `workspace.request`                                                                                       |
-| `git.credentials`       | gets git's credentials from the server, registers each for redaction and stores none (see "Git credentials")      |
-| `git.branches`          | checks out the `branch` of `session.attach` from `baseBranch`, writes `branch.created` and `branch.pushed`        |
-| `pull_requests`         | writes `pull_request.requested`, handles `session.link_pull_request` and `session.fail_pull_request`              |
-| `prompt.source`         | copies the `source` of `session.prompt` into `user.message`, and always writes `turn.started.commandId`           |
-| `reviews`               | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`           |
-| `orchestrator.tools`    | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`               |
-| `orchestrator.prompts`  | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                 |
-| `browser`               | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started          |
-| `redaction.stream`      | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")           |
-| `scripts`               | runs the `scripts` of `session.attach`, handles `session.run_script` and `session.stop_script`, writes `script.*` |
-| `environment`           | gets the project's environment from the server, registers each value for redaction, stores none                   |
-| `artifacts`             | gives the agent its artifact tool, uploads the files (see "Artifacts"), writes `artifact.created`                 |
-| `automation.prompts`    | copies the prompt source `automation` into `user.message`                                                         |
-| `command.receipts`      | persists command receipts until settlement and reconciles them on reconnect                                       |
+| Capability               | Means the runner                                                                                                  |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `session.configure`      | handles `session.configure`, writes `session.configured`, and starts with the agent settings of `session.attach`  |
+| `session.cancel_prompt`  | handles `session.cancel_prompt` and writes `prompt.cancelled`                                                     |
+| `prompt.attachments`     | handles `attachments` on `session.prompt`, downloading and checking their bytes (see "Attachments")               |
+| `approval_modes`         | applies the session's approval mode to permission requests (`decideApproval`)                                     |
+| `agent.models`           | writes `agent.models`                                                                                             |
+| `plan.updated`           | writes `plan.updated`                                                                                             |
+| `tool.updated`           | writes `tool.updated`, and the detail fields of `tool.call` and `tool.result` its driver knows                    |
+| `tasks`                  | writes `task.started`, `task.updated`, `task.ended`, and handles `session.stop_task`                              |
+| `files.changed`          | writes `files.changed` at the end of turns                                                                        |
+| `usage.updated`          | writes `usage.updated` when its driver reports usage                                                              |
+| `workspace.rpc`          | answers `workspace.request`                                                                                       |
+| `git.credentials`        | gets git's credentials from the server, registers each for redaction and stores none (see "Git credentials")      |
+| `git.branches`           | checks out the `branch` of `session.attach` from `baseBranch`, writes `branch.created` and `branch.pushed`        |
+| `pull_requests`          | writes `pull_request.requested`, handles `session.link_pull_request` and `session.fail_pull_request`              |
+| `prompt.source`          | copies the `source` of `session.prompt` into `user.message`, and always writes `turn.started.commandId`           |
+| `reviews`                | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`           |
+| `orchestrator.tools`     | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`               |
+| `orchestrator.prompts`   | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                 |
+| `browser`                | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started          |
+| `redaction.stream`       | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")           |
+| `scripts`                | runs the `scripts` of `session.attach`, handles `session.run_script` and `session.stop_script`, writes `script.*` |
+| `environment`            | gets the project's environment from the server, registers each value for redaction, stores none                   |
+| `artifacts`              | gives the agent its artifact tool, uploads the files (see "Artifacts"), writes `artifact.created`                 |
+| `automation.prompts`     | copies the prompt source `automation` into `user.message`                                                         |
+| `command.receipts`       | persists command receipts until settlement and reconciles them on reconnect                                       |
+| `agent_credential.fetch` | fetches the agent credential sealed to its sandbox's key before Setup, hands it to the agent process only         |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
@@ -1149,7 +1154,11 @@ It sends `scripts` on `session.attach` only to a runner that announced
 only to a runner that announced `scripts`, and one whose project has a set
 environment variable only to a runner that announced `environment`, as it
 does for `git.credentials`: a new sandbox always runs such a runner, and an
-older one would start the agent without them. It answers `unsupported` (409) to a command
+older one would start the agent without them. It attaches a `claude-code`
+session in a sandbox it provisioned with a credential key only to a runner
+that announced `agent_credential.fetch`: an older one only reads the token
+from the container environment, which the server no longer sets there (see
+"Agent credential"). It answers `unsupported` (409) to a command
 cue for a session whose runner did not announce `scripts`. It sends a
 prompt whose source is `automation` only to a runner that announced
 `automation.prompts`, as for `orchestrator.prompts`. An artifact is only
@@ -2232,6 +2241,151 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
 - **Recorded.** Every request that reaches the git host is a row of
   `git_credential_issuances` (who, when, which repository, which operation,
   the outcome), never the token.
+
+## Agent credential
+
+What an agent CLI needs to reach its model (today the Claude subscription
+token of `claude-code` sessions) never goes into a sandbox's environment, a
+runner command, a WebSocket frame or an event, and never crosses the network
+in clear. The runner asks the server for it before each agent start, and
+gives it to the agent process only (`packages/protocol/src/agent-credential.ts`).
+Over HTTP, with the runner token, like the environment; the answer is
+sealed to a key of the sandbox, because the default runner channel is plain
+`http://` on a network the sandboxes share:
+
+```
+POST /api/runner/sessions/:sessionId/agent-credential     (runnerAgentCredentialPath)
+Authorization: Bearer <runner token>
+Content-Type: application/json
+
+{ "requestId": "5d1e…00e1" }
+```
+
+```json
+{
+  "requestId": "5d1e…00e1",
+  "sealed": {
+    "algorithm": "X25519-HKDF-SHA256-A256GCM",
+    "ephemeralPublicKey": "MCowBQYDK2VuAyEA…",
+    "nonce": "…",
+    "ciphertext": "…",
+    "tag": "…"
+  }
+}
+```
+
+- `requestId`: a UUID the runner chooses. The answer and the error body echo
+  it; it is what both sides log about a request, never a value.
+- `sealed`: the credential, sealed to the sandbox's key (below); `null` when
+  the session's driver needs no credential from the server (`codex` logs in
+  with a device code inside its sandbox, `fake` needs none), which is an
+  answer, not a failure. Opened, it is the JSON `{ "variables": [...] }`
+  (`AgentCredentialPayloadSchema`): what to set in the agent process's
+  environment, and in no other. Names are among
+  `AGENT_CREDENTIAL_ENV_NAMES` (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`,
+  `CODEX_API_KEY`), all of them `SECRET_ENV_NAMES`, each at most once. A
+  value has 8 (`MIN_SECRET_LENGTH`, so it can be redacted) to 16,384
+  characters, without NUL.
+- **Who may ask.** Only a runner token, presented from its sandbox's
+  address, for a session attached to that sandbox. The route ignores login
+  cookies and answers `Cache-Control: no-store`. (Runner token scopes are
+  planned; this route will require `agent_credential`.)
+- **Errors** are `AgentCredentialError` bodies (`code`, `requestId` or null,
+  and a message that quotes no value): `unauthorized` 401 (missing or
+  invalid runner token), `not_found` 404 (no such session, or not this
+  sandbox's: one code for both), `session_closed` 410 (the session ended, is
+  stopping, or has a detach queued: Cleanup may still run in the sandbox,
+  and gets no credential), `not_configured` 409 (the driver needs a
+  credential the server does not have; the message says what, for example
+  "CLAUDE_CODE_OAUTH_TOKEN is not configured on the server"),
+  `no_sandbox_key` 409 (the sandbox's container was created without a key,
+  by an older server; a new session gets a new container with one) and
+  `internal` 500. A body that is not a request answers a plain 400.
+- **Capability.** A runner that fetches the credential announces
+  `agent_credential.fetch`. In a sandbox it provisioned with a key, the
+  server never attaches a `claude-code` session to a runner without it (an
+  agents image older than the server, whose runner only reads the container
+  environment): the sandbox fails with `provision_failed` and a reason that
+  says to rebuild the agents image. A sandbox without a key (provisioned by
+  an older server, the token in its container environment) is attached as
+  before.
+
+**The sandbox key and the seal.** When the server creates a sandbox's
+container it creates an X25519 key pair for it, and delivers the private
+key the way it delivers the runner token: in the container's environment
+only (`ORCH_AGENT_CREDENTIAL_KEY`, PKCS#8 DER in base64, one of
+`SECRET_ENV_NAMES`; the runner removes it from its own environment at
+start). It stores only the public key, on the sandbox's row
+(`sandboxes.agent_credential_key`, SPKI DER in base64, not a secret). The
+key pair lives as long as the container: a new container gets a new one. To
+answer, the server creates an ephemeral X25519 key pair, derives a shared
+secret with the sandbox's public key, expands it with HKDF-SHA256 (empty
+salt, `info` = `agent-credential/v1` then the ephemeral then the sandbox
+public key, SPKI DER) into an AES-256-GCM key, and encrypts the payload
+with a random 96-bit nonce and, as additional data,
+`agent-credential/v1\n<sessionId>\n<requestId>` (`agentCredentialAad`). The
+runner opens it with the sandbox's private key. The server never trusts a
+key from a request.
+`packages/protocol/test/fixtures/agent-credential-seal-v1.json` is a
+known-answer test vector both implementations are checked against.
+
+What this protects against, and what it does not:
+
+- **The credential response is closed to a network attacker, passive or
+  active.** The sandbox's private key never crosses the network, so another
+  container on the sandbox network, even one with raw sockets that captures
+  or rewrites traffic, sees only ciphertext and cannot have the answer
+  sealed to a key of its own. The runner token travels in clear, so whoever
+  captures it can ask in the sandbox's place, but the answer opens only with
+  that sandbox's private key; it cannot be replayed to another session or
+  request either, and a changed byte fails the tag.
+- **The control channel is not.** The WebSocket commands are not
+  authenticated end to end on the plain channel: a peer that can rewrite
+  traffic could inject commands into a ready runner, whose agent runs as the
+  user that can read its own credential. That takes raw sockets, which no
+  sandbox created since `NET_RAW` was dropped (#60) has; older sandboxes
+  must be stopped before the upgraded server starts (docs/real-agents.md,
+  "Upgrading"), and no container with raw sockets may share the sandbox
+  network.
+- **What can read the container's environment can open it**: the sandbox's
+  own processes (the accepted risk of SEC-01: the agent can read its own
+  credential anyway) and whoever can `docker inspect` or `docker exec` the
+  container.
+- **The rest of the runner channel stays clear text** on the internal Docker
+  network by default (`ws://`, `http://`): the runner token, events,
+  commands, git credentials and environment values. TLS for the runner
+  channel is planned (ARCHITECTURE.md, "Planned next").
+
+**When the runner asks.** Before Setup, at attach and again whenever it
+restarts the agent (runner restart recovery), so every value is registered
+with its redactor before any output of the sandbox's own processes is
+captured. It holds the opened variables in memory until the driver starts,
+then drops them (also when Setup fails). Each attempt waits 10 s;
+`internal`, a status without a code, an answer that does not open or parse,
+or no answer is asked again, at most 3 times (1 s, then 2 s apart), within
+the agent's startup deadline. Any other code stops at once. Without a
+credential the agent does not start: the runner writes a fatal
+`agent.error`, `agent_credential_missing` (`not_configured`, with the
+server's message) or `agent_credential_unavailable` (anything else,
+including the startup deadline, a sandbox without a key and an answer that
+does not open), and the
+session fails as described in "Stop and driver failure". A server older
+than the route answers its default 404, which the runner reads as no
+credential.
+
+**Never persisted.** The runner registers each value with its redactor as
+soon as it opens the answer, then keeps the variables in memory only: never
+in its own environment, `state.json`, the event buffer, a log line, a file
+or a command line. It removes `ORCH_AGENT_CREDENTIAL_KEY` from its own
+environment at start, as it does the runner token. The driver sets the
+variables in its CLI's environment, over every other variable (a token in
+the runner's own environment is dropped); git, the credential helper, Setup
+and Cleanup scripts, command cues and the browser never receive them. On
+the server the credential comes from an `AgentCredentialProvider` at each
+request (today the server's own environment) and is registered for
+redaction; it is never written to Postgres, a log line (only the request
+id, session, driver and variable names) or an event.
 
 ## Branches, pushes and pull requests
 

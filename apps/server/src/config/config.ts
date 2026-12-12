@@ -293,9 +293,11 @@ export interface AppConfig {
     runnerConnectTimeoutSeconds: number;
   };
   /**
-   * Agent credentials, passed to a sandbox only as container environment at
-   * creation, and only to sandboxes whose sessions use the matching driver.
-   * Never logged, never stored in the database.
+   * Agent credentials, read from the server's environment. Served on demand
+   * to the runner of a session whose driver needs one, when it starts the
+   * agent (`EnvAgentCredentialProvider`, docs/protocol.md, "Agent
+   * credential"); never in a container's environment, never logged, never
+   * stored in the database.
    */
   agentCredentials: { claudeCodeOauthToken: string | null };
   /** Event bus implementation. */
