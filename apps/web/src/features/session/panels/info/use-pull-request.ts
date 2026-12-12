@@ -28,15 +28,21 @@ export function usePullRequest(sessionId: string) {
           return;
         }
         const key = infoKeys.pullRequest(sessionId);
+        if (parsed.data === null) {
+          // No pull request. Whether a git host follows the repository is the read's
+          // to say: a read in flight answers both, a known `not_configured` stays.
+          if (queryClient.isFetching({ queryKey: key }) > 0) return;
+          queryClient.setQueryData<PullRequestLookup>(key, (current) =>
+            current?.kind === 'not_configured' ? current : { kind: 'none' },
+          );
+          return;
+        }
         // A request still running would answer with an older reading.
         void queryClient.cancelQueries({ queryKey: key });
-        queryClient.setQueryData<PullRequestLookup>(key, (current) =>
-          parsed.data !== null
-            ? { kind: 'found', pullRequest: parsed.data }
-            : current?.kind === 'not_configured'
-              ? current
-              : { kind: 'none' },
-        );
+        queryClient.setQueryData<PullRequestLookup>(key, {
+          kind: 'found',
+          pullRequest: parsed.data,
+        });
       }),
     [sessionId, queryClient],
   );

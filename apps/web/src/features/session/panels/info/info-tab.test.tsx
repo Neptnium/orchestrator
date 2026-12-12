@@ -6,13 +6,16 @@ import { cleanup, click } from '../../../../../test/dom';
 import {
   FIXTURE_NOW,
   fixtureTime,
+  sessionStreams,
   workerBySlug,
   type MockResponse,
 } from '../../../../../test/fixtures/v2';
 import { error, json } from '../../../../../test/fixtures/v2/responses.ts';
 import {
+  INFO_EMPTY_SESSION_ID,
   INFO_SESSION_ID,
   infoSession,
+  infoSessionHistory,
   pullRequestVariants,
   speedTrapPullRequest,
 } from '../../../../../test/fixtures/v2/session/panels/info/data.ts';
@@ -205,7 +208,11 @@ describe('Info tab', () => {
     click(toggle('Archive on merge'));
     await waitFor(() => toggle('Archive on merge').getAttribute('aria-busy') === 'true');
     // The session is archived (elsewhere) while the PATCH answer is on its way.
-    session = { ...withAutomation({ archiveOnMerge: true }), archivedAt };
+    session = {
+      ...withAutomation({ archiveOnMerge: true }),
+      archivedAt,
+      updatedAt: archivedAt,
+    };
     streams[0]?.send('status', session);
     await waitFor(() => hasText('Unavailable while the session is archived.', panel));
     // The answer was written before the archive: it must not undo it.
@@ -233,17 +240,93 @@ describe('Info tab', () => {
     click(toggle('Automatically fix CI failures'));
     click(toggle('Archive on merge'));
     await waitFor(() => held.size === 2);
-    // The server applied the CI change first, then archive on merge; the answers cross.
+    // The server applied the CI change first (t1), then archive on merge (t2); the answers cross.
     held.get('archiveOnMerge')?.(
-      json(200, withAutomation({ fixCiFailures: false, archiveOnMerge: true })),
+      json(200, {
+        ...withAutomation({ fixCiFailures: false, archiveOnMerge: true }),
+        updatedAt: fixtureTime(119, 20),
+      }),
     );
     await waitFor(() => toggle('Archive on merge').getAttribute('aria-busy') === null);
-    held.get('fixCiFailures')?.(json(200, withAutomation({ fixCiFailures: false })));
+    held.get('fixCiFailures')?.(
+      json(200, { ...withAutomation({ fixCiFailures: false }), updatedAt: fixtureTime(119, 10) }),
+    );
     await waitFor(() => toggle('Automatically fix CI failures').getAttribute('aria-busy') === null);
     await settle();
     expect(toggle('Automatically fix CI failures').getAttribute('aria-checked')).toBe('false');
     expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('true');
     expect(document.querySelector('aside [role="alert"]')).toBeNull();
+  });
+
+  it('keeps the newer value of a toggle when an older save of it answers last', async () => {
+    const held: ((response: MockResponse) => void)[] = [];
+    let session = infoSession;
+    const { streams } = await renderApp({
+      route: INFO_ROUTE,
+      respond: (request) =>
+        request.method === 'PATCH'
+          ? new Promise<MockResponse>((resolve) => {
+              held.push(resolve);
+            })
+          : request.method === 'GET' && request.pathname === `/api/sessions/${INFO_SESSION_ID}`
+            ? json(200, session)
+            : undefined,
+    });
+    await infoPanel();
+    click(toggle('Archive on merge'));
+    await waitFor(() => held.length === 1);
+    // The server wrote it (t1); its status frame says so before the answer arrives.
+    const on = { ...withAutomation({ archiveOnMerge: true }), updatedAt: fixtureTime(119, 10) };
+    session = on;
+    streams[0]?.send('status', on);
+    // Closed and opened again: the new switch knows nothing of the first save.
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    await waitFor(() => document.querySelector('aside') === null);
+    click(named<HTMLButtonElement>('header button', 'Info')!);
+    await infoPanel();
+    await waitFor(() => toggle('Archive on merge').getAttribute('aria-checked') === 'true');
+    click(toggle('Archive on merge'));
+    await waitFor(() => held.length === 2);
+    const off = { ...withAutomation({ archiveOnMerge: false }), updatedAt: fixtureTime(119, 20) };
+    session = off;
+    held[1]?.(json(200, off));
+    streams[0]?.send('status', off);
+    await waitFor(() => toggle('Archive on merge').getAttribute('aria-busy') === null);
+    expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('false');
+    // The first save's answer comes last: older than what the panel shows.
+    held[0]?.(json(200, on));
+    await settle();
+    expect(toggle('Archive on merge').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('lets the read say there is no git host when a null frame comes first', async () => {
+    let release: (response: MockResponse) => void = () => undefined;
+    const { streams } = await renderApp({
+      route: `/sessions/${INFO_EMPTY_SESSION_ID}`,
+      respond: (request) =>
+        request.pathname.endsWith('/pull-request')
+          ? new Promise<MockResponse>((resolve) => {
+              release = resolve;
+            })
+          : undefined,
+    });
+    const panel = await infoPanel();
+    // The stream's snapshot (no pull request) comes before the read's answer.
+    streams[0]?.send('pull-request', null);
+    await settle();
+    release(
+      json(501, {
+        statusCode: 501,
+        error: 'Not Implemented',
+        message: 'No git host is configured for this repository.',
+        code: 'not_configured',
+      }),
+    );
+    await waitFor(() =>
+      hasText('Unavailable: no git host is configured for this repository.', panel),
+    );
+    expect(toggle('Archive on merge').disabled).toBe(true);
+    expect(hasText('No pull request yet.', panel)).toBe(false);
   });
 
   it('rolls a toggle back and says why when saving fails', async () => {
@@ -469,8 +552,11 @@ describe('Info tab', () => {
 
   it('keeps following the pull request after the session ends', async () => {
     let session = infoSession;
+    // What the session streams answer on connect; changed below as the server would.
+    const fixtures = sessionStreams();
     const { streams } = await renderApp({
       route: INFO_ROUTE,
+      streams: fixtures,
       respond: (request) =>
         request.method === 'GET' && request.pathname === `/api/sessions/${INFO_SESSION_ID}`
           ? json(200, session)
@@ -483,6 +569,7 @@ describe('Info tab', () => {
     // The worker stops: the page's stream closes after the terminal event.
     const lastSeq = infoSession.lastSeq + 1;
     session = { ...infoSession, status: 'stopped', activity: 'stopped', lastSeq };
+    fixtures[INFO_SESSION_ID] = { status: session, events: [...infoSessionHistory] };
     streams[0]?.emit(
       parseSessionEvent({
         seq: lastSeq,
@@ -496,10 +583,17 @@ describe('Info tab', () => {
     const snapshots = await waitFor(() => streams[1]);
     expect(snapshots.url).toBe(`/api/sessions/${INFO_SESSION_ID}/stream?after=${String(lastSeq)}`);
 
-    // Merged on the git host after the worker stopped.
+    // Merged on the git host after the worker stopped...
     snapshots.send('pull-request', pullRequestVariants.merged);
     await waitFor(() => hasText('This pull request was merged.', pr));
-    // Merged is final: nothing more to follow.
+    // ...then archived by "Archive on merge": the session's own status frame follows.
+    session = { ...session, archivedAt: fixtureTime(119, 30) };
+    snapshots.send('status', session);
+    await waitFor(() => hasText('Unavailable while the session is archived.'));
+    expect(toggle('Archive on merge').disabled).toBe(true);
+    // Closing the panel closes its stream.
+    expect(snapshots.closed()).toBe(false);
+    click(named<HTMLButtonElement>('header button', 'Info')!);
     await waitFor(() => snapshots.closed());
   });
 

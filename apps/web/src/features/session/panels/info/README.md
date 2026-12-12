@@ -33,9 +33,9 @@ rows, the pace sentence, the shared tick line).
   stays focusable; an error, or an answer that kept the old value (a server
   that ignores `automation`), puts the server's value back with the reason.
   Disabled with a reason for archived sessions, without git host, and for
-  sessions that are not a project's workers. Only the saved toggle's value from the answer goes into the cached
-  session: the rest of an answer may be older than a `status` frame or
-  another answer that came first.
+  sessions that are not a project's workers. The answer replaces the cached session unless the cache holds a newer
+  snapshot (`updatedAt`): an older answer (another save of the same toggle,
+  an archive or a `status` frame that came first) changes nothing.
 - **Usage.** One meter per reported window and model; "unknown" without a
   percentage; expired readings hidden. The tick's label is written once under
   the meters when they share it, with the reset time on phones. One sentence
@@ -52,9 +52,12 @@ rows, the pace sentence, the shared tick line).
   when the tab opens and on window focus once stale. The toggles and the
   activity need no read of their own: the session page, always mounted,
   keeps the session (`status` frames) and its events. Once the
-  session has ended, the page closes its stream: the tab then opens one of
-  its own from the last seq (snapshot frames only, no replay) until the pull
-  request is merged (`use-snapshots-after-end.ts`). When a read fails while
+  session has ended, the page closes its stream: while the tab shows the
+  ended session it opens one of its own from the last seq (snapshot frames
+  only, no replay), which keeps the pull request and the session (an
+  archive after the merge) current (`use-snapshots-after-end.ts`). A
+  `pull-request: null` frame leaves a read in flight to say whether a git
+  host follows the repository. When a read fails while
   something is known (an earlier read, the summary), the tab keeps it and
   says "Showing the last known state" with "Try again".
 

@@ -33,12 +33,8 @@ export function InfoTab({ sessionId }: SidePanelTabProps) {
   const { data: session, error } = useQuery(sessionQuery(sessionId));
   const lookup = usePullRequest(sessionId);
   const events = useSessionEvents(sessionId);
-  // After the end, the page's stream is closed: follow the pull request until it is merged.
-  const following =
-    session !== undefined &&
-    isTerminalSessionStatus(session.status) &&
-    lookup.data?.kind !== 'not_configured' &&
-    !(lookup.data?.kind === 'found' && lookup.data.pullRequest.state === 'merged');
+  // After the end, the page's stream is closed: the tab follows the snapshots by itself.
+  const following = session !== undefined && isTerminalSessionStatus(session.status);
   useSnapshotsAfterEnd(sessionId, session?.lastSeq ?? 0, following);
   const scroll = cx(
     'flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto',
