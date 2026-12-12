@@ -62,11 +62,15 @@ function driverItems(drivers: readonly DriverInfo[]): MenuItem<AgentDriverId>[] 
 }
 
 /** The creation of a worker in a project, see {@link useCreateProjectTask}. */
-export type CreateProjectTaskMutation = UseMutationResult<
-  SessionDetail,
-  Error,
-  CreateSessionRequest
->;
+export type CreateProjectTaskMutation = UseMutationResult<CreatedTask, Error, CreateSessionRequest>;
+
+/** What a task creation resolves to: the new session, and the stream mark when it started. */
+export interface CreatedTask {
+  /** The new session. */
+  detail: SessionDetail;
+  /** `ProjectStreamHub.mark()` when the request started. */
+  since: number;
+}
 
 /**
  * Creates a worker in a project (`POST /api/sessions`): on success the new
@@ -85,10 +89,14 @@ export function useCreateProjectTask(
   const hub = useProjectStreamHub();
   const navigate = useNavigate();
   return useMutation({
-    mutationFn: createProjectSession,
-    onSuccess: async (detail) => {
+    mutationFn: async (request: CreateSessionRequest): Promise<CreatedTask> => {
+      const since = hub.mark();
+      return { detail: await createProjectSession(request), since };
+    },
+    onSuccess: async ({ detail, since }) => {
       const { sandbox: _sandbox, ...summary } = detail;
-      hub.applySession(summary);
+      // A snapshot newer than the request that lacks it: the stream sends it.
+      hub.applySession(summary, since);
       // The sidebar polls this list on the session page it opens next.
       queryClient.setQueryData<readonly SessionSummary[]>(
         projectKeys.sessions(projectId),

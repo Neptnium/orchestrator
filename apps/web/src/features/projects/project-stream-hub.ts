@@ -75,6 +75,8 @@ interface Entry {
   source: EventSource | null;
   /** Version (`updatedAt` in ms) of the sessions the stream archived; `Infinity` once deleted. */
   gone: Map<string, number>;
+  /** {@link ProjectStreamHub.mark} value of the scope's latest snapshot (0 before any). */
+  snapshotMark: number;
   retryTimer: ReturnType<typeof setTimeout> | undefined;
   lingerTimer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -143,6 +145,8 @@ function noteFrame(gone: Map<string, number>, frame: ProjectStreamFrame): void {
 export class ProjectStreamHub {
   private readonly entries = new Map<ProjectScope, Entry>();
   private readonly idle = new Map<ProjectScope, ProjectStreamState>();
+  /** Snapshots received so far, every scope included. */
+  private snapshots = 0;
   private readonly open: (url: string) => EventSource;
   private readonly onError: (scope: ProjectScope) => void;
   private readonly onArchivedCount: (scope: ProjectScope, count: number) => void;
@@ -181,6 +185,7 @@ export class ProjectStreamHub {
         listeners: new Set(),
         source: null,
         gone: new Map(),
+        snapshotMark: 0,
         retryTimer: undefined,
         lingerTimer: undefined,
       };
@@ -218,18 +223,38 @@ export class ProjectStreamHub {
   }
 
   /**
+   * Marks the start of a mutation, for {@link ProjectStreamHub.applySession}.
+   *
+   * @returns The number of snapshots received so far.
+   */
+  mark(): number {
+    return this.snapshots;
+  }
+
+  /**
    * Applies a mutation's answer (pin, archive, title, create) to its scope,
-   * ahead of the stream's own frame. An answer older than what the stream
-   * already sent for that session (another client archived it meanwhile) is
-   * ignored, as is any answer for a deleted session.
+   * ahead of the stream's own frame.
+   *
+   * @remarks
+   * Ignored when the stream already sent something newer for that session
+   * (another client archived it meanwhile), for a deleted session, and when
+   * it would bring back a session that a snapshot newer than the mutation
+   * left out: that snapshot knew of the change, and the server does not send
+   * a row again to a client it believes left it out, so the stream decides
+   * (it sends the session if it is active).
    *
    * @param session - The session as the API returned it.
+   * @param since - {@link ProjectStreamHub.mark} when the mutation started;
+   *   omitted, no snapshot check.
    */
-  applySession(session: SessionSummary): void {
+  applySession(session: SessionSummary, since?: number): void {
     const entry = this.entries.get(sessionScope(session));
     const current = entry?.state.data;
     if (entry === undefined || current === null || current === undefined) return;
     if (isStaleAnswer(current.sessions, entry.gone, session)) return;
+    const reinserts =
+      session.archivedAt === null && !current.sessions.some((held) => held.id === session.id);
+    if (reinserts && since !== undefined && entry.snapshotMark > since) return;
     noteVersion(entry.gone, session);
     const data = applyLocalSession(current, session);
     if (data !== current) this.update(entry, { ...entry.state, data });
@@ -282,6 +307,8 @@ export class ProjectStreamHub {
         if (frame.type === 'project') this.onProject(frame.data);
         else if (project !== null) this.onProject(project);
         if (frame.type === 'snapshot') {
+          this.snapshots += 1;
+          entry.snapshotMark = this.snapshots;
           this.update(entry, { ...entry.state, connection: 'live', data, failures: 0 });
         } else if (data !== entry.state.data) {
           this.update(entry, { ...entry.state, data });

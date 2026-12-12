@@ -342,6 +342,39 @@ describe('useProjectStream', () => {
     expect(probe('a').dataset.ids).not.toContain(star.id);
   });
 
+  it('lets the stream decide on a row a newer snapshot left out', () => {
+    renderWithClient(<Probe scope={project.id} name="a" />);
+    last().snapshot();
+    const hub = projectStreamHub(client);
+    const elf = workerBySlug('elf-run').summary;
+    const at = (minutes: number): string => fixtureTime(120 + minutes);
+    // A pin starts, then the stream drops; elf-run is archived elsewhere meanwhile.
+    const pinStarted = hub.mark();
+    last().fail();
+    advance(1000);
+    const snapshot = projectSnapshot(project.id)!;
+    last().frame('snapshot', {
+      ...snapshot,
+      sessions: snapshot.sessions.filter((session) => session.id !== elf.id),
+      archivedSessionCount: 2,
+    });
+    expect(probe('a').dataset.ids).not.toContain(elf.id);
+    // The pin's late answer does not bring the row back (the server already left it out).
+    act(() => {
+      hub.applySession(
+        SessionSummarySchema.parse({ ...elf, pinnedAt: at(1), updatedAt: at(1) }),
+        pinStarted,
+      );
+    });
+    expect(probe('a').dataset.ids).not.toContain(elf.id);
+    // A change started after that snapshot (an unarchive) applies at once.
+    const unarchiveStarted = hub.mark();
+    act(() => {
+      hub.applySession(SessionSummarySchema.parse({ ...elf, updatedAt: at(3) }), unarchiveStarted);
+    });
+    expect(probe('a').dataset.ids).toContain(elf.id);
+  });
+
   it('writes the project of snapshots and project frames into the project queries', () => {
     client.setQueryData(projectKeys.list, [projectSnapshot(project.id)?.project]);
     renderWithClient(<Probe scope={project.id} name="a" />);

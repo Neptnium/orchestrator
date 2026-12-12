@@ -172,7 +172,8 @@ drawer), and no second form can be opened meanwhile.
 - Pin, archive and unarchive answers are applied to the stream and the polled
   lists at once (`use-session-update.ts`), unless the stream already sent
   something newer for that session (`isStaleAnswer`: another client archived
-  it meanwhile); the stream's own frame follows.
+  it meanwhile), or a snapshot newer than the request left the session out
+  (`hub.mark()` when the request starts); the stream's own frame follows.
   Archived sessions are listed at `/archived`.
 - "New project" and a project's "+ Task" are mounted once next to "New task"
   (`project-dialogs.tsx`, in `app/shell-route.tsx`) and opened with

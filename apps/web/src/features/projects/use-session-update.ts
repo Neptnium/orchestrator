@@ -33,10 +33,14 @@ export function useSessionUpdate(sessionId: string) {
   const queryClient = useQueryClient();
   const hub = useProjectStreamHub();
   return useMutation({
-    mutationFn: (request: UpdateSessionRequest) => updateSession(sessionId, request),
-    onSuccess: (detail, request) => {
+    mutationFn: async (request: UpdateSessionRequest) => {
+      // Snapshots after this point know of changes made meanwhile elsewhere.
+      const since = hub.mark();
+      return { detail: await updateSession(sessionId, request), since };
+    },
+    onSuccess: ({ detail, since }, request) => {
       const summary = summaryOf(detail);
-      hub.applySession(summary);
+      hub.applySession(summary, since);
       queryClient.setQueryData<readonly SessionSummary[]>(
         projectKeys.sessions(sessionScope(summary)),
         (list) =>
