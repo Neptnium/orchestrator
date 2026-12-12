@@ -16,6 +16,10 @@ import { createGitHostProvider } from './git-host/create-git-host-provider.js';
 import { GIT_HOST_PROVIDER } from './git-host/git-host-provider.js';
 import { HealthController } from './health/health.controller.js';
 import { JobsService } from './jobs/jobs.service.js';
+import { DefaultBranchResolver } from './projects/default-branch.js';
+import { ProjectStreamService } from './projects/project-stream.service.js';
+import { ProjectsController } from './projects/projects.controller.js';
+import { ProjectsService } from './projects/projects.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesController } from './sandboxes/sandboxes.controller.js';
@@ -63,6 +67,7 @@ export class AppModule {
         AttachmentsController,
         SessionsController,
         WorkspaceController,
+        ProjectsController,
         DriversController,
         SandboxesController,
         HealthController,
@@ -89,6 +94,9 @@ export class AppModule {
         SandboxesService,
         SessionsService,
         SessionStreamService,
+        DefaultBranchResolver,
+        ProjectsService,
+        ProjectStreamService,
         RunnerGateway,
       ],
     };

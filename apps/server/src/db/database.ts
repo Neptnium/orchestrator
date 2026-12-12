@@ -5,6 +5,7 @@ import * as initial from './migrations/0001-initial.js';
 import * as sandboxCleanup from './migrations/0002-sandbox-cleanup.js';
 import * as loginAttempts from './migrations/0003-login-attempts.js';
 import * as composer from './migrations/0004-composer.js';
+import * as projects from './migrations/0005-projects.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -26,11 +27,12 @@ export type DbOrTx = Db | Tx;
  * A static list rather than a directory scan, so migrations work the same
  * from `src` (tests), from `dist` (production) and inside any bundle.
  */
-const MIGRATIONS: Record<string, Migration> = {
+export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0001-initial': initial,
   '0002-sandbox-cleanup': sandboxCleanup,
   '0003-login-attempts': loginAttempts,
   '0004-composer': composer,
+  '0005-projects': projects,
 };
 
 /** Receives errors of idle pooled connections. */

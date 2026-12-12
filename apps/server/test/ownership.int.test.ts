@@ -2,7 +2,7 @@
 // (Kept from the review's regression suite.)
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import type { Me, SessionDetail } from '@app/protocol';
+import type { Me, Project, SessionDetail } from '@app/protocol';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -47,8 +47,23 @@ afterAll(async () => {
 });
 
 it('every entity REST route rejects a different owner with 404', async () => {
-  const session = await owner.json<SessionDetail>('POST', '/api/sessions', { name: 'mine' });
+  const project = await owner.json<Project>('POST', '/api/projects', {
+    name: 'mine',
+    repoUrl: 'https://example.com/mine.git',
+  });
+  const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'mine',
+    projectId: project.id,
+  });
   const routes: [string, string, unknown?][] = [
+    ['GET', `/api/projects/${project.id}`],
+    ['PATCH', `/api/projects/${project.id}`, { archived: true }],
+    ['GET', `/api/projects/${project.id}/board`],
+    ['GET', `/api/projects/${project.id}/stream`],
+    ['GET', `/api/sessions?projectId=${project.id}`],
+    ['POST', '/api/sessions', { name: 'x', projectId: project.id }],
+    ['POST', '/api/sessions', { name: 'x', parentSessionId: session.id }],
+    ['PATCH', `/api/sessions/${session.id}`, { archived: true }],
     ['GET', `/api/sessions/${session.id}`],
     ['GET', `/api/sessions/${session.id}/events`],
     ['GET', `/api/sessions/${session.id}/events/1/output`],
@@ -68,4 +83,6 @@ it('every entity REST route rejects a different owner with 404', async () => {
   }
   expect((await other.json<Me>('GET', '/api/auth/me')).email).toBe('second@example.com');
   expect((await other.json<SessionDetail[]>('GET', '/api/sessions')).length).toBe(0);
+  expect((await other.json<Project[]>('GET', '/api/projects')).length).toBe(0);
+  expect((await owner.json<Project>('GET', `/api/projects/${project.id}`)).archivedAt).toBeNull();
 });

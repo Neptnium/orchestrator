@@ -7,6 +7,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -22,7 +23,9 @@ import {
   PromptRequestSchema,
   SessionConfigRequestSchema,
   type SessionDetail,
+  SessionListQuerySchema,
   type SessionSummary,
+  UpdateSessionRequestSchema,
 } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -48,18 +51,20 @@ export class SessionsController {
    * Lists the user's sessions.
    *
    * @param user - Authenticated user.
+   * @param query - `?projectId=<id>|none&archived=true|false` (`SessionListQuery`).
    * @returns Sessions, newest first.
    */
   @Get()
-  list(@CurrentUser() user: Me): Promise<SessionSummary[]> {
-    return this.sessions.list(user);
+  list(@CurrentUser() user: Me, @Query() query: unknown): Promise<SessionSummary[]> {
+    return this.sessions.list(user, parseInput(SessionListQuerySchema, query));
   }
 
   /**
    * Creates a session and its sandbox.
    *
    * @param user - Authenticated user.
-   * @param body - `{ name, repoUrl?, driver? }`.
+   * @param body - `CreateSessionRequest`: name, and optional repoUrl, driver, projectId,
+   *   role, title, parentSessionId, model, effort, approvalMode.
    * @returns The new session (201).
    */
   @Post()
@@ -80,6 +85,27 @@ export class SessionsController {
   @Get(':id')
   get(@CurrentUser() user: Me, @Param('id') id: string): Promise<SessionDetail> {
     return this.sessions.get(user, parseInput(IdSchema, id));
+  }
+
+  /**
+   * Changes a session's title, pin or archive state.
+   *
+   * @param user - Authenticated user.
+   * @param id - Session id.
+   * @param body - `UpdateSessionRequest`: `{ title?, pinned?, archived? }`, at least one.
+   * @returns The updated session.
+   */
+  @Patch(':id')
+  update(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<SessionDetail> {
+    return this.sessions.update(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(UpdateSessionRequestSchema, body),
+    );
   }
 
   /**

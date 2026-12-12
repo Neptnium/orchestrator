@@ -10,6 +10,7 @@ for people and coding agents changing the code. Wire formats are in
 ```
  browser / PWA ──HTTPS──▶ server (NestJS, single container)
                           │  REST /api, SSE /api/sessions/:id/stream
+                          │  and /api/projects/:scope/stream
                           │  serves the built SPA
                           │  WebSocket /api/runner  ◀──────────── runner (in each sandbox)
                           │
@@ -29,13 +30,27 @@ for people and coding agents changing the code. Wire formats are in
 ## Domain model
 
 - **User**: tonight a single admin seeded from the environment.
+- **Project**: a repository and its settings, owned by one user (`projects`
+  table): name, repository URL (never changes), default branch (read from
+  the repository's `HEAD` at creation, else `main`), branch prefix, colour,
+  initial, settings, archive time. Sessions belong to a project or to none
+  (project-less chats). The project board (`GET /api/projects/:id/board`)
+  places the project's workers in four stages with the protocol's
+  `buildBoard`.
 - **Sandbox**: an isolated execution environment (one container plus one named
   volume tonight). Has its own id, status and lifecycle, and one runner
   process. Status: `provisioning → starting → running → stopping → stopped`,
   or `crashed` / `failed`.
 - **Session**: a conversation with an agent, owned by a user, attached to a
   sandbox (`sessions.sandbox_id`). Status: `provisioning → ready ⇄ running ⇄
-waiting_permission → stopping → stopped`, or `crashed` / `failed`.
+waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
+  belong to a project and has a role (`worker`, `orchestrator`, `reviewer`),
+  a display title, a worker branch (`<prefix>/<slug>/root`, unique in the
+  project), a parent session, pin and archive times, agent settings (model,
+  effort, approval mode) and an **activity** (`starting`, `working`,
+  `needs_input`, `idle`, `failed`, `stopping`, `stopped`). The activity and
+  the last activity time are a projection like the status, stored with it
+  in the transaction of each event (`nextSessionActivity`).
 
 Tonight creating a session creates one sandbox. Nothing in the schema, the
 protocol or the runner assumes one session per sandbox: every runner message
@@ -107,7 +122,9 @@ add tests that run the shared contract tests if they exist.
 - **SandboxProvider** creates, starts, stops, inspects, lists and removes
   sandboxes. The server never talks to agents through it: no exec, no attach.
 - **EventBus** carries small signals, never data: "events appended for session
-  X", "commands pending for sandbox Y". Receivers re-read Postgres. For SSE a
+  X", "session X changed", "project scope X changed", "commands pending for
+  sandbox Y". Receivers re-read Postgres. Project streams compare each fresh
+  read with what their client holds and send the differences. For SSE a
   lost signal only costs latency (streams also re-read every 10 s). For
   commands it can cost more: delivery is woken only by a signal or a runner
   reconnection, so a lost signal can delay a command until the runner
@@ -220,6 +237,11 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   (`ORCH_SANDBOX_NETWORK`), with CPU, memory and PID limits, internet egress,
   a non-root `agent` user that has passwordless sudo (owner decision: agents
   must be able to install what they need).
+- **Outbound requests from the server**: creating a project without a
+  default branch makes one HTTPS GET to the repository's `info/refs`, only
+  to public addresses (checked when the socket connects, so DNS answers
+  pointing at loopback, private or link-local ranges are refused), without
+  credentials or redirects. `ORCH_REPO_HEAD_LOOKUP=false` disables it.
 - **Known risks, not solved tonight**:
   - **Container creation with host access remains the main risk.** The proxy
     refuses host bind mounts, but it does not inspect the rest of a create

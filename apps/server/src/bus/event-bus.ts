@@ -8,8 +8,15 @@ export const EVENT_BUS = Symbol('EVENT_BUS');
 export interface BusSignals {
   /** New rows were appended to `session_events` for the session. */
   'session.events': { sessionId: string };
-  /** The session row or its sandbox row changed (status, runner connection). */
+  /** The session row or its sandbox row changed (status, activity, runner connection). */
   'session.changed': { sessionId: string };
+  /**
+   * Something in a project scope changed: the project itself, or a session
+   * of it was created, removed, or had its metadata (title, pin, archive)
+   * changed. `projectId` null is the scope of project-less sessions.
+   * Status and activity changes travel as `session.changed`.
+   */
+  'project.changed': { projectId: string | null };
   /** `runner_commands` has pending rows for the sandbox. */
   'sandbox.commands': { sandboxId: string };
 }

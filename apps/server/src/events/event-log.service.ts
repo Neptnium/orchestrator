@@ -3,8 +3,10 @@ import {
   type EventBody,
   isServerEventType,
   isTerminalSessionStatus,
+  nextSessionActivity,
   nextSessionStatus,
   parseSessionEvent,
+  type SessionActivity,
   type SessionEvent,
   type SessionStatus,
 } from '@app/protocol';
@@ -33,14 +35,26 @@ export interface IngestResult {
   superseded: boolean;
 }
 
+/** What a session row projects from its history: status, activity and last activity. */
+interface SessionProjection {
+  status: SessionStatus;
+  activity: SessionActivity;
+  /** `ts` of the last event applied. */
+  lastActivityAt: string;
+}
+
 /**
  * The session event log: append-only, ordered by `seq`, idempotent on
  * `(session_id, seq)`.
  *
  * @remarks
- * Every append locks the session row, applies the status projection
- * ({@link nextSessionStatus}) and advances `sessions.last_seq` in the same
- * transaction, so the log, the status and the high-water mark never disagree.
+ * Every append locks the session row, applies the status and activity
+ * projections ({@link nextSessionStatus}, {@link nextSessionActivity}),
+ * moves `last_activity_at` to the event's `ts` and advances
+ * `sessions.last_seq` in the same transaction, so the log, the status, the
+ * activity and the high-water mark never disagree. A status the server sets
+ * without an event goes through {@link EventLogService.setStatusWithoutEvent}:
+ * this class is the only writer of the status and the activity.
  */
 @Injectable()
 export class EventLogService {
@@ -88,8 +102,39 @@ export class EventLogService {
       ts: new Date().toISOString(),
     });
     await this.insert(tx, sessionId, event);
-    await this.advance(tx, session, event.seq, nextSessionStatus(session.status, event.type));
+    const status = nextSessionStatus(session.status, event.type);
+    await this.advance(tx, session, event.seq, {
+      status,
+      activity: nextSessionActivity(session.activity, status, event),
+      lastActivityAt: event.ts,
+    });
     return event;
+  }
+
+  /**
+   * Sets a status the server decides without an event (a stop request sets
+   * `stopping`), with the activity it implies.
+   *
+   * @remarks
+   * The caller holds the session row lock (`select … for update`) and
+   * publishes {@link notifyAppended} after its transaction commits.
+   *
+   * @param tx - Open transaction.
+   * @param session - The locked session row.
+   * @param status - New status.
+   */
+  async setStatusWithoutEvent(tx: Tx, session: SessionRow, status: SessionStatus): Promise<void> {
+    await tx
+      .updateTable('sessions')
+      .set({
+        status,
+        activity: nextSessionActivity(session.activity, status, null),
+        last_activity_at: sql<Date>`now()`,
+        updated_at: sql<Date>`now()`,
+        ended_at: isTerminalSessionStatus(status) ? sql<Date>`now()` : session.ended_at,
+      })
+      .where('id', '=', session.id)
+      .execute();
   }
 
   /**
@@ -142,7 +187,7 @@ export class EventLogService {
         return { ...nothing, upToSeq: session.last_seq, closedReason: null, conflictSeq };
       }
       let lastSeq = session.last_seq;
-      let status = session.status;
+      let projection: SessionProjection | null = null;
       let gap = false;
       for (const event of events) {
         if (event.seq <= lastSeq) continue;
@@ -190,11 +235,21 @@ export class EventLogService {
             .execute();
         }
         lastSeq = event.seq;
-        status = nextSessionStatus(status, event.type);
+        const previous: SessionProjection = projection ?? {
+          status: session.status,
+          activity: session.activity,
+          lastActivityAt: event.ts,
+        };
+        const status = nextSessionStatus(previous.status, event.type);
+        projection = {
+          status,
+          activity: nextSessionActivity(previous.activity, status, clean),
+          lastActivityAt: event.ts,
+        };
       }
-      const changed = lastSeq !== session.last_seq;
-      if (changed) {
-        await this.advance(tx, session, lastSeq, status);
+      const changed = projection !== null;
+      if (projection !== null) {
+        await this.advance(tx, session, lastSeq, projection);
         // Checked again just before commit: a connection replaced while this
         // batch was being written (a blob, the rows) rolls it back. A
         // replacement registered during the commit itself waits for it
@@ -372,13 +427,16 @@ export class EventLogService {
     tx: Tx,
     session: SessionRow,
     lastSeq: number,
-    status: SessionStatus,
+    projection: SessionProjection,
   ): Promise<void> {
+    const { status } = projection;
     await tx
       .updateTable('sessions')
       .set({
         last_seq: lastSeq,
         status,
+        activity: projection.activity,
+        last_activity_at: projection.lastActivityAt,
         updated_at: sql<Date>`now()`,
         ended_at: isTerminalSessionStatus(status) ? sql<Date>`now()` : session.ended_at,
       })

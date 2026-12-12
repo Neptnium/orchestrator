@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BadRequestException,
   ConflictException,
   HttpException,
   HttpStatus,
@@ -13,22 +14,30 @@ import {
   type CreateSessionRequestSchema,
   type EventPayload,
   type EventsPage,
+  INITIAL_SESSION_ACTIVITY,
   isTerminalSessionStatus,
+  NO_PROJECT,
   type PermissionAnswerRequestSchema,
   type PromptRequestSchema,
   type RunnerCapability,
   type SessionConfigRequest,
   parseSessionEvent,
   queuedPrompts,
+  type ProjectScope,
   type SessionDetail,
+  type SessionListQuerySchema,
+  sessionSlug,
   type SessionSummary,
+  type UpdateSessionRequestSchema,
+  workerBranchName,
 } from '@app/protocol';
-import { sql } from 'kysely';
+import { sql, type UpdateObject } from 'kysely';
 import type { z } from 'zod';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db } from '../db/database.js';
-import type { SessionRow } from '../db/schema.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
@@ -36,6 +45,7 @@ import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
 import { driverAvailability } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
+import { selectSessions, type SessionSummaryRow } from './session-query.js';
 
 /** The authenticated user a request acts for. */
 export interface Actor {
@@ -43,17 +53,42 @@ export interface Actor {
   id: string;
 }
 
+/**
+ * Most sessions one list returns (newest first). Also bounds the board and
+ * the project stream, which list the sessions of a scope that are not
+ * archived.
+ */
+export const MAX_LISTED_SESSIONS = 500;
+
+/** Most archived session ids the project stream reads to notice deletions. */
+const MAX_ARCHIVED_IDS = 5_000;
+
+/** A project scope read in one snapshot, see {@link SessionsService.readScope}. */
+export interface ScopeRead {
+  /** The project, or null for the `none` scope. */
+  project: ProjectRow | null;
+  /** Sessions that are not archived, newest first (bounded). */
+  sessions: SessionSummary[];
+  /** Exact archived count, and the ids of the newest archived sessions (bounded). */
+  archived: { count: number; ids: string[] };
+  /** The sessions `pick` asked for that exist in the scope. */
+  others: SessionSummary[];
+}
+
 /** Statuses in which a prompt or a permission answer can be accepted. */
 const ACCEPTS_INPUT = ['provisioning', 'ready', 'running', 'waiting_permission'] as const;
 
 /**
- * Sessions: creation (with their sandbox), prompts, permission answers,
- * cancel, stop, delete and history.
+ * Sessions: creation (with their sandbox, inside a project or not), lists,
+ * metadata updates, prompts, permission answers, cancel, stop, delete and
+ * history.
  *
  * @remarks
  * Everything that must happen together (rows, first event, attach command,
  * provisioning job) happens in one transaction; signals are published after
- * the commit.
+ * the commit: `session.changed` for the session, `project.changed` for its
+ * project scope when a session is created, removed or has its metadata
+ * changed.
  */
 @Injectable()
 export class SessionsService {
@@ -66,15 +101,27 @@ export class SessionsService {
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(BLOB_STORE) private readonly blobs: BlobStore,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
   ) {}
 
   /**
    * Creates a session and its sandbox, and enqueues provisioning.
    *
+   * @remarks
+   * Inside a project, the session clones the project's repository, and a
+   * worker gets the branch `<prefix>/<slug>/root`, its slug made unique in
+   * the project (`fix-login`, `fix-login-2`). The agent settings are
+   * stored; those the request chose are also written in `session.created`
+   * and in the attach command.
+   *
    * @param actor - Owner.
    * @param request - Validated creation request.
    * @param choseApprovalMode - Whether the request selected an approval mode explicitly.
    * @returns The new session.
+   * @throws NotFoundException when the project or the parent session is not the actor's.
+   * @throws ConflictException when the driver is unavailable or the project archived.
+   * @throws BadRequestException when `repoUrl` differs from the project's repository or
+   *   the parent session belongs to another project.
    * @throws HttpException 429 when the active sandbox limit is reached.
    */
   async create(
@@ -93,9 +140,38 @@ export class SessionsService {
     };
     const sessionId = randomUUID();
     const sandboxId = randomUUID();
+    let repoUrl = request.repoUrl;
     await this.db.transaction().execute(async (tx) => {
-      // Serialise creations so the limit check cannot race.
+      // Serialise creations so the limit check and the branch choice cannot race.
       await sql`select pg_advisory_xact_lock(hashtext('orch.sandbox.create'))`.execute(tx);
+      const project =
+        request.projectId === null ? null : await this.lockProject(tx, actor, request.projectId);
+      if (project !== null && request.repoUrl !== null && request.repoUrl !== project.repo_url) {
+        throw new BadRequestException(
+          "repoUrl must be absent or equal to the project's repository",
+        );
+      }
+      if (request.parentSessionId !== null) {
+        // Key-share lock: a concurrent delete of the parent either commits
+        // first (not found: 404) or waits for this creation (the child's
+        // reference is then cleared by `on delete set null`).
+        const parent = await tx
+          .selectFrom('sessions')
+          .select('project_id')
+          .where('id', '=', request.parentSessionId)
+          .where('owner_id', '=', actor.id)
+          .forKeyShare()
+          .executeTakeFirst();
+        if (parent === undefined) throw new NotFoundException('Parent session not found');
+        if (parent.project_id !== request.projectId) {
+          throw new BadRequestException('The parent session belongs to another project');
+        }
+      }
+      repoUrl = project?.repo_url ?? request.repoUrl;
+      const branch =
+        project !== null && request.role === 'worker'
+          ? await this.uniqueBranch(tx, project, request.name)
+          : null;
       if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
         throw new HttpException(
           `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
@@ -130,19 +206,27 @@ export class SessionsService {
           sandbox_id: sandboxId,
           name: request.name,
           driver: request.driver,
-          repo_url: request.repoUrl,
+          repo_url: repoUrl,
           model: request.model,
           effort: request.effort,
           approval_mode: request.approvalMode,
           status: 'provisioning',
           ended_at: null,
+          project_id: project?.id ?? null,
+          role: request.role,
+          title: request.title,
+          branch,
+          parent_session_id: request.parentSessionId,
+          pinned_at: null,
+          archived_at: null,
+          activity: INITIAL_SESSION_ACTIVITY,
         })
         .execute();
       const created = await this.eventLog.appendServerEvent(tx, sessionId, {
         type: 'session.created',
         payload: {
           name: request.name,
-          repoUrl: request.repoUrl,
+          repoUrl,
           driver: request.driver,
           sandboxId,
           ...settings,
@@ -153,13 +237,14 @@ export class SessionsService {
         sessionId,
         name: request.name,
         driver: request.driver,
-        repoUrl: request.repoUrl,
+        repoUrl,
         nextSeq: (created?.seq ?? 1) + 1,
         ...settings,
       });
       await this.jobs.send('sandbox.provision', { sandboxId }, { db: tx, singletonKey: sandboxId });
     });
     this.eventLog.notifyAppended(sessionId);
+    this.bus.publish('project.changed', { projectId: request.projectId });
     this.commands.notify(sandboxId);
     return this.get(actor, sessionId);
   }
@@ -168,17 +253,127 @@ export class SessionsService {
    * Lists the actor's sessions, newest first.
    *
    * @param actor - Owner.
-   * @returns Sessions.
+   * @param query - Scope (a project id, `none`, or absent for every
+   *   session) and whether to list the archived sessions or the others.
+   * @returns At most {@link MAX_LISTED_SESSIONS} sessions.
+   * @throws NotFoundException when the scope is a project the actor does not own.
    */
-  async list(actor: Actor): Promise<SessionSummary[]> {
-    const rows = await this.db
-      .selectFrom('sessions')
-      .selectAll()
+  async list(
+    actor: Actor,
+    query: z.output<typeof SessionListQuerySchema>,
+  ): Promise<SessionSummary[]> {
+    if (query.projectId !== undefined) await this.requireScope(actor, query.projectId);
+    return this.listIn(this.db, actor, query.projectId, query.archived);
+  }
+
+  /**
+   * Reads a project scope for the project stream, in one database snapshot.
+   *
+   * @remarks
+   * The project, the active sessions, the archived count and ids, and the
+   * other sessions `pick` asks for are read in one repeatable-read
+   * transaction, so they agree with each other: an archive or a deletion
+   * committed meanwhile is in all of them or in none.
+   *
+   * @param actor - Owner.
+   * @param scope - A project id, or `none`.
+   * @param pick - Given the ids of the active sessions and of the archived
+   *   ones just read, returns the ids of other sessions to read in the same
+   *   snapshot (archived or not).
+   * @returns The read, or undefined when the project is gone or not the actor's.
+   */
+  async readScope(
+    actor: Actor,
+    scope: ProjectScope,
+    pick: (
+      active: ReadonlySet<string>,
+      archived: readonly string[],
+    ) => readonly string[] | Promise<readonly string[]>,
+  ): Promise<ScopeRead | undefined> {
+    return this.snapshot(async (db) => {
+      const project = scope === NO_PROJECT ? null : await this.projectOf(db, actor, scope);
+      if (project === undefined) return undefined;
+      const sessions = await this.listIn(db, actor, scope, false);
+      const archived = await this.archivedIn(db, actor, scope);
+      const ids = await pick(new Set(sessions.map((session) => session.id)), archived.ids);
+      const others = await this.listByIds(db, actor, scope, ids);
+      return { project, sessions, archived, others };
+    });
+  }
+
+  /**
+   * Reads sessions of a scope by id (archived or not) and the scope's
+   * archived count, in one database snapshot (for the project stream).
+   *
+   * @param actor - Owner.
+   * @param scope - A project id, or `none`.
+   * @param ids - Session ids; those outside the scope or deleted are left out.
+   * @returns The sessions found, in no particular order, and the count.
+   */
+  async readSessions(
+    actor: Actor,
+    scope: ProjectScope,
+    ids: readonly string[],
+  ): Promise<{ sessions: SessionSummary[]; archivedCount: number }> {
+    return this.snapshot(async (db) => ({
+      sessions: await this.listByIds(db, actor, scope, ids),
+      archivedCount: (await this.archivedIn(db, actor, scope, 0)).count,
+    }));
+  }
+
+  /**
+   * Checks that a scope is visible to the actor: `none` always is, a
+   * project only when the actor owns it.
+   *
+   * @param actor - Owner.
+   * @param scope - A project id, or `none`.
+   * @returns The project row, or null for `none`.
+   * @throws NotFoundException when the project is absent or owned by someone else.
+   */
+  async requireScope(actor: Actor, scope: ProjectScope): Promise<ProjectRow | null> {
+    if (scope === NO_PROJECT) return null;
+    const project = await this.projectOf(this.db, actor, scope);
+    if (project === undefined) throw new NotFoundException('Project not found');
+    return project;
+  }
+
+  /**
+   * Changes a session's title, pin or archive state.
+   *
+   * @remarks
+   * `pinned: true` and `archived: true` keep the first time when already
+   * set. Archiving does not stop the session.
+   *
+   * @param actor - Owner.
+   * @param sessionId - Session id.
+   * @param request - Validated update (at least one field).
+   * @returns The updated session.
+   * @throws NotFoundException when absent or owned by someone else.
+   */
+  async update(
+    actor: Actor,
+    sessionId: string,
+    request: z.output<typeof UpdateSessionRequestSchema>,
+  ): Promise<SessionDetail> {
+    const changes: UpdateObject<Database, 'sessions'> = { updated_at: sql<Date>`now()` };
+    if (request.title !== undefined) changes.title = request.title;
+    if (request.pinned !== undefined) {
+      changes.pinned_at = request.pinned ? sql<Date>`coalesce(pinned_at, now())` : null;
+    }
+    if (request.archived !== undefined) {
+      changes.archived_at = request.archived ? sql<Date>`coalesce(archived_at, now())` : null;
+    }
+    const row = await this.db
+      .updateTable('sessions')
+      .set(changes)
+      .where('id', '=', sessionId)
       .where('owner_id', '=', actor.id)
-      .orderBy('created_at', 'desc')
-      .limit(200)
-      .execute();
-    return rows.map(toSessionSummary);
+      .returning('project_id')
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundException('Session not found');
+    this.bus.publish('session.changed', { sessionId });
+    this.bus.publish('project.changed', { projectId: row.project_id });
+    return this.get(actor, sessionId);
   }
 
   /**
@@ -201,10 +396,8 @@ export class SessionsService {
    * @returns The session, or null.
    */
   async detailById(sessionId: string): Promise<SessionDetail | null> {
-    const session = await this.db
-      .selectFrom('sessions')
-      .selectAll()
-      .where('id', '=', sessionId)
+    const session = await selectSessions(this.db)
+      .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
     return session === undefined ? null : this.detailOf(session);
   }
@@ -437,16 +630,12 @@ export class SessionsService {
     await this.db.transaction().execute(async (tx) => {
       const locked = await tx
         .selectFrom('sessions')
-        .select('status')
+        .selectAll()
         .where('id', '=', sessionId)
         .forUpdate()
         .executeTakeFirstOrThrow();
       if (isTerminalSessionStatus(locked.status) || locked.status === 'stopping') return;
-      await tx
-        .updateTable('sessions')
-        .set({ status: 'stopping', updated_at: sql<Date>`now()` })
-        .where('id', '=', sessionId)
-        .execute();
+      await this.eventLog.setStatusWithoutEvent(tx, locked, 'stopping');
       await this.commands.enqueue(tx, sandboxId, {
         kind: 'session.detach',
         sessionId,
@@ -494,11 +683,111 @@ export class SessionsService {
         await tx.deleteFrom('sandboxes').where('id', '=', sandboxId).execute();
       }
     });
+    this.bus.publish('session.changed', { sessionId });
+    this.bus.publish('project.changed', { projectId: session.project_id });
     await this.blobs.deletePrefix(`sessions/${sessionId}`);
   }
 
+  /**
+   * Runs reads in one repeatable-read, read-only transaction: every query
+   * sees the same snapshot.
+   *
+   * @param read - The reads.
+   * @returns What they return.
+   */
+  private snapshot<T>(read: (db: DbOrTx) => Promise<T>): Promise<T> {
+    return this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .setAccessMode('read only')
+      .execute(read);
+  }
+
+  private projectOf(db: DbOrTx, actor: Actor, projectId: string): Promise<ProjectRow | undefined> {
+    return db
+      .selectFrom('projects')
+      .selectAll()
+      .where('id', '=', projectId)
+      .where('owner_id', '=', actor.id)
+      .executeTakeFirst();
+  }
+
+  private async listIn(
+    db: DbOrTx,
+    actor: Actor,
+    scope: ProjectScope | undefined,
+    archived: boolean,
+  ): Promise<SessionSummary[]> {
+    let select = selectSessions(db).where('sessions.owner_id', '=', actor.id);
+    if (scope === NO_PROJECT) select = select.where('sessions.project_id', 'is', null);
+    else if (scope !== undefined) select = select.where('sessions.project_id', '=', scope);
+    select = select.where('sessions.archived_at', archived ? 'is not' : 'is', null);
+    const rows = await select
+      .orderBy('sessions.created_at', 'desc')
+      .orderBy('sessions.id', 'desc')
+      .limit(MAX_LISTED_SESSIONS)
+      .execute();
+    return rows.map(toSessionSummary);
+  }
+
+  private async listByIds(
+    db: DbOrTx,
+    actor: Actor,
+    scope: ProjectScope,
+    ids: readonly string[],
+  ): Promise<SessionSummary[]> {
+    if (ids.length === 0) return [];
+    const rows = await selectSessions(db)
+      .where('sessions.owner_id', '=', actor.id)
+      .where(
+        'sessions.project_id',
+        scope === NO_PROJECT ? 'is' : '=',
+        scope === NO_PROJECT ? null : scope,
+      )
+      .where('sessions.id', 'in', ids)
+      .execute();
+    return rows.map(toSessionSummary);
+  }
+
+  /**
+   * Reads the archived sessions of a scope in one statement: their exact
+   * count, and the ids of the newest ones (to notice deletions).
+   *
+   * @param db - Connection or snapshot transaction.
+   * @param actor - Owner.
+   * @param scope - A project id, or `none`.
+   * @param maxIds - Most ids to return; 0 counts only.
+   * @returns The count and the ids, newest first.
+   */
+  private async archivedIn(
+    db: DbOrTx,
+    actor: Actor,
+    scope: ProjectScope,
+    maxIds = MAX_ARCHIVED_IDS,
+  ): Promise<{ count: number; ids: string[] }> {
+    const inScope = db
+      .selectFrom('sessions')
+      .where('owner_id', '=', actor.id)
+      .where('project_id', scope === NO_PROJECT ? 'is' : '=', scope === NO_PROJECT ? null : scope)
+      .where('archived_at', 'is not', null);
+    if (maxIds === 0) {
+      const row = await inScope
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .executeTakeFirstOrThrow();
+      return { count: Number(row.count), ids: [] };
+    }
+    // The window count is computed before the limit: the exact total.
+    const rows = await inScope
+      .select(['id', sql<string>`count(*) over ()`.as('total')])
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(maxIds)
+      .execute();
+    return { count: Number(rows[0]?.total ?? 0), ids: rows.map((row) => row.id) };
+  }
+
   private async send(
-    session: SessionRow,
+    session: SessionSummaryRow,
     body: Parameters<CommandsService['enqueue']>[2],
   ): Promise<CommandAccepted> {
     if (session.sandbox_id === null) throw new ConflictException('Session has no sandbox');
@@ -508,7 +797,7 @@ export class SessionsService {
   }
 
   private async requireCapability(
-    session: SessionRow,
+    session: SessionSummaryRow,
     capability: RunnerCapability,
   ): Promise<void> {
     const sandbox =
@@ -518,7 +807,7 @@ export class SessionsService {
     }
   }
 
-  private async requireAcceptingInput(actor: Actor, sessionId: string): Promise<SessionRow> {
+  private async requireAcceptingInput(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
     const session = await this.requireOwned(actor, sessionId);
     if (!(ACCEPTS_INPUT as readonly string[]).includes(session.status)) {
       throw new ConflictException(`Session is ${session.status}`);
@@ -526,18 +815,70 @@ export class SessionsService {
     return session;
   }
 
-  private async requireOwned(actor: Actor, sessionId: string): Promise<SessionRow> {
-    const session = await this.db
-      .selectFrom('sessions')
-      .selectAll()
-      .where('id', '=', sessionId)
-      .where('owner_id', '=', actor.id)
+  private async requireOwned(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
+    const session = await selectSessions(this.db)
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.owner_id', '=', actor.id)
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');
     return session;
   }
 
-  private async detailOf(session: SessionRow): Promise<SessionDetail> {
+  /**
+   * Reads and share-locks the project a session is created in, so its
+   * prefix and archive state cannot change before the creation commits.
+   *
+   * @param tx - The creation transaction.
+   * @param actor - Owner.
+   * @param projectId - Project id.
+   * @returns The project.
+   * @throws NotFoundException when absent or owned by someone else.
+   * @throws ConflictException when the project is archived.
+   */
+  private async lockProject(tx: Tx, actor: Actor, projectId: string): Promise<ProjectRow> {
+    const project = await tx
+      .selectFrom('projects')
+      .selectAll()
+      .where('id', '=', projectId)
+      .where('owner_id', '=', actor.id)
+      .forShare()
+      .executeTakeFirst();
+    if (project === undefined) throw new NotFoundException('Project not found');
+    if (project.archived_at !== null) throw new ConflictException('Project is archived');
+    return project;
+  }
+
+  /**
+   * Picks the branch of a new worker: `<prefix>/<slug>/root`, with `-2`,
+   * `-3`… appended to the slug while a session of the project has it.
+   *
+   * @remarks
+   * Runs under the creation lock, so two creations cannot pick the same
+   * branch; a unique index on `(project_id, branch)` backs it.
+   *
+   * @param tx - The creation transaction.
+   * @param project - The session's project.
+   * @param name - The session's name.
+   * @returns The branch.
+   */
+  private async uniqueBranch(tx: Tx, project: ProjectRow, name: string): Promise<string> {
+    const slug = sessionSlug(name);
+    // Prefix and slug hold only [a-z0-9-]: no LIKE wildcard to escape.
+    const rows = await tx
+      .selectFrom('sessions')
+      .select('branch')
+      .where('project_id', '=', project.id)
+      .where('branch', 'like', `${project.branch_prefix}/${slug}%`)
+      .execute();
+    const taken = new Set(rows.map((row) => row.branch));
+    let branch = workerBranchName(project.branch_prefix, slug);
+    for (let suffix = 2; taken.has(branch); suffix++) {
+      branch = workerBranchName(project.branch_prefix, `${slug}-${suffix.toString()}`);
+    }
+    return branch;
+  }
+
+  private async detailOf(session: SessionSummaryRow): Promise<SessionDetail> {
     const sandbox =
       session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
     return toSessionDetail(session, sandbox);

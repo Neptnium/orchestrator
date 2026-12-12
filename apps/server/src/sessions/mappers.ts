@@ -1,12 +1,12 @@
 import {
   type AgentDriverId,
-  nextSessionActivity,
   type SandboxSummary,
   SESSION_AUTOMATION_OFF,
   type SessionDetail,
   type SessionSummary,
 } from '@app/protocol';
-import type { SandboxRow, SessionRow } from '../db/schema.js';
+import type { SandboxRow } from '../db/schema.js';
+import type { SessionSummaryRow } from './session-query.js';
 
 /**
  * A runner that has not been heard from for this long is shown as
@@ -37,18 +37,18 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
 }
 
 /**
- * Converts a `sessions` row to its API shape.
+ * Converts a session row to its API shape.
  *
  * @remarks
- * Projects, roles, titles, branches, pins, archives, pull requests and
- * automation toggles are not stored yet: their fields carry the protocol's
- * defaults. The activity is derived from the status alone, and the last
- * activity is the row's last update.
+ * `activity` and `lastActivityAt` are the stored projection (see
+ * `EventLogService`). Pull requests are not synchronised yet: `pullRequest`
+ * is null until the sync joins them in `selectSessions`. Automation toggles
+ * are not stored yet: `automation` is all off.
  *
- * @param row - Database row.
+ * @param row - Row read by `selectSessions`.
  * @returns The API representation.
  */
-export function toSessionSummary(row: SessionRow): SessionSummary {
+export function toSessionSummary(row: SessionSummaryRow): SessionSummary {
   return {
     id: row.id,
     name: row.name,
@@ -59,18 +59,18 @@ export function toSessionSummary(row: SessionRow): SessionSummary {
     lastSeq: row.last_seq,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
-    projectId: null,
-    role: 'worker',
-    title: null,
-    branch: null,
-    parentSessionId: null,
-    pinnedAt: null,
-    archivedAt: null,
+    projectId: row.project_id,
+    role: row.role,
+    title: row.title,
+    branch: row.branch,
+    parentSessionId: row.parent_session_id,
+    pinnedAt: row.pinned_at?.toISOString() ?? null,
+    archivedAt: row.archived_at?.toISOString() ?? null,
     model: row.model,
     effort: row.effort,
     approvalMode: row.approval_mode,
-    activity: nextSessionActivity('idle', row.status, null),
-    lastActivityAt: row.updated_at.toISOString(),
+    activity: row.activity,
+    lastActivityAt: row.last_activity_at.toISOString(),
     pullRequest: null,
     automation: { ...SESSION_AUTOMATION_OFF },
   };
@@ -84,7 +84,7 @@ export function toSessionSummary(row: SessionRow): SessionSummary {
  * @returns The API representation.
  */
 export function toSessionDetail(
-  session: SessionRow,
+  session: SessionSummaryRow,
   sandbox: SandboxRow | undefined,
 ): SessionDetail {
   return {

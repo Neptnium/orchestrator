@@ -188,6 +188,156 @@ class Stream {
   }
 }
 
+/** Minimal reader of the project stream (`/api/projects/:scope/stream`): frames in arrival order. */
+class ProjectStream {
+  frames = [];
+  #controller = new AbortController();
+
+  constructor(client, scope) {
+    this.done = this.#run(client, scope);
+  }
+
+  async #run(client, scope) {
+    try {
+      const response = await fetch(`${BASE}/api/projects/${scope}/stream`, {
+        headers: { cookie: client.cookie, accept: 'text/event-stream' },
+        signal: this.#controller.signal,
+      });
+      if (response.status !== 200) throw new Error(`project stream status ${response.status}`);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buffer += value;
+        let index;
+        while ((index = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          let event = 'message';
+          let data = '';
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event: ')) event = line.slice(7);
+            else if (line.startsWith('data: ')) data += line.slice(6);
+          }
+          if (data) this.frames.push({ event, data: JSON.parse(data) });
+        }
+      }
+    } catch {
+      // aborted
+    }
+  }
+
+  of(event) {
+    return this.frames.filter((frame) => frame.event === event).map((frame) => frame.data);
+  }
+
+  session(id, predicate) {
+    return this.of('session').find((frame) => frame.session.id === id && predicate(frame));
+  }
+
+  close() {
+    this.#controller.abort();
+  }
+}
+
+/** Cards of a board, flattened, with their column. */
+function boardCards(board) {
+  return board.columns.flatMap((column) => column.cards);
+}
+
+/**
+ * Projects: create a project, start a worker in it, follow it on the board and
+ * the project stream, pin and archive it, then remove it.
+ */
+async function projectsFlow(client) {
+  const project = await client.json('POST', '/api/projects', {
+    name: 'e2e project',
+    repoUrl: REPO,
+  });
+  assert(
+    project.defaultBranch === 'master',
+    `default branch read from HEAD: ${project.defaultBranch}`,
+  );
+  assert(project.branchPrefix === 'orch' && project.color.startsWith('#'), 'project defaults');
+  const listed = await client.json('GET', '/api/projects');
+  assert(
+    listed.some((p) => p.id === project.id),
+    'project listed',
+  );
+  const stream = new ProjectStream(client, project.id);
+  await waitFor(() => stream.of('snapshot').length === 1, 'project snapshot');
+  assert(stream.of('snapshot')[0].sessions.length === 0, 'empty project snapshot');
+
+  const worker = await client.json('POST', '/api/sessions', {
+    name: 'E2E worker',
+    projectId: project.id,
+    title: 'End-to-end worker',
+  });
+  assert(worker.repoUrl === REPO, 'worker clones the project repository');
+  assert(worker.branch === 'orch/e2e-worker/root', `worker branch ${worker.branch}`);
+  await waitFor(() => stream.session(worker.id, () => true), 'worker on the project stream');
+  log(`projects: created project ${project.id} and worker ${worker.id} (${worker.branch})`);
+
+  const card = await waitFor(
+    async () => {
+      const board = await client.json('GET', `/api/projects/${project.id}/board`);
+      return boardCards(board).find((c) => c.sessionId === worker.id && c.state === 'idle');
+    },
+    'worker idle on the board',
+    180_000,
+    500,
+  );
+  assert(card.stage === 'building' && card.title === 'End-to-end worker', 'card in Building');
+  await waitFor(
+    () => stream.session(worker.id, (frame) => frame.session.activity === 'idle'),
+    'idle activity on the project stream',
+  );
+  log('projects: the worker is idle on the board and the project stream');
+
+  const pinned = await client.json('PATCH', `/api/sessions/${worker.id}`, { pinned: true });
+  assert(pinned.pinnedAt, 'pinned');
+  await waitFor(
+    () => stream.session(worker.id, (frame) => frame.session.pinnedAt !== null),
+    'pin on the project stream',
+  );
+  const archived = await client.json('PATCH', `/api/sessions/${worker.id}`, { archived: true });
+  assert(archived.archivedAt && archived.status === 'ready', 'archived, still running');
+  const archiveFrame = await waitFor(
+    () => stream.session(worker.id, (frame) => frame.session.archivedAt !== null),
+    'archive on the project stream',
+  );
+  assert(archiveFrame.archivedSessionCount === 1, 'archived count');
+  const board = await client.json('GET', `/api/projects/${project.id}/board`);
+  assert(boardCards(board).length === 0, 'archived worker left the board');
+  const archivedList = await client.json(
+    'GET',
+    `/api/sessions?projectId=${project.id}&archived=true`,
+  );
+  assert(archivedList.length === 1 && archivedList[0].id === worker.id, 'archived list');
+  log('projects: pinned, then archived (off the board, in the archived list)');
+
+  await client.json('POST', `/api/sessions/${worker.id}/stop`);
+  await waitFor(
+    async () => (await client.session(worker.id)).status === 'stopped',
+    'worker stopped',
+    90_000,
+  );
+  assert((await client.request('DELETE', `/api/sessions/${worker.id}`)).status === 204, 'delete');
+  const removed = await waitFor(
+    () => stream.of('session-removed').find((frame) => frame.sessionId === worker.id),
+    'session-removed on the project stream',
+  );
+  assert(removed.archivedSessionCount === 0, 'archived count after delete');
+  await client.json('PATCH', `/api/projects/${project.id}`, { archived: true });
+  await waitFor(
+    () => stream.of('project').some((p) => p.archivedAt !== null),
+    'project archive on the stream',
+  );
+  stream.close();
+  log('projects: stopped and deleted the worker, archived the project');
+}
+
 function assertContiguous(events, what) {
   events.forEach((event, index) => {
     assert(event.seq === index + 1, `${what}: expected seq ${index + 1}, got ${event.seq}`);
@@ -573,6 +723,8 @@ async function main() {
   );
   assert(!dockerOk('container', 'inspect', crashContainer), 'crashed container removed on delete');
   log(`extra: killed sandbox detected as crashed (exit code ${crashEvent.payload.exitCode})`);
+
+  await projectsFlow(client);
 }
 
 main().catch((error) => {
