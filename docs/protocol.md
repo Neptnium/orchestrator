@@ -804,10 +804,11 @@ resent on every connection):
 | `reviews`               | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`          |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
-`approval_modes` and `agent.models`. It rejects (`command.reject`) the
-commands of the capabilities it does not announce (`session.stop_task`,
-`session.link_pull_request`, `session.fail_pull_request`) if it receives
-them, so a stray one is not resent forever. Event-only capabilities tell the
+`approval_modes`, `agent.models` and `workspace.rpc`. It rejects
+(`command.reject`) the commands of the capabilities it does not announce
+(`session.stop_task`, `session.link_pull_request`,
+`session.fail_pull_request`) if it receives them, so a stray one is not
+resent forever. Event-only capabilities tell the
 UI whether a missing event means "not yet" or "this runner never writes it"
 (for example: usage unknown).
 
