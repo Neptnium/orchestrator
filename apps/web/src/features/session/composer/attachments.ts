@@ -108,7 +108,7 @@ export type DraftAction =
   | { type: 'failed'; key: string; error: string }
   | { type: 'retry'; key: string }
   | { type: 'remove'; key: string }
-  | { type: 'clear' };
+  | { type: 'release'; keys: readonly string[] };
 
 /**
  * Applies an upload event to the attached files.
@@ -136,8 +136,8 @@ export function draftsReducer(
       return update(action.key, { status: 'uploading', progress: 0, error: null });
     case 'remove':
       return drafts.filter((draft) => draft.key !== action.key);
-    case 'clear':
-      return [];
+    case 'release':
+      return drafts.filter((draft) => !action.keys.includes(draft.key));
   }
 }
 

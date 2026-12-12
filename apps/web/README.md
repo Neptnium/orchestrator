@@ -178,19 +178,22 @@ drawer), and no second form can be opened meanwhile.
 - The composer (`features/session/composer`, SPEC.md "Composer") sends with
   Enter (a new line with Shift+Enter, or Enter on touch screens). While a turn
   runs a message is queued: prompts waiting for their turn are listed above
-  the composer, from the events (`queuedPrompts`, so they survive a reload),
-  each with a cancel button (`DELETE /prompts/:commandId`), and left out of
-  the conversation until their turn starts; with an empty box the round
-  button stops the turn. The model pill opens the agent / model / effort
-  picker, fed by `GET /api/drivers` and the session's own `agent.models`
-  (no model name is written in the app; the driver of a running session is
-  fixed); it and the approval menu change the session through
-  `POST /api/sessions/:id/config`, shown at once (with a spinner) until
-  `session.configured` arrives; meanwhile new prompts wait, so no turn
-  starts under the approval mode being replaced. Files are attached with `+`, paste or drop, uploaded with progress
+  the composer (a strip capped at a quarter of the viewport), from the events
+  (`queuedPrompts`, so they survive a reload), each with a cancel button
+  (`DELETE /prompts/:commandId`) once the runner has echoed it, and left out
+  of the conversation until their turn starts (for good when cancelled);
+  with an empty box the round button stops the turn. The model pill opens
+  the agent / model / effort picker, fed by `GET /api/drivers` and the
+  session's own `agent.models` (no model name is written in the app; the
+  driver of a running session is fixed); it and the approval menu change the
+  session through `POST /api/sessions/:id/config`, shown at once (with a
+  spinner) until `session.configured` arrives; meanwhile new prompts wait,
+  so no turn starts under the approval mode being replaced. Files are
+  attached with `+`, paste or drop, uploaded with progress
   (`POST /api/attachments`, 10 files of 25 MiB at most) and sent as
-  `attachmentIds`. The "New task" dialog uses the same picker and approval
-  menu.
+  `attachmentIds`; text and files added while a prompt is on its way stay
+  for the next message. The "New task" dialog uses the same picker and
+  approval menu.
 
 ## PWA
 

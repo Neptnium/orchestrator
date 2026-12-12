@@ -180,12 +180,16 @@ export function SessionPage({ sessionId }: SessionPageProps) {
   const { isMobile, sheetOpen, setSheetOpen } = useShellLayout();
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelButtonRef = useRef<HTMLButtonElement>(null);
-  // A queued prompt shows above the composer until its turn starts.
+  // A queued prompt shows above the composer until its turn starts; a
+  // cancelled one never ran, so it stays out of the conversation.
   const shown = useMemo(() => {
-    const waiting = new Set(queuedPrompts(events).map((prompt) => prompt.commandId));
-    if (waiting.size === 0) return timeline;
+    const hidden = new Set(queuedPrompts(events).map((prompt) => prompt.commandId));
+    for (const event of events) {
+      if (event.type === 'prompt.cancelled') hidden.add(event.payload.commandId);
+    }
+    if (hidden.size === 0) return timeline;
     const items = timeline.items.filter(
-      (item) => item.kind !== 'user-message' || !waiting.has(item.commandId),
+      (item) => item.kind !== 'user-message' || !hidden.has(item.commandId),
     );
     return { ...timeline, items };
   }, [events, timeline]);

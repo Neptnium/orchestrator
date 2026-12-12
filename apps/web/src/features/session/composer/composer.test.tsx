@@ -19,6 +19,8 @@ import {
   fixtureId,
   mockApiResponse,
   queuedAttachment,
+  sessionStreams,
+  workerBySlug,
   type MockResponse,
 } from '../../../../test/fixtures/v2';
 import { SessionComposer } from './SessionComposer';
@@ -130,29 +132,36 @@ function refFor(n: number, name: string): AttachmentRef {
  *
  * @param upload - The uploader.
  * @param status - Session status.
+ * @param hold - Delays the answer to a path while the returned promise is pending.
  * @returns The requests sent.
  */
-function renderComposer(upload: Uploader, status: SessionStatus = 'ready'): RecordedRequest[] {
+function renderComposer(
+  upload: Uploader,
+  status: SessionStatus = 'ready',
+  hold?: (path: string) => Promise<unknown> | undefined,
+): RecordedRequest[] {
   const requests: RecordedRequest[] = [];
-  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-      'http://localhost',
-    );
-    const method = (init?.method ?? 'GET').toUpperCase();
-    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
-    requests.push({ method, path: url.pathname, body });
-    const answer: MockResponse = mockApiResponse(
-      { method, pathname: url.pathname, searchParams: url.searchParams, body },
-      { authenticated: true },
-    );
-    return Promise.resolve(
-      new Response(answer.body === '' ? null : answer.body, {
+  vi.stubGlobal(
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        'http://localhost',
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      requests.push({ method, path: url.pathname, body });
+      await hold?.(url.pathname);
+      const answer: MockResponse = mockApiResponse(
+        { method, pathname: url.pathname, searchParams: url.searchParams, body },
+        { authenticated: true },
+      );
+      return new Response(answer.body === '' ? null : answer.body, {
         status: answer.status,
         headers: { 'Content-Type': answer.contentType },
-      }),
-    );
-  });
+      });
+    },
+  );
   const { detail, events } = composerSessionBySlug('composer-codex');
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -207,6 +216,38 @@ describe('composer attachments', () => {
     });
     await waitFor(() => chips().length === 0);
     expect(messageBox().value).toBe('');
+  });
+
+  it('keeps the files and text added while a send is on its way (review: pending send)', async () => {
+    const { upload, uploads } = manualUploader();
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requests = renderComposer(upload, 'ready', (path) =>
+      path.endsWith('/prompts') ? held : undefined,
+    );
+    typeInto(messageBox(), 'Voici la trace.');
+    pickFiles([file('trace-1.gpx')]);
+    await act(async () => {
+      uploads[0]!.resolve(refFor(1, 'trace-1.gpx'));
+      await Promise.resolve();
+    });
+    click(named<HTMLButtonElement>('button', 'Send')!);
+    await waitFor(() => requests.find((request) => request.path.endsWith('/prompts')));
+
+    // While the prompt is on its way: a new file and more text.
+    pickFiles([file('trace-2.gpx')]);
+    typeInto(messageBox(), 'Voici la trace. Et la suivante :');
+    release();
+    await waitFor(() => !hasText('trace-1.gpx'));
+    expect(requests.find((request) => request.path.endsWith('/prompts'))?.body).toEqual({
+      text: 'Voici la trace.',
+      attachmentIds: [fixtureId(6, 101)],
+    });
+    expect(hasText('trace-2.gpx')).toBe(true);
+    expect(uploads[1]?.signal?.aborted).toBe(false);
+    expect(messageBox().value).toBe('Voici la trace. Et la suivante :');
   });
 
   it('refuses files over 25 MiB and beyond 10 per message, with clear errors', () => {
@@ -319,6 +360,106 @@ describe('composer on a session page', () => {
     );
     await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
     expect(queueStrip()?.textContent).toContain('Puis vérifie la trace GPX jointe');
+  });
+
+  it('keeps a cancelled prompt out of the conversation (review: cancelled prompt)', async () => {
+    const { events } = composerSessionBySlug('composer-queued');
+    const { streams } = await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(() => queueStrip());
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'prompt.cancelled', {
+        commandId: fixtureId(4, 2012),
+        reason: 'user',
+      }),
+    );
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
+    expect(hasText('Ajoute aussi un indice sur la latitude')).toBe(false);
+  });
+
+  it('offers cancel only once the runner queued the prompt (review: cancel before echo)', async () => {
+    const { detail, events } = composerSessionBySlug('composer-queued');
+    const { requests, streams } = await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(() => queueStrip());
+    typeInto(messageBox(), 'Ajoute un test pour le checker.');
+    press(messageBox(), 'Enter');
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '3 queued messages');
+    const row = () => queueStrip()!.querySelectorAll('li')[2]!;
+    const cancel = () => row().querySelector<HTMLButtonElement>('button')!;
+    expect(row().textContent).toContain('Sending…');
+    expect(cancel().disabled).toBe(true);
+    expect(cancel().title).toBe('It can be cancelled once the agent has queued it');
+
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'user.message', {
+        commandId: fixtureId(4, 99),
+        text: 'Ajoute un test pour le checker.',
+      }),
+    );
+    await waitFor(() => !cancel().disabled);
+    expect(row().textContent).toContain('Queued');
+    click(cancel());
+    await waitFor(() =>
+      requests.find(
+        (request) =>
+          request.method === 'DELETE' &&
+          request.path === `/api/sessions/${detail.id}/prompts/${fixtureId(4, 99)}`,
+      ),
+    );
+  });
+
+  it('bounds the queue so the composer stays reachable (review: queue height)', async () => {
+    await renderApp({ route: routeOf('composer-queued') });
+    await waitFor(() => queueStrip());
+    // jsdom has no layout: check the list is the strip's own scroll container, capped by the viewport.
+    const list = queueStrip()!.querySelector('ol')!;
+    expect(list.className).toContain('overflow-y-auto');
+    expect(list.className).toMatch(/max-h-\[\d+dvh\]/);
+  });
+
+  it('keeps a prompt queued behind a turn waiting for a permission, across a reload', async () => {
+    const fixture = workerBySlug('toy-debug-port');
+    const id = fixture.summary.id;
+    const first = await renderApp({ route: `/sessions/${id}` });
+    await waitFor(() => hasText('Ouvrir /dev/ttyUSB0'));
+    typeInto(messageBox(), 'Note aussi le débit en bauds.');
+    press(messageBox(), 'Enter');
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
+    const echoed = makeEvent(fixture.events.length + 1, 'user.message', {
+      commandId: fixtureId(4, 99),
+      text: 'Note aussi le débit en bauds.',
+    });
+    first.streams[0]!.emit(echoed);
+    await settle();
+    // Echoed but not started: still queued, not in the conversation.
+    expect(queueStrip()?.textContent).toContain('Queued');
+    expect(document.body.textContent.split('Note aussi le débit').length).toBe(2);
+
+    // Reload: the queue comes back from the events alone.
+    cleanup();
+    const streams = sessionStreams();
+    streams[id] = { ...streams[id]!, events: [...streams[id]!.events, echoed] };
+    const second = await renderApp({ route: `/sessions/${id}`, streams });
+    await waitFor(() => queueStrip()?.getAttribute('aria-label') === '1 queued message');
+    expect(hasText('Waiting for your answer')).toBe(true);
+    expect(document.body.textContent.split('Note aussi le débit').length).toBe(2);
+
+    // The permission is answered, the turn ends, the queued prompt runs.
+    const next = echoed.seq + 1;
+    for (const event of [
+      makeEvent(next, 'permission.resolved', {
+        turnId: 'turn-1',
+        requestId: 'perm-1',
+        decision: 'allow',
+        optionId: 'allow',
+        source: 'user',
+      }),
+      makeEvent(next + 1, 'turn.completed', { turnId: 'turn-1', stopReason: 'end_turn' }),
+      makeEvent(next + 2, 'turn.started', { turnId: 'turn-2', commandId: fixtureId(4, 99) }),
+    ]) {
+      second.streams[0]!.emit(event);
+    }
+    await waitFor(() => queueStrip() === null);
+    expect(hasText('Note aussi le débit en bauds.')).toBe(true);
   });
 
   it('says when a prompt already started and can no longer be cancelled', async () => {

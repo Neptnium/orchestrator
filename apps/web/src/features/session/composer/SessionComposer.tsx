@@ -59,6 +59,18 @@ function failure(action: string, error: unknown): string {
   return `${action}: ${errorMessage(error)}`;
 }
 
+/** A prompt on its way to `POST /prompts`, with what to forget once it is accepted. */
+interface OutgoingPrompt {
+  /** Prompt text, trimmed. */
+  text: string;
+  /** References of the attached files. */
+  attachments: AttachmentRef[];
+  /** The message box's text when sent: cleared only if unchanged since. */
+  typed: string;
+  /** Keys of the attached files sent, released once accepted. */
+  draftKeys: string[];
+}
+
 /** Props of {@link SessionComposer}. */
 export interface SessionComposerProps {
   /** Session the prompts go to. */
@@ -98,16 +110,17 @@ export function SessionComposer({
   const drivers = useQuery(driversQuery());
 
   const send = useMutation({
-    mutationFn: (prompt: { text: string; attachments: AttachmentRef[] }) =>
+    mutationFn: (prompt: OutgoingPrompt) =>
       sendComposedPrompt(
         sessionId,
         prompt.text,
         prompt.attachments.map((ref) => ref.id),
       ),
-    onSuccess: ({ commandId }, prompt) => {
-      setSent((current) => [...current, { commandId, ...prompt }]);
-      setText('');
-      drafts.clear();
+    onSuccess: ({ commandId }, { text: sentText, attachments, typed, draftKeys }) => {
+      setSent((current) => [...current, { commandId, text: sentText, attachments }]);
+      // Only what was sent: text typed and files added meanwhile stay for the next message.
+      setText((current) => (current === typed ? '' : current));
+      drafts.release(draftKeys);
     },
   });
   const stop = useMutation({ mutationFn: () => cancelTurn(sessionId) });
@@ -115,10 +128,6 @@ export function SessionComposer({
     mutationFn: (commandId: string) => cancelQueuedPrompt(sessionId, commandId),
     onMutate: (commandId) => {
       setCancelling((current) => new Set(current).add(commandId));
-    },
-    onSuccess: (_accepted, commandId) => {
-      // A prompt the runner never echoed may never get a `prompt.cancelled`.
-      setSent((current) => current.filter((prompt) => prompt.commandId !== commandId));
     },
     onError: (_error, commandId) => {
       setCancelling((current) => {
@@ -193,10 +202,13 @@ export function SessionComposer({
       busy={action === 'stop' ? stop.isPending : send.isPending}
       onSubmit={() => {
         if (!parsed.success) return;
-        const attachments = drafts.drafts.flatMap((draft) =>
-          draft.ref === null ? [] : [draft.ref],
-        );
-        send.mutate({ text: parsed.data.text, attachments });
+        const sentDrafts = drafts.drafts.filter((draft) => draft.ref !== null);
+        send.mutate({
+          text: parsed.data.text,
+          attachments: sentDrafts.flatMap((draft) => (draft.ref === null ? [] : [draft.ref])),
+          typed: text,
+          draftKeys: sentDrafts.map((draft) => draft.key),
+        });
       }}
       onStop={() => {
         stop.mutate();

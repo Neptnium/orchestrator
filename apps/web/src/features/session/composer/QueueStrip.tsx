@@ -34,7 +34,9 @@ export interface QueueStripProps {
  * button. Drawn like SPEC.md's "Background task strip" (the strip attached
  * to the composer's top edge): SPEC has no queue component, the strip is the
  * nearest one. Text on one line with an ellipsis; the full text in the
- * title.
+ * title. A prompt the runner has not echoed yet reads "Sending…" and cannot
+ * be cancelled yet. The list is capped at a quarter of the viewport and
+ * scrolls, so the composer and its Stop button stay on screen.
  *
  * @param props - Entries, cancelling ids and cancel handler.
  * @returns The strip, or nothing when the queue is empty.
@@ -48,9 +50,12 @@ export function QueueStrip({ entries, cancelling, onCancel, canCancel = true }: 
       // #1b1c20: the strip fill of SPEC.md "Background task strip" (not a token).
       className="mx-3.5 rounded-t-card border border-b-0 border-line bg-[#1b1c20] mobile:mx-3"
     >
-      <ol className="m-0 flex list-none flex-col p-0">
+      {/* Bounded, scrolling on its own: many queued prompts never push the composer off screen. */}
+      <ol className="m-0 flex max-h-[25dvh] list-none flex-col overflow-y-auto overscroll-contain p-0">
         {entries.map((entry, index) => {
           const busy = cancelling.has(entry.commandId);
+          // Until the runner echoes it the server cannot find it to cancel (it answers 409).
+          const sending = entry.state === 'sent';
           const files = entry.attachments.length;
           return (
             <li
@@ -74,7 +79,7 @@ export function QueueStrip({ entries, cancelling, onCancel, canCancel = true }: 
                 </span>
               )}
               <span className="flex-none text-secondary text-ink-3">
-                {busy ? 'Cancelling…' : 'Queued'}
+                {busy ? 'Cancelling…' : sending ? 'Sending…' : 'Queued'}
               </span>
               <IconButton
                 icon="x"
@@ -82,8 +87,12 @@ export function QueueStrip({ entries, cancelling, onCancel, canCancel = true }: 
                 iconSize={14}
                 muted
                 label={`Cancel queued message: ${excerpt(entry.text)}`}
-                title="Remove from the queue"
-                disabled={busy || !canCancel}
+                title={
+                  sending
+                    ? 'It can be cancelled once the agent has queued it'
+                    : 'Remove from the queue'
+                }
+                disabled={busy || sending || !canCancel}
                 onClick={() => {
                   onCancel(entry.commandId);
                 }}

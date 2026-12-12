@@ -19,8 +19,11 @@ export interface AttachmentDrafts {
   remove: (key: string) => void;
   /** Uploads a failed file again. */
   retry: (key: string) => void;
-  /** Forgets every file (after sending); aborts what is still uploading. */
-  clear: () => void;
+  /**
+   * Forgets the files a sent prompt carried, and only those: files added
+   * while the prompt was on its way stay attached for the next message.
+   */
+  release: (keys: readonly string[]) => void;
   /** Hides the notices. */
   dismissNotices: () => void;
 }
@@ -38,7 +41,8 @@ function isAbort(error: unknown): boolean {
 /**
  * The files attached to the message being written: admission against the
  * protocol's limits, one upload per file with its progress, remove (which
- * aborts), retry and clear. Uploads still running are aborted on unmount.
+ * aborts), retry, and release once sent. Uploads still running are aborted
+ * on unmount.
  *
  * @param upload - Uploads one file; `POST /api/attachments` by default.
  * @returns The files and their actions.
@@ -127,11 +131,12 @@ export function useAttachmentDrafts(upload: Uploader = uploadAttachment): Attach
       dispatch({ type: 'retry', key });
       start(key, file);
     },
-    clear: () => {
-      for (const key of controllers.current.keys()) abort(key);
-      files.current.clear();
-      setNotices([]);
-      dispatch({ type: 'clear' });
+    release: (keys) => {
+      for (const key of keys) {
+        abort(key);
+        files.current.delete(key);
+      }
+      dispatch({ type: 'release', keys });
     },
     dismissNotices: () => {
       setNotices([]);

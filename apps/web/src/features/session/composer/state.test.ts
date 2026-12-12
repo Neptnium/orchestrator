@@ -262,7 +262,8 @@ describe('attachments', () => {
     drafts = draftsReducer(drafts, { type: 'uploaded', key: 'a', ref: queuedAttachment });
     expect(draftsReady(drafts)).toBe(true);
     expect(draftsReducer(drafts, { type: 'remove', key: 'a' })).toEqual([]);
-    expect(draftsReducer(drafts, { type: 'clear' })).toEqual([]);
+    expect(draftsReducer(drafts, { type: 'release', keys: ['a'] })).toEqual([]);
+    expect(draftsReducer(drafts, { type: 'release', keys: ['other'] })).toEqual(drafts);
   });
 });
 
