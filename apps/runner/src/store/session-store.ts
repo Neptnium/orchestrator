@@ -412,27 +412,32 @@ export class SessionStore {
     });
   }
 
-  private async compact(): Promise<void> {
+  private async compact(): Promise<boolean> {
     const throughSeq = this.state.ackedSeq;
     const previous = this.state.checkpoint?.throughSeq ?? 0;
-    if (throughSeq < this.oldestSeq) return;
+    if (throughSeq < this.oldestSeq) return false;
     const summary = checkpointSummary(this.state.checkpoint);
     const path = join(this.dir, EVENTS_FILE);
+    let oldestSeq: number | undefined;
+    let keepFrom = this.fileSize;
+    await scanEventFile(path, this.log, (event, offset) => {
+      if (event.seq > throughSeq) {
+        oldestSeq = event.seq;
+        keepFrom = offset;
+        return false;
+      }
+      if (event.seq > previous) summarizeEvent(summary, event);
+      return true;
+    });
+    // Reclaim at least a quarter of the budget (or an oversized log) per copy.
+    // A fully acknowledged file can be cleared immediately without copying a suffix.
+    if (keepFrom < this.fileSize && keepFrom < Math.max(this.fileSize, this.maxLogBytes) / 4) {
+      return false;
+    }
     const tmp = join(this.dir, COMPACTION_FILE);
     const replacement = await open(tmp, 'w+');
     let size = 0;
-    let oldestSeq: number | undefined;
-    let keepFrom = this.fileSize;
     try {
-      await scanEventFile(path, this.log, (event, offset) => {
-        if (event.seq > throughSeq) {
-          oldestSeq = event.seq;
-          keepFrom = offset;
-          return false;
-        }
-        if (event.seq > previous) summarizeEvent(summary, event);
-        return true;
-      });
       // Copy the suffix byte for byte so cursors held by an in-flight replay stay valid.
       if (keepFrom < this.fileSize) {
         for await (const data of createReadStream(path, {
@@ -494,6 +499,7 @@ export class SessionStore {
         await rm(tmp, { force: true });
       }
     }
+    return true;
   }
 
   /**
@@ -675,13 +681,13 @@ export class SessionStore {
       this.pendingSave = null;
       if (this.broken !== null) throw this.broken;
       if (this.fileSize > this.maxLogBytes && this.oldestSeq <= this.state.ackedSeq) {
-        await this.compact().catch((error: unknown) => {
+        const compacted = await this.compact().catch((error: unknown) => {
           this.markFailed(error);
           throw error;
         });
-      } else {
-        await writeStateFile(this.dir, this.state);
+        if (compacted) return;
       }
+      await writeStateFile(this.dir, this.state);
     });
     this.pendingSave = write;
     // A write that never started (store closed) must not be joined forever.

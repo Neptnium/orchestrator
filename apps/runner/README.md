@@ -147,16 +147,18 @@ checkpoint. If the server's watermark predates the usable checkpoints,
 replay scans the log from the start.
 
 When an append would exceed the event log budget, the runner checkpoints the
-acknowledged prefix and replaces the file with the remaining events. The
-checkpoint preserves open turns, pending permissions, detach state and the
-markers needed to recover queued prompts and pending Composer commands. It
-keeps the latest model report and the last 1,000 accepted prompt IDs alongside
-queued prompt IDs. The retained bytes keep the same
+acknowledged prefix and replaces the file with the remaining events once it
+can reclaim a quarter of the budget. It can clear a fully acknowledged file
+immediately. The checkpoint preserves open turns, pending permissions, detach
+state and the markers needed to recover queued prompts and pending Composer
+commands. It keeps the latest model report and the last 1,000 accepted prompt
+IDs alongside queued prompt IDs. The retained bytes keep the same
 replay positions while the runner is open. Compaction may temporarily hold
 both files on disk. A backlog that fills the budget causes the session's
 storage recovery to kick in. New writes can resume once the server acknowledges
 enough of the backlog. A single event must fit within the configured budget.
-Existing logs above the budget are compacted as acknowledgements permit.
+For existing logs above the budget, the quarter is based on the current file
+size. The runner still saves acknowledgements while it waits to compact.
 
 The runner can replay retained events if the server restores a database backup.
 If the restored watermark predates the checkpoint, it halts the affected session
