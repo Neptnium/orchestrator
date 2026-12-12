@@ -1,0 +1,401 @@
+import {
+  AGENT_DRIVER_LABELS,
+  APPROVAL_MODE_INFO,
+  DEFAULT_APPROVAL_MODE,
+  PromptRequestSchema,
+  type ApprovalMode,
+  type DriverInfo,
+  type OrchestratorHome as OrchestratorHomeData,
+  type OrchestratorSuggestion,
+  type SessionSummary,
+} from '@app/protocol';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { errorMessage } from '../../lib/http';
+import { Icon, type IconName } from '../../ui/Icon';
+import { ApprovalMenu } from '../session/composer/ApprovalMenu';
+import { AttachmentChips } from '../session/composer/AttachmentChips';
+import { sendComposedPrompt } from '../session/composer/api';
+import { draftsReady } from '../session/composer/attachments';
+import { agentChoices } from '../session/composer/catalog';
+import { Composer } from '../session/composer/Composer';
+import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
+import { useAttachmentDrafts } from '../session/composer/use-attachment-drafts';
+import { driversQuery } from '../session/queries';
+import { ensureOrchestrator, isNotFound } from './api';
+import { orchestratorKeys } from './queries';
+import { RunnerWaitError, waitForRunner } from './wait-for-runner';
+
+/** Placeholder of the home's composer (V2OrchestratorHome.html). */
+export const HOME_PLACEHOLDER = 'Ask anything about this project';
+
+/** Icon of each default suggestion (V2OrchestratorHome.html); others get the sparkle. */
+const SUGGESTION_ICONS: Readonly<Record<string, IconName>> = {
+  'review-changes': 'scan',
+  'add-tests': 'flask',
+  'trace-request': 'route',
+  'simplify-code': 'sparkle',
+};
+
+/** What the picker says while a driver's model list is unknown. */
+const UNKNOWN_MODELS_HINT =
+  'It appears once a session of this agent has started. The orchestrator uses the default model.';
+
+/**
+ * The agent the home starts with: the first one the server can run, the
+ * scripted `fake` driver only when it is the only one; the driver's default
+ * model and effort.
+ *
+ * @param drivers - The catalog, or undefined while it loads.
+ * @returns The selection.
+ */
+export function defaultSelection(drivers: readonly DriverInfo[] | undefined): ModelSelection {
+  const available = (drivers ?? []).filter((driver) => driver.available);
+  const driver = available.find((entry) => entry.id !== 'fake') ?? available[0];
+  return { driver: driver?.id ?? 'fake', model: null, effort: null };
+}
+
+/** Which step of the first prompt failed. */
+type StartStage = 'start' | 'settings' | 'wait' | 'send';
+
+/** The agent settings the home sends, or a session runs with. */
+type AgentSettings = ModelSelection & { approvalMode: ApprovalMode };
+
+/**
+ * The session runs with settings that differ from what the composer shows.
+ */
+class OtherSettings extends Error {
+  /**
+   * Keeps the session's settings.
+   *
+   * @param settings - What the session runs with.
+   */
+  constructor(readonly settings: AgentSettings) {
+    super('The orchestrator already exists with other settings');
+  }
+}
+
+/**
+ * The settings a session runs with.
+ *
+ * @param session - The session.
+ * @returns Its agent, model, effort and approval mode.
+ */
+function settingsOf(session: SessionSummary): AgentSettings {
+  const { driver, model, effort, approvalMode } = session;
+  return { driver, model, effort, approvalMode };
+}
+
+/**
+ * Checks that the session runs with the settings the composer shows.
+ *
+ * @param session - The last session snapshot.
+ * @param asked - The settings submitted from the composer.
+ * @throws StartFailure if the agent, model, effort or approval mode differs.
+ */
+function verifySettings(session: SessionSummary, asked: AgentSettings): void {
+  const actual = settingsOf(session);
+  if (
+    actual.driver !== asked.driver ||
+    actual.model !== asked.model ||
+    actual.effort !== asked.effort ||
+    actual.approvalMode !== asked.approvalMode
+  ) {
+    throw new StartFailure('settings', new OtherSettings(actual));
+  }
+}
+
+/** Failure of the first prompt, with the request that failed. */
+class StartFailure extends Error {
+  /**
+   * Wraps the error of one of the two requests.
+   *
+   * @param stage - `start`: creating the session; `settings`: it exists
+   *   with other settings; `wait`: waiting for its runner (a prompt with
+   *   files); `send`: posting the prompt.
+   * @param cause - The request's error.
+   */
+  constructor(
+    readonly stage: StartStage,
+    override readonly cause: unknown,
+  ) {
+    super(errorMessage(cause));
+  }
+}
+
+/**
+ * The line the composer shows for a failed first prompt.
+ *
+ * @param error - What the mutation threw.
+ * @returns The message.
+ */
+function failureText(error: unknown): string {
+  if (!(error instanceof StartFailure))
+    return `The orchestrator did not start: ${errorMessage(error)}`;
+  if (error.stage === 'settings' && error.cause instanceof OtherSettings) {
+    const { driver, approvalMode } = error.cause.settings;
+    return (
+      `The orchestrator already exists, with ${AGENT_DRIVER_LABELS[driver]} in ` +
+      `${APPROVAL_MODE_INFO[approvalMode].label}: your message was not sent. The composer now ` +
+      'shows its settings; send again to use them, or change them in its chat.'
+    );
+  }
+  if (error.stage === 'wait' && error.cause instanceof RunnerWaitError) return error.message;
+  if (error.stage !== 'start') {
+    return `The orchestrator started, but your message was not sent: ${error.message}`;
+  }
+  return isNotFound(error.cause)
+    ? 'This server has no orchestrator for this project.'
+    : `The orchestrator did not start: ${error.message}`;
+}
+
+/** What the first prompt sends. */
+interface FirstPrompt {
+  /** The prompt, trimmed. */
+  text: string;
+  /** Uploaded attachments, in display order. */
+  attachmentIds: string[];
+  /** Keys of the drafts it carries, released once sent. */
+  draftKeys: string[];
+}
+
+/** Props of {@link OrchestratorHome}. */
+export interface OrchestratorHomeProps {
+  /** The project. */
+  projectId: string;
+  /** The home: suggestions; `session` is null. */
+  home: OrchestratorHomeData;
+  /** Called once the first prompt was accepted, with the orchestrator session. */
+  onStarted: (session: SessionSummary) => void;
+  /**
+   * Told whether the home holds something the user has not sent yet (text,
+   * files, or a send on its way), so the page keeps the home up while it does.
+   */
+  onDraftChange?: (held: boolean) => void;
+}
+
+/**
+ * The orchestrator's home (V2OrchestratorHome.html): "What do you want to
+ * work on?", the suggestions, and the composer with the orchestrator's
+ * agent, model, effort and approval mode.
+ *
+ * @remarks
+ * Opening the home starts nothing. Sending creates the session
+ * (`POST /api/projects/:id/orchestrator`, which returns the existing one
+ * when there is one) and then posts the prompt to it, as to any session. A
+ * suggestion only fills the composer. A prompt with files waits for the
+ * session's runner first: the server takes attachments only once the runner
+ * announced it handles them. An existing session is returned as it is: when
+ * its settings differ from the composer's, including after a runner wait,
+ * nothing is sent, the composer
+ * takes the session's settings and says so, and sending again accepts them.
+ * When the prompt fails after the session was
+ * created, the home stays with the text and the files: sending again finds
+ * that session and posts the prompt once more. While a send is on its way
+ * the draft is locked (text, files, suggestions, settings): what the
+ * request does not carry could not be kept.
+ *
+ * @param props - Project, home, the callback for the started session and
+ *   the draft's report.
+ * @returns The home.
+ */
+export function OrchestratorHome({
+  projectId,
+  home,
+  onStarted,
+  onDraftChange,
+}: OrchestratorHomeProps) {
+  const queryClient = useQueryClient();
+  const drivers = useQuery(driversQuery());
+  const drafts = useAttachmentDrafts();
+  const [text, setText] = useState('');
+  const [chosen, setChosen] = useState<ModelSelection | null>(null);
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const selection = chosen ?? defaultSelection(drivers.data);
+
+  // Waiting for a runner stops when the home goes away (created here: StrictMode remounts).
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => {
+      controller.abort();
+    };
+  }, []);
+  const [waitingForRunner, setWaitingForRunner] = useState(false);
+
+  const start = useMutation({
+    mutationFn: async (prompt: FirstPrompt) => {
+      let started: Awaited<ReturnType<typeof ensureOrchestrator>>;
+      const asked: AgentSettings = { ...selection, approvalMode };
+      try {
+        started = await ensureOrchestrator(projectId, asked);
+      } catch (error) {
+        throw new StartFailure('start', error);
+      }
+      // An existing session keeps its settings: never send under others than shown.
+      verifySettings(started.session, asked);
+      if (prompt.attachmentIds.length > 0) {
+        let ready: SessionSummary;
+        setWaitingForRunner(true);
+        try {
+          ready = await waitForRunner(started.session.id, leaving.current?.signal);
+        } catch (error) {
+          throw new StartFailure('wait', error);
+        } finally {
+          setWaitingForRunner(false);
+        }
+        verifySettings(ready, asked);
+      }
+      try {
+        await sendComposedPrompt(started.session.id, prompt.text, prompt.attachmentIds);
+      } catch (error) {
+        throw new StartFailure('send', error);
+      }
+      return started;
+    },
+    onError: (error) => {
+      // Show what the session runs with: sending again accepts it.
+      if (!(error instanceof StartFailure) || !(error.cause instanceof OtherSettings)) return;
+      const { approvalMode: mode, ...selected } = error.cause.settings;
+      setChosen(selected);
+      setApprovalMode(mode);
+    },
+    onSuccess: async (started, prompt) => {
+      // A read of the home still on its way predates the session: it must not overwrite it.
+      await queryClient.cancelQueries({ queryKey: orchestratorKeys.home(projectId) });
+      drafts.release(prompt.draftKeys);
+      setText('');
+      queryClient.setQueryData(orchestratorKeys.home(projectId), started);
+      onStarted(started.session);
+    },
+  });
+
+  const sending = start.isPending;
+  const held = sending || text.trim() !== '' || drafts.drafts.length > 0;
+  useEffect(() => {
+    onDraftChange?.(held);
+  }, [held, onDraftChange]);
+  // A failed send gives the draft back: focus returns to the box.
+  useEffect(() => {
+    if (start.isError) composerRef.current?.querySelector('textarea')?.focus();
+  }, [start.isError]);
+
+  const parsed = PromptRequestSchema.safeParse({ text });
+  const filesReady = draftsReady(drafts.drafts);
+  const canSubmit = parsed.success && filesReady && !sending;
+  const errors = [
+    ...drafts.notices,
+    ...drafts.drafts.flatMap((draft) =>
+      draft.status === 'failed'
+        ? [`${draft.name} could not be uploaded: ${draft.error ?? ''}`]
+        : [],
+    ),
+    ...(start.isError ? [failureText(start.error)] : []),
+  ];
+
+  const choose = (suggestion: OrchestratorSuggestion): void => {
+    setText(suggestion.prompt);
+    // The user reads and sends it: put them in the box, at the end of the text.
+    requestAnimationFrame(() => {
+      const box = composerRef.current?.querySelector('textarea');
+      if (box === null || box === undefined) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    });
+  };
+
+  return (
+    <div className="flex min-h-full w-full flex-1 flex-col items-center justify-center gap-[22px] px-8 pt-10 pb-[110px] mobile:justify-end mobile:gap-4 mobile:px-3 mobile:pt-6 mobile:pb-[max(12px,env(safe-area-inset-bottom))]">
+      <h1 className="m-0 text-center text-display mobile:text-[24px] mobile:leading-8">
+        What do you want to work on?
+      </h1>
+      {home.suggestions.length > 0 && (
+        <ul
+          aria-label="Suggestions"
+          className="m-0 flex list-none flex-wrap justify-center gap-2 p-0 mobile:gap-1"
+        >
+          {home.suggestions.map((suggestion) => (
+            <li key={suggestion.id}>
+              <button
+                type="button"
+                title={suggestion.prompt}
+                disabled={sending}
+                onClick={() => {
+                  choose(suggestion);
+                }}
+                className="hov inline-flex h-9 max-w-full items-center gap-2 rounded-control border-0 bg-transparent px-3 text-chat whitespace-nowrap text-ink-2 disabled:text-ink-4 mobile:h-10"
+              >
+                <Icon
+                  name={SUGGESTION_ICONS[suggestion.id] ?? 'sparkle'}
+                  className="flex-none text-ink-3"
+                />
+                <span className="clip">{suggestion.label}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div ref={composerRef} className="mt-1 w-full max-w-chat">
+        <Composer
+          text={text}
+          onTextChange={setText}
+          placeholder={HOME_PLACEHOLDER}
+          action="send"
+          disabled={sending}
+          canSubmit={canSubmit}
+          submitHint={filesReady ? undefined : 'Wait for the files to finish uploading'}
+          busy={sending}
+          onSubmit={() => {
+            if (!parsed.success) return;
+            const sent = drafts.drafts.filter((draft) => draft.ref !== null);
+            start.mutate({
+              text: parsed.data.text,
+              attachmentIds: sent.flatMap((draft) => (draft.ref === null ? [] : [draft.ref.id])),
+              draftKeys: sent.map((draft) => draft.key),
+            });
+          }}
+          onStop={() => undefined}
+          onFiles={drafts.add}
+          attachments={
+            // Locked with the rest of the draft while it is sent.
+            <fieldset disabled={sending} className="contents">
+              <AttachmentChips
+                drafts={drafts.drafts}
+                onRemove={drafts.remove}
+                onRetry={drafts.retry}
+              />
+            </fieldset>
+          }
+          modelControl={
+            <ModelPicker
+              agents={agentChoices({
+                catalog: { drivers: drivers.data, failed: drivers.isError },
+                include: selection.driver,
+              })}
+              value={selection}
+              onChange={setChosen}
+              disabled={sending}
+              unknownHint={UNKNOWN_MODELS_HINT}
+              onRetry={() => {
+                void drivers.refetch();
+              }}
+            />
+          }
+          approvalControl={
+            <ApprovalMenu value={approvalMode} onChange={setApprovalMode} disabled={sending} />
+          }
+          errors={errors}
+          onDismissErrors={() => {
+            drafts.dismissNotices();
+            if (start.isError) start.reset();
+          }}
+        />
+        <p role="status" className="m-0 mt-2 text-center text-secondary text-ink-3">
+          {waitingForRunner ? 'Starting the orchestrator before sending your files…' : ''}
+        </p>
+      </div>
+    </div>
+  );
+}

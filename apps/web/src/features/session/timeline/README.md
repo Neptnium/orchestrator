@@ -32,3 +32,11 @@ registered), notes, error and terminal rows, and the thinking indicator
 while a turn runs. Above the composer: the running background tasks
 (`TaskStrip`) and "Jump to latest" when content arrived while the user
 reads above.
+
+Other features add blocks through `ShellExtensions.chatBlocks`
+(`chat-blocks.ts`): a prompt whose source a block claims is drawn by that
+block instead of the user's bubble (the orchestrator's messages), rows a
+block derives from the events are merged among the items by seq (the
+orchestrator's "Spawned N agents") and keep their identity while their
+data does not change, and a block may label the tool calls it knows.
+`AgentText` takes a `lead` drawn before the first paragraph (an author).

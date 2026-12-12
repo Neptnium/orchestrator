@@ -5,6 +5,7 @@ import { cx } from '../../../ui/cx';
 import { Icon, type IconName } from '../../../ui/Icon';
 import { Spinner } from '../../../ui/Spinner';
 import { toolOutputPath } from './api';
+import { useBlockToolLabel } from './chat-blocks';
 import { CollapsedLine } from './CollapsedLine';
 import type { ToolCallItem } from './items';
 import { inputRepeatsPaths, lineCounts, toolInputText, toolLabel, touchedPaths } from './labels';
@@ -199,6 +200,7 @@ export function ToolCallLine({ sessionId, call }: ToolCallLineProps) {
   const expanded = toggled ?? call.status === 'failed';
   const detailsId = useId();
   const counts = call.toolKind === 'edit' ? lineCounts(call) : null;
+  const label = useBlockToolLabel(sessionId, call) ?? toolLabel(call);
   const icon =
     call.status === 'running' ? (
       <Spinner size={15} label="Running" />
@@ -229,7 +231,7 @@ export function ToolCallLine({ sessionId, call }: ToolCallLineProps) {
           setToggled(!expanded);
         }}
       >
-        <span title={`${call.name}: ${call.title}`}>{toolLabel(call)}</span>
+        <span title={`${call.name}: ${call.title}`}>{label}</span>
       </CollapsedLine>
       <div id={detailsId} hidden={!expanded}>
         {expanded && <CommandBlock sessionId={sessionId} call={call} />}

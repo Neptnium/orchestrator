@@ -1,12 +1,14 @@
 import type {
   EventPayload,
   PlanEntry,
+  PromptSource,
   RunningTaskView,
   SessionStatus,
   ToolFileLines,
   ToolKind,
   ToolPath,
 } from '@app/protocol';
+import type { ChatRow } from '../../../shell/extensions';
 
 /*
  * The display items of the session timeline, produced by the fold
@@ -42,6 +44,8 @@ export interface UserMessageItem extends ItemBase {
   kind: 'user-message';
   text: string;
   commandId: string;
+  /** Where the prompt comes from when the user did not type it; absent: the user typed it. */
+  source?: PromptSource;
 }
 
 /** Assistant text or reasoning, concatenated from its deltas. */
@@ -205,8 +209,23 @@ export interface TerminalItem extends ItemBase {
   oomKilled: boolean;
 }
 
+/**
+ * A row a registered chat block derived from the events (`ChatBlock.rows`),
+ * placed by seq among the fold's items (`chat-blocks.ts`).
+ */
+export interface BlockItem extends ItemBase {
+  kind: 'block';
+  /** Id of the chat block that draws it. */
+  blockId: string;
+  /** Turn of the row, or null. */
+  turnId: string | null;
+  /** The block's row. */
+  row: ChatRow;
+}
+
 /** One entry of the session timeline. */
 export type TimelineItem =
+  | BlockItem
   | NoteItem
   | UserMessageItem
   | TextItem

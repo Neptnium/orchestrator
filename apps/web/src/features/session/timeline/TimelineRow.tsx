@@ -2,9 +2,11 @@ import { memo, useId, useState } from 'react';
 import { describeTerminal, formatDuration } from '../../../lib/format';
 import { Icon, type IconName } from '../../../ui/Icon';
 import { AgentText } from './AgentText';
+import { promptBlockFor, rowBlockFor, useChatBlocks } from './chat-blocks';
 import { CollapsedLine } from './CollapsedLine';
 import { FilesCard } from './FilesCard';
 import type {
+  BlockItem,
   ErrorItem,
   NoteItem,
   NoteKind,
@@ -13,6 +15,7 @@ import type {
   TimelineItem,
   TurnEndItem,
   TurnItem,
+  UserMessageItem,
 } from './items';
 import { PermissionCard } from './PermissionCard';
 import { PlanCard } from './PlanCard';
@@ -228,6 +231,32 @@ function TerminalRow({ item }: { item: TerminalItem }) {
   return <ErrorNotice title={describeTerminal(item)} message={item.message} />;
 }
 
+/**
+ * A prompt: the block registered for its source when there is one (a
+ * message of the orchestrator), else the user's bubble.
+ *
+ * @param props - Session id and the prompt.
+ * @returns The block.
+ */
+function PromptRow({ sessionId, item }: { sessionId: string; item: UserMessageItem }) {
+  const blocks = useChatBlocks();
+  const { source } = item;
+  const Prompt = source === undefined ? undefined : promptBlockFor(blocks, source.kind)?.Prompt;
+  if (source === undefined || Prompt === undefined) return <UserBubble text={item.text} />;
+  return <Prompt sessionId={sessionId} text={item.text} source={source} ts={item.ts} />;
+}
+
+/**
+ * A row of a registered chat block, or nothing when the block is gone.
+ *
+ * @param props - Session id and the block item.
+ * @returns The block's row.
+ */
+function BlockRow({ sessionId, item }: { sessionId: string; item: BlockItem }) {
+  const Row = rowBlockFor(useChatBlocks(), item.blockId)?.Row;
+  return Row === undefined ? null : <Row sessionId={sessionId} row={item.row} />;
+}
+
 /** Props of {@link TimelineRow}. */
 export interface TimelineRowProps {
   /** Session id, for permission answers and output links. */
@@ -262,7 +291,9 @@ function TimelineRowView({
     case 'note':
       return <NoteLine item={item} />;
     case 'user-message':
-      return <UserBubble text={item.text} />;
+      return <PromptRow sessionId={sessionId} item={item} />;
+    case 'block':
+      return <BlockRow sessionId={sessionId} item={item} />;
     case 'assistant-message':
       return <AgentText text={item.text} />;
     case 'reasoning':

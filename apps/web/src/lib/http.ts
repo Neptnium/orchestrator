@@ -86,14 +86,22 @@ function bodyMessage(body: unknown): string | null {
  * @param method - HTTP method.
  * @param path - Path starting with `/api`.
  * @param body - JSON body for mutating requests.
+ * @param signal - Cancels the request.
  * @returns The successful response.
- * @throws ApiRequestError when the request fails or the status is not 2xx.
+ * @throws ApiRequestError when the request fails or the status is not 2xx;
+ *   the signal's reason (an `AbortError`) when it was cancelled.
  */
-async function send(method: HttpMethod, path: string, body?: unknown): Promise<Response> {
+async function send(
+  method: HttpMethod,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
+    signal,
   };
   if (method !== 'GET') {
     init.headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -102,7 +110,8 @@ async function send(method: HttpMethod, path: string, body?: unknown): Promise<R
   let response: Response;
   try {
     response = await fetch(path, init);
-  } catch {
+  } catch (error) {
+    if (signal?.aborted === true) throw error;
     throw new ApiRequestError('Cannot reach the server. Check your connection.', 0);
   }
   if (response.ok) return response;
@@ -123,17 +132,20 @@ async function send(method: HttpMethod, path: string, body?: unknown): Promise<R
  * @param path - Path starting with `/api`.
  * @param schema - Validator of the response body.
  * @param body - JSON body for mutating requests.
+ * @param signal - Cancels the request.
  * @returns The validated body.
  * @throws ApiRequestError when the request fails, the status is not 2xx, or
- *   the body does not match the schema (status 0).
+ *   the body does not match the schema (status 0); the signal's reason when
+ *   it was cancelled.
  */
 export async function apiJson<T>(
   method: HttpMethod,
   path: string,
   schema: ResponseSchema<T>,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const response = await send(method, path, body);
+  const response = await send(method, path, body, signal);
   let decoded: unknown;
   try {
     decoded = await response.json();
