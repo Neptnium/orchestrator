@@ -12,7 +12,7 @@ import {
   waitFor,
   type RecordedRequest,
 } from '../../../../test/app';
-import { cleanup, click, render } from '../../../../test/dom';
+import { cleanup, click, press, render } from '../../../../test/dom';
 import { makeEvent } from '../../../../test/fixtures';
 import {
   composerSessionBySlug,
@@ -379,7 +379,7 @@ describe('composer on a session page', () => {
       model: 'sonnet-5.5',
       effort: null,
     });
-    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5');
+    expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5, applying');
 
     click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
     click(
@@ -393,7 +393,7 @@ describe('composer on a session page', () => {
     expect(requests.filter((request) => request.path === config)[1]?.body).toEqual({
       approvalMode: 'approve_for_me',
     });
-    expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+    expect(named('button', 'Approval mode: Approve for me, applying')).not.toBeNull();
 
     // The runner applies both (the mock gives every configure command the same id).
     streams[0]!.emit(
@@ -407,6 +407,90 @@ describe('composer on a session page', () => {
     await settle();
     expect(pill().getAttribute('aria-label')).toBe('Model: Claude Code, Sonnet 5.5');
     expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+  });
+
+  it('holds new prompts until the runner applied a settings change (review: approval race)', async () => {
+    const { detail, events } = composerSessionBySlug('composer-codex');
+    let release = (): void => undefined;
+    const held = new Promise<undefined>((resolve) => {
+      release = () => {
+        resolve(undefined);
+      };
+    });
+    const { requests, streams } = await renderApp({
+      route: routeOf('composer-codex'),
+      respond: (request) => (request.pathname.endsWith('/config') ? held : undefined),
+    });
+    await waitFor(() => named('button', 'Approval mode: Auto'));
+    click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+          item.textContent.startsWith('Approve for me'),
+        ),
+      ),
+    );
+    // The stricter mode shows at once, marked as being applied.
+    const approval = await waitFor(() =>
+      named<HTMLButtonElement>('button', 'Approval mode: Approve for me, applying'),
+    );
+    expect(approval.getAttribute('aria-busy')).toBe('true');
+
+    typeInto(messageBox(), 'Lance le checker.');
+    const send = named<HTMLButtonElement>('button', 'Send')!;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toBe('Waiting for the agent to apply the new settings');
+    press(messageBox(), 'Enter');
+    // Accepted by the server is not enough: the runner has not applied it yet.
+    release();
+    await settle();
+    expect(send.disabled).toBe(true);
+    const prompts = `/api/sessions/${detail.id}/prompts`;
+    expect(requests.some((request) => request.path === prompts)).toBe(false);
+
+    streams[0]!.emit(
+      makeEvent(events.length + 1, 'session.configured', {
+        commandId: fixtureId(4, 97),
+        model: 'gpt-6.2-sol',
+        effort: 'low',
+        approvalMode: 'approve_for_me',
+      }),
+    );
+    await waitFor(() => !send.disabled);
+    expect(named('button', 'Approval mode: Approve for me')).not.toBeNull();
+    click(send);
+    await waitFor(() => requests.find((request) => request.path === prompts));
+  });
+
+  it('lets prompts go again when the settings change fails', async () => {
+    await renderApp({
+      route: routeOf('composer-codex'),
+      respond: (request) =>
+        request.pathname.endsWith('/config')
+          ? {
+              status: 409,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                statusCode: 409,
+                error: 'Conflict',
+                message: 'The session has ended',
+              }),
+            }
+          : undefined,
+    });
+    await waitFor(() => named('button', 'Approval mode: Auto'));
+    typeInto(messageBox(), 'Lance le checker.');
+    click(named<HTMLButtonElement>('button', 'Approval mode: Auto')!);
+    click(
+      await waitFor(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) =>
+          item.textContent.startsWith('Approve for me'),
+        ),
+      ),
+    );
+    await waitFor(() => alertText().includes('The session has ended'));
+    expect(named('button', 'Approval mode: Auto')).not.toBeNull();
+    expect(named<HTMLButtonElement>('button', 'Send')?.disabled).toBe(false);
   });
 
   it('puts the setting back and says so when the change is refused', async () => {

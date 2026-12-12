@@ -185,8 +185,9 @@ drawer), and no second form can be opened meanwhile.
   picker, fed by `GET /api/drivers` and the session's own `agent.models`
   (no model name is written in the app; the driver of a running session is
   fixed); it and the approval menu change the session through
-  `POST /api/sessions/:id/config`, shown at once until `session.configured`
-  arrives. Files are attached with `+`, paste or drop, uploaded with progress
+  `POST /api/sessions/:id/config`, shown at once (with a spinner) until
+  `session.configured` arrives; meanwhile new prompts wait, so no turn
+  starts under the approval mode being replaced. Files are attached with `+`, paste or drop, uploaded with progress
   (`POST /api/attachments`, 10 files of 25 MiB at most) and sent as
   `attachmentIds`. The "New task" dialog uses the same picker and approval
   menu.

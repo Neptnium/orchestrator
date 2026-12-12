@@ -3,6 +3,7 @@ import { cx } from '../../../ui/cx';
 import { DropdownTrigger } from '../../../ui/DropdownTrigger';
 import { Icon } from '../../../ui/Icon';
 import { Menu, type MenuItem } from '../../../ui/Menu';
+import { Spinner } from '../../../ui/Spinner';
 import type { Placement } from '../../../ui/use-anchored-position';
 
 /** The three modes with their one-line descriptions (the protocol's wording). */
@@ -32,6 +33,8 @@ export interface ApprovalMenuProps {
   disabled?: boolean;
   /** Why it is disabled, shown as the trigger's title. */
   disabledReason?: string;
+  /** The mode shown is being applied: a spinner replaces the shield (ghost trigger). */
+  pending?: boolean;
   /** Id of a visible label, for a `field` trigger's `aria-labelledby`. */
   labelId?: string;
   /** Open on first render (previews). */
@@ -54,6 +57,7 @@ export function ApprovalMenu({
   placement = variant === 'ghost' ? 'top-end' : 'bottom-start',
   disabled = false,
   disabledReason,
+  pending = false,
   labelId,
   defaultOpen = false,
 }: ApprovalMenuProps) {
@@ -74,10 +78,17 @@ export function ApprovalMenu({
           <DropdownTrigger
             {...props}
             variant="ghost"
-            aria-label={`Approval mode: ${label}`}
+            aria-label={`Approval mode: ${label}${pending ? ', applying' : ''}`}
+            aria-busy={pending ? true : undefined}
             disabled={disabled}
-            title={disabled ? disabledReason : APPROVAL_MODE_INFO[value].description}
-            leading={<Icon name="shield" />}
+            title={
+              disabled
+                ? disabledReason
+                : pending
+                  ? `Applying: ${APPROVAL_MODE_INFO[value].description}`
+                  : APPROVAL_MODE_INFO[value].description
+            }
+            leading={pending ? <Spinner tone="idle" size={16} /> : <Icon name="shield" />}
             className={cx(
               'disabled:text-ink-4',
               // Phones: a 44px icon button (V2MobileSession.html has no room for the label).

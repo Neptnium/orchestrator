@@ -144,7 +144,15 @@ export function SessionComposer({
   const configurable = !terminal && status !== 'stopping';
   const parsed = PromptRequestSchema.safeParse({ text });
   const filesReady = draftsReady(drafts.drafts);
-  const canSubmit = enabled && parsed.success && filesReady && !send.isPending;
+  // A prompt sent before the runner applied a settings change could start its
+  // turn under the old approval mode (or model): it waits for `session.configured`.
+  const canSubmit =
+    enabled && parsed.success && filesReady && !settings.applying && !send.isPending;
+  const submitHint = settings.applying
+    ? 'Waiting for the agent to apply the new settings'
+    : filesReady
+      ? undefined
+      : 'Wait for the files to finish uploading';
   const action: ComposerAction =
     running && text.trim() === '' && drafts.drafts.length === 0
       ? 'stop'
@@ -181,7 +189,7 @@ export function SessionComposer({
       working={running}
       action={action}
       canSubmit={canSubmit}
-      submitHint={filesReady ? undefined : 'Wait for the files to finish uploading'}
+      submitHint={submitHint}
       busy={action === 'stop' ? stop.isPending : send.isPending}
       onSubmit={() => {
         if (!parsed.success) return;
@@ -221,6 +229,7 @@ export function SessionComposer({
             }}
             disabled={!configurable}
             disabledReason={endedReason}
+            pending={settings.pending.model || settings.pending.effort}
             onRetry={() => {
               void drivers.refetch();
             }}
@@ -234,6 +243,7 @@ export function SessionComposer({
             onChange={(approvalMode) => {
               settings.change({ approvalMode });
             }}
+            pending={settings.pending.approvalMode}
             disabled={!configurable}
             disabledReason={endedReason}
           />

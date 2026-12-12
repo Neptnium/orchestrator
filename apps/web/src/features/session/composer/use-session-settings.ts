@@ -25,8 +25,14 @@ interface PendingChange {
 export interface SessionSettings {
   /** Settings to show: those in effect, with the changes not applied yet on top. */
   settings: AgentSettings;
-  /** Whether a change is on its way to the runner. */
+  /**
+   * Whether a change is on its way to the runner: sent, or accepted by the
+   * server, without the `session.configured` naming it yet. New prompts wait
+   * meanwhile, so a turn never starts under the mode being replaced.
+   */
   applying: boolean;
+  /** Which settings such a change touches. */
+  pending: { model: boolean; effort: boolean; approvalMode: boolean };
   /** Error of the last change, or null. */
   error: unknown;
   /** Sends a change (`POST /api/sessions/:id/config`), shown at once. */
@@ -86,6 +92,11 @@ export function useSessionSettings(
   return {
     settings,
     applying: live.length > 0,
+    pending: {
+      model: live.some((entry) => entry.change.model !== undefined),
+      effort: live.some((entry) => entry.change.effort !== undefined),
+      approvalMode: live.some((entry) => entry.change.approvalMode !== undefined),
+    },
     error: mutation.error,
     change: (change) => {
       nextId.current += 1;

@@ -62,6 +62,8 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** Why it is disabled, shown as the trigger's title. */
   disabledReason?: string;
+  /** The model or effort shown is being applied: the pill shows a spinner. */
+  pending?: boolean;
   /** Text under an unknown model list (what happens until it is known). */
   unknownHint?: string;
   /** Reloads the catalog after an error; no retry button without it. */
@@ -259,6 +261,7 @@ export function ModelPicker({
   placement = 'top-start',
   disabled = false,
   disabledReason,
+  pending = false,
   unknownHint = UNKNOWN_HINT,
   onRetry,
   labelId,
@@ -403,7 +406,8 @@ export function ModelPicker({
         <button
           {...triggerProps}
           type="button"
-          aria-label={triggerName(agentLabel, modelLabel, value.effort)}
+          aria-label={`${triggerName(agentLabel, modelLabel, value.effort)}${pending ? ', applying' : ''}`}
+          aria-busy={pending ? true : undefined}
           className="hov inline-flex h-8 max-w-[280px] min-w-0 flex-none items-center gap-2 rounded-control border-0 bg-hover px-2.5 text-ui whitespace-nowrap text-ink aria-expanded:bg-surface-3 disabled:text-ink-3 mobile:ml-1 mobile:h-11 mobile:max-w-[200px] mobile:gap-1.5 mobile:rounded-[10px]"
         >
           <AgentBadge agent={value.driver} decorative />
@@ -411,6 +415,7 @@ export function ModelPicker({
           {value.effort !== null && (
             <span className="flex-none text-ink-3">{effortLabel(value.effort)}</span>
           )}
+          {pending && <Spinner tone="idle" size={12} />}
         </button>
       ) : (
         <DropdownTrigger
