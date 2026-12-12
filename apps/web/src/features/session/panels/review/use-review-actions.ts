@@ -5,7 +5,12 @@ import type {
   SessionDetail,
   SessionReviews,
 } from '@app/protocol';
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useMutationState,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { errorMessage } from '../../../../lib/http';
 import { sessionKeys } from '../../queries';
 import {
@@ -207,6 +212,15 @@ export function useDeliverReview(sessionId: string) {
  */
 export const PENDING_COMMAND_ID = '00000000-0000-4000-8000-000000000000';
 
+/**
+ * Mutation keys of the Review panel: every "Archive review" / "Restore" of
+ * a session shares one, so any button can tell a run's request is pending
+ * ({@link usePendingArchives}).
+ */
+export const reviewMutationKeys = {
+  archive: (sessionId: string) => ['review-archive', sessionId] as const,
+};
+
 /** What "Archive review" and "Restore" send. */
 export interface ArchiveReviewInput {
   /** The run. */
@@ -236,6 +250,7 @@ export function useArchiveReview(
     ArchiveReviewInput,
     { previous: ReviewRun; optimistic: ReviewRun | undefined }
   >({
+    mutationKey: reviewMutationKeys.archive(sessionId),
     mutationFn: ({ run, archived }) => archiveReview(run.id, archived),
     onMutate: ({ run, archived }) =>
       changeRun(queryClient, sessionId, run, {
@@ -252,6 +267,24 @@ export function useArchiveReview(
     },
     onSettled: () => refreshReviews(queryClient, sessionId),
   });
+}
+
+/**
+ * The runs whose "Archive review" or "Restore" is on its way, from any
+ * button: the controls archive the latest run and the history restores it,
+ * through two mutations. Until the request settles, both refuse a new one
+ * for that run (an opposite request could otherwise reach the server first
+ * and be undone by the earlier one).
+ *
+ * @param sessionId - Session whose reviews show the runs.
+ * @returns The ids of those runs.
+ */
+export function usePendingArchives(sessionId: string): ReadonlySet<string> {
+  const ids = useMutationState({
+    filters: { mutationKey: reviewMutationKeys.archive(sessionId), status: 'pending' },
+    select: (mutation) => (mutation.state.variables as ArchiveReviewInput | undefined)?.run.id,
+  });
+  return new Set(ids.filter((id): id is string => id !== undefined));
 }
 
 /**

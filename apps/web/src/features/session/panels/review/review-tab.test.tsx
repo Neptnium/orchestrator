@@ -526,6 +526,30 @@ describe('Review tab: the history', () => {
     );
   });
 
+  it('refuses Restore of a review whose Archive is still on its way', async () => {
+    const held = hold();
+    const { app, panel } = await renderReview('christmas-bauble', {
+      respond: (request) => (request.method === 'PATCH' ? held.promise : undefined),
+    });
+    // Archived from the controls: the run moves to the archived list at once.
+    click(panelButton(panel, 'Archive review'));
+    click(await waitFor(() => panelButton(panel, 'Show archived reviews (1)')));
+    const archived = await waitFor(() =>
+      panel.querySelector<HTMLElement>('ul[aria-label="Archived reviews"]:not([hidden])'),
+    );
+    click(archived.querySelector<HTMLElement>(':scope > li > button')!);
+    const restore = Array.from(archived.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('Restore'),
+    )!;
+    expect(restore.getAttribute('aria-disabled')).toBe('true');
+    click(restore);
+    await settle();
+    expect(app.requests.filter(({ method }) => method === 'PATCH')).toHaveLength(1);
+    await held.release(
+      json(200, { ...reviewsOf('approved', 'christmas-bauble').runs[0]!, archivedAt: FIXTURE_NOW }),
+    );
+  });
+
   it('says when restoring the only review fails, though the history was gone meanwhile', async () => {
     const approved = reviewsOf('approved', 'christmas-bauble');
     const archivedOnly: SessionReviews = {

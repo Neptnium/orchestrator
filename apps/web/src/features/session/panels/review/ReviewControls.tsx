@@ -38,6 +38,7 @@ import {
   reviewActionError,
   useArchiveReview,
   useAutoReview,
+  usePendingArchives,
   useCancelReview,
   useTriggerReview,
 } from './use-review-actions';
@@ -281,6 +282,9 @@ function TriggerRow({ sessionId, pullRequest, runs, latest, reviewer }: TriggerR
   const trigger = useTriggerReview(sessionId);
   const cancel = useCancelReview(sessionId);
   const archive = useArchiveReview(sessionId);
+  const pendingArchives = usePendingArchives(sessionId);
+  // An archive or restore of the latest run asked anywhere is on its way.
+  const archiveBusy = archive.isPending || (latest !== null && pendingArchives.has(latest.id));
   const loop = reviewLoopOf(pullRequest, runs);
   const action = triggerActionOf(pullRequest, runs, rerunOffered);
   const archivable = latest === null ? null : archivePermission(latest);
@@ -339,9 +343,9 @@ function TriggerRow({ sessionId, pullRequest, runs, latest, reviewer }: TriggerR
               label="Archive review"
               size={28}
               muted
-              aria-disabled={archiveRefusal !== null || archive.isPending ? true : undefined}
+              aria-disabled={archiveRefusal !== null || archiveBusy ? true : undefined}
               onClick={() => {
-                if (latest === null || archiveRefusal !== null || archive.isPending) return;
+                if (latest === null || archiveRefusal !== null || archiveBusy) return;
                 archive.mutate({ run: latest, archived: true });
               }}
               className="size-8! aria-disabled:cursor-default aria-disabled:text-ink-4 mobile:size-10!"

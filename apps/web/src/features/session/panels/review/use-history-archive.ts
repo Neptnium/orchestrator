@@ -1,7 +1,7 @@
 import type { ReviewRun } from '@app/protocol';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { RunDetailActions } from './ReviewRunDetails';
-import { reviewActionError, useArchiveReview } from './use-review-actions';
+import { reviewActionError, useArchiveReview, usePendingArchives } from './use-review-actions';
 
 /** What a history row's "Archive review" / "Restore" button needs. */
 export type RowArchive = NonNullable<RunDetailActions['archive']>;
@@ -37,6 +37,7 @@ export function useHistoryArchive(
 ): HistoryArchive {
   const [failure, setFailure] = useState<string | null>(null);
   const refocus = useRef(false);
+  const pending = usePendingArchives(sessionId);
   const archive = useArchiveReview(sessionId, (error, { archived }) => {
     const action = archived ? 'archive' : 'restore';
     setFailure(`Could not ${action} the review. ${reviewActionError(error)}`);
@@ -54,8 +55,10 @@ export function useHistoryArchive(
   return {
     failure,
     archiveOf: (run) => ({
-      busy: archive.isPending && archive.variables.run.id === run.id,
+      // Pending wherever it was asked (the controls archive the latest run).
+      busy: pending.has(run.id),
       onPress: (archived) => {
+        if (pending.has(run.id)) return;
         setFailure(null);
         refocus.current = true;
         archive.mutate({ run, archived });
