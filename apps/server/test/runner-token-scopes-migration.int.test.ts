@@ -1,4 +1,4 @@
-// Migration 0090-runner-token-scopes on sandboxes provisioned before it: each
+// Migration 0021-runner-token-scopes on sandboxes provisioned before it: each
 // token moves to `runner_tokens` with every scope, current while its sandbox
 // accepts runners and superseded once it ended. Its `down` puts the latest
 // token back on the sandbox row.
@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
 import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
-import * as migration from '../src/db/migrations/0090-runner-token-scopes.js';
+import * as migration from '../src/db/migrations/0021-runner-token-scopes.js';
 import { createTestDatabase } from './harness.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;

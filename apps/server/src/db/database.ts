@@ -21,7 +21,7 @@ import * as settings from './migrations/0017-settings.js';
 import * as attachmentsRetention from './migrations/0018-attachments-retention.js';
 import * as automationsArtifacts from './migrations/0019-automations-artifacts.js';
 import * as sandboxVolumeCaps from './migrations/0020-sandbox-volume-caps.js';
-import * as runnerTokenScopes from './migrations/0090-runner-token-scopes.js';
+import * as runnerTokenScopes from './migrations/0021-runner-token-scopes.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -64,7 +64,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0018-attachments-retention': attachmentsRetention,
   '0019-automations-artifacts': automationsArtifacts,
   '0020-sandbox-volume-caps': sandboxVolumeCaps,
-  '0090-runner-token-scopes': runnerTokenScopes,
+  '0021-runner-token-scopes': runnerTokenScopes,
 };
 
 /** Receives errors of idle pooled connections. */

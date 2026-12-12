@@ -46,7 +46,7 @@ side effects and commit the successful job and lifecycle update together.
 Provision publishes the runner token when the start commits. A runner that
 connects during that window retries its WebSocket connection.
 
-Migration `0090-runner-token-scopes` adds `sandboxes.generation` and
+Migration `0021-runner-token-scopes` adds `sandboxes.generation` and
 `runner_tokens` (hash, sandbox, generation, scopes), and moves each existing
 token there with every scope. Provisioning issues a token for the sandbox's
 next generation; stopping, a crash and a failure move it on in the same
