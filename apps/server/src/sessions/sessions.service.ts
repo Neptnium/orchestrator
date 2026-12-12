@@ -602,18 +602,29 @@ export class SessionsService {
       return found.ref;
     });
     await this.requireCapability(session, 'prompt.attachments');
-    // Marked used before the command is queued: the retention job either
-    // deleted one first (the prompt then fails) or now keeps them.
-    const used = await this.db
-      .updateTable('attachments')
-      .set({ referenced_at: sql<Date>`now()` })
-      .where('owner_id', '=', actor.id)
-      .where('id', 'in', attachmentIds)
-      .where('state', '=', 'ready')
-      .executeTakeFirstOrThrow();
-    if (used.numUpdatedRows !== BigInt(attachmentIds.length))
-      throw new NotFoundException('Attachment not found');
-    return this.send(session, { kind: 'session.prompt', sessionId, text, attachments });
+    const sandboxId = session.sandbox_id;
+    if (sandboxId === null) throw new ConflictException('Session has no sandbox');
+    // The use marks commit with the command or not at all. The row locks make
+    // the retention job either delete one first (the prompt then fails) or keep them.
+    const command = await this.db.transaction().execute(async (tx) => {
+      const used = await tx
+        .updateTable('attachments')
+        .set({ referenced_at: sql<Date>`now()` })
+        .where('owner_id', '=', actor.id)
+        .where('id', 'in', attachmentIds)
+        .where('state', '=', 'ready')
+        .executeTakeFirstOrThrow();
+      if (used.numUpdatedRows !== BigInt(attachmentIds.length))
+        throw new NotFoundException('Attachment not found');
+      return this.commands.enqueue(tx, sandboxId, {
+        kind: 'session.prompt',
+        sessionId,
+        text,
+        attachments,
+      });
+    });
+    this.commands.notify(sandboxId);
+    return { commandId: command.commandId };
   }
 
   /**
