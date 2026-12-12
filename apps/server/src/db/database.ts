@@ -16,7 +16,7 @@ import * as orchestrator from './migrations/0012-orchestrator.js';
 import * as pullRequests from './migrations/0013-pull-requests.js';
 import * as historyBudget from './migrations/0014-history-budget.js';
 import * as modelCatalogPerUser from './migrations/0015-model-catalog-per-user.js';
-import * as sessionProjection from './migrations/0090-f19-session-projection.js';
+import * as sessionProjection from './migrations/0016-f19-session-projection.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -54,7 +54,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0013-pull-requests': pullRequests,
   '0014-history-budget': historyBudget,
   '0015-model-catalog-per-user': modelCatalogPerUser,
-  '0090-f19-session-projection': sessionProjection,
+  '0016-f19-session-projection': sessionProjection,
 };
 
 /** Receives errors of idle pooled connections. */
