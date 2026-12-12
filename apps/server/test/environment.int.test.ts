@@ -1,8 +1,10 @@
 // Project environment variables: the browser routes (write-only values),
 // the runner route, encryption at rest with its keys, and proof that no
 // value leaves through the browser API, a log line or an event.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
+  ArtifactSchema,
+  type Automation,
   EnvironmentApiErrorSchema,
   type EventBody,
   type EnvironmentVariable,
@@ -13,6 +15,7 @@ import {
   RunnerEnvironmentErrorSchema,
   type RunnerEnvironmentResponse,
   RunnerEnvironmentResponseSchema,
+  runnerArtifactUploadPath,
   runnerEnvironmentPath,
   type SessionDetail,
 } from '@app/protocol';
@@ -453,6 +456,36 @@ describe('with a key', () => {
     ]);
     const seq = (await history(test.api, session.id)).at(-1)?.seq ?? 1;
 
+    const automation = await test.api.json<Automation>(
+      'POST',
+      `/api/projects/${project.id}/automations`,
+      {
+        name: 'Check project',
+        prompt: 'Check the project status.',
+        schedule: { cron: '0 5 * * *', timeZone: 'UTC' },
+        enabled: false,
+        agent: { driver: 'fake' },
+      },
+      [201],
+    );
+    const content = 'Test artifact';
+    const uploadPath = runnerArtifactUploadPath(session.id, {
+      requestId: randomUUID(),
+      name: 'report.txt',
+      mediaType: 'text/plain',
+      sha256: createHash('sha256').update(content).digest('hex'),
+    });
+    const upload = await fetch(`${test.server.url}${uploadPath}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${test.provider.tokenOf(session.sandboxId ?? '')}`,
+        'content-type': 'application/octet-stream',
+      },
+      body: content,
+    });
+    expect(upload.status).toBe(201);
+    const artifact = ArtifactSchema.parse(await upload.json());
+
     const express = test.server.app.getHttpAdapter().getInstance() as {
       router: { stack: { route?: { path: string; methods: Record<string, boolean> } }[] };
     };
@@ -472,6 +505,8 @@ describe('with a key', () => {
       if (path.startsWith('/api/sessions')) return session.id;
       if (path.startsWith('/api/sandboxes')) return session.sandboxId ?? '';
       if (path.startsWith('/api/cues')) return cue.id;
+      if (path.startsWith('/api/automations')) return automation.id;
+      if (path.startsWith('/api/artifacts')) return artifact.id;
       throw new Error(`No id for ${path}`);
     };
     const params: Record<string, (path: string) => string> = {
@@ -493,6 +528,9 @@ describe('with a key', () => {
         headers: { cookie: test.api.cookieHeader },
         signal: controller.signal,
       });
+      if (url.startsWith('/api/automations') || url.startsWith('/api/artifacts')) {
+        expect(response.ok, route.path).toBe(true);
+      }
       // Streams never end: read what they send in a moment.
       const stream = route.path.endsWith('/stream');
       const text = stream ? await readFor(response, 1_500) : await response.text();
