@@ -75,8 +75,7 @@ export const CLAUDE_PERMISSION_MODE = 'default';
 const ACCEPTED_MODES: ReadonlySet<string> = new Set([CLAUDE_PERMISSION_MODE, 'plan']);
 
 const CLAUDE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const CLAUDE_RESOURCE_TYPES = new Set([
-  'application/pdf',
+const CLAUDE_TEXT_RESOURCE_TYPES = new Set([
   'application/json',
   'application/xml',
   'application/javascript',
@@ -89,26 +88,39 @@ const CLAUDE_RESOURCE_TYPES = new Set([
   'application/graphql',
 ]);
 
+// Bound base64 expansion, request size, and text context before reading files.
+// Larger files remain accessible through an ACP link to the verified local copy.
+const MAX_INLINE_FILE_BYTES = 3 * 1024 * 1024;
+const MAX_INLINE_PROMPT_BYTES = 12 * 1024 * 1024;
+const MAX_INLINE_TEXT_FILE_BYTES = 32 * 1024;
+const MAX_INLINE_TEXT_PROMPT_BYTES = 64 * 1024;
+
 async function promptBlocks(turn: TurnContext): Promise<acp.ContentBlock[]> {
   const prompt: acp.ContentBlock[] = [{ type: 'text', text: turn.text }];
+  let remainingBytes = MAX_INLINE_PROMPT_BYTES;
+  let remainingTextBytes = MAX_INLINE_TEXT_PROMPT_BYTES;
   for (const { path, name, size, mediaType } of turn.attachments ?? []) {
     const uri = pathToFileURL(path).href;
     const mimeType = mediaType === 'image/jpg' ? 'image/jpeg' : mediaType;
     prompt.push({ type: 'text', text: `Attached file ${JSON.stringify(name)}` });
-    if (CLAUDE_IMAGE_TYPES.has(mimeType)) {
-      const data = await readFile(path, { encoding: 'base64', signal: turn.signal });
-      prompt.push({ type: 'image', data, mimeType, uri });
-    } else if (
-      CLAUDE_RESOURCE_TYPES.has(mimeType) ||
+    const image = CLAUDE_IMAGE_TYPES.has(mimeType);
+    const text =
+      CLAUDE_TEXT_RESOURCE_TYPES.has(mimeType) ||
       mimeType.startsWith('text/') ||
-      /\+(json|xml)$/.test(mimeType)
-    ) {
-      const blob = await readFile(path, { encoding: 'base64', signal: turn.signal });
-      prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
-    } else {
-      // The ACP adapter skips embedded blobs it cannot convert for Claude.
+      /\+(json|xml)$/.test(mimeType);
+    const supported = image || text || mimeType === 'application/pdf';
+    const fileBudget = text
+      ? Math.min(MAX_INLINE_TEXT_FILE_BYTES, remainingTextBytes)
+      : MAX_INLINE_FILE_BYTES;
+    if (!supported || size > fileBudget || size > remainingBytes) {
       prompt.push({ type: 'resource_link', name, size, mimeType, uri });
+      continue;
     }
+    const blob = await readFile(path, { encoding: 'base64', signal: turn.signal });
+    if (image) prompt.push({ type: 'image', data: blob, mimeType, uri });
+    else prompt.push({ type: 'resource', resource: { blob, mimeType, uri } });
+    remainingBytes -= size;
+    if (text) remainingTextBytes -= size;
   }
   return prompt;
 }

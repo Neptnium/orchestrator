@@ -485,6 +485,50 @@ async function runTurn(
 }
 
 describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
+  it('links attachments that exceed the inline file or prompt budgets', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
+    const kib = 1024;
+    const mib = kib * kib;
+    const files = [
+      { mediaType: 'image/png', size: 4 * mib, expected: 'resource_link' },
+      { mediaType: 'application/pdf', size: 4 * mib, expected: 'resource_link' },
+      { mediaType: 'text/plain', size: 3 * mib, expected: 'resource_link' },
+      { mediaType: 'text/plain', size: 32 * kib, expected: 'resource' },
+      { mediaType: 'text/plain', size: 32 * kib, expected: 'resource' },
+      { mediaType: 'text/plain', size: 32 * kib, expected: 'resource_link' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'image' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'image' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'image' },
+      { mediaType: 'image/png', size: 3 * mib, expected: 'resource_link' },
+    ];
+    try {
+      const attachments = await Promise.all(
+        files.map(async ({ mediaType, size }, index) => {
+          const path = join(dir, String(index));
+          await writeFile(path, Buffer.alloc(size, 0x41));
+          return { id: randomUUID(), path, name: `file-${index}`, mediaType, size };
+        }),
+      );
+      const agent = scriptedAgent();
+      const run = await runTurn(
+        agent,
+        () => Promise.resolve({ decision: 'deny', optionId: null }),
+        undefined,
+        attachments,
+      );
+      try {
+        await run.result;
+        const blocks = agent.seen.promptBlocks[0]?.filter(({ type }) => type !== 'text');
+        expect(blocks?.map(({ type }) => type)).toEqual(files.map(({ expected }) => expected));
+        expect(blocks?.[0]).toMatchObject({ uri: pathToFileURL(attachments[0]!.path).href });
+      } finally {
+        await run.session.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('passes images, embedded resources and local resource links over ACP', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
     try {
