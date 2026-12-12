@@ -195,6 +195,21 @@ export interface ChatBlock {
   useToolLabel?: (sessionId: string, call: ChatToolCall) => string | null;
 }
 
+/**
+ * An entry of a project row's more-vertical menu ("Project settings"), shown
+ * between the projects feature's own "New task" and "Archive project".
+ */
+export interface ProjectMenuItem {
+  /** Stable key, also the menu entry's value; not `task` or `archive`. */
+  id: string;
+  /** Visible text. */
+  label: string;
+  /** 16px leading icon. */
+  icon: IconName;
+  /** Runs the entry for the row's project (usually opens a dialog host). */
+  onSelect: (projectId: string) => void;
+}
+
 /** Everything registered with the shell. */
 export interface ShellExtensions {
   /** Sidebar navigation links, in order. */
@@ -211,6 +226,8 @@ export interface ShellExtensions {
   dialogs?: readonly ShellDialog[];
   /** Blocks of the session chat, in order (the first that claims a prompt or tool draws it). */
   chatBlocks?: readonly ChatBlock[];
+  /** Entries of each project row's menu, in order. */
+  projectMenuItems?: readonly ProjectMenuItem[];
 }
 
 /** No extensions: what the shell shows when nothing is registered. */

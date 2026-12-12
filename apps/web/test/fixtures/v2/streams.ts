@@ -16,11 +16,16 @@ export function sessionStreams(): Record<string, SessionStreamFixture> {
 /**
  * Project snapshots for the mock EventSource, by scope.
  *
+ * @param options - Fixture scenario.
  * @returns Snapshots contributed by the discovered fixture modules.
  */
-export function projectStreams(): Record<string, ProjectSnapshot> {
+export function projectStreams(
+  options: Readonly<MockApiOptions> = { authenticated: true },
+): Record<string, ProjectSnapshot> {
   const snapshots: Record<string, ProjectSnapshot> = {};
-  for (const fixture of fixtureContributions) Object.assign(snapshots, fixture.projectStreams?.());
+  for (const fixture of fixtureContributions) {
+    Object.assign(snapshots, fixture.projectStreams?.(options));
+  }
   return snapshots;
 }
 

@@ -124,6 +124,7 @@ export function buildRegistry<Public extends AnyRoute, SignedIn extends AnyRoute
     sidePanelTabs: extensions('sidePanelTabs', (feature) => feature.sidePanelTabs),
     dialogs: extensions('dialogs', (feature) => feature.dialogs),
     chatBlocks: extensions('chatBlocks', (feature) => feature.chatBlocks),
+    projectMenuItems: extensions('projectMenuItems', (feature) => feature.projectMenuItems),
   } satisfies ShellExtensions;
 
   return { publicRoutes, shellRoutes, shellExtensions };

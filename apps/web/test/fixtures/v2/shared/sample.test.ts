@@ -46,6 +46,7 @@ import {
   workers,
   type MockResponse,
 } from '../index';
+import { settingsProject } from '../project-settings/data.ts';
 
 /** The design's hue for each protocol tone (SPEC.md "Status colours"). */
 const TONE_HUES: Record<BoardTone, StatusTone> = {
@@ -189,6 +190,25 @@ describe('V2 fixtures', () => {
     expect(none.sessions.map((session) => session.name)).toEqual(['Liste des challenges']);
     expect(none.archivedSessionCount).toBe(0);
     expect(projectSnapshot('00000005-0000-4000-8000-0000000000ff')).toBeUndefined();
+  });
+
+  it('use the settings mock project only when the scenario opts in', () => {
+    const request = {
+      method: 'GET',
+      pathname: `/api/projects/${project.id}`,
+      searchParams: new URLSearchParams(),
+    };
+    const defaults = { authenticated: true };
+    const settings = { ...defaults, sampleProject: settingsProject };
+    expect(ProjectSchema.parse(JSON.parse(mockApiResponse(request, defaults).body))).toEqual(
+      projectRecord(),
+    );
+    expect(ProjectSchema.parse(JSON.parse(mockApiResponse(request, settings).body))).toEqual(
+      settingsProject,
+    );
+    expect(projectRecord().settings.agents.worker.driver).toBe('fake');
+    expect(projectStreams(settings)[project.id]?.project).toEqual(settingsProject);
+    expect(projectStreams()[project.id]?.project).toEqual(projectRecord());
   });
 
   it.each([...workers, ...archivedWorkers].map((w) => [w.slug, w] as const))(

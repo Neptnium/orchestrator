@@ -1,4 +1,4 @@
-import { ProjectSchema } from '@app/protocol';
+import { ProjectSchema, type Project } from '@app/protocol';
 import type { FixtureContribution } from '../contracts.ts';
 import { json } from '../responses.ts';
 import { project, projectRecord } from '../shared/project.ts';
@@ -7,17 +7,36 @@ import { sampleProjectStreams } from './project-streams.ts';
 
 const projectPath = `/api/projects/${project.id}`;
 
+declare module '../contracts.ts' {
+  interface MockApiOptions {
+    /** Overrides the shared cctf-2 project in REST responses and its stream snapshot. */
+    sampleProject?: Project;
+  }
+}
+
 export default {
   samples: [{ name: 'cctf-2 project', schema: ProjectSchema, value: projectRecord() }],
-  projectStreams: sampleProjectStreams,
+  projectStreams: (options) => sampleProjectStreams(options?.sampleProject),
   routes: [
-    { method: 'GET', path: '/api/projects', respond: () => json(200, [projectRecord()]) },
+    {
+      method: 'GET',
+      path: '/api/projects',
+      respond: (_request, { sampleProject }) => json(200, [sampleProject ?? projectRecord()]),
+    },
     {
       method: 'POST',
       path: '/api/projects',
       respond: ({ body }) => json(201, createdProject(body)),
     },
-    { method: 'GET', path: projectPath, respond: () => json(200, projectRecord()) },
-    { method: 'PATCH', path: projectPath, respond: ({ body }) => json(200, patchedProject(body)) },
+    {
+      method: 'GET',
+      path: projectPath,
+      respond: (_request, { sampleProject }) => json(200, sampleProject ?? projectRecord()),
+    },
+    {
+      method: 'PATCH',
+      path: projectPath,
+      respond: ({ body }, { sampleProject }) => json(200, patchedProject(body, sampleProject)),
+    },
   ],
 } satisfies FixtureContribution;

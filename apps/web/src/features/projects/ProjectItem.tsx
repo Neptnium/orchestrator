@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useId, type CSSProperties } from 'react';
 import { errorMessage } from '../../lib/http';
+import { useShellExtensions } from '../../shell/extensions';
 import { focusWhenRendered } from '../../shell/focus-targets';
 import { isBoolean, usePersistentState } from '../../shell/use-persistent-state';
 import { cx } from '../../ui/cx';
@@ -23,14 +24,19 @@ export const ADD_PROJECT_BUTTON_ID = 'projects-add';
 /** Activities during which the orchestrator gets its violet dot. */
 const ACTIVE: readonly SessionActivity[] = ['starting', 'working', 'needs_input'];
 
-/** Entries of the project menu. */
-type ProjectAction = 'task' | 'archive';
+/** "New task", the first entry of the project menu. */
+const TASK_ACTION: MenuItem<string> = {
+  value: 'task',
+  label: 'New task',
+  leading: <Icon name="plus" />,
+};
 
-/** The project menu's entries. */
-const ACTIONS: readonly MenuItem<ProjectAction>[] = [
-  { value: 'task', label: 'New task', leading: <Icon name="plus" /> },
-  { value: 'archive', label: 'Archive project', leading: <Icon name="archive" /> },
-];
+/** "Archive project", the last entry of the project menu (other features' entries come between). */
+const ARCHIVE_ACTION: MenuItem<string> = {
+  value: 'archive',
+  label: 'Archive project',
+  leading: <Icon name="archive" />,
+};
 
 /** Dot ring of the orchestrator button: the ground the sidebar sits on. */
 const ON_GROUND = { '--v2-dot-ring': 'var(--color-ground)' } as CSSProperties;
@@ -64,6 +70,16 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
   const [open, setOpen] = usePersistentState(`project.${project.id}.open`, true, isBoolean);
   const { sessions, error } = useScopeSessions(project.id, live, open);
   const hasOrchestratorPage = useRouteExists(PROJECT_ORCHESTRATOR_PATH);
+  const { projectMenuItems = [] } = useShellExtensions();
+  const actions: MenuItem<string>[] = [
+    TASK_ACTION,
+    ...projectMenuItems.map(({ id, label, icon }) => ({
+      value: id,
+      label,
+      leading: <Icon name={icon} />,
+    })),
+    ARCHIVE_ACTION,
+  ];
   const listId = useId();
   const archive = useMutation({
     mutationFn: () => setProjectArchived(project.id, true),
@@ -139,12 +155,13 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
         )}
         <Menu
           label={`${project.name} actions`}
-          items={ACTIONS}
+          items={actions}
           placement="bottom-end"
           className="min-w-[200px]"
           onSelect={(action) => {
-            if (action === 'task') openProjectTask(project.id);
-            else archive.mutate();
+            if (action === TASK_ACTION.value) openProjectTask(project.id);
+            else if (action === ARCHIVE_ACTION.value) archive.mutate();
+            else projectMenuItems.find((item) => item.id === action)?.onSelect(project.id);
           }}
           renderTrigger={(props) => (
             <IconButton
