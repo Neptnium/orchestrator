@@ -526,6 +526,47 @@ describe('Review tab: the history', () => {
     );
   });
 
+  it('says when restoring the only review fails, though the history was gone meanwhile', async () => {
+    const approved = reviewsOf('approved', 'christmas-bauble');
+    const archivedOnly: SessionReviews = {
+      ...approved,
+      runs: [{ ...approved.runs[0]!, archivedAt: FIXTURE_NOW }],
+    };
+    const live = liveReviews(archivedOnly);
+    const held = hold();
+    const { panel } = await renderReview('christmas-bauble', {
+      respond: (request) => (request.method === 'PATCH' ? held.promise : live.read(request)),
+    });
+    await waitFor(() => hasText('No review yet.', panel));
+    click(panelButton(panel, 'Show archived reviews (1)'));
+    const archived = await waitFor(() =>
+      panel.querySelector<HTMLElement>('ul[aria-label="Archived reviews"]:not([hidden])'),
+    );
+    click(archived.querySelector<HTMLElement>(':scope > li > button')!);
+    const restore = Array.from(archived.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Restore',
+    )!;
+    act(() => {
+      restore.focus();
+    });
+    click(restore);
+    // Restored at once: it is the latest review, and no history is left to show.
+    await waitFor(() => panel.querySelector('section[aria-label="Review summary"] article'));
+    expect(panel.querySelector('section[aria-label="Review history"]')).toBeNull();
+    // Focus, lost with the row, goes to the section that now shows the review.
+    await waitFor(
+      () =>
+        document.activeElement ===
+        panel.querySelector('section[aria-label="Review summary"] h2 button'),
+    );
+    await held.release(error(500, 'Internal Server Error', 'Database unavailable'));
+    const alert = await waitFor(() =>
+      panel.querySelector('section[aria-label="Review history"] [role="alert"]'),
+    );
+    expect(alert.textContent).toBe('Could not restore the review. Database unavailable');
+    expect(hasText('No review yet.', panel)).toBe(true);
+  });
+
   it('says when bringing an archived run back fails', async () => {
     const { panel } = await renderReview('speed-trap', {
       scenario: 'history',

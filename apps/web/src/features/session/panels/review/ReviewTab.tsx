@@ -5,6 +5,7 @@ import {
   type SessionReviews,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
+import { useRef } from 'react';
 import type { SidePanelTabProps } from '../../../../shell/extensions';
 import { errorMessage } from '../../../../lib/http';
 import { sessionQuery } from '../../queries';
@@ -18,6 +19,7 @@ import { ReviewerSessionView } from './ReviewerSessionView';
 import { reviewsUnavailable } from './api';
 import { endedSessionRefresh, pullRequestQuery, sessionReviewsQuery } from './queries';
 import { layoutRuns, reviewPullRequestOf } from './review-state';
+import { useHistoryArchive } from './use-history-archive';
 import { useReviewLive } from './use-review-live';
 
 /** Props of {@link WorkerReviewView}. */
@@ -41,8 +43,16 @@ function WorkerReviewView({ session, reviews, pullRequestDetail }: WorkerReviewV
   const pullRequest = reviewPullRequestOf(session.pullRequest, pullRequestDetail);
   const { latest, history, archived } = layoutRuns(reviews.runs);
   const workerEnded = isTerminalSessionStatus(session.status);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Owned here, not by the history: restoring the only archived run removes
+  // the history section until the server answers.
+  const archive = useHistoryArchive(
+    session.id,
+    rootRef,
+    `${latest?.id ?? ''} ${String(history.length)} ${String(archived.length)}`,
+  );
   return (
-    <div className="flex flex-col gap-7 mobile:gap-5">
+    <div ref={rootRef} className="flex flex-col gap-7 mobile:gap-5">
       <ReviewControls
         session={session}
         reviews={reviews}
@@ -72,6 +82,7 @@ function WorkerReviewView({ session, reviews, pullRequestDetail }: WorkerReviewV
           history={history}
           archived={archived}
           workerEnded={workerEnded}
+          archive={archive}
         />
       )}
     </div>
