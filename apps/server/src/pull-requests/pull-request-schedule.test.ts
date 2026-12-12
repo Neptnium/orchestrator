@@ -19,7 +19,7 @@ const MINUTE = 60_000;
 function input(overrides: Partial<SyncPeriodInput> = {}): SyncPeriodInput {
   return {
     hostState: 'open',
-    checksState: 'passing',
+    checksPending: false,
     mergeability: 'mergeable',
     autoFixInFlight: false,
     sessionEnded: false,
@@ -35,11 +35,11 @@ describe('syncPeriodMs', () => {
     expect(syncPeriodMs(input({ hostState: 'closed' }))).toBeNull();
     expect(syncPeriodMs(input({ hostState: 'merged' }))).toBeNull();
     // Whatever else is going on.
-    expect(syncPeriodMs(input({ hostState: 'merged', checksState: 'pending' }))).toBeNull();
+    expect(syncPeriodMs(input({ hostState: 'merged', checksPending: true }))).toBeNull();
   });
 
   it('reads often while checks run', () => {
-    expect(syncPeriodMs(input({ checksState: 'pending' }))).toBe(SYNC_PERIODS_MS.fast);
+    expect(syncPeriodMs(input({ checksPending: true }))).toBe(SYNC_PERIODS_MS.fast);
   });
 
   it('reads often right after a change, then less, then rarely', () => {
@@ -74,13 +74,13 @@ describe('syncPeriodMs', () => {
 
   it('keeps following the open pull request of a session that ended', () => {
     expect(syncPeriodMs(input({ sessionEnded: true }))).toBe(SYNC_PERIODS_MS.quiet);
-    expect(syncPeriodMs(input({ sessionEnded: true, checksState: 'pending' }))).toBe(
+    expect(syncPeriodMs(input({ sessionEnded: true, checksPending: true }))).toBe(
       SYNC_PERIODS_MS.fast,
     );
   });
 
   it('looks for a pull request while the session lives, more often while it is active', () => {
-    const none = { hostState: null, checksState: null, mergeability: null } as const;
+    const none = { hostState: null, mergeability: null } as const;
     expect(syncPeriodMs(input({ ...none, sessionActiveAt: ago(MINUTE) }))).toBe(
       SYNC_PERIODS_MS.discoveryActive,
     );

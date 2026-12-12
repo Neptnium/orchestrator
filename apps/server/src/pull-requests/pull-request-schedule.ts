@@ -1,4 +1,4 @@
-import type { ChecksState, Mergeability } from '@app/protocol';
+import type { Mergeability } from '@app/protocol';
 import type { GitHostErrorKind } from '../git-host/git-host-provider.js';
 
 /*
@@ -67,8 +67,8 @@ export const RATE_LIMIT_MARGIN_MS = 2_000;
 export interface SyncPeriodInput {
   /** The host's state of the linked pull request; null when none is linked. */
   hostState: 'open' | 'closed' | 'merged' | null;
-  /** Combined checks state of the linked pull request. */
-  checksState: ChecksState | null;
+  /** True while any check is still running, even if another check failed. */
+  checksPending: boolean;
   /** Mergeability of the linked pull request. */
   mergeability: Mergeability | null;
   /** True while an automatic fix prompt is in flight. */
@@ -104,7 +104,7 @@ export function syncPeriodMs(input: SyncPeriodInput): number | null {
     input.changedAt === null ? Number.POSITIVE_INFINITY : now - input.changedAt.getTime();
   const sessionWorking = !input.sessionEnded && sinceSession <= RECENT_CHANGE_MS;
   if (
-    input.checksState === 'pending' ||
+    input.checksPending ||
     input.autoFixInFlight ||
     sinceChange <= RECENT_CHANGE_MS ||
     sessionWorking ||

@@ -608,6 +608,15 @@ export class RunnerGateway {
               }
               continue;
             }
+            if (
+              !review &&
+              !(await this.commands.reserveAutomationPrompt(
+                connection.sandboxId,
+                command.commandId,
+              ))
+            ) {
+              continue;
+            }
           }
           break;
         case 'session.link_pull_request':

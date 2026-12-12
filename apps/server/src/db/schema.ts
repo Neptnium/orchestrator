@@ -176,6 +176,8 @@ export interface RunnerCommandsTable {
   error: string | null;
   created_at: GeneratedTimestamp;
   acked_at: NullableTimestamp;
+  /** When the gateway first reserved a pull request automation prompt for delivery. */
+  first_dispatched_at: NullableTimestamp;
 }
 
 /** Latest model catalog received for each driver. */

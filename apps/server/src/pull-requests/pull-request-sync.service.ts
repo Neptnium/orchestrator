@@ -1,10 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  type AutoFixSource,
   cutToLength,
   isTerminalSessionStatus,
   MAX_PROMPT_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
   type RunnerCapability,
+  type RunnerCommand,
 } from '@app/protocol';
 import { sql, type Updateable } from 'kysely';
 import type { JobWithMetadata } from 'pg-boss';
@@ -29,7 +31,10 @@ import {
   type AutoFixProgress,
   autoFixProgress,
   type AutomationAction,
+  type AutomationPullRequest,
   decideAutomation,
+  mergeConflictAction,
+  type ReviewItem,
   reviewItemsOf,
 } from './pull-request-automation.js';
 import {
@@ -811,6 +816,18 @@ export class PullRequestSyncService {
     }
     outcome.afterCommit.push(...this.pullRequests.announce(session.id, number, changes));
 
+    const pr: AutomationPullRequest = {
+      number,
+      hostState: snapshot.pull.state,
+      headRef: copy.head_ref ?? '',
+      headSha: copy.head_sha ?? '',
+      baseRef: copy.base_ref ?? '',
+      checks: checksOutcome(snapshot.checkRuns, snapshot.status),
+      mergeability: copy.mergeability,
+    };
+    const reviewItems =
+      snapshot.comments === null ? null : reviewItemsOf(snapshot.reviews, snapshot.comments);
+
     // "Since the checks last passed", "since it last merged cleanly".
     if (copy.checks_state === 'passing') memory.ciFixAttempts = 0;
     if (copy.mergeability === 'mergeable') {
@@ -825,11 +842,44 @@ export class PullRequestSyncService {
     // nothing: the head it saw may no longer be the head (the push that asked
     // for the sync), and a prompt cannot be taken back. The next reading, due
     // at once, decides.
-    const action = superseded
-      ? null
-      : await this.decide(tx, session, row, snapshot, copy, memory, outcome);
-    if (action !== null) {
-      await this.act(tx, session, action, memory, patch, outcome);
+    let inFlight = row.auto_fix_command_id !== null;
+    let archived = false;
+    if (!superseded) {
+      const retired = await this.retireObsoleteAutoFix(
+        tx,
+        session,
+        row.auto_fix_command_id,
+        pr,
+        memory.conflictEpisode,
+        reviewItems,
+      );
+      if (retired !== null) {
+        inFlight = false;
+        Object.assign(patch, {
+          auto_fix_command_id: null,
+          auto_fix_since_seq: null,
+          auto_fix_in_progress: false,
+        });
+        outcome.changed ||= row.auto_fix_in_progress;
+        if (retired === 'ci_failure') memory.ciFixAttempts = Math.max(0, memory.ciFixAttempts - 1);
+        if (retired === 'merge_conflict') {
+          memory.conflictFixAttempts = Math.max(0, memory.conflictFixAttempts - 1);
+        }
+      }
+      const action = await this.decide(
+        tx,
+        session,
+        pr,
+        copy,
+        reviewItems ?? [],
+        memory,
+        inFlight,
+        outcome,
+      );
+      if (action !== null) {
+        await this.act(tx, session, action, memory, patch, outcome);
+        archived = action.kind === 'archive';
+      }
     }
 
     Object.assign(patch, {
@@ -838,13 +888,115 @@ export class PullRequestSyncService {
       conflict_episode: memory.conflictEpisode,
       was_mergeable: memory.wasMergeable,
     });
-    const inFlight = row.auto_fix_command_id !== null || outcome.autoFixStarted;
+    // Both the terminal and successor webhooks can predate this read. A
+    // linked PR just found terminal gets one more pass to search its branch.
+    if (row.host_state === 'open' && copy.host_state !== 'open' && !archived) return now;
     return this.nextTime(
       session,
       { changed_at: outcome.changed ? now : row.changed_at },
-      { copy, inFlight },
+      { copy, checksPending: pr.checks.pending, inFlight: inFlight || outcome.autoFixStarted },
       now,
     );
+  }
+
+  /**
+   * Releases an obsolete prompt that the gateway has never reserved for delivery.
+   * If delivery won the race, its command and once-only action records are kept.
+   *
+   * @param tx - Open transaction holding the session and pull request rows.
+   * @param session - The locked session row.
+   * @param commandId - The prompt in flight, if any.
+   * @param pr - Latest successful reading of the pull request.
+   * @param conflictEpisode - Current conflict episode.
+   * @param reviewItems - Current host review items, or null when unread.
+   * @returns The retired prompt's source kind, or null if nothing was retired.
+   */
+  private async retireObsoleteAutoFix(
+    tx: Tx,
+    session: SessionRow,
+    commandId: string | null,
+    pr: AutomationPullRequest,
+    conflictEpisode: number,
+    reviewItems: readonly ReviewItem[] | null,
+  ): Promise<AutoFixSource['kind'] | null> {
+    if (commandId === null) return null;
+    const queued = await tx
+      .selectFrom('runner_commands')
+      .select('command')
+      .where('id', '=', commandId)
+      .where('status', '=', 'pending')
+      .where('first_dispatched_at', 'is', null)
+      .executeTakeFirst();
+    const command = queued?.command as RunnerCommand | undefined;
+    const source = command?.kind === 'session.prompt' ? command.source : undefined;
+    if (source === undefined || source.kind === 'review_request') return null;
+
+    const automation = automationOf(session);
+    const sameOpenPull = pr.hostState === 'open' && source.pullRequestNumber === pr.number;
+    if (sameOpenPull) {
+      switch (source.kind) {
+        case 'ci_failure':
+          if (
+            automation.fixCiFailures &&
+            source.headCommit === pr.headSha &&
+            pr.checks.state === 'failing' &&
+            !pr.checks.pending
+          )
+            return null;
+          break;
+        case 'merge_conflict': {
+          if (
+            !automation.fixCiFailures ||
+            pr.mergeability !== 'conflicting' ||
+            source.baseRef !== pr.baseRef
+          )
+            break;
+          const record = mergeConflictAction(pr.headSha, conflictEpisode);
+          const matching = await tx
+            .selectFrom('pull_request_actions')
+            .select('id')
+            .where('session_id', '=', session.id)
+            .where('command_id', '=', commandId)
+            .where('kind', '=', record.kind)
+            .where('key', '=', record.key)
+            .executeTakeFirst();
+          if (matching !== undefined) return null;
+          break;
+        }
+        case 'review_comments': {
+          if (!automation.fixReviewComments) break;
+          if (reviewItems === null) return null;
+          const currentKeys = new Set(reviewItems.map((item) => item.action.key));
+          const records = await tx
+            .selectFrom('pull_request_actions')
+            .select('key')
+            .where('session_id', '=', session.id)
+            .where('command_id', '=', commandId)
+            .execute();
+          if (records.every(({ key }) => currentKeys.has(key))) return null;
+          break;
+        }
+      }
+    }
+
+    const result = await tx
+      .updateTable('runner_commands')
+      .set({
+        status: 'rejected',
+        error: 'Pull request automation trigger changed',
+        acked_at: sql<Date>`now()`,
+      })
+      .where('id', '=', commandId)
+      .where('status', '=', 'pending')
+      .where('first_dispatched_at', 'is', null)
+      .executeTakeFirst();
+    if (result.numUpdatedRows === 0n) return null;
+    await tx
+      .deleteFrom('pull_request_actions')
+      .where('session_id', '=', session.id)
+      .where('command_id', '=', commandId)
+      .execute();
+    return source.kind;
   }
 
   /**
@@ -853,26 +1005,27 @@ export class PullRequestSyncService {
    *
    * @param tx - Open transaction.
    * @param session - The locked session row.
-   * @param row - The locked `pull_requests` row.
-   * @param snapshot - What was read.
+   * @param pr - The trigger inputs from the latest reading.
    * @param copy - The copy built from it.
+   * @param reviewItems - What reviewers wrote on the host.
    * @param memory - The counters of the automatic fixes, as of this reading.
+   * @param inFlight - Whether there is still an automatic prompt in flight.
    * @param outcome - Receives the sandbox to notify.
    * @returns The action, or null when there is nothing to do.
    */
   private async decide(
     tx: Tx,
     session: SessionRow,
-    row: PullRequestRow,
-    snapshot: HostSnapshot,
+    pr: AutomationPullRequest,
     copy: PullRequestCopy,
+    reviewItems: readonly ReviewItem[],
     memory: { ciFixAttempts: number; conflictFixAttempts: number; conflictEpisode: number },
+    inFlight: boolean,
     outcome: SyncOutcome,
   ): Promise<AutomationAction | null> {
-    const number = snapshot.pull.number;
     const capabilities = await this.capabilitiesOf(tx, session);
     const recorded = await this.recordedActions(tx, session.id);
-    await this.tellRunner(tx, session, capabilities, recorded, number, copy, outcome);
+    await this.tellRunner(tx, session, capabilities, recorded, pr.number, copy, outcome);
 
     return decideAutomation(
       {
@@ -882,23 +1035,15 @@ export class PullRequestSyncService {
         automation: automationOf(session),
         capabilities,
       },
-      {
-        number,
-        hostState: snapshot.pull.state,
-        headRef: copy.head_ref ?? '',
-        headSha: copy.head_sha ?? '',
-        baseRef: copy.base_ref ?? '',
-        checks: checksOutcome(snapshot.checkRuns, snapshot.status),
-        mergeability: copy.mergeability,
-      },
+      pr,
       {
         ciFixAttempts: memory.ciFixAttempts,
         conflictFixAttempts: memory.conflictFixAttempts,
         conflictEpisode: memory.conflictEpisode,
-        autoFixInFlight: row.auto_fix_command_id !== null,
+        autoFixInFlight: inFlight,
         recorded,
       },
-      snapshot.comments === null ? [] : reviewItemsOf(snapshot.reviews, snapshot.comments),
+      reviewItems,
     );
   }
 
@@ -1077,7 +1222,7 @@ export class PullRequestSyncService {
    *
    * @param session - The session row.
    * @param row - The time the copy last changed.
-   * @param found - The copy just read and whether a fix is in flight; null
+   * @param found - The copy just read, whether checks are running and whether a fix is in flight; null
    *   when no pull request is linked.
    * @param now - The clock.
    * @returns The time, or null to stop.
@@ -1085,12 +1230,12 @@ export class PullRequestSyncService {
   private nextTime(
     session: SessionRow,
     row: Pick<PullRequestRow, 'changed_at'>,
-    found: { copy: PullRequestCopy; inFlight: boolean } | null,
+    found: { copy: PullRequestCopy; checksPending: boolean; inFlight: boolean } | null,
     now: Date,
   ): Date | null {
     const wait = syncPeriodMs({
       hostState: found?.copy.host_state ?? null,
-      checksState: found?.copy.checks_state ?? null,
+      checksPending: found?.checksPending ?? false,
       mergeability: found?.copy.mergeability ?? null,
       autoFixInFlight: found?.inFlight ?? false,
       sessionEnded: isTerminalSessionStatus(session.status),

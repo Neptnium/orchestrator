@@ -33,6 +33,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         default ${sql.lit(JSON.stringify(SESSION_AUTOMATION_OFF))}::jsonb
   `.execute(db);
   await sql`
+    alter table runner_commands add column first_dispatched_at timestamptz;
+
     create table pull_requests (
       session_id uuid primary key references sessions (id) on delete cascade,
       host text not null,
@@ -118,6 +120,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
     drop table pull_request_actions;
     drop table pull_requests;
+    alter table runner_commands drop column first_dispatched_at;
   `.execute(db);
   // TEMPORARY (see `up`): owned by the review backend's migration.
   await sql`alter table sessions drop column if exists automation`.execute(db);

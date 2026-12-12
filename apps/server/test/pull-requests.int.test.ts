@@ -1020,7 +1020,8 @@ describe('state mapping onto the protocol enums', () => {
     expect(detail).toMatchObject({ state: 'closed', mergedAt: null });
     expect(detail.closedAt).not.toBeNull();
     expect(await cardOf(sessionId)).toMatchObject({ stage: 'building', state: 'closed' });
-    // Closed: the sync stops.
+    // Closed: the sync stops after checking the branch once for a successor.
+    await pass(sessionId);
     expect((await existingRow(sessionId)).next_sync_at).toBeNull();
 
     // A closed draft keeps its flag; the state says closed.
@@ -1056,6 +1057,51 @@ describe('state mapping onto the protocol enums', () => {
     expect((await detailOf(session.id)).title).toBe('second try');
   });
 
+  it('finds the next pull request when the merge and the opening reach the same reading', async () => {
+    const session = await createSession('merged and reopened at once');
+    const first = openPull(session.branch ?? '', { title: 'first' });
+    expect(await syncNow(session.id)).toMatchObject({ number: first.number, host_state: 'open' });
+
+    // Before the next reading: the first is merged and a second one is opened.
+    // Both deliveries only ask for a sync, and both precede it.
+    merge(first);
+    const second = openPull(session.branch ?? '', { title: 'second' });
+    await stack.pullRequests.requestSync(stack.db, [session.id]);
+    await stack.pullRequests.requestSync(stack.db, [session.id]);
+    const merged = await syncNow(session.id);
+    // That reading still followed the first one, and saw it merged.
+    expect(merged).toMatchObject({ number: first.number, state: 'merged' });
+    // One more pass searches the branch, without anything asking for it.
+    await pass(session.id);
+    expect(await existingRow(session.id)).toMatchObject({
+      number: second.number,
+      host_state: 'open',
+      link_origin: 'detected',
+    });
+    expect((await detailOf(session.id)).title).toBe('second');
+
+    // A pull request that ends without a successor costs that one pass, then nothing.
+    const lone = await createSession('merged alone');
+    const only = openPull(lone.branch ?? '');
+    await syncNow(lone.id);
+    merge(only);
+    const ended = await syncNow(lone.id);
+    expect(ended.state).toBe('merged');
+    expect(ended.next_sync_at).not.toBeNull();
+    const calls = callsAbout(only).length;
+    await pass(lone.id);
+    expect(await existingRow(lone.id)).toMatchObject({
+      number: only.number,
+      state: 'merged',
+      next_sync_at: null,
+    });
+    expect(callsAbout(only).length).toBeGreaterThan(calls);
+    const after = callsAbout(only).length;
+    await pass(lone.id);
+    await pass(lone.id);
+    expect(callsAbout(only)).toHaveLength(after);
+  });
+
   it('follows a second pull request of the branch after the first was merged', async () => {
     // "Archive on merge" is off: the worker goes on, on the same branch.
     const worker = await startWorker('second round');
@@ -1066,8 +1112,9 @@ describe('state mapping onto the protocol enums', () => {
       expect(await syncNow(worker.id)).toMatchObject({
         number: first.number,
         state: 'merged',
-        next_sync_at: null,
       });
+      await pass(worker.id);
+      expect((await existingRow(worker.id)).next_sync_at).toBeNull();
       expect(await cardOf(worker.id)).toMatchObject({ stage: 'ready', state: 'merged' });
       expect((await sessionOf(worker.id)).archivedAt).toBeNull();
 
@@ -1257,7 +1304,33 @@ describe('cost and failures', () => {
     );
 
     merge(pull);
-    expect((await syncNow(session.id)).next_sync_at).toBeNull();
+    expect((await syncNow(session.id)).state).toBe('merged');
+    await pass(session.id);
+    expect((await existingRow(session.id)).next_sync_at).toBeNull();
+  });
+
+  it('still polls a quiet pull request quickly when another check has already failed', async () => {
+    const session = await createSession('mixed check states');
+    const pull = openPull(session.branch ?? '');
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'tests', status: 'in_progress' });
+    expect(await syncNow(session.id)).toMatchObject({ checks_state: 'failing' });
+
+    const idleSince = new Date(Date.now() - 3_600_000);
+    await stack.db
+      .updateTable('pull_requests')
+      .set({ changed_at: idleSince })
+      .where('session_id', '=', session.id)
+      .execute();
+    await stack.db
+      .updateTable('sessions')
+      .set({ last_activity_at: idleSince })
+      .where('id', '=', session.id)
+      .execute();
+
+    const quiet = await syncNow(session.id);
+    expect(quiet.checks_state).toBe('failing');
+    expect(quiet.next_sync_at?.getTime()).toBe(quiet.updated_at.getTime() + SYNC_PERIODS_MS.fast);
   });
 
   it('looks for a pull request while the session lives, and stops when it ended without one', async () => {
@@ -1732,6 +1805,45 @@ describe('Automatically fix CI failures', () => {
     }
   });
 
+  it('retires an undelivered CI fix for an old head and evaluates the new head', async () => {
+    const worker = await startWorker('outdated CI fix');
+    try {
+      // The capable runner goes away before the sync can send it a prompt.
+      await worker.runner.close();
+      const pull = openPull(worker.branch);
+      fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+      const failing = await syncNow(worker.id);
+      expect(failing.auto_fix_command_id).not.toBeNull();
+      const oldCommand = failing.auto_fix_command_id ?? '';
+      await reconnect(worker, []);
+
+      const newHead = push(pull);
+      const run = fake.addCheckRun(widgets, newHead, { name: 'build', conclusion: 'success' });
+      const passing = await syncNow(worker.id);
+      expect(passing).toMatchObject({ head_sha: newHead, checks_state: 'passing' });
+      await reconnect(worker, RUNNER);
+      await worker.runner.nextCommand('session.link_pull_request');
+      await syncNow(worker.id);
+
+      // If the new head fails later it gets its own command. The first prompt
+      // received by this runner must be for that head, never for the old one.
+      run.conclusion = 'failure';
+      await syncNow(worker.id);
+      const prompt = await runFix(worker);
+      expect(prompt.source).toMatchObject({ kind: 'ci_failure', headCommit: newHead });
+      expect(prompt.commandId).not.toBe(oldCommand);
+      expect(
+        await stack.db
+          .selectFrom('runner_commands')
+          .select('status')
+          .where('id', '=', oldCommand)
+          .executeTakeFirst(),
+      ).toEqual({ status: 'rejected' });
+    } finally {
+      await worker.runner.close();
+    }
+  });
+
   it('prompts for a conflict with the base branch, once per head, when the toggle is on', async () => {
     const worker = await startWorker('conflict');
     try {
@@ -2000,6 +2112,7 @@ describe('Archive on merge', () => {
       expect(await cardOf(worker.id)).toMatchObject({ stage: 'ready', state: 'merged' });
       // Switched on afterwards: the merge is still a merge, and a pull request
       // that is no longer read is read once more for it.
+      await pass(worker.id);
       expect((await existingRow(worker.id)).next_sync_at).toBeNull();
       await setAutomation(worker.id, { archiveOnMerge: true });
       await pass(worker.id);
@@ -2080,6 +2193,7 @@ describe('webhook', () => {
     // A merged pull request is read once more when the host speaks of it.
     merge(pull);
     await syncNow(session.id);
+    await pass(session.id);
     expect((await existingRow(session.id)).next_sync_at).toBeNull();
     pull.title = 'renamed after the merge';
     expect(

@@ -54,6 +54,16 @@ export function actionId(action: ActionKey): string {
   return `${action.kind}:${action.key}`;
 }
 
+/**
+ * Identifies a merge-conflict fix within one episode on a particular head.
+ * @param headSha - Pull request head commit.
+ * @param episode - Current conflict episode.
+ * @returns The action key used to record the fix.
+ */
+export function mergeConflictAction(headSha: string, episode: number): ActionKey {
+  return { kind: 'merge_conflict', key: `${headSha}:${String(episode)}` };
+}
+
 /** What the automation reads of the session. */
 export interface AutomationSession {
   /** Role; only a worker is automated. */
@@ -220,10 +230,7 @@ export function decideAutomation(
     }
   }
   if (automation.fixCiFailures && pr.mergeability === 'conflicting') {
-    const record: ActionKey = {
-      kind: 'merge_conflict',
-      key: `${pr.headSha}:${String(memory.conflictEpisode)}`,
-    };
+    const record = mergeConflictAction(pr.headSha, memory.conflictEpisode);
     if (memory.conflictFixAttempts < MAX_AUTO_FIX_ATTEMPTS && isNew(record)) {
       const attempt = memory.conflictFixAttempts + 1;
       return {
