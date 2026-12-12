@@ -889,6 +889,7 @@ except login, first-run setup and health require the session cookie.
 | `PATCH /api/sessions/:id`                        | `UpdateSessionRequest`              | `SessionDetail`                                                               |
 | `GET /api/sessions/:id/events?after=0&limit=500` |                                     | `EventsPage`                                                                  |
 | `GET /api/sessions/:id/stream`                   | `Last-Event-ID` header or `?after=` | SSE                                                                           |
+| `GET /api/usage`                                 |                                     | `UsageReport[]` for the signed-in user, see "Usage meters"                    |
 | `POST /api/sessions/:id/prompts`                 | `{ text }`                          | 202 `{ commandId }`                                                           |
 | `DELETE /api/sessions/:id/prompts/:commandId`    |                                     | 202 `{ commandId }`; 409 when the prompt is not queued                        |
 | `POST /api/sessions/:id/config`                  | `SessionConfigRequest`              | 202 `{ commandId }` (`session.configure`)                                     |
@@ -947,7 +948,6 @@ pull request.
 | `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                                             |
 | `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                                       |
 | `POST /api/sessions/:id/tasks/:taskId/stop`              |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
-| `GET /api/usage`                                         |                                      | `UsageReport[]`: the last `usage.updated` per driver                        |
 | `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments")     | the attachment's bytes, for runners only                                    |
 | `POST /api/runner/sessions/:id/git-credential`           | runner token, `GitCredentialRequest` | `GitCredentialResponse`, for runners only (see "Git credentials")           |
 | `GET /api/sessions/:id/pull-request`                     |                                      | `PullRequestDetail`; 404 when the session has none                          |
@@ -1532,6 +1532,13 @@ driver did not report it, and the UI then shows "unknown", never a guess.
 `usageWindowLabel(windowSeconds)` names the window ("Weekly", "5-hour").
 `accountLabel` is the account as the driver names it (an email address when
 reported), `planLabel` its plan.
+
+`GET /api/usage` returns the signed-in user's last whole snapshot for each
+driver and exact account label. Each driver also has one slot for snapshots
+with a null label. The source session and event timestamp are returned as
+`sessionId` and `reportedAt`. Expired windows stay in the response. A user
+with no usage reports receives `[]`. A client can refetch when
+`usage.updated` arrives in a `session-event` frame on the session stream.
 
 Driver sources: the Claude adapter answers `quota/status` and pushes
 `quota/status_update` (pools of meters with `usedPercent`, `window` as an

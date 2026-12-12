@@ -20,6 +20,7 @@ import type { SessionRow } from '../db/schema.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
+import { projectUsageReports } from '../usage/usage-projection.js';
 
 /** Result of ingesting a batch of runner events. */
 export interface IngestResult {
@@ -210,6 +211,7 @@ export class EventLogService {
         }
         let lastSeq = session.last_seq;
         let projection: SessionProjection | null = null;
+        const usageEvents: Extract<SessionEvent, { type: 'usage.updated' }>[] = [];
         let gap = false;
         for (const event of clean) {
           if (event.seq <= lastSeq) continue;
@@ -231,6 +233,7 @@ export class EventLogService {
           // replace the bytes of a committed one.
           const stored = await this.offloadLargePayloads(prefix, event);
           await this.insert(tx, sessionId, stored.event, stored.discardedOutputDigest);
+          if (event.type === 'usage.updated') usageEvents.push(event);
           if (event.type === 'session.configured') {
             const { model, effort, approvalMode } = event.payload;
             await tx
@@ -270,6 +273,7 @@ export class EventLogService {
         }
         const changed = projection !== null;
         if (projection !== null) {
+          await projectUsageReports(tx, session, usageEvents);
           await this.advance(tx, session, lastSeq, projection);
           // Checked again just before commit: a connection replaced while this
           // batch was being written (a blob, the rows) rolls it back. A

@@ -9,6 +9,7 @@ import type {
   SessionRole,
   SessionStatus,
 } from '@app/protocol';
+import type { UsageReportsTable } from '../usage/usage-projection.js';
 
 /** A `timestamptz` column: read as Date, written as Date or ISO string. */
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
@@ -194,6 +195,7 @@ export interface Database {
   driver_model_catalogs: DriverModelCatalogsTable;
   attachments: AttachmentsTable;
   blob_deletions: BlobDeletionsTable;
+  usage_reports: UsageReportsTable;
 }
 
 /** A selected `sessions` row. */
