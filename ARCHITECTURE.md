@@ -326,10 +326,8 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - **F14 (rest)** A cancel timeout fails the session's agent. A follow-up should restart the driver and resume the agent session. On POSIX, descendants that leave the agent's process group can survive until the sandbox stops. On Windows, cleanup signals the direct child.
 - **F15** A missing or invalid state file, an invalid log line or a lost volume has no recovery protocol; the session is skipped or diverges.
 - **F19** Session status is not a full projection of history: stopping and fatal driver errors are not events, and one resolved permission sets `running` while others may wait.
-- **F21** Runner logs, blobs and chunked-event reassembly (up to 128 Mi characters per event) are unbounded, and blob cleanup after a rolled-back ingest or a failed delete is not retried.
 - **F10 (rest)** The writer fence is in server memory (one server instance), and `welcome` carries only a seq per session: a runner whose buffer holds a different event at a seq the server already stored (two live runner processes sharing one token) treats that event as acknowledged and never sends it.
-- **F09 (rest)** A flush sends every pending frame at once, ignoring the socket's buffered amount, so a long backlog is held twice in runner memory.
-- **F23** A Codex login abort can leak its timer and waits up to 15 minutes if the transport closes; Claude marks open tools completed even when the turn was cancelled or refused.
+- **F23 (rest)** Claude records unfinished tools on cancelled or refused turns as `failed`. Distinct tool outcomes for cancellation and refusal would require extending `tool.result.status`.
 
 ## Planned next (not built tonight)
 
