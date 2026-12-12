@@ -688,8 +688,32 @@ describe('migration 0012-pull-requests', () => {
     const old = randomUUID();
     await sql`insert into sessions (id, owner_id, name, driver, status, role)
       values (${old}, ${ownerId}, 'before the toggles', 'fake', 'stopped', 'worker')`.execute(db);
+    await db
+      .insertInto('session_pull_request_links')
+      .values({
+        session_id: old,
+        git_host: 'github',
+        repository_owner: 'acme',
+        repository_name: 'widgets',
+        number: 12,
+        url: 'https://github.example/acme/widgets/pull/12',
+        head_ref: 'feature',
+        base_ref: 'main',
+        origin: 'user',
+      })
+      .execute();
 
     expect(await migrateToLatest(db)).toContain(name);
+    expect(await db.selectFrom('pull_requests').selectAll().execute()).toMatchObject([
+      {
+        session_id: old,
+        repo_owner: 'acme',
+        repo_name: 'widgets',
+        number: 12,
+        link_origin: 'user',
+        state: null,
+      },
+    ]);
     await db.destroy();
     db = undefined;
 
@@ -707,10 +731,6 @@ describe('migration 0012-pull-requests', () => {
 
     // Deleting a session takes its pull request rows with it.
     const pool = server.app.get<Db>(DATABASE);
-    await pool
-      .insertInto('pull_requests')
-      .values({ session_id: old, host: 'github', repo_owner: 'acme', repo_name: 'widgets' })
-      .execute();
     await pool
       .insertInto('pull_request_actions')
       .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })

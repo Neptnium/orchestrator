@@ -31,7 +31,6 @@ through the socket proxy.
 | `src/git-host/`         | `GitHostProvider` interface, its errors, selection by configuration     |
 | `src/github/`           | GitHub App: JWT, single-repository tokens, REST client, webhook check   |
 | `src/git-credentials/`  | Git credentials for sandboxes: the runner route, rules, limit, record   |
-| `src/pull-requests/`    | Opening and linking the pull request of a session                       |
 | `test/`                 | Integration harness: test Postgres, stub provider, scripted runner,     |
 |                         | fake GitHub server (`fake-github.ts`)                                   |
 
@@ -73,7 +72,7 @@ rules and their reasons are in `docs/github.md`; in short:
   `branch.created` and `branch.pushed` into `session_branches` in the
   transaction that stores the event. That table is what a sandbox reported:
   read it to know when the git host is worth asking, never to decide.
-- **Pull requests** (`src/pull-requests/`). `PullRequestsService.open` is
+- **Pull requests** (`src/pull-requests/`). `PullRequestOpeningService.open` is
   shared by the user's route and by the job `pull_request.open`, which
   `EventLogService` enqueues in the transaction that stores a
   `pull_request.requested` event. The answer to an agent is a command, stored
@@ -82,7 +81,7 @@ rules and their reasons are in `docs/github.md`; in short:
   before it is stored, since a runner refuses a frame it cannot parse. The
   job handles a request only for a live session whose runner announced
   `pull_requests`, and lets at most 10 per session through in 10 minutes
-  (`PullRequestsService.admit`). A request reserves its place in
+  (`PullRequestOpeningService.admit`). A request reserves its place in
   `session_pull_request_admissions` before the git host is asked, under a
   per-session advisory lock, and finds it again when the job retries; only
   those rows are counted.
@@ -314,7 +313,8 @@ are in `docs/protocol.md`.
 | `session-activity.service`  | `GET /api/sessions/:id/activity`: the Activity section from the log      |
 | `session-automation`        | Reads the session's toggles (`sessions.automation`)                      |
 
-Migration `pull-requests` adds `pull_requests` and `pull_request_actions`.
+Migration `0012-pull-requests` adds `pull_requests` and
+`pull_request_actions` and seeds sync from links recorded by `0011-git`.
 The toggles are a column of `sessions` that the session API owns; the sync
 only reads it (`automationOf`), and a dispatcher pass notices a session whose
 toggles changed (`pull_requests.automation_seen`) and reads its pull request.
@@ -333,10 +333,10 @@ toggles changed (`pull_requests.automation_seen`) and reads its pull request.
   reserved, freeing the session to act on the current pull request.
 - **Deadline.** `not_before` holds the end of the git host's rate limit; a
   request for an immediate sync never makes a row due before it.
-- **`link()`** is for the code that opens a pull request for a session: it
-  writes the link and the first copy in the caller's transaction and records
-  the caller's `session.link_pull_request` command, so the sync does not
-  announce the pull request again. It returns what to run after the commit.
+- **`link()`** writes the initial snapshot in the same transaction as the
+  opening receipt. A repeat link preserves the synced details and requests a
+  fresh read. When creation also queued a link command, sync records that
+  the notification was handled. The callback publishes after commit.
 - **Changes.** A link, a pull request marked ready, a new head commit, a
   close and a merge are detected in one function (`pullRequestChanges`) and
   go through `PullRequestsService.announce`, inside the transaction that

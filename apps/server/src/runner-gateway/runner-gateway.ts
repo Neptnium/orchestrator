@@ -619,10 +619,6 @@ export class RunnerGateway {
             }
           }
           break;
-        case 'session.link_pull_request':
-          // Kept for a runner that can write `pull_request.linked`, as above.
-          if (!supports('pull_requests')) continue;
-          break;
         case 'session.attach':
           if (!supports('session.configure')) {
             delete command.model;
@@ -636,18 +632,27 @@ export class RunnerGateway {
             delete command.baseBranch;
           }
           break;
-        case 'session.fail_pull_request':
-          // Stored for a runner that announced the capability; another one
-          // (an older image after a restart) would never ack them.
-          if (!supports('pull_requests')) {
-            await this.commands.settle(
-              connection.sandboxId,
-              command.commandId,
-              'Runner does not support pull requests',
-            );
-            continue;
+        case 'session.link_pull_request':
+        case 'session.fail_pull_request': {
+          if (supports('pull_requests')) break;
+          if (command.kind === 'session.link_pull_request') {
+            const detected = await this.db
+              .selectFrom('pull_request_actions')
+              .select('id')
+              .where('session_id', '=', command.sessionId)
+              .where('kind', '=', 'link')
+              .where('command_id', '=', command.commandId)
+              .executeTakeFirst();
+            if (detected !== undefined) continue;
           }
-          break;
+          if (!this.isCurrent(connection)) return;
+          await this.commands.settle(
+            connection.sandboxId,
+            command.commandId,
+            'Runner does not support pull requests',
+          );
+          continue;
+        }
       }
       if (!this.isCurrent(connection)) return;
       this.send(connection, { type: 'command', command });

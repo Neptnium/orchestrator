@@ -95,6 +95,14 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     );
     create unique index pull_request_actions_once_idx
       on pull_request_actions (session_id, kind, key);
+
+    insert into pull_requests (
+      session_id, host, repo_owner, repo_name, number, url, head_ref, base_ref,
+      link_origin, linked_at, next_sync_at, review_change_pending
+    )
+    select session_id, git_host, repository_owner, repository_name, number, url,
+      head_ref, base_ref, origin, linked_at, now(), true
+    from session_pull_request_links;
   `.execute(db);
 }
 

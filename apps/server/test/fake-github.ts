@@ -341,11 +341,6 @@ export class FakeGitHub {
     return `${this.origin}${this.basePath}`;
   }
 
-  /** Origin of the web pages and clone URLs it reports. */
-  get web(): string {
-    return this.webOrigin ?? this.origin;
-  }
-
   async close(): Promise<void> {
     this.server.closeAllConnections();
     await new Promise<void>((resolve) => {

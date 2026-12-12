@@ -2361,8 +2361,8 @@ session row (`sessions.automation`), whoever stored them:
   the end of a fix), the reading in progress is stored and acted on by
   nothing: its head commit may no longer be the head, and a prompt cannot be
   taken back. The next reading, made at once, decides.
-- **Runner capability.** Git host automation prompts and
-  `session.link_pull_request` wait for a runner that announces the
+- **Runner capability.** Git host automation prompts and links generated
+  by sync wait for a runner that announces the
   capability. Before a prompt has been reserved for delivery, a fresh sync
   can retire it if its trigger has changed. A reserved prompt follows the
   outbox's normal acknowledgement and replay behavior.

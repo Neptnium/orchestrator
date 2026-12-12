@@ -217,49 +217,64 @@ export class PullRequestsService {
       .executeTakeFirstOrThrow();
     const before = await tx
       .selectFrom('pull_requests')
-      .select(['number', 'state', 'head_sha'])
+      .select(['number', 'state', 'head_sha', 'repo_owner', 'repo_name'])
       .where('session_id', '=', link.sessionId)
       .forUpdate()
       .executeTakeFirst();
-    const snapshot: HostSnapshot = {
-      pull: link.pull,
-      commits: [],
-      checkRuns: [],
-      status: null,
-      reviews: [],
-      comments: null,
-      validators: {},
-    };
-    const copy = toPullRequestCopy(snapshot);
-    const now = await databaseNow(tx);
-    const columns = {
-      ...linkColumns(link.pull.number, link.origin, copy, now),
-      repo_owner: link.repository.owner,
-      repo_name: link.repository.name,
-      repository_checked_at: now,
-      // The host just answered: no limit of it is running.
-      not_before: null,
-      next_sync_at: now,
-      sync_requested_at: now,
-    };
-    await tx
-      .insertInto('pull_requests')
-      .values({ session_id: link.sessionId, host: this.provider.name, ...columns })
-      .onConflict((conflict) => conflict.column('session_id').doUpdateSet(columns))
-      .execute();
-    await recordActions(
-      tx,
-      link.sessionId,
-      [{ kind: 'link', key: String(link.pull.number) }],
-      link.commandId,
-      true,
-    );
-    const changes = pullRequestChanges(
-      before ?? { number: null, state: null, head_sha: null },
-      link.pull.number,
-      copy,
-    );
-    const announced = await this.announce(tx, link.sessionId, link.pull.number, changes);
+    let announced: (() => void)[] = [];
+    if (
+      before?.number === link.pull.number &&
+      before.state !== null &&
+      before.repo_owner === link.repository.owner &&
+      before.repo_name === link.repository.name
+    ) {
+      // The opening request has no check, commit or review lists. Keep the
+      // complete snapshot while a fresh reading of it is scheduled.
+      await this.requestSync(tx, [link.sessionId]);
+    } else {
+      const snapshot: HostSnapshot = {
+        pull: link.pull,
+        commits: [],
+        checkRuns: [],
+        status: null,
+        reviews: [],
+        comments: null,
+        validators: {},
+      };
+      const copy = toPullRequestCopy(snapshot);
+      const now = await databaseNow(tx);
+      const columns = {
+        ...linkColumns(link.pull.number, link.origin, copy, now),
+        repo_owner: link.repository.owner,
+        repo_name: link.repository.name,
+        repository_checked_at: now,
+        // The host just answered: no limit of it is running.
+        not_before: null,
+        next_sync_at: now,
+        sync_requested_at: now,
+      };
+      await tx
+        .insertInto('pull_requests')
+        .values({ session_id: link.sessionId, host: this.provider.name, ...columns })
+        .onConflict((conflict) => conflict.column('session_id').doUpdateSet(columns))
+        .execute();
+      const changes = pullRequestChanges(
+        before?.state == null ? { number: null, state: null, head_sha: null } : before,
+        link.pull.number,
+        copy,
+      );
+      announced = await this.announce(tx, link.sessionId, link.pull.number, changes);
+    }
+    if (link.commandId !== null) {
+      // A receipt exists, but its delivery is owned by the opening flow.
+      await recordActions(
+        tx,
+        link.sessionId,
+        [{ kind: 'link', key: String(link.pull.number) }],
+        null,
+        true,
+      );
+    }
     return () => {
       this.notifyChanged(link.sessionId, session.project_id);
       for (const run of announced) run();

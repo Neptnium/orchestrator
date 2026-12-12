@@ -1205,7 +1205,8 @@ export class PullRequestSyncService {
       .where('kind', '=', 'session.link_pull_request')
       .where(sql<string>`command->>'number'`, '=', String(number))
       .executeTakeFirst();
-    await recordActions(tx, session.id, [record], existing?.id ?? null);
+    // Reserve a command id on the action only for commands emitted by sync.
+    await recordActions(tx, session.id, [record], null);
     recorded.add(actionId(record));
     if (existing !== undefined) return;
     const command = await this.commands.enqueue(tx, session.sandbox_id, {

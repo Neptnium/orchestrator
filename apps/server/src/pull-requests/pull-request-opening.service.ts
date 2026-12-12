@@ -28,6 +28,8 @@ import {
 } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { CommandsService, type NewRunnerCommand } from '../sessions/commands.service.js';
+import { UnusablePullRequestError } from './pull-request-mapping.js';
+import { PullRequestsService } from './pull-requests.service.js';
 import { openedPullRequestDetail } from './pull-request-detail.js';
 
 /**
@@ -193,6 +195,7 @@ export class PullRequestOpeningService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(PullRequestsService) private readonly snapshots: PullRequestsService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('pull-requests');
@@ -470,7 +473,8 @@ export class PullRequestOpeningService {
       base_ref: details.base.ref,
       origin,
     };
-    const sandboxId = await this.db.transaction().execute(async (tx) => {
+    const { sandboxId, publishSnapshot } = await this.db.transaction().execute(async (tx) => {
+      await this.snapshots.lockChanges(tx);
       // The same pull request linked again keeps its first origin and date.
       const linked = await tx
         .insertInto('session_pull_request_links')
@@ -492,9 +496,8 @@ export class PullRequestOpeningService {
         .executeTakeFirst();
       // An agent's request always gets its answer. The user's shows in the
       // timeline when the link is new: asking twice does not write it twice.
-      if (requestId === null && linked === undefined) return null;
-      const target = await this.runnerOf(tx, session.id);
-      if (target === null) return null;
+      const target =
+        requestId === null && linked === undefined ? null : await this.runnerOf(tx, session.id);
       const command = {
         kind: 'session.link_pull_request',
         sessionId: session.id,
@@ -506,15 +509,34 @@ export class PullRequestOpeningService {
         headRef: details.head.ref,
         baseRef: details.base.ref,
       } satisfies NewRunnerCommand;
-      if (!this.deliverable(command)) return null;
       const stored =
-        requestId === null
-          ? await this.commands.enqueue(tx, target, command)
-          : await this.commands.enqueueAnswer(tx, target, { ...command, requestId });
-      return stored === null ? null : target;
+        target === null || !this.deliverable(command)
+          ? null
+          : requestId === null
+            ? await this.commands.enqueue(tx, target, command)
+            : await this.commands.enqueueAnswer(tx, target, { ...command, requestId });
+
+      let publishSnapshot: (() => void) | null = null;
+      if (linked !== undefined || stored !== null) {
+        try {
+          publishSnapshot = await this.snapshots.link(tx, {
+            sessionId: session.id,
+            repository,
+            origin,
+            pull: details,
+            commandId: stored?.commandId ?? null,
+          });
+        } catch (error) {
+          // Keep the creation receipt even when the host's data cannot form a
+          // snapshot. The user API reports its existing host_unavailable error.
+          if (!(error instanceof UnusablePullRequestError)) throw error;
+        }
+      }
+      return { sandboxId: stored === null ? null : target, publishSnapshot };
     });
     if (sandboxId !== null) this.commands.notify(sandboxId);
-    this.bus.publish('session.changed', { sessionId: session.id });
+    if (publishSnapshot === null) this.bus.publish('session.changed', { sessionId: session.id });
+    else publishSnapshot();
     this.logger.info('pull request linked', {
       sessionId: session.id,
       repository: `${repository.owner}/${repository.name}`,

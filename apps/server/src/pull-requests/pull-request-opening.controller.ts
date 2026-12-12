@@ -16,7 +16,9 @@ import { PullRequestFailure, PullRequestOpeningService } from './pull-request-op
 /** The pull request of a session, for its owner. Requires a login session. */
 @Controller('api/sessions')
 export class PullRequestOpeningController {
-  constructor(@Inject(PullRequestOpeningService) private readonly pullRequests: PullRequestOpeningService) {}
+  constructor(
+    @Inject(PullRequestOpeningService) private readonly pullRequests: PullRequestOpeningService,
+  ) {}
 
   /**
    * Opens the pull request of a session: from its branch to its project's

@@ -257,11 +257,10 @@ Code: `apps/server/src/pull-requests/`.
   by the database, not by what events say. The user's route has no such
   limit, and still opens the pull request of a session that ended or whose
   runner is older.
-- **The link only.** `session_pull_request_links` says which pull request
-  belongs to a session (one per session), and how it came to be linked. The
-  state of the pull request is not stored: that is the pull request sync's.
-  The answer of the route is what GitHub said when the pull request was
-  opened or found; it lists no commit, check or review.
+- **The link and snapshot.** `session_pull_request_links` records which pull
+  request creation linked. The same transaction gives the sync an initial
+  snapshot for the Info panel. The POST response reflects the open or
+  lookup response from GitHub. Sync fills in its commits, checks and reviews.
 
 | What happened                                                                 | Code                             |
 | ----------------------------------------------------------------------------- | -------------------------------- |
@@ -526,9 +525,10 @@ it issue tokens in either form GitHub has used (40 characters, or the
 its own process for the end-to-end test.
 
 The server's side of sandbox credentials and pull requests is tested in
-`apps/server/test/git-credentials.int.test.ts` and
-`apps/server/test/pull-requests.int.test.ts`: the real server, the fake
-GitHub and a scripted runner.
+`apps/server/test/git-credentials.int.test.ts`,
+`apps/server/test/pull-request-opening.int.test.ts` and
+`apps/server/test/pull-requests.int.test.ts` with the real server, fake
+GitHub and scripted runners.
 
 ## Not covered yet
 

@@ -25,6 +25,7 @@ import {
   PULL_REQUEST_REQUEST_WINDOW_MS,
   PullRequestOpeningService,
 } from '../src/pull-requests/pull-request-opening.service.js';
+import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
 import { CommandsService } from '../src/sessions/commands.service.js';
 import { FakeGitHub, type FakeInstallation, type FakeRepository } from './fake-github.js';
@@ -321,6 +322,7 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     });
     sandboxes = new StubSandboxProvider();
     server = await startTestServer(config, sandboxes);
+    server.app.get(PullRequestSyncService).stop();
     api = new ApiClient(server.url);
     await api.login();
     project = await api.json<Project>('POST', '/api/projects', {
@@ -827,6 +829,21 @@ describe('branches and pull requests on a server with a GitHub App', () => {
       number: second.number,
       origin: 'user',
     });
+  });
+
+  it('stores the synced snapshot before returning a newly opened pull request', async () => {
+    const from = await worker('opening updates the snapshot', ['git.branches']);
+    const head = push(from);
+    const response = await open(from.id, { title: 'feat: immediately visible' });
+    expect(response.status).toBe(201);
+    const { number } = PullRequestDetailSchema.parse(await response.json());
+    const detail = await api.json('GET', `/api/sessions/${from.id}/pull-request`);
+    expect(PullRequestDetailSchema.parse(detail)).toMatchObject({
+      number,
+      title: 'feat: immediately visible',
+      head: { sha: head },
+    });
+    expect(await answers(from.id)).toEqual([]);
   });
 
   it('links a pull request that was opened outside, as detected', async () => {
