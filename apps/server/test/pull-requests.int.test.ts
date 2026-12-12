@@ -19,8 +19,10 @@ import {
 import pg from 'pg';
 import type { JobWithMetadata } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DATABASE, type Db } from '../src/db/database.js';
 import { PullRequestsService } from '../src/pull-requests/pull-requests.service.js';
 import type { RunningServer } from '../src/server.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import { FakeGitHub, type FakeInstallation, type FakeRepository } from './fake-github.js';
 import {
   ApiClient,
@@ -888,6 +890,68 @@ describe('branches and pull requests on a server with a GitHub App', () => {
     const pull = widgets.pulls.find((candidate) => candidate.head.ref === from.branch);
     expect(pull?.title).toBe('fix: use [redacted]');
     expect(JSON.stringify(widgets.pulls)).not.toContain(token);
+  });
+
+  it('lets the database refuse a second answer to the same request', async () => {
+    // Two attempts of the job finishing at the same moment: whatever each
+    // decided, the runner gets one answer.
+    const from = await worker('answered twice', ['git.branches']);
+    const commands = server.app.get(CommandsService);
+    const db = server.app.get<Db>(DATABASE);
+    const sandboxId = from.session.sandboxId ?? '';
+    const linked = {
+      kind: 'session.link_pull_request',
+      sessionId: from.id,
+      origin: 'agent',
+      number: 1,
+      title: 'feat: the task',
+      draft: false,
+      headRef: from.branch,
+      baseRef: 'main',
+    } as const;
+    const failed = {
+      kind: 'session.fail_pull_request',
+      sessionId: from.id,
+      code: 'host_unavailable',
+      message: 'The git host failed or did not answer; try again',
+    } as const;
+    expect(
+      await commands.enqueueAnswer(db, sandboxId, { ...failed, requestId: 'race' }),
+    ).not.toBeNull();
+    expect(
+      await commands.enqueueAnswer(db, sandboxId, { ...linked, requestId: 'race' }),
+    ).toBeNull();
+    expect(
+      await commands.enqueueAnswer(db, sandboxId, { ...failed, requestId: 'race' }),
+    ).toBeNull();
+    // Another request of the session, and the same id in another session, have their own.
+    expect(
+      await commands.enqueueAnswer(db, sandboxId, { ...linked, requestId: 'next' }),
+    ).not.toBeNull();
+    const other = await worker('answered once', ['git.branches']);
+    expect(
+      await commands.enqueueAnswer(db, other.session.sandboxId ?? '', {
+        ...failed,
+        sessionId: other.id,
+        requestId: 'race',
+      }),
+    ).not.toBeNull();
+    // A link that answers no request (the user's, a detected one) is never held back.
+    await commands.enqueue(db, sandboxId, { ...linked, requestId: null, origin: 'user' });
+    await commands.enqueue(db, sandboxId, { ...linked, requestId: null, origin: 'detected' });
+    expect(
+      (await answers(from.id)).map(({ command }) => 'requestId' in command && command.requestId),
+    ).toEqual(['race', 'next', null, null]);
+
+    // The rule is the database's: it holds whoever writes the row.
+    await expect(
+      query(
+        database.url,
+        `insert into runner_commands (id, sandbox_id, session_id, kind, command)
+         values ($1, $2, $3, 'session.link_pull_request', $4)`,
+        [randomUUID(), sandboxId, from.id, JSON.stringify({ ...linked, requestId: 'race' })],
+      ),
+    ).rejects.toThrow(/runner_commands_pull_request_answer_idx/);
   });
 
   it('keeps the link in a table of its own, with what a pull request table needs', async () => {
