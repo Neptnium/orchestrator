@@ -29,7 +29,11 @@ afterEach(() => {
  */
 async function open(options: RenderAppOptions) {
   const server = settingsServer();
-  const app = await renderApp({ respond: server.respond, ...options });
+  const app = await renderApp({
+    respond: server.respond,
+    ...options,
+    mock: { ...options.mock, sampleProject: server.project() },
+  });
   return { ...app, server };
 }
 

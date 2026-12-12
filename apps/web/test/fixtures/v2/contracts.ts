@@ -81,7 +81,7 @@ export interface FixtureContribution {
   /** Sessions replayed by the mock EventSource, keyed by session id. */
   sessionStreams?: () => Record<string, SessionStreamFixture>;
   /** Snapshots replayed by the mock EventSource, keyed by project scope. */
-  projectStreams?: () => Record<string, ProjectSnapshot>;
+  projectStreams?: (options?: Readonly<MockApiOptions>) => Record<string, ProjectSnapshot>;
   /** Additional streams, keyed by exact request path. */
   eventStreams?: (options: Readonly<MockApiOptions>) => Record<string, readonly StreamFrame[]>;
 }

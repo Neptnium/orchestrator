@@ -34,11 +34,12 @@ export function createdProject(body: unknown): Project {
  * request's changes (nothing is stored; the repository never changes).
  *
  * @param body - Request body.
+ * @param current - The project before applying this change.
  * @returns The updated project.
  */
-export function patchedProject(body: unknown): Project {
+export function patchedProject(body: unknown, current: Project = projectRecord()): Project {
   const { repoUrl: _repoUrl, archived, ...changes } = fields(body);
-  const next: Record<string, unknown> = { ...projectRecord(), ...changes, updatedAt: FIXTURE_NOW };
+  const next: Record<string, unknown> = { ...current, ...changes, updatedAt: FIXTURE_NOW };
   if (typeof archived === 'boolean') next.archivedAt = archived ? FIXTURE_NOW : null;
   return ProjectSchema.parse(next);
 }

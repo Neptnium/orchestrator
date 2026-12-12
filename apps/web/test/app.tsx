@@ -278,7 +278,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
   };
   installEventSource(
     options.streams ?? sessionStreams(),
-    options.projectStreams ?? projectStreams(),
+    options.projectStreams ?? projectStreams(scenario),
     streams,
     openedProjects,
     { fixtures: eventStreams(scenario), opened: openedEvents },

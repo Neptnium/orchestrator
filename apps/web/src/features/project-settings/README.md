@@ -56,3 +56,5 @@ settings"): General, Agents, Scripts, Environment and Cues.
 Tests use `test/fixtures/v2/project-settings/server.ts`, a stateful
 stand-in for the project routes, and the fixtures' scenarios
 (`projectSettings.environment`, `projectSettings.cues`).
+Settings screenshots opt into the populated `sampleProject` in both the
+mock project routes and the project stream.

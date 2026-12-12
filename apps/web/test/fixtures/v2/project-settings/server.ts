@@ -7,7 +7,7 @@ import {
 import type { MockRequest, MockResponse } from '../contracts.ts';
 import { error, json } from '../responses.ts';
 import { fixtureTime } from '../shared/ids.ts';
-import { projectRecord } from '../shared/project.ts';
+import { settingsProject } from './data.ts';
 
 /*
  * A stateful stand-in for the project routes in component tests (the mock
@@ -67,10 +67,10 @@ function applyPatch(project: Project, body: unknown, version: number): Project |
 /**
  * Creates the stand-in, starting from a project.
  *
- * @param initial - The stored project; the shared cctf-2 by default.
+ * @param initial - The stored project. Defaults to cctf-2 with the settings mockups' data.
  * @returns The server.
  */
-export function settingsServer(initial: Project = projectRecord()): SettingsServer {
+export function settingsServer(initial: Project = settingsProject): SettingsServer {
   let stored = initial;
   let version = 0;
   let held: Promise<void> | null = null;

@@ -9,7 +9,7 @@ import {
   type RecordedRequest,
 } from '../../../test/app';
 import { cleanup, click, focused } from '../../../test/dom';
-import { settingsUrl } from '../../../test/fixtures/v2/project-settings/data.ts';
+import { settingsProject, settingsUrl } from '../../../test/fixtures/v2/project-settings/data.ts';
 import {
   buttonNamed,
   settingsDialog,
@@ -20,7 +20,7 @@ import {
   type SettingsServer,
 } from '../../../test/fixtures/v2/project-settings/server.ts';
 import { error, json } from '../../../test/fixtures/v2/responses.ts';
-import { project, projectRecord } from '../../../test/fixtures/v2/shared/project.ts';
+import { project } from '../../../test/fixtures/v2/shared/project.ts';
 
 afterEach(() => {
   cleanup();
@@ -38,6 +38,7 @@ async function openGeneral(server: SettingsServer = settingsServer()) {
   const app = await renderApp({
     route: settingsUrl('general', `/projects/${project.id}/board`),
     respond: server.respond,
+    mock: { sampleProject: server.project() },
   });
   await waitFor(() => settingsTitle() === 'General');
   return { requests: app.requests, server };
@@ -236,7 +237,7 @@ describe('General tab', () => {
   it('reports a server that answers without saving the setting, and shows what it holds', async () => {
     const server = settingsServer();
     await openGeneral(server);
-    server.refuseNext(json(200, projectRecord()));
+    server.refuseNext(json(200, settingsProject));
     const toggle = settingsDialog()!.querySelector<HTMLButtonElement>('[role="switch"]')!;
     click(toggle);
     await waitFor(() => hasText('This server does not save this setting yet.'));

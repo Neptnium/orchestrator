@@ -2,8 +2,12 @@ import type { Shot, ShotGroup } from '../../../scripts/shots';
 import {
   LONG_COMMAND,
   PASTED_ENV,
+  settingsProject,
   settingsUrl,
 } from '../../../test/fixtures/v2/project-settings/data.ts';
+
+/** Project data used throughout the settings gallery. */
+const SETTINGS_MOCK = { sampleProject: settingsProject };
 
 /** Waits for the modal's tab title (the project and its tab loaded). */
 const READY = '[role="dialog"][aria-label="Project settings"] h2';
@@ -22,6 +26,7 @@ function desktopTab(
   return {
     name: `settings-${tab}`,
     route: settingsUrl(tab),
+    mock: SETTINGS_MOCK,
     mockup,
     viewports: ['desktop'],
     fullPage: false,
@@ -39,6 +44,7 @@ function mobileScreen(tab?: 'general' | 'agents' | 'scripts' | 'environment' | '
   return {
     name: `settings-mobile-${tab ?? 'nav'}`,
     route: settingsUrl(tab),
+    mock: SETTINGS_MOCK,
     viewports: ['mobile'],
     fullPage: false,
     waitFor: '[role="dialog"][aria-label="Project settings"]',
@@ -59,6 +65,7 @@ export default [
       {
         name: 'settings-general-rename',
         route: settingsUrl('general'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -67,6 +74,7 @@ export default [
       {
         name: 'settings-agents-model-menu',
         route: settingsUrl('agents'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -75,6 +83,7 @@ export default [
       {
         name: 'settings-scripts-edited',
         route: settingsUrl('scripts'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -87,6 +96,7 @@ export default [
       {
         name: 'settings-scripts-cleanup',
         route: settingsUrl('scripts'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -98,11 +108,12 @@ export default [
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
-        mock: { projectSettings: { environment: 'twelve' } },
+        mock: { ...SETTINGS_MOCK, projectSettings: { environment: 'twelve' } },
       },
       {
         name: 'settings-environment-add',
         route: settingsUrl('environment'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -115,6 +126,7 @@ export default [
       {
         name: 'settings-environment-paste',
         route: settingsUrl('environment'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -127,7 +139,7 @@ export default [
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
-        mock: { projectSettings: { environment: 'missing' } },
+        mock: { ...SETTINGS_MOCK, projectSettings: { environment: 'missing' } },
       },
       {
         name: 'settings-cues-long',
@@ -135,11 +147,12 @@ export default [
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
-        mock: { projectSettings: { cues: 'long' } },
+        mock: { ...SETTINGS_MOCK, projectSettings: { cues: 'long' } },
       },
       {
         name: 'settings-cues-edit',
         route: settingsUrl('cues'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,
@@ -148,6 +161,7 @@ export default [
       {
         name: 'settings-cues-run-menu',
         route: settingsUrl('cues'),
+        mock: SETTINGS_MOCK,
         viewports: ['desktop'],
         fullPage: false,
         waitFor: READY,

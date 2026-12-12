@@ -21,8 +21,7 @@ import { fixtureSessionPath } from '../shared/sessions.ts';
 /*
  * Sample content of the project settings modal (SPEC.md's cctf-2 project):
  * its environment variables and cues as the mockups show them, longer and
- * full lists for the limits, and the error bodies the server answers. The
- * project's own settings are the shared sample's (`shared/project.ts`).
+ * full lists for the limits, and the error bodies the server answers.
  * Values are built through the protocol schemas.
  */
 
@@ -45,12 +44,38 @@ export function settingsUrl(
   return `${page}?settings=${project.id}${tabParam}`;
 }
 
-/** cctf-2 as a project that never saved settings: every default, a fixed default branch. */
-export const defaultsProject: Project = ProjectSchema.parse({
+/** cctf-2 with the Agents and Scripts shown in the settings mockups. */
+export const settingsProject: Project = ProjectSchema.parse({
   ...projectRecord(),
-  defaultBranchAuto: false,
-  settings: {},
+  defaultBranchAuto: true,
+  settings: {
+    agents: {
+      worker: {
+        driver: 'claude-code',
+        model: 'opus-5.5-1m',
+        effort: 'high',
+        approvalMode: 'auto',
+      },
+      orchestrator: {
+        driver: 'claude-code',
+        model: 'opus-5.5-1m',
+        effort: 'high',
+        approvalMode: 'auto',
+      },
+      reviewer: { driver: 'codex', model: 'gpt-6.2-sol', effort: null, approvalMode: 'auto' },
+    },
+    scripts: {
+      setup: [
+        { command: 'pnpm install --frozen-lockfile', timeLimitMinutes: 30 },
+        { command: 'python3 tools/gzctf.py check', timeLimitMinutes: 10 },
+      ],
+      cleanup: [{ command: 'docker compose down', timeLimitMinutes: 2 }],
+    },
+  },
 });
+
+/** cctf-2 as a project that never saved settings. */
+export const defaultsProject: Project = projectRecord();
 
 /**
  * An environment variable as the list returns it.

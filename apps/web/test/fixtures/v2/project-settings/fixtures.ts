@@ -31,6 +31,7 @@ import {
   longCues,
   sampleCues,
   sampleVariables,
+  settingsProject,
   twelveVariables,
 } from './data.ts';
 
@@ -108,7 +109,7 @@ const UUID = '[0-9a-f-]{36}';
  */
 export default {
   samples: [
-    { name: 'cctf-2 settings', schema: ProjectSettingsSchema, value: project.settings },
+    { name: 'cctf-2 settings', schema: ProjectSettingsSchema, value: settingsProject.settings },
     { name: 'project with default settings', schema: ProjectSchema, value: defaultsProject },
     {
       name: 'environment variables',

@@ -308,7 +308,7 @@ async function settle(page, waitFor) {
 async function shootApp(browser, baseUrl, options) {
   const written = [];
   const errors = [];
-  const streams = { sessions: sessionStreams(), projects: projectStreams() };
+  const sessions = sessionStreams();
   for (const shot of selectedShots(options)) {
     const viewports = (shot.viewports ?? Object.keys(VIEWPORTS)).filter((name) =>
       options.viewports.includes(name),
@@ -318,7 +318,8 @@ async function shootApp(browser, baseUrl, options) {
       const authenticated = shot.authenticated ?? shot.mock?.authenticated ?? true;
       const scenario = { ...shot.mock, authenticated };
       await context.addInitScript(installMockEventSource, {
-        ...streams,
+        sessions,
+        projects: projectStreams(scenario),
         events: eventStreams(scenario),
       });
       if (shot.initScript !== undefined) await context.addInitScript(shot.initScript);

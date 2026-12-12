@@ -1,6 +1,7 @@
 import {
   NO_PROJECT,
   ProjectSnapshotSchema,
+  type Project,
   type ProjectScope,
   type ProjectSnapshot,
   type SessionSummary,
@@ -30,9 +31,13 @@ function inScope(summary: SessionSummary, scope: ProjectScope): boolean {
  * the server sends them) and its archived count.
  *
  * @param scope - The cctf-2 project id, or `none`.
+ * @param sample - The scenario's project.
  * @returns The snapshot (parsed), or undefined for an unknown scope.
  */
-export function projectSnapshot(scope: ProjectScope): ProjectSnapshot | undefined {
+export function projectSnapshot(
+  scope: ProjectScope,
+  sample: Project = projectRecord(),
+): ProjectSnapshot | undefined {
   if (scope !== project.id && scope !== NO_PROJECT) return undefined;
   const sessions = workers
     .map((fixture) => fixture.summary)
@@ -42,7 +47,7 @@ export function projectSnapshot(scope: ProjectScope): ProjectSnapshot | undefine
     inScope(fixture.summary, scope),
   ).length;
   return ProjectSnapshotSchema.parse({
-    project: scope === NO_PROJECT ? null : projectRecord(),
+    project: scope === NO_PROJECT ? null : sample,
     sessions,
     archivedSessionCount,
   });
@@ -51,12 +56,13 @@ export function projectSnapshot(scope: ProjectScope): ProjectSnapshot | undefine
 /**
  * Snapshots of the cctf-2 and project-less streams.
  *
+ * @param sample - The scenario's project.
  * @returns The snapshots.
  */
-export function sampleProjectStreams(): Record<string, ProjectSnapshot> {
+export function sampleProjectStreams(sample?: Project): Record<string, ProjectSnapshot> {
   const streams: Record<string, ProjectSnapshot> = {};
   for (const scope of [project.id, NO_PROJECT]) {
-    const snapshot = projectSnapshot(scope);
+    const snapshot = projectSnapshot(scope, sample);
     if (snapshot !== undefined) streams[scope] = snapshot;
   }
   return streams;

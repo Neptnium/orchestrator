@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { projectRecord } from '../../../test/fixtures/v2/shared/project.ts';
+import { settingsProject as project } from '../../../test/fixtures/v2/project-settings/data.ts';
 import { changeApplied, optimisticProject, sameValue } from './project-patch';
 
 describe('project patch', () => {
-  const project = projectRecord();
-
   it('shows a change before the server answers, settings patched as the server will', () => {
     const next = optimisticProject(project, {
       name: '  cctf-3 ',
