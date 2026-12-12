@@ -277,10 +277,10 @@ restart only delays events.
 Commands are rows in `runner_commands` (pending → acked or rejected).
 The runner persists a receipt with recoverable command state before it acks.
 It keeps the receipt until the server confirms the row is settled. Upgraded
-runners reconcile receipts on reconnect, and their connection is renewed
-when a command stays pending past the acknowledgement deadline. The input
-API serializes enqueue with stop and tells callers that stop may cancel
-queued commands. SSE clients resume with `Last-Event-ID` (or
+runners reconcile receipts on reconnect. An overdue command is retried
+on the same connection. The input API serializes enqueue with stop and
+tells callers that stop may cancel queued commands. SSE clients resume with
+`Last-Event-ID` (or
 `?after=`): the server replays rows with `seq > id`, then follows live.
 
 ## Live browser

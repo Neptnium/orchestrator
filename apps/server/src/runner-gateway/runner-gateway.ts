@@ -795,17 +795,23 @@ export class RunnerGateway {
     const supports = (capability: RunnerCapability): boolean =>
       connection.capabilities.has(capability);
     const pendingIds = new Set(pending.map(({ commandId }) => commandId));
-    const deadline = performance.now() - COMMAND_ACK_TIMEOUT_MS;
-    for (const [id, sentAt] of connection.sent) {
+    for (const id of connection.sent.keys()) {
       if (!pendingIds.has(id)) connection.sent.delete(id);
-      else if (supports('command.receipts') && sentAt <= deadline) {
-        this.closeWithError(connection, 'resync', 'Command acknowledgement overdue');
-        return;
-      }
     }
+    const retryBefore = performance.now() - COMMAND_ACK_TIMEOUT_MS;
     for (const command of pending) {
       if (!this.isCurrent(connection)) return;
-      if (connection.sent.has(command.commandId)) continue;
+      const sentAt = connection.sent.get(command.commandId);
+      // An ack can be queued behind earlier frames or still waiting in a paused socket.
+      if (
+        sentAt !== undefined &&
+        (sentAt > retryBefore ||
+          !supports('command.receipts') ||
+          connection.inbox.size > 0 ||
+          this.paused.has(connection))
+      ) {
+        continue;
+      }
       switch (command.kind) {
         case 'session.configure':
         case 'session.cancel_prompt':

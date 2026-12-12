@@ -1127,12 +1127,12 @@ older server never sends.
    when a new connection replaces an older one, messages still queued from
    the older one are dropped (one server instance).
 5. The server reads pending commands in outbox order on hello, on a bus
-   signal, and every two seconds. It sends a pending id once per connection.
-   For a runner with `command.receipts`, if an id is still pending ten
-   seconds after dispatch, the next poll closes the connection for resync.
-   The runner reconnects with backoff and the server resends pending ids.
-   Older runners keep their existing reconnect and receipt-cache behavior.
-   See "Command receipt settlement" below.
+   signal, and every two seconds. For a runner with `command.receipts`, it
+   retries a pending id on the same connection at most once every ten
+   seconds. Retries wait when incoming frames are queued or the connection
+   is paused. Older runners receive each pending id once per connection
+   and keep their existing receipt-cache behavior. See "Command receipt
+   settlement" below.
 
 These rules give one ordered, duplicate-free history while the runner's disk
 and volume are healthy. They do not recover events lost to a crash or a
