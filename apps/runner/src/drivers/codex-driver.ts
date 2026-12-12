@@ -57,6 +57,7 @@ const MAX_EARLY_TURN_BYTES = 8 * 1024 * 1024;
 const MAX_EARLY_TURN_MESSAGES = 256;
 const TERMINAL_POLL_MS = 2000;
 const OPTIONAL_READ_DEADLINE_MS = 5000;
+const TERMINAL_STOP_DEADLINE_MS = 5000;
 const TERMINAL_PAGE_SIZE = 100;
 const MAX_TERMINAL_PAGES = 4;
 const EARLY_TURN_OVERFLOW = { code: -32000, message: 'too many messages before turn/start reply' };
@@ -741,6 +742,7 @@ class CodexSession implements AgentSession {
           processId: terminal.processId,
         },
         Terminated,
+        TERMINAL_STOP_DEADLINE_MS,
       );
       if (!result.terminated) throw new Error('Codex could not stop the terminal');
       this.terminalRevision++;

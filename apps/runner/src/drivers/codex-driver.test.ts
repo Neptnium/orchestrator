@@ -48,6 +48,7 @@ class FakeAppServer {
   loginScript?: (reply: (result: unknown) => void) => void;
   rateLimits: unknown;
   terminals: { itemId: string; processId: string; command: string }[] = [];
+  stallTerminalStop = false;
   turnScript?: (reply: (result: unknown) => void) => void;
   private nextServerId = 100;
   private readonly waiting = new Map<number, (result: unknown) => void>();
@@ -111,6 +112,7 @@ class FakeAppServer {
         return;
       }
       case 'thread/backgroundTerminals/terminate': {
+        if (this.stallTerminalStop) return;
         const terminal = this.terminals.find(
           ({ processId }) => processId === message.params?.processId,
         );
@@ -298,6 +300,47 @@ async function runTurn(
 }
 
 describe('CodexDriver (app-server, scripted)', () => {
+  it('times out a stalled terminal stop without losing the connection or other terminals', async () => {
+    const server = new FakeAppServer();
+    server.terminals = [
+      { itemId: 'cmd-1', processId: 'process-1', command: 'watch' },
+      { itemId: 'cmd-2', processId: 'process-2', command: 'listen' },
+    ];
+    const sessionEvents: DriverEvent[] = [];
+    const onFatal = vi.fn();
+    const run = await runTurn(
+      server,
+      () => Promise.resolve({ decision: 'deny', optionId: null }),
+      new AbortController(),
+      { emit: (event) => sessionEvents.push(event), onFatal },
+    );
+    try {
+      await run.result;
+      await vi.waitFor(() => {
+        expect(sessionEvents.filter((event) => event.type === 'task.started')).toHaveLength(2);
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      server.stallTerminalStop = true;
+      const rejected = vi.fn<(error: unknown) => void>();
+      void run.session.stopTask?.('cmd-1').catch(rejected);
+      await vi.advanceTimersByTimeAsync(5000);
+      const rejectedAtDeadline = rejected.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(25_000);
+
+      expect(onFatal).not.toHaveBeenCalled();
+      expect(rejectedAtDeadline).toBe(1);
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ error: { code: -32000, message: 'request timed out' } }),
+      );
+      expect(sessionEvents.filter((event) => event.type === 'task.ended')).toEqual([]);
+      server.stallTerminalStop = false;
+      await expect(run.session.stopTask?.('cmd-2')).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await run.session.close();
+    }
+  });
+
   it('reports the plan, evolving tool details, quota and a paged background terminal lifecycle', async () => {
     const server = new FakeAppServer();
     server.accountResponse = {

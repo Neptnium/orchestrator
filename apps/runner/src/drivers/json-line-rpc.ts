@@ -119,7 +119,7 @@ export class JsonLineRpc {
    * @param method - Method name.
    * @param params - Parameters.
    * @param schema - Optional schema for the reply payload.
-   * @param readDeadlineMs - Deadline for optional reads that may time out without closing the connection.
+   * @param deadlineMs - When provided, a timeout rejects only this request.
    * @returns The validated result, or the opaque result when there is no schema.
    * @throws RpcRequestError on an invalid reply, a peer error, a timeout or connection closure.
    */
@@ -127,20 +127,20 @@ export class JsonLineRpc {
     method: string,
     params: unknown,
     schema?: z.ZodType<T>,
-    readDeadlineMs?: number,
+    deadlineMs?: number,
   ): Promise<T> {
     if (this.closed !== null) return Promise.reject(new RpcRequestError(method, this.closed));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         const error = { code: -32000, message: 'request timed out' };
-        if (readDeadlineMs === undefined) {
+        if (deadlineMs === undefined) {
           this.fail(error);
         } else {
           this.pending.delete(id);
           reject(new RpcRequestError(method, error));
         }
-      }, readDeadlineMs ?? REQUEST_TIMEOUT_MS);
+      }, deadlineMs ?? REQUEST_TIMEOUT_MS);
       this.pending.set(id, {
         method,
         resolve: (value) => {
