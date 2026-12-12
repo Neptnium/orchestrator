@@ -90,11 +90,12 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   `browser.opened`, `browser.navigated`, `browser.agent_browsing` and
  *   `browser.closed`, answers `browser.request`, and sends browser frames
  *   (binary) while a stream is started.
- * - `redaction.stream`: the runner redacts the text it writes in chunks
- *   (`assistant.delta`, `reasoning.delta`) as a stream ({@link SecretStream}):
- *   it never writes a secret it holds in two chunks, and replaces a secret
- *   begun at the end of a text that was cut short. The server returns the
- *   text of a worker to an orchestrator only under this guarantee.
+ * - `redaction.stream`: the runner redacts `assistant.delta` and
+ *   `reasoning.delta` across chunks, tool events and synthetic message IDs
+ *   within each turn ({@link SecretStream}). It announces this capability
+ *   only if it can preserve each writer's text order and matching state
+ *   for every driver it can attach on the connection. The server returns
+ *   worker text to an orchestrator only under this guarantee.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.

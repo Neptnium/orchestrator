@@ -340,8 +340,9 @@ export type OrchestratorOutputEntry = z.infer<typeof OrchestratorOutputEntrySche
  * @remarks
  * `list_workers` lists the project's worker sessions of the orchestrator's
  * owner, newest first. Every answer about one worker carries its state
- * after the request: `create_worker` the new worker, `message_worker` the
- * worker and the id of the prompt command it queued, `stop_worker` the
+ * after the request: `create_worker` the new worker with its first prompt
+ * queued, `message_worker` the worker and the queued prompt command ID,
+ * `stop_worker` the
  * worker (`stopping`, or already ended: stopping twice is not an error),
  * `read_worker_output` the worker and its output, oldest entry first
  * ({@link recentWorkerOutput}); `truncated` says older output was left out,
@@ -396,8 +397,9 @@ export type OrchestratorToolResponse = z.infer<typeof OrchestratorToolResponseSc
  *   {@link MAX_ORCHESTRATOR_LIVE_WORKERS} workers alive.
  * - `driver_unavailable`: the server cannot start a session with the driver
  *   asked for.
- * - `unsupported`: the worker's runner cannot record a message of the
- *   orchestrator (it did not announce `orchestrator.prompts`).
+ * - `unsupported`: the server cannot confirm that the selected worker
+ *   runner supports `orchestrator.prompts` before provisioning, or the
+ *   connected worker runner did not announce it for `message_worker`.
  * - `invalid_request`: the request cannot be served as asked.
  * - `busy`: already {@link MAX_ORCHESTRATOR_REQUESTS_IN_FLIGHT} requests
  *   in progress for this connection.
@@ -527,6 +529,29 @@ export type OrchestratorToolDecision =
       /** Error to answer. */
       code: OrchestratorErrorCode;
     };
+
+/**
+ * Requires positive evidence that a worker runner can accept an orchestrator prompt.
+ *
+ * @remarks
+ * For `create_worker`, check the server-selected runner's known capabilities
+ * before creating a worker, queuing the first prompt or provisioning its
+ * sandbox. Check the actual runner announcement again before dispatch. If
+ * the first prompt is rejected, the server records a failed worker start,
+ * releases the slot and queues a failed-worker notice to the eligible parent.
+ *
+ * @param capabilities - Trusted capabilities of the selected runner before
+ *   launch, or the connected runner's announcement before dispatch. Missing
+ *   capability information supplies no evidence.
+ * @returns Permission to send the prompt, or an `unsupported` refusal.
+ */
+export function decideWorkerPromptSupport(
+  capabilities: readonly string[] | undefined,
+): OrchestratorToolDecision {
+  return capabilities?.includes('orchestrator.prompts')
+    ? { allowed: true }
+    : { allowed: false, code: 'unsupported' };
+}
 
 /**
  * Decides whether an orchestrator tool request may be served. The server
@@ -757,8 +782,9 @@ export interface WorkerOutputOptions {
  * it, and returning them apart would still hand over both parts.
  *
  * Only the runner that wrote the text can prevent that for good, by never
- * writing a secret it holds in two chunks ({@link SecretStream}, the
- * `redaction.stream` capability). The server cannot: its registry lives in
+ * writing a secret it holds in two pieces of a turn, across tool events
+ * and synthetic message IDs ({@link SecretStream}, the `redaction.stream`
+ * capability). The server cannot: its registry lives in
  * memory, and after a restart it no longer knows a token it issued, which
  * is still valid and still in the log in two pieces. So the agent's text is
  * returned only when `streamRedacted` says the runner gave that guarantee.

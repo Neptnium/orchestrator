@@ -161,30 +161,71 @@ export class SecretRedactor {
    * complete the secret.
    *
    * @remarks
-   * Whole secrets in the text are replaced first. Unlike
-   * {@link SecretRedactor.redactPartialTail} it replaces nothing that may
-   * still turn out not to be a secret, and it holds back even one character:
-   * a secret cut after its first characters would otherwise be written in
-   * two pieces, each of them harmless to a redactor that sees one piece at a
-   * time. See {@link SecretStream}.
+   * Whole secrets in the ready text are replaced. The held suffix uses the
+   * original text, so an overlapping secret can still match in the next
+   * chunk. Use {@link SecretStream} to track which part of that suffix a
+   * replacement has already covered.
    *
    * @param text - Text that may be followed by more.
-   * @returns `ready`, which holds no registered secret and ends with the
-   *   start of none, and `held`, to put before the text that follows.
+   * @returns Redacted `ready` text and the original `held` suffix.
    */
   splitPartialTail(text: string): { ready: string; held: string } {
-    const result = this.redact(text);
+    const { ready, held } = this.redactStreamPart(text, 0);
+    return { ready, held };
+  }
+
+  /**
+   * Redacts the next part of a {@link SecretStream} in original text offsets.
+   *
+   * @param text - The held suffix followed by the new chunk.
+   * @param handled - Characters at the start already covered by a replacement.
+   * @param ended - Whether the writer completed this text.
+   * @returns Ready text, the undecided suffix, and how much of that suffix
+   *   a replacement already covered.
+   */
+  redactStreamPart(
+    text: string,
+    handled: number,
+    ended = false,
+  ): { ready: string; held: string; handled: number } {
     let hold = 0;
-    for (const value of this.values) {
-      for (let length = Math.min(value.length - 1, result.length); length > hold; length -= 1) {
-        if (result.endsWith(value.slice(0, length))) {
-          hold = length;
-          break;
+    if (!ended) {
+      for (const value of this.values) {
+        for (let length = Math.min(value.length - 1, text.length); length > hold; length -= 1) {
+          if (text.endsWith(value.slice(0, length))) {
+            hold = length;
+            break;
+          }
         }
       }
     }
-    const cut = result.length - hold;
-    return { ready: result.slice(0, cut), held: result.slice(cut) };
+    const cut = text.length - hold;
+    const matches: { start: number; end: number }[] = [];
+    for (const value of this.values) {
+      for (
+        let start = text.indexOf(value);
+        start !== -1 && start < cut;
+        start = text.indexOf(value, start + 1)
+      ) {
+        matches.push({ start, end: start + value.length });
+      }
+    }
+    matches.sort((a, b) => a.start - b.start);
+
+    let cursor = handled;
+    let ready = '';
+    for (const { start, end } of matches) {
+      if (end <= cursor) continue;
+      if (start >= cursor) {
+        ready += text.slice(cursor, start) + REDACTED;
+      } else if (cursor === handled) {
+        // A match starting in previously masked text still has new characters.
+        ready += REDACTED;
+      }
+      cursor = end;
+    }
+    if (cursor < cut) ready += text.slice(cursor, cut);
+    return { ready, held: text.slice(cut), handled: Math.max(0, cursor - cut) };
   }
 
   /**
@@ -352,37 +393,33 @@ export class SecretRedactor {
 }
 
 /**
- * Redacts a text that arrives in pieces (an agent's message, chunk by
- * chunk), so that no registered secret is ever written in two pieces.
+ * Redacts an agent's text across chunks, tool events and message IDs.
  *
  * @remarks
- * What the `redaction.stream` capability of a runner means. Redacting each
- * chunk on its own misses a secret that the agent's stream happens to cut:
- * both halves are stored, and whoever joins the chunks reads the secret.
- * A stream holds back the end of a chunk while it could be the start of a
- * secret ({@link SecretRedactor.splitPartialTail}), so what it lets through
- * never holds a secret, whole or begun, whatever the cuts.
+ * A runner advertising `redaction.stream` uses one stream for each
+ * ordered writer and text kind (`assistant.delta` or `reasoning.delta`)
+ * within a turn. In particular, a driver's synthetic message ID can
+ * change at a tool call while the writer continues the same text.
  *
- * One stream per text (per message). Write what {@link SecretStream.push}
- * returns, skipping empty results; then, when the text is over, what
- * {@link SecretStream.end} or {@link SecretStream.cut} returns:
- * - `end` when its writer ended it (the next message, a tool call, a turn
- *   that completed with `end_turn`): what was held back was not a secret
- *   after all;
- * - `cut` when it was cut short (the turn was cancelled, failed or cut off,
- *   the session detached): the text stopped in the middle of what may be a
- *   secret, and that ending is replaced.
+ * Write nonempty results of {@link SecretStream.push} under the incoming
+ * chunk's message ID. Before an intervening event or a message-ID change,
+ * write {@link SecretStream.pause} under the preceding message ID. The
+ * stream masks any pending prefix and keeps its matching state for the
+ * next chunk. Even a single pending character is masked at a pause.
+ * Call {@link SecretStream.end} only for an `end_turn` completion and
+ * {@link SecretStream.cut} for cancellation, failure, truncation or detach.
  *
- * A secret registered while the text arrives is known from the next piece
- * on: nothing already written is taken back.
+ * Drivers with interleaved writers must identify each writer independently
+ * of synthetic IDs. If the runner cannot guarantee this for every driver
+ * it can attach on the connection, it withholds `redaction.stream`.
  *
- * A stream sees one text. A secret that an agent writes as the end of one
- * message and the start of the next is whole in neither, and no stream
- * recognises it: like any redaction by exact value, this guards against a
- * secret cut by the way text travels, not against one written in parts.
+ * A secret registered during the stream is known from the next chunk on.
+ * Text already written cannot be recalled.
  */
 export class SecretStream {
   private held = '';
+  /** Raw characters at the start of `held` already covered by a replacement. */
+  private handled = 0;
 
   /**
    * Creates the stream of one text.
@@ -398,31 +435,55 @@ export class SecretStream {
    * @returns The text to write now, redacted; empty when all of it must wait.
    */
   push(chunk: string): string {
-    const { ready, held } = this.redactor.splitPartialTail(this.held + chunk);
+    const { ready, held, handled } = this.redactor.redactStreamPart(
+      this.held + chunk,
+      this.handled,
+    );
     this.held = held;
+    this.handled = handled;
     return ready;
+  }
+
+  /**
+   * Masks pending text before an intervening event or message-ID change.
+   *
+   * @returns A replacement for newly masked text, or an empty string. The
+   *   original suffix stays in memory for matching the continuation.
+   */
+  pause(): string {
+    if (this.handled === this.held.length) return '';
+    this.handled = this.held.length;
+    return REDACTED;
   }
 
   /**
    * Ends a text its writer completed.
    *
-   * @returns What was held back, as it is; empty when nothing was.
+   * @returns Pending text with complete secrets and any continuation of a
+   *   previously masked prefix replaced.
    */
   end(): string {
-    const rest = this.held;
-    this.held = '';
-    return rest;
+    const ready =
+      this.handled === 0 ? this.redactor.redactStreamPart(this.held, 0, true).ready : this.pause();
+    this.reset();
+    return ready;
   }
 
   /**
    * Ends a text that was cut short.
    *
-   * @returns What was held back, with an ending that is the start of a
-   *   secret replaced ({@link SecretRedactor.redactPartialTail}).
+   * @returns Newly held text, with a potential secret prefix of at least
+   *   four characters masked. A prefix already partially masked stays masked.
    */
   cut(): string {
-    const rest = this.redactor.redactPartialTail(this.held);
+    const ready =
+      this.held.length < MIN_SECRET_LENGTH && this.handled === 0 ? this.held : this.pause();
+    this.reset();
+    return ready;
+  }
+
+  private reset(): void {
     this.held = '';
-    return rest;
+    this.handled = 0;
   }
 }

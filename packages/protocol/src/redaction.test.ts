@@ -635,6 +635,45 @@ describe('redaction.stream: a text that arrives in pieces', () => {
     expect(stream.push('0123456789abcdefghij')).toBe('0123456789abcdefghij');
   });
 
+  it('redacts across a tool event and a new message ID at every split', () => {
+    const redactor = registry();
+    for (let at = 1; at < SECRET.length; at++) {
+      const stream = new SecretStream(redactor);
+      expect(stream.push(`The token is ${SECRET.slice(0, at)}`)).toBe('The token is ');
+      expect(stream.pause()).toBe(REDACTED);
+      expect(stream.pause()).toBe('');
+      expect(stream.push(`${SECRET.slice(at)}, keep it.`) + stream.end()).toBe(
+        `${REDACTED}, keep it.`,
+      );
+    }
+  });
+
+  it('never restores a held prefix or mistakes literal redaction markers for a match', () => {
+    const stream = new SecretStream(registry('[redacted]-suffix'));
+    expect(stream.push('x [redacted]')).toBe('x ');
+    expect(stream.pause()).toBe(REDACTED);
+    expect(stream.push('-not a match [redacted]')).toBe('-not a match ');
+    expect(stream.end()).toBe('[redacted]');
+    expect(stream.push('g')).toBe('');
+    expect(stream.pause()).toBe(REDACTED);
+    expect(stream.push('ithub')).toBe('ithub');
+    expect(stream.cut()).toBe('');
+  });
+
+  it('keeps the raw overlap when a completed secret covers the start of another', () => {
+    const stream = new SecretStream(registry('abcd1234', '1234wxyz'));
+    expect(stream.push('x abcd1234')).toBe(`x ${REDACTED}`);
+    expect(stream.pause()).toBe('');
+    expect(stream.push('wxyz!')).toBe(`${REDACTED}!`);
+  });
+
+  it('withholds possible secret characters at each of a run of pauses', () => {
+    const stream = new SecretStream(registry());
+    const pieces = Array.from(SECRET, (character) => stream.push(character) + stream.pause());
+    expect(pieces.join('').replaceAll(REDACTED, '')).toBe('');
+    expect(stream.end()).toBe('');
+  });
+
   it('handles the form a secret takes inside JSON text', () => {
     const quoted = 'pa"ss\\word-1234';
     const redactor = new SecretRedactor();

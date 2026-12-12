@@ -950,7 +950,7 @@ resent on every connection):
 | `orchestrator.tools`    | gives an `orchestrator` session's agent its tools (`orchestrator.request`), writes `worker.spawned`              |
 | `orchestrator.prompts`  | copies the prompt sources `orchestrator` and `worker_waiting` into `user.message`                                |
 | `browser`               | writes the `browser.*` events, answers `browser.request`, sends browser frames while a stream is started         |
-| `redaction.stream`      | never writes a secret it holds split over two chunks of text (`SecretStream`, see "Orchestrator agent")          |
+| `redaction.stream`      | redacts across chunks, tool events and synthetic message IDs (`SecretStream`, see "Orchestrator agent")          |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`. It rejects
@@ -970,12 +970,12 @@ review only with a reviewer runner that announced `reviews`; and without
 `pull_requests` the pull request it opened or found is still linked in its
 own rows, only the timeline has no line for it. It sends a prompt whose
 source is `orchestrator` or `worker_waiting` only to a runner that announced
-`orchestrator.prompts`: `message_worker` then answers `unsupported`, and no
-notice about a waiting worker is sent. The first prompt of a worker an
-orchestrator creates is stored before the worker's runner connects; a
-runner that turns out not to announce the capability gets that command
-rejected, and the worker stays idle. It answers `unsupported` to a browser
-command or viewer when the session's runner did not announce `browser`. It
+`orchestrator.prompts`. Without it, `message_worker` answers `unsupported`
+and no notice is sent to a waiting worker's parent. For a first prompt,
+`create_worker` checks the selected runner before provisioning and the
+server checks its announcement again before dispatch (see "Worker start").
+It answers `unsupported` to a browser command or viewer when the session's
+runner did not announce `browser`. It
 returns the agent's own text of a worker to an orchestrator
 (`read_worker_output`) only when the worker's runner announced
 `redaction.stream`, and leaves it out otherwise.
@@ -2622,7 +2622,7 @@ WebSocket, answered by one `orchestrator.response` with the same
   `archived`, `createdAt`, `lastActivityAt`. Nothing about the sandbox, the
   repository's address or the owner.
 - **`create_worker`** starts a worker session of the project, on its own
-  branch, with the orchestrator session as its parent, and sends it `prompt`
+  branch, with the orchestrator session as its parent, and queues `prompt`
   as its first prompt. `title` is 1 to 200 characters. Every other setting
   may be `null`: `name` (the source of the branch's slug; null: from the
   title), `driver` (null: the project's worker agent once project settings
@@ -2655,7 +2655,8 @@ WebSocket, answered by one `orchestrator.response` with the same
   redacted one at a time, and a secret that spans two chunks is in neither
   of them: joining the chunks would rebuild it. Only the runner that wrote
   the text can prevent that for good, by never writing a secret it holds in
-  two chunks (see "Text redacted as a stream"). The server cannot: its
+  two pieces of a turn, including across tool events and message IDs
+  (see "Text redacted as a stream"). The server cannot: its
   registry lives in memory, and after a restart it no longer knows a token
   it issued, which is still valid and still in the log in two pieces. So
   `recentWorkerOutput` returns the agent's text only when the server says
@@ -2702,6 +2703,28 @@ call. The server keeps what this needs in Postgres, not in memory.
 those it created (`MAX_ORCHESTRATOR_LIVE_WORKERS`; a server may enforce
 fewer); the server handles at most 8 requests at once per runner connection
 (`busy` beyond).
+
+#### Worker start
+
+Before creating a worker, queuing its first prompt or provisioning its
+sandbox, the server calls `decideWorkerPromptSupport` with capabilities
+established by its own configuration for the selected runner. Missing or
+unknown support answers `unsupported` and uses no worker slot. A successful
+response confirms the worker and initial prompt were recorded. The runner
+may still be starting.
+
+The server checks the connected runner's `orchestrator.prompts` announcement
+before dispatch, even if the configured runner passed the first check. If
+the capability is absent or the runner rejects the first prompt, the server
+settles that prompt as rejected and persists a terminal failed start with a
+reason. It releases the worker's sandbox slot, exposes the failed state in
+worker reads and the project stream, and queues a `worker_waiting` prompt with
+`reason: "failed"` for its parent according to the notice rules below. The
+notice identifies the worker and states that its initial prompt failed.
+The server uses the failure cleanup path to end runner ownership before
+appending `session.failed` (`protocol_error`). Reconnection, duplicate
+rejection and tool replay must not repeat this transition or its notice.
+A replay returns the original tool result.
 
 ### What an orchestrator may do
 
@@ -2769,31 +2792,32 @@ characters is not recognised.
 
 ### Text redacted as a stream
 
-A runner that announces `redaction.stream` never writes a secret it holds in
-two chunks of text (`assistant.delta`, `reasoning.delta`). Redacting each
-chunk on its own is not enough: an agent's stream cuts where it likes, and a
-token cut in two is stored as two harmless pieces that any reader can join.
-`SecretStream` (`packages/protocol/src/redaction.ts`) is the rule, one per
-text:
+A runner that announces `redaction.stream` keeps a `SecretStream` for each
+ordered writer and text kind (`assistant.delta` or `reasoning.delta`) within
+a turn. It carries the state across tool events and message IDs. The Claude
+adapter can change its fallback message ID at a tool call while the agent
+continues the same text.
 
-| Call          | When                                                                             | Returns                                                                   |
-| ------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `push(chunk)` | a piece of the text arrives                                                      | the text to write now, redacted; empty when all of it must wait           |
-| `end()`       | its writer ended the text: the next message, a tool call, a turn with `end_turn` | what was held back, as it is                                              |
-| `cut()`       | the text was cut short: the turn was cancelled, failed or cut off, a detach      | what was held back, with an ending that is the start of a secret replaced |
+| Call          | When                                             | Returns                                                       |
+| ------------- | ------------------------------------------------ | ------------------------------------------------------------- |
+| `push(chunk)` | a piece of the text arrives                      | redacted text to write under its message ID                   |
+| `pause()`     | an intervening event or a message-ID change      | a replacement under the previous ID if text was still pending |
+| `end()`       | the turn completes with `end_turn`               | remaining text with any previously masked prefix still masked |
+| `cut()`       | the turn is cancelled, failed or cut off, detach | remaining text with suspicious prefixes masked                |
 
-`push` holds back the longest ending that is the start of a secret the
-runner holds, even one character (`splitPartialTail`), and puts it before
-the next piece. What it lets through therefore never holds a secret, whole
-or begun, wherever the stream cuts. A secret registered while the text
-arrives (a git credential) is known from the next piece on. The runner
-holds its git credentials, its token and the agent's credentials, so a
-worker's push token never reaches the log in two pieces, and no restart of
-the server changes that. A stream sees one text: a secret that an agent
-writes as the end of one message and the start of the next is whole in
-neither, and is not recognised by it. Like any redaction by exact value,
-this guards against a secret cut by the way text travels, not against one
-written in parts.
+Write each nonempty result in order. `pause` masks every pending prefix,
+including one character, before forwarding the intervening event. The
+stream remembers the original prefix, so it can also mask the continuation
+if it completes a registered secret. A pause can therefore mask harmless
+text that happens to start like a secret. For example, a token split
+after `ghp` by a tool call produces a replacement on each side of the event.
+
+A secret registered while text arrives is known from the next piece on.
+When writers interleave, the runner must be able to identify each logical
+writer and keep its state independently of synthetic IDs. If the runner
+cannot guarantee this behavior for every driver it can attach on the
+connection, it omits the capability and worker assistant text is withheld
+from the orchestrator.
 
 The server keeps, per session, whether its runner announced the capability
 on every connection since the session was attached, and passes that to
@@ -2813,7 +2837,7 @@ agent.
 | `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
 | `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |
 | `driver_unavailable` | server | the server cannot start a session with the driver asked for                     |
-| `unsupported`        | server | the worker's runner did not announce `orchestrator.prompts`                     |
+| `unsupported`        | server | worker runner capabilities are unknown or lack `orchestrator.prompts`           |
 | `invalid_request`    | server | the request cannot be served as asked                                           |
 | `busy`               | server | already 8 requests in progress for this connection                              |
 | `internal`           | server | anything else                                                                   |
@@ -2875,7 +2899,7 @@ worker's activity then:
 | ------------- | --------------------------------------------------------------------- |
 | `needs_input` | `needs_input`: a permission request waits for the user                |
 | `idle`        | `idle` after a turn, with no prompt queued: it waits for instructions |
-| `failed`      | `failed`: its turn or the session failed                              |
+| `failed`      | `failed`: its first prompt, a turn or the session failed              |
 
 Once per change, only while the orchestrator session has not ended and its
 runner announced `orchestrator.prompts`, and not while a notice about the

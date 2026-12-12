@@ -8,6 +8,7 @@ import {
   decideApproval,
   decideOrchestratorTool,
   decideOrchestratorToolApproval,
+  decideWorkerPromptSupport,
   DEFAULT_APPROVAL_MODE,
   DEFAULT_ORCHESTRATOR_OUTPUT_CHARS,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
@@ -84,6 +85,33 @@ const REQUEST = '5d1e6a1d-0000-4000-8000-0000000000a1';
 const COMMAND = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2f12';
 const TS = '2026-12-12T09:01:07.000Z';
 const TITLE = 'OSINT multi : radar et plaque floutée (speed-trap)';
+
+describe('worker prompt capability', () => {
+  it.each([
+    { capabilities: undefined },
+    { capabilities: [] },
+    { capabilities: ['prompt.source'] },
+    { capabilities: ['orchestrator.tools'] },
+  ])(
+    'refuses a first prompt before provisioning with capabilities $capabilities',
+    ({ capabilities }) => {
+      const decision = decideWorkerPromptSupport(capabilities);
+      expect(decision).toEqual({ allowed: false, code: 'unsupported' });
+      expect(
+        OrchestratorToolResultSchema.parse({
+          status: 'error',
+          error: { code: 'unsupported', message: 'The worker runner lacks orchestrator.prompts.' },
+        }),
+      ).toMatchObject({ status: 'error', error: { code: 'unsupported' } });
+    },
+  );
+
+  it('allows the first prompt only for a runner with orchestrator.prompts', () => {
+    expect(decideWorkerPromptSupport(['prompt.source', 'orchestrator.prompts'])).toEqual({
+      allowed: true,
+    });
+  });
+});
 
 /**
  * Builds a session as a server of this version returns it.
@@ -1867,7 +1895,7 @@ describe('recentWorkerOutput', () => {
     expect(OrchestratorToolResponseSchema.parse(response)).toEqual(response);
   });
 
-  describe('for a worker whose runner does not redact its text as a stream (review of #37)', () => {
+  describe('runner stream redaction', () => {
     const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
     const error: EventBody = {
       type: 'agent.error',
@@ -1961,6 +1989,27 @@ describe('recentWorkerOutput', () => {
       });
       expect(view.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}, keep it.`]);
       expect(view.textOmitted).toBe(false);
+    });
+
+    it('exports no token characters across tool events and synthetic IDs after a restart', () => {
+      for (let at = 1; at < SECRET.length; at++) {
+        const stream = new SecretStream(secrets());
+        const before = stream.push(`The token is ${SECRET.slice(0, at)}`) + stream.pause();
+        const after = stream.push(`${SECRET.slice(at)}, keep it.`) + stream.end();
+        const view = recentWorkerOutput(
+          numbered([
+            turnStart,
+            delta('m-1', before),
+            toolCall('c-1', 'npm test'),
+            delta('m-2', after),
+            turnEnd,
+          ]),
+          { redactor: new SecretRedactor(), streamRedacted: true },
+        );
+        expect(
+          view.entries.filter((item) => item.kind === 'assistant').map((item) => item.text),
+        ).toEqual([`The token is ${REDACTED}`, `${REDACTED}, keep it.`]);
+      }
     });
 
     it('asks for 12,000 characters when no size is given, and takes one', () => {
