@@ -4,6 +4,7 @@ import {
   AUTOMATION_RUN_REASON_STATUS,
   AUTOMATION_RUN_REASONS,
   AutomationApiErrorSchema,
+  AUTOMATION_ERROR_HTTP_STATUS,
   AutomationListQuerySchema,
   AutomationRunListQuerySchema,
   AutomationRunPageSchema,
@@ -13,6 +14,7 @@ import {
   CreateAutomationRequestSchema,
   CronExpressionSchema,
   cronMinIntervalMinutes,
+  hasAutomationRunIntervalElapsed,
   MAX_AUTOMATION_NAME_LENGTH,
   parseCronExpression,
   parseServerMessage,
@@ -162,6 +164,18 @@ describe('the schedule schemas', () => {
   });
 });
 
+describe('minimum interval between run starts', () => {
+  it('measures elapsed time across the Paris spring-forward transition', () => {
+    const schedule = { cron: '0,50 1,3 * * *', timeZone: 'Europe/Paris' };
+    expect(SchedulePreviewRequestSchema.parse({ schedule }).schedule).toEqual(schedule);
+    const lastStartedAt = '2027-03-28T00:50:00.000Z'; // 01:50 CET
+    expect(hasAutomationRunIntervalElapsed(lastStartedAt, '2027-03-28T01:00:00.000Z')).toBe(false); // 03:00 CEST
+    expect(hasAutomationRunIntervalElapsed(lastStartedAt, '2027-03-28T01:04:59.999Z')).toBe(false);
+    expect(hasAutomationRunIntervalElapsed(lastStartedAt, '2027-03-28T01:05:00.000Z')).toBe(true);
+    expect(hasAutomationRunIntervalElapsed(null, TS)).toBe(true);
+  });
+});
+
 describe('automation requests', () => {
   const create = {
     name: ' Nightly triage ',
@@ -234,6 +248,26 @@ describe('automation runs', () => {
     message: null,
     finishedAt: null,
   };
+
+  it('records a scheduled skip and exposes a 409 for a manual run during the minimum interval', () => {
+    const skipped = {
+      ...run,
+      sessionId: null,
+      status: 'skipped',
+      reason: 'minimum_interval',
+      finishedAt: TS,
+    };
+    expect(AutomationRunSchema.parse(skipped)).toEqual(skipped);
+    expect(AUTOMATION_ERROR_HTTP_STATUS.run_too_soon).toBe(409);
+    expect(
+      AutomationApiErrorSchema.parse({
+        statusCode: 409,
+        error: 'Conflict',
+        message: 'A run started less than 15 minutes ago',
+        code: 'run_too_soon',
+      }).code,
+    ).toBe('run_too_soon');
+  });
 
   it('parse at each status with the fields it needs', () => {
     expect(AutomationRunSchema.parse(run)).toEqual(run);

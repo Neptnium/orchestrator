@@ -49,12 +49,11 @@ export const MAX_CUE_BODY_LENGTH: Readonly<Record<CueKind, number>> = {
 /** Schema of a cue name. */
 export const CueNameSchema = z.string().trim().min(1).max(MAX_CUE_NAME_LENGTH);
 
-/** Schema of a cue body, before the check of its kind's length ({@link isValidCueBody}). */
+/** Schema of a cue body, preserving whitespace. The kind sets its length limit. */
 export const CueBodySchema = z
   .string()
-  .trim()
-  .min(1)
   .max(MAX_PROMPT_LENGTH)
+  .refine((value) => value.trim().length > 0, 'Body must not be blank')
   .refine((value) => !value.includes('\0'), 'Body must not contain a NUL character');
 
 /** Schema of a cue description in requests. */
@@ -64,11 +63,11 @@ export const CueDescriptionSchema = z.string().trim().min(1).max(MAX_CUE_DESCRIP
  * Tells whether a body fits a kind of cue.
  *
  * @param kind - The cue's kind.
- * @param body - The cue's body, trimmed.
- * @returns True when it is no longer than {@link MAX_CUE_BODY_LENGTH} for the kind.
+ * @param body - The cue's original body.
+ * @returns True for a valid body within {@link MAX_CUE_BODY_LENGTH} for the kind.
  */
 export function isValidCueBody(kind: CueKind, body: string): boolean {
-  return body.length >= 1 && body.length <= MAX_CUE_BODY_LENGTH[kind];
+  return body.length <= MAX_CUE_BODY_LENGTH[kind] && CueBodySchema.safeParse(body).success;
 }
 
 /** Schema of a cue as the API returns it. */

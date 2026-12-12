@@ -63,6 +63,22 @@ describe('project settings', () => {
     );
   });
 
+  it('gives each parse its own default script lists', () => {
+    const first = ProjectSettingsSchema.parse({});
+    const second = ProjectSettingsSchema.parse({});
+    expect(first.scripts.setup).not.toBe(second.scripts.setup);
+    expect(first.scripts.cleanup).not.toBe(second.scripts.cleanup);
+  });
+
+  it('gives each parse and each role its own default agent', () => {
+    const first = ProjectSettingsSchema.parse({});
+    const second = ProjectSettingsSchema.parse({});
+    expect(first.agents.worker).not.toBe(second.agents.worker);
+    expect(first.agents.orchestrator).not.toBe(second.agents.orchestrator);
+    expect(first.agents.reviewer).not.toBe(second.agents.reviewer);
+    expect(first.agents.worker).not.toBe(first.agents.orchestrator);
+  });
+
   it('refuse a role agent without its four choices, or with an unknown one', () => {
     expect(RoleAgentSchema.safeParse({ ...CLAUDE, model: null, effort: null }).success).toBe(true);
     expect(RoleAgentSchema.safeParse({ driver: 'codex' }).success).toBe(false);

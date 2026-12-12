@@ -24,8 +24,7 @@ import { SessionAgentChoiceSchema } from './project-settings.js';
 export const MAX_AUTOMATIONS_PER_PROJECT = 20;
 
 /**
- * Shortest time between two runs of one automation, in minutes: every run
- * starts a sandbox.
+ * Minimum elapsed minutes between starts of one automation, which each reserve a sandbox.
  */
 export const MIN_AUTOMATION_INTERVAL_MINUTES = 15;
 
@@ -189,12 +188,13 @@ export function parseCronExpression(expression: string): CronParseResult {
 }
 
 /**
- * Finds the shortest time between two runs a schedule allows, on the
+ * Finds the shortest wall-clock gap between two fires a schedule allows, on the
  * minutes and hours of a day.
  *
  * @remarks
  * Conservative: it compares every run of a day with the next one, and the
  * last of a day with the first of the next day, as if every day ran.
+ * The server checks elapsed time separately with {@link hasAutomationRunIntervalElapsed}.
  *
  * @param fields - Fields from {@link parseCronExpression}.
  * @returns The shortest gap, in minutes (1,440 for one run a day).
@@ -234,6 +234,29 @@ export const CronExpressionSchema = z
       });
     }
   });
+
+/**
+ * Checks the elapsed interval before starting another run of an automation.
+ *
+ * @remarks
+ * Use the last admitted run's start and the candidate start, even when the last
+ * run finished. Read and reserve the start atomically with the overlap check.
+ * A skipped run leaves the last admitted start untouched.
+ *
+ * @param previousStartedAt - ISO timestamp of the last admitted start, or null for the first run.
+ * @param startedAt - ISO timestamp of the proposed start.
+ * @returns Whether at least {@link MIN_AUTOMATION_INTERVAL_MINUTES} elapsed or this is the first run.
+ */
+export function hasAutomationRunIntervalElapsed(
+  previousStartedAt: string | null,
+  startedAt: string,
+): boolean {
+  return (
+    previousStartedAt === null ||
+    Date.parse(startedAt) - Date.parse(previousStartedAt) >=
+      MIN_AUTOMATION_INTERVAL_MINUTES * 60_000
+  );
+}
 
 /**
  * Tells whether a name is an IANA time zone this runtime knows.
@@ -322,6 +345,8 @@ export type AutomationRunStatus = z.infer<typeof AutomationRunStatusSchema>;
  * @remarks
  * - `previous_run_active` (skipped): the automation's previous run is still
  *   `starting` or `running`; runs of one automation never overlap;
+ * - `minimum_interval` (skipped): the last admitted run started less than
+ *   {@link MIN_AUTOMATION_INTERVAL_MINUTES} elapsed minutes ago;
  * - `project_archived` (skipped): the project is archived;
  * - `session_not_created` (failed): the session could not be created
  *   (sandbox limit, driver unavailable); `message` says why;
@@ -334,6 +359,7 @@ export type AutomationRunStatus = z.infer<typeof AutomationRunStatusSchema>;
  */
 export const AUTOMATION_RUN_REASONS = [
   'previous_run_active',
+  'minimum_interval',
   'project_archived',
   'session_not_created',
   'session_failed',
@@ -352,6 +378,7 @@ export const AUTOMATION_RUN_REASON_STATUS: Readonly<
   Record<AutomationRunReason, 'skipped' | 'failed' | 'cancelled'>
 > = {
   previous_run_active: 'skipped',
+  minimum_interval: 'skipped',
   project_archived: 'skipped',
   session_not_created: 'failed',
   session_failed: 'failed',
@@ -550,6 +577,7 @@ export type SchedulePreview = z.infer<typeof SchedulePreviewSchema>;
  *   {@link MAX_AUTOMATIONS_PER_PROJECT} automations;
  * - `run_in_progress` (409): a manual run while a run is `starting` or
  *   `running`;
+ * - `run_too_soon` (409): a manual run before the minimum elapsed interval;
  * - `project_archived` (409): a manual run, or enabling an automation, of
  *   an archived project;
  * - `invalid_schedule` (422): the scheduler refuses the time zone or the
@@ -558,6 +586,7 @@ export type SchedulePreview = z.infer<typeof SchedulePreviewSchema>;
 export const AUTOMATION_ERROR_CODES = [
   'limit_reached',
   'run_in_progress',
+  'run_too_soon',
   'project_archived',
   'invalid_schedule',
 ] as const;
@@ -572,6 +601,7 @@ export type AutomationErrorCode = z.infer<typeof AutomationErrorCodeSchema>;
 export const AUTOMATION_ERROR_HTTP_STATUS: Readonly<Record<AutomationErrorCode, number>> = {
   limit_reached: 409,
   run_in_progress: 409,
+  run_too_soon: 409,
   project_archived: 409,
   invalid_schedule: 422,
 };

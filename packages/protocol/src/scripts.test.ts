@@ -88,7 +88,7 @@ describe('project scripts', () => {
       setup: [
         {
           name: null,
-          command: 'pnpm i',
+          command: ' pnpm i ',
           timeLimitMinutes: DEFAULT_SCRIPT_STEP_MINUTES.setup,
           enabled: true,
         },
@@ -340,6 +340,30 @@ describe('script commands', () => {
     const run = { kind: 'session.run_script', cueId: CUE, title: 'Run checks', command: 'x' };
     expect(() => command({ ...run, timeLimitMinutes: 31 })).toThrow();
     expect(() => command({ ...run, command: '', timeLimitMinutes: 5 })).toThrow();
+  });
+
+  it('preserves shell source across step request, attach and cue command parsing', () => {
+    const source = 'touch report\\ ';
+    const scripts = toRunnerScripts(ProjectScriptsSchema.parse({ setup: [{ command: source }] }));
+    expect(
+      command({
+        kind: 'session.attach',
+        name: 'n',
+        driver: 'fake',
+        repoUrl: null,
+        nextSeq: 2,
+        scripts,
+      }),
+    ).toMatchObject({ command: { scripts: { setup: [{ command: source }] } } });
+    expect(
+      command({
+        kind: 'session.run_script',
+        cueId: CUE,
+        title: 'Run checks',
+        command: source,
+        timeLimitMinutes: 5,
+      }),
+    ).toMatchObject({ command: { command: source } });
   });
 
   it('are behind the scripts capability', () => {

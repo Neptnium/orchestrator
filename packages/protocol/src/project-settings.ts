@@ -108,9 +108,9 @@ export const DEFAULT_PROJECT_AGENTS: Readonly<ProjectAgents> = {
  * Nothing here is secret: settings go to the browser with the project.
  */
 export const ProjectSettingsSchema = z.object({
-  agents: ProjectAgentsSchema.default(DEFAULT_PROJECT_AGENTS),
+  agents: ProjectAgentsSchema.prefault({}),
   workerAutomation: SessionAutomationSchema.default(DEFAULT_WORKER_AUTOMATION),
-  scripts: ProjectScriptsSchema.default(NO_PROJECT_SCRIPTS),
+  scripts: ProjectScriptsSchema.prefault({}),
 });
 
 /** A project's settings, see {@link ProjectSettingsSchema}. */

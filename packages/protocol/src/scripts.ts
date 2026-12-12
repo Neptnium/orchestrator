@@ -80,13 +80,12 @@ export const MAX_SCRIPT_TIME_LIMIT_MINUTES = 120;
 
 /**
  * Schema of the command of a step or a command cue: shell text run with
- * `/bin/sh -c` in the workspace. May hold several lines.
+ * `/bin/sh -c` in the workspace. May hold several lines. Whitespace is preserved.
  */
 export const ScriptCommandSchema = z
   .string()
-  .trim()
-  .min(1)
   .max(MAX_SCRIPT_COMMAND_LENGTH)
+  .refine((value) => value.trim().length > 0, 'Command must not be blank')
   .refine((value) => !value.includes('\0'), 'Command must not contain a NUL character');
 
 /**

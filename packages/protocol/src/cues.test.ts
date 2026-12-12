@@ -91,6 +91,13 @@ describe('cues', () => {
     expect(UpdateCueRequestSchema.safeParse({ body: long }).success).toBe(true);
   });
 
+  it('preserves shell source for command cue creation and body-only updates', () => {
+    const body = 'touch report\\ ';
+    expect(CreateCueRequestSchema.parse({ name: 'Run', kind: 'command', body }).body).toBe(body);
+    expect(UpdateCueRequestSchema.parse({ body }).body).toBe(body);
+    expect(UpdateCueRequestSchema.safeParse({ body: ' \t\n' }).success).toBe(false);
+  });
+
   it('answer a run with the command it became, and refuse with a code', () => {
     expect(CueRunAcceptedSchema.parse({ commandId: ID, kind: 'prompt' })).toEqual({
       commandId: ID,

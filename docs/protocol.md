@@ -3419,7 +3419,9 @@ its Cleanup steps, and command cues (see "Cues").
 
 A step has a `name` (`null`: "Step N", its place in the list,
 `scriptStepTitle`), a `command`, a `timeLimitMinutes` and `enabled` (a
-disabled step stays in the list and never runs).
+disabled step stays in the list and never runs). The command must contain
+non-whitespace text. It keeps its original whitespace from the settings
+request through `session.attach`.
 
 **How a run works.** The runner runs `/bin/sh -c <command>` as the agent's
 user, in the workspace, with standard input empty. Its environment is the
@@ -3564,7 +3566,9 @@ the user's message, a `command` cue runs in the session's sandbox.
 
 - Fields: `name` (1 to 100 characters), `kind`, `body` (a prompt of up to
   20,000 characters, or a command of up to 4,000, `isValidCueBody`) and
-  `description` (up to 500, or null). At most 50 cues per project
+  `description` (up to 500, or null). A body must contain non-whitespace
+  text. The request keeps its original whitespace, including escaped spaces
+  in shell commands. At most 50 cues per project
   (`limit_reached`). `GET /api/projects/:id/cues` lists them oldest first.
 - **Running one.** `POST /api/sessions/:id/cues/:cueId/run` (202
   `CueRunAccepted`, `{ commandId, kind }`); the cue must belong to the
@@ -3611,9 +3615,11 @@ sends the user's). The subset (`parseCronExpression`): five fields, minute
 `a-b` or `a-b/step`; no value from two items (`1-5,3` and `0,7` are
 refused, as the scheduler refuses them). Not accepted: seconds, names
 (`MON`, `JAN`), `?`, `L`, `W`, `#`, `n/step`, macros (`@daily`), and an
-expression that never runs (`0 0 31 2 *`). Runs must be at least 15
-minutes apart (`MIN_AUTOMATION_INTERVAL_MINUTES`, checked on the minutes
-and hours with `cronMinIntervalMinutes`): every run starts a sandbox.
+expression that never runs (`0 0 31 2 *`). The cron expression must leave
+at least 15 wall-clock minutes between fires, checked on its minutes and
+hours with `cronMinIntervalMinutes`. Actual starts also require at least
+`MIN_AUTOMATION_INTERVAL_MINUTES` elapsed minutes between them, including
+when a time-zone transition or queue delay brings fires closer together.
 Every expression of the subset is valid for pg-boss 12.41 (it reads cron
 with `cron-parser` 5.10.7, checked over 20,000 random expressions with
 identical fields), and means what it means there: with both the day of
@@ -3629,19 +3635,24 @@ automation of a project that is not archived
 removed when it is disabled, deleted or its project archived. `nextRunAt`
 comes from the scheduler, as does `POST /api/automations/preview`, which
 lists the next times of a schedule before it is saved (`SchedulePreview`,
-up to 10, `previewSchedule`), so the editor shows what will run.
+up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
 
 **Limits.** 20 automations per project (`limit_reached`), a name of 1 to
 100 characters, a prompt of up to 20,000.
 
 **A run** (`AutomationRun`): when the schedule fires (`trigger:
-"schedule"`) or on `POST /api/automations/:id/run` (`manual`), the server
-writes a run `starting` and, in order:
+"schedule"`) or on `POST /api/automations/:id/run` (`manual`), the server:
 
 1. skips it when the project is archived (`project_archived`) or the
    automation's previous run is still `starting` or `running`
    (`previous_run_active`): runs never overlap, and a manual run then
-   answers 409 `run_in_progress`;
+   answers 409 `run_in_progress`. Under the same per-automation lock, compare
+   the prospective start with the last admitted run's `startedAt` using
+   `hasAutomationRunIntervalElapsed`. If the interval has not elapsed,
+   record `skipped` with `minimum_interval` and answer a manual request with
+   409 `run_too_soon`. A skip leaves the last admitted start untouched, and
+   pruning run history must preserve that timestamp. Otherwise reserve the
+   new start by writing the `starting` run before releasing the lock;
 2. creates a worker session of the project: named
    `sessionSlug(name)`, titled with the automation's name, its agent
    `resolveSessionAgent(automation.agent, project worker agent)`. When that
