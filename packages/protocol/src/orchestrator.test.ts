@@ -55,11 +55,14 @@ import {
   parseRunnerMessage,
   parseServerMessage,
   recentWorkerOutput,
+  REDACTED,
   RUNNER_CAPABILITIES,
+  SecretRedactor,
   SESSION_ROLE_LABELS,
   SESSION_ROLES,
   type SessionEvent,
   WORKER_WAITING_REASONS,
+  type WorkerOutputView,
   WorkerWaitingReasonSchema,
   type SessionStatus,
   type SessionSummary,
@@ -909,6 +912,9 @@ const turnEnd: EventBody = {
   payload: { turnId: 't-1', stopReason: 'end_turn', usage: null },
 };
 
+/** A registry without any secret. */
+const NO_SECRETS = new SecretRedactor();
+
 /**
  * Reads the kinds and texts of a worker's output.
  *
@@ -916,16 +922,45 @@ const turnEnd: EventBody = {
  * @param maxChars - Most characters to return.
  * @returns One `[kind, text]` pair per entry.
  */
-function output(bodies: EventBody[], maxChars?: number): [string, string][] {
-  return recentWorkerOutput(numbered(bodies), maxChars).entries.map((item) => [
+function output(
+  bodies: EventBody[],
+  maxChars?: number,
+  redactor: SecretRedactor = NO_SECRETS,
+): [string, string][] {
+  return recentWorkerOutput(numbered(bodies), redactor, maxChars).entries.map((item) => [
     item.kind,
     item.text,
   ]);
 }
 
+/**
+ * Reads a worker's output with a registry that holds no secret.
+ *
+ * @param events - The worker's events.
+ * @param maxChars - Most characters to return.
+ * @returns The output.
+ */
+function read(events: readonly SessionEvent[], maxChars?: number): WorkerOutputView {
+  return recentWorkerOutput(events, NO_SECRETS, maxChars);
+}
+
+/** A value the server knows as a secret, for example a repository token of a worker. */
+const SECRET = 'ghp_0123456789abcdefghij';
+
+/**
+ * Builds a registry that knows {@link SECRET}.
+ *
+ * @returns The redactor.
+ */
+function secrets(): SecretRedactor {
+  const redactor = new SecretRedactor();
+  redactor.add(SECRET);
+  return redactor;
+}
+
 describe('recentWorkerOutput', () => {
   it('is empty for a worker that said nothing', () => {
-    expect(recentWorkerOutput([])).toEqual({ entries: [], truncated: false });
+    expect(read([])).toEqual({ entries: [], truncated: false });
   });
 
   it('tells who wrote a prompt', () => {
@@ -1065,7 +1100,7 @@ describe('recentWorkerOutput', () => {
 
   it('carries the seq and time of the event an entry starts at', () => {
     const events = numbered([prompt('go'), delta('m-1', 'a'), delta('m-1', 'b')]);
-    expect(recentWorkerOutput(events).entries).toEqual([
+    expect(read(events).entries).toEqual([
       { seq: 1, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
       { seq: 2, ts: TS, kind: 'assistant', text: 'ab', truncated: false },
     ]);
@@ -1073,19 +1108,19 @@ describe('recentWorkerOutput', () => {
 
   it('keeps the newest entries within the characters asked for', () => {
     const bodies = [prompt('aaaa'), delta('m-1', 'bbbb'), delta('m-2', 'cccc')];
-    expect(recentWorkerOutput(numbered(bodies), 8)).toEqual({
+    expect(read(numbered(bodies), 8)).toEqual({
       entries: [
         { seq: 2, ts: TS, kind: 'assistant', text: 'bbbb', truncated: false },
         { seq: 3, ts: TS, kind: 'assistant', text: 'cccc', truncated: false },
       ],
       truncated: true,
     });
-    expect(recentWorkerOutput(numbered(bodies), 12).truncated).toBe(false);
+    expect(read(numbered(bodies), 12).truncated).toBe(false);
   });
 
   it('keeps the end of an entry that does not fit, and marks it', () => {
     const bodies = [delta('m-1', 'début '), delta('m-1', 'milieu '), delta('m-1', 'fin.')];
-    expect(recentWorkerOutput(numbered(bodies), 4)).toEqual({
+    expect(read(numbered(bodies), 4)).toEqual({
       entries: [{ seq: 1, ts: TS, kind: 'assistant', text: 'fin.', truncated: true }],
       truncated: false,
     });
@@ -1098,10 +1133,7 @@ describe('recentWorkerOutput', () => {
 
   it('cuts one entry to its own limit, keeping its end', () => {
     const long = `${'x'.repeat(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS)}FIN`;
-    const result = recentWorkerOutput(
-      numbered([delta('m-1', long)]),
-      MAX_ORCHESTRATOR_OUTPUT_CHARS,
-    );
+    const result = read(numbered([delta('m-1', long)]), MAX_ORCHESTRATOR_OUTPUT_CHARS);
     expect(result.entries).toHaveLength(1);
     expect(result.entries[0]?.text).toHaveLength(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS);
     expect(result.entries[0]?.text.endsWith('FIN')).toBe(true);
@@ -1111,13 +1143,11 @@ describe('recentWorkerOutput', () => {
 
   it('never cuts a surrogate pair in half', () => {
     const tree = '\u{1F384}';
-    const result = recentWorkerOutput(numbered([delta('m-1', `a${tree}bc`)]), 3);
+    const result = read(numbered([delta('m-1', `a${tree}bc`)]), 3);
     expect(result.entries[0]?.text).toBe('bc');
-    expect(recentWorkerOutput(numbered([delta('m-1', `a${tree}bc`)]), 4).entries[0]?.text).toBe(
-      `${tree}bc`,
-    );
+    expect(read(numbered([delta('m-1', `a${tree}bc`)]), 4).entries[0]?.text).toBe(`${tree}bc`);
     // Nothing fits one code unit of a pair: the entry is left out, and that is said.
-    expect(recentWorkerOutput(numbered([delta('m-1', tree)]), 1)).toEqual({
+    expect(read(numbered([delta('m-1', tree)]), 1)).toEqual({
       entries: [],
       truncated: true,
     });
@@ -1127,7 +1157,7 @@ describe('recentWorkerOutput', () => {
     const many = Array.from({ length: MAX_ORCHESTRATOR_OUTPUT_ENTRIES + 3 }, (_item, index) =>
       prompt(`p${index}`),
     );
-    const result = recentWorkerOutput(numbered(many), MAX_ORCHESTRATOR_OUTPUT_CHARS);
+    const result = read(numbered(many), MAX_ORCHESTRATOR_OUTPUT_CHARS);
     expect(result.entries).toHaveLength(MAX_ORCHESTRATOR_OUTPUT_ENTRIES);
     expect(result.truncated).toBe(true);
     expect(result.entries[0]?.text).toBe('p3');
@@ -1135,24 +1165,24 @@ describe('recentWorkerOutput', () => {
   });
 
   it('returns nothing for a budget of zero or less, and never more than the limit', () => {
-    expect(recentWorkerOutput(numbered([prompt('go')]), 0)).toEqual({
+    expect(read(numbered([prompt('go')]), 0)).toEqual({
       entries: [],
       truncated: true,
     });
-    expect(recentWorkerOutput(numbered([prompt('go')]), -5)).toEqual({
+    expect(read(numbered([prompt('go')]), -5)).toEqual({
       entries: [],
       truncated: true,
     });
-    expect(recentWorkerOutput([], 0)).toEqual({ entries: [], truncated: false });
+    expect(read([], 0)).toEqual({ entries: [], truncated: false });
     // A budget that is not a number returns nothing, not everything.
-    expect(recentWorkerOutput(numbered([prompt('go')]), Number.NaN)).toEqual({
+    expect(read(numbered([prompt('go')]), Number.NaN)).toEqual({
       entries: [],
       truncated: true,
     });
     const chunk = 'y'.repeat(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS);
     const huge = Array.from({ length: 12 }, (_item, index) => delta(`m-${index}`, chunk));
     for (const budget of [Number.MAX_SAFE_INTEGER, Infinity]) {
-      const result = recentWorkerOutput(numbered(huge), budget);
+      const result = read(numbered(huge), budget);
       const total = result.entries.reduce((sum, item) => sum + item.text.length, 0);
       expect(total).toBe(MAX_ORCHESTRATOR_OUTPUT_CHARS);
       expect(result.truncated).toBe(true);
@@ -1162,14 +1192,225 @@ describe('recentWorkerOutput', () => {
   it('asks for 12,000 characters by default', () => {
     expect(DEFAULT_ORCHESTRATOR_OUTPUT_CHARS).toBe(12_000);
     const chunk = 'z'.repeat(5000);
-    const result = recentWorkerOutput(
-      numbered([delta('m-1', chunk), delta('m-2', chunk), delta('m-3', chunk)]),
-    );
+    const result = read(numbered([delta('m-1', chunk), delta('m-2', chunk), delta('m-3', chunk)]));
     expect(result.entries.map((item) => item.text.length)).toEqual([2000, 5000, 5000]);
   });
 
-  it('returns entries the response schema accepts', () => {
+  it('redacts a secret that spans two chunks of one message (review of #37)', () => {
+    const redactor = secrets();
+    const chunks = [
+      delta('m-1', `The token is ${SECRET.slice(0, 14)}`),
+      delta('m-1', `${SECRET.slice(14)}, keep it.`),
+    ];
+    // Stored chunk by chunk, neither holds the whole value: redacting each event misses it.
+    for (const chunk of chunks) {
+      expect(redactor.redactEventPayload(chunk.type, chunk.payload)).toEqual(chunk.payload);
+    }
+    const result = recentWorkerOutput(numbered(chunks), redactor);
+    expect(result.entries.map((item) => item.text)).toEqual([`The token is ${REDACTED}, keep it.`]);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it('redacts before it cuts, so no half of a secret is left at the cut', () => {
+    const redactor = secrets();
+    const bodies = [
+      delta('m-1', `x${SECRET.slice(0, 12)}`),
+      delta('m-1', `${SECRET.slice(12)} is the token`),
+    ];
+    // Cut first, these 20 characters would start inside the secret.
+    const result = recentWorkerOutput(numbered(bodies), redactor, 20);
+    expect(result.entries).toEqual([
+      { seq: 1, ts: TS, kind: 'assistant', text: 'dacted] is the token', truncated: true },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
+  });
+
+  it('counts the redacted text against the limits: a replacement can be longer than the secret', () => {
+    const short = 'tok_1234';
+    const redactor = new SecretRedactor();
+    redactor.add(short);
+    expect(REDACTED.length).toBeGreaterThan(short.length);
+    const text = short.repeat(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS / short.length);
     const result = recentWorkerOutput(
+      numbered([delta('m-1', text)]),
+      redactor,
+      MAX_ORCHESTRATOR_OUTPUT_CHARS,
+    );
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]?.text).toHaveLength(MAX_ORCHESTRATOR_OUTPUT_ENTRY_CHARS);
+    expect(result.entries[0]?.truncated).toBe(true);
+    expect(result.entries[0]?.text).not.toContain(short);
+    expect(OrchestratorOutputEntrySchema.safeParse(result.entries[0]).success).toBe(true);
+  });
+
+  it('redacts every kind of entry', () => {
+    const error: EventBody = {
+      type: 'agent.error',
+      payload: { turnId: 't-1', message: `Failed with ${SECRET}`, code: null, fatal: false },
+    };
+    expect(
+      output(
+        [
+          prompt(`Use ${SECRET}`),
+          toolCall('c-1', `echo ${SECRET}`),
+          asked('p-1', `Run with ${SECRET}?`),
+          error,
+        ],
+        undefined,
+        secrets(),
+      ),
+    ).toEqual([
+      ['user_prompt', `Use ${REDACTED}`],
+      ['tool', `echo ${REDACTED}`],
+      ['permission', `Run with ${REDACTED}?`],
+      ['error', `Failed with ${REDACTED}`],
+    ]);
+  });
+
+  it('returns a message whole when a secret spans two runs of it that another entry separates', () => {
+    const redactor = secrets();
+    // A prompt queued while the agent writes lands between two chunks of one message.
+    const bodies = [
+      delta('m-1', `The token is ${SECRET.slice(0, 14)}`),
+      prompt('et ensuite ?'),
+      delta('m-1', `${SECRET.slice(14)}, keep it.`),
+    ];
+    const result = recentWorkerOutput(numbered(bodies), redactor);
+    expect(result.entries.map((item) => [item.seq, item.kind, item.text])).toEqual([
+      [1, 'assistant', `The token is ${REDACTED}, keep it.`],
+      [2, 'user_prompt', 'et ensuite ?'],
+    ]);
+    // Neither half is anywhere in the answer.
+    expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 14));
+    expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
+  });
+
+  it('keeps the runs of a message apart when no secret spans them', () => {
+    expect(
+      output(
+        [delta('m-1', 'Avant. '), prompt('et ensuite ?'), delta('m-1', 'Après.')],
+        undefined,
+        secrets(),
+      ),
+    ).toEqual([
+      ['assistant', 'Avant. '],
+      ['user_prompt', 'et ensuite ?'],
+      ['assistant', 'Après.'],
+    ]);
+    // A secret inside one run is redacted there, and the runs stay apart.
+    expect(
+      output(
+        [delta('m-1', `Token ${SECRET}. `), toolCall('c-1', 'Run it'), delta('m-1', 'Done.')],
+        undefined,
+        secrets(),
+      ),
+    ).toEqual([
+      ['assistant', `Token ${REDACTED}. `],
+      ['tool', 'Run it'],
+      ['assistant', 'Done.'],
+    ]);
+  });
+
+  describe('given the last events of a log, not the whole log', () => {
+    const from = (seq: number, bodies: EventBody[]): SessionEvent[] =>
+      bodies.map((body, index) => ({ ...body, seq: seq + index, ts: TS }));
+    const turnStart: EventBody = { type: 'turn.started', payload: { turnId: 't-1' } };
+    const usage: EventBody = {
+      type: 'usage.updated',
+      payload: { driver: 'claude-code', accountLabel: null, planLabel: null, meters: [] },
+    };
+    const tail = `${SECRET.slice(14)} is the end of a token.`;
+
+    it('leaves out the first run of text when it begins the window: its start is missing', () => {
+      const bodies = [
+        delta('m-1', tail),
+        delta('m-1', ' More.'),
+        toolCall('c-1', 'Run it'),
+        delta('m-2', 'Fait.'),
+      ];
+      expect(recentWorkerOutput(from(500, bodies), secrets())).toEqual({
+        entries: [
+          { seq: 502, ts: TS, kind: 'tool', text: 'Run it', truncated: false },
+          { seq: 503, ts: TS, kind: 'assistant', text: 'Fait.', truncated: false },
+        ],
+        truncated: true,
+      });
+      // The same events from seq 1 are a whole log: the run is complete, and kept.
+      expect(recentWorkerOutput(from(1, bodies), secrets()).entries).toHaveLength(3);
+    });
+
+    it('leaves it out too when other events of its turn come before it in the window', () => {
+      // The chunk before these may hold the first half of a secret.
+      for (const before of [
+        usage,
+        toolResult('c-0', 'completed'),
+        prompt('go'),
+        toolCall('c-0', 'x'),
+      ]) {
+        const result = recentWorkerOutput(from(500, [before, delta('m-1', tail)]), secrets());
+        expect(result.entries.map((item) => item.kind)).not.toContain('assistant');
+        expect(result.truncated).toBe(true);
+        expect(JSON.stringify(result)).not.toContain(SECRET.slice(14));
+      }
+    });
+
+    it('keeps the first run when the window holds the start of its turn', () => {
+      expect(
+        recentWorkerOutput(from(500, [prompt('go'), turnStart, delta('m-1', 'ok')]), secrets()),
+      ).toEqual({
+        entries: [
+          { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
+          { seq: 502, ts: TS, kind: 'assistant', text: 'ok', truncated: false },
+        ],
+        truncated: false,
+      });
+    });
+
+    it('only doubts the first run: the messages after it began inside the window', () => {
+      const result = recentWorkerOutput(
+        from(500, [
+          delta('m-1', tail),
+          delta('m-2', 'Deux.'),
+          toolCall('c-1', 'Run'),
+          delta('m-3', 'Trois.'),
+        ]),
+        secrets(),
+      );
+      expect(result.entries.map((item) => item.text)).toEqual(['Deux.', 'Run', 'Trois.']);
+      expect(result.truncated).toBe(true);
+    });
+
+    it('leaves the whole message out when a secret spans its cut run and a later one', () => {
+      // First half in the run whose start is missing, second half after a prompt.
+      const result = recentWorkerOutput(
+        from(500, [
+          delta('m-1', `end of something. Token ${SECRET.slice(0, 14)}`),
+          prompt('et ensuite ?'),
+          delta('m-1', `${SECRET.slice(14)} done.`),
+        ]),
+        secrets(),
+      );
+      expect(result.entries.map((item) => [item.kind, item.text])).toEqual([
+        ['user_prompt', 'et ensuite ?'],
+      ]);
+      expect(result.truncated).toBe(true);
+    });
+
+    it('loses nothing when the window holds no text', () => {
+      expect(
+        recentWorkerOutput(from(500, [prompt('go'), toolCall('c-1', 'Run')]), secrets()),
+      ).toEqual({
+        entries: [
+          { seq: 500, ts: TS, kind: 'user_prompt', text: 'go', truncated: false },
+          { seq: 501, ts: TS, kind: 'tool', text: 'Run', truncated: false },
+        ],
+        truncated: false,
+      });
+    });
+  });
+
+  it('returns entries the response schema accepts', () => {
+    const result = read(
       numbered([prompt('go'), delta('m-1', 'ok'), toolCall('c-1', 'Run'), asked('p-1', 'Allow?')]),
     );
     const response = { op: 'read_worker_output', worker, ...result };

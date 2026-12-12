@@ -565,7 +565,9 @@ describe("today's events, commands and bodies, before the orchestrator agent and
     const worker = (gitReviews.logs['worker-branch-push-pull-request-and-fixes'] ?? []).map((e) =>
       parseSessionEvent(e),
     );
-    const kinds = new Set(recentWorkerOutput(worker).entries.map((entry) => entry.kind));
+    const kinds = new Set(
+      recentWorkerOutput(worker, new SecretRedactor()).entries.map((entry) => entry.kind),
+    );
     expect(kinds).not.toContain('orchestrator_prompt');
     expect(kinds).toContain('automatic_prompt');
   });
@@ -716,11 +718,13 @@ describe('events, messages and bodies of the orchestrator agent and live browser
       );
     expect(answer).toHaveLength(1);
     // The tool read while the worker's permission request (seq 9) still waited.
-    expect(recentWorkerOutput(worker.slice(0, 9))).toEqual({
+    expect(recentWorkerOutput(worker.slice(0, 9), new SecretRedactor())).toEqual({
       entries: answer[0]?.entries,
       truncated: false,
     });
-    expect(recentWorkerOutput(worker).entries.map((entry) => entry.kind)).toEqual([
+    expect(
+      recentWorkerOutput(worker, new SecretRedactor()).entries.map((entry) => entry.kind),
+    ).toEqual([
       'orchestrator_prompt',
       'assistant',
       'tool',
