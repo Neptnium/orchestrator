@@ -140,11 +140,15 @@ export class SessionsService {
         );
       }
       if (request.parentSessionId !== null) {
+        // Key-share lock: a concurrent delete of the parent either commits
+        // first (not found: 404) or waits for this creation (the child's
+        // reference is then cleared by `on delete set null`).
         const parent = await tx
           .selectFrom('sessions')
           .select('project_id')
           .where('id', '=', request.parentSessionId)
           .where('owner_id', '=', actor.id)
+          .forKeyShare()
           .executeTakeFirst();
         if (parent === undefined) throw new NotFoundException('Parent session not found');
         if (parent.project_id !== request.projectId) {

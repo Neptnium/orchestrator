@@ -21,6 +21,7 @@ import {
   type SessionEvent,
   type SessionSummary,
 } from '@app/protocol';
+import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
@@ -384,6 +385,34 @@ describe('sessions in projects', () => {
     expect(await statusOf({ projectId: project.id, parentSessionId: elsewhere.id })).toBe(400);
     await api.json('PATCH', `/api/projects/${project.id}`, { archived: true });
     expect(await statusOf({ projectId: project.id })).toBe(409);
+  });
+
+  it('answers 404, not 500, when the parent is deleted while the child is created', async () => {
+    const parent = await createSession({ name: 'parent' });
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      await client.query('begin');
+      await client.query('delete from sessions where id = $1', [parent.id]);
+      const pending = api.request('POST', '/api/sessions', {
+        name: 'child',
+        parentSessionId: parent.id,
+      });
+      // Commit only once the creation waits on the deleted row's lock.
+      await waitFor(async () => {
+        const { rows } = await client.query<{ waiting: string }>(
+          `select count(*) as waiting from pg_stat_activity
+           where datname = current_database() and pid <> pg_backend_pid()
+             and wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple')`,
+        );
+        return Number(rows[0]?.waiting) > 0 ? true : undefined;
+      }, 'creation waiting on the parent row');
+      await client.query('commit');
+      const response = await pending;
+      expect(response.status, await response.text()).toBe(404);
+    } finally {
+      await client.end();
+    }
   });
 
   it('lists sessions by scope and archive state', async () => {
