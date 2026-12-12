@@ -2722,8 +2722,10 @@ The web app resolves it live without a new stream: it looks each
 keeps current (at most one frame per session per second), and shows
 `spawnedWorkerStatus(session)`: the state of the worker's board card
 ("Working", "Awaiting review", "Needs your input"). A worker missing from
-the stream's list is archived or deleted: the app asks
-`GET /api/sessions/:id` once and shows "Archived", or "Removed" after a 404.
+the stream's list is archived, deleted, or older than the sessions the
+stream lists (it is bounded to the newest 500): the app asks
+`GET /api/sessions/:id` once and shows that state, "Archived", or "Removed"
+after a 404. Such a row is not live.
 
 **A message of the orchestrator** is a prompt whose source names the
 orchestrator session. The worker's first prompt has it too. The chat shows
