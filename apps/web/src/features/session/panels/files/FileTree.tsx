@@ -1,5 +1,13 @@
 import type { WorkspacePath } from '@app/protocol';
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+} from 'react';
 import { cx } from '../../../../ui/cx';
 import { Icon } from '../../../../ui/Icon';
 import { Spinner } from '../../../../ui/Spinner';
@@ -154,6 +162,39 @@ export function FileTree({
     [],
   );
 
+  // Key of the row that has focus, kept when the row is removed under it.
+  const focusedKey = useRef<string | null>(null);
+  const onBlur = (event: FocusEvent<HTMLDivElement>): void => {
+    const next = event.relatedTarget;
+    if (next instanceof Node && treeRef.current?.contains(next) === true) return;
+    if (next !== null) {
+      focusedKey.current = null;
+      return;
+    }
+    // No new target: a press on the page (the row is still there), or the
+    // row was removed. Only the latter keeps the key.
+    const { target } = event;
+    queueMicrotask(() => {
+      if (target.isConnected) focusedKey.current = null;
+    });
+  };
+  // A refresh can replace the focused row (an error row by a loading row, a
+  // loading row by the entries): focus then falls on the page and the keys
+  // leave the tree. Give it to the row that takes its place, unless the
+  // user has moved focus elsewhere meanwhile.
+  useLayoutEffect(() => {
+    const key = focusedKey.current;
+    const tree = treeRef.current;
+    if (key === null || tree === null || rows.some((row) => row.key === key)) return;
+    const current = document.activeElement;
+    if (current !== null && current !== document.body) {
+      if (!tree.contains(current)) focusedKey.current = null;
+      return;
+    }
+    const element = tree.children[activeIndex];
+    if (element instanceof HTMLElement) element.focus();
+  });
+
   const activate = (row: TreeRow): void => {
     if (row.kind === 'error') {
       onRetry(row.parent);
@@ -210,6 +251,7 @@ export function FileTree({
       role="tree"
       aria-label="Workspace files"
       onKeyDown={onKeyDown}
+      onBlur={onBlur}
       className="flex min-h-0 flex-1 flex-col gap-px overflow-auto px-2.5 py-3"
     >
       {rows.map((row, index) => {
@@ -219,6 +261,7 @@ export function FileTree({
           tabIndex: index === activeIndex ? 0 : -1,
           style: { paddingLeft: ROW_INDENT + row.depth * LEVEL_INDENT },
           onFocus: () => {
+            focusedKey.current = row.key;
             setActiveKey(row.key);
           },
           onClick: () => {

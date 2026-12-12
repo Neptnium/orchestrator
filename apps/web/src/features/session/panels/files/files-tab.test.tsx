@@ -615,6 +615,78 @@ describe('Files tab', () => {
     await waitFor(() => row('NOTES.md, new'));
   });
 
+  it('keeps the keyboard in the tree when a refresh replaces the focused row', async () => {
+    openFilesPanel('sleigh-bus', ['challenges']);
+    let fixed = false;
+    let hold: Promise<void> | undefined;
+    const record = workspaceRequests((call) =>
+      call === 'tree?path=challenges' && !fixed ? workspaceError('internal') : undefined,
+    );
+    await renderApp({
+      route: routeOf('sleigh-bus'),
+      respond: async (request) => {
+        const answer = record.respond(request);
+        if (request.searchParams.get('path') === 'infra' && hold !== undefined) await hold;
+        return answer;
+      },
+    });
+    // Enter on a folder's error row: the row becomes a loading row, then the folder's entries.
+    const failed = await waitFor(() =>
+      rows().find((candidate) =>
+        candidate.getAttribute('aria-label')?.startsWith('Could not load this folder'),
+      ),
+    );
+    fixed = true;
+    failed.focus();
+    press(failed, 'Enter');
+    await waitFor(() => row('IDEAS.md, new'));
+    expect(focused()).toBe(row('challenges'));
+    press(focused()!, 'ArrowDown');
+    expect(focused()).toBe(row('forensics_medium_christmas-bauble_qr'));
+
+    // ArrowRight into a folder's loading row, then its listing arrives.
+    let release = (): void => undefined;
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    row('infra')!.focus();
+    press(focused()!, 'ArrowRight');
+    const loading = await waitFor(() => rows().find((r) => r.getAttribute('aria-busy') === 'true'));
+    press(focused()!, 'ArrowRight');
+    expect(focused()).toBe(loading);
+    release();
+    hold = undefined;
+    await waitFor(() => row('ansible'));
+    expect(focused()).toBe(row('infra'));
+    press(focused()!, 'End');
+    expect(focused()).toBe(row('game.toml'));
+  });
+
+  it('leaves focus where the user moved it when the focused row goes away', async () => {
+    openFilesPanel('sleigh-bus');
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await renderApp({
+      route: routeOf('sleigh-bus'),
+      respond: async (request) => {
+        if (request.searchParams.get('path') === 'challenges') await hold;
+        return undefined;
+      },
+    });
+    await waitFor(() => row('challenges'));
+    row('challenges')!.focus();
+    press(focused()!, 'ArrowRight');
+    const loading = await waitFor(() => rows().find((r) => r.getAttribute('aria-busy') === 'true'));
+    press(focused()!, 'ArrowRight');
+    expect(focused()).toBe(loading);
+    filterField().focus();
+    release();
+    await waitFor(() => row('IDEAS.md, new'));
+    expect(focused()).toBe(filterField());
+  });
+
   it('lives in the panel sheet on phones, with the filter above the tree', async () => {
     await renderApp({ route: routeOf('sleigh-bus'), mobile: true });
     click(named<HTMLButtonElement>('button', 'Show the session panel')!);
