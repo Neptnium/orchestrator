@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { TopBarActionProps } from '../../shell/extensions';
 import { Button } from '../../ui/Button';
-import { NewTaskModal } from './NewTaskModal';
+import { ProjectTaskDialog } from './ProjectTaskDialog';
 import { projectQuery } from './queries';
 
 /** Props of {@link ProjectTaskButton}. */
@@ -39,15 +39,13 @@ export function ProjectTaskButton({ projectId }: ProjectTaskButtonProps) {
       >
         Task
       </Button>
-      {project !== undefined && (
-        <NewTaskModal
-          open={open}
-          project={project}
-          onClose={() => {
-            setOpen(false);
-          }}
-        />
-      )}
+      <ProjectTaskDialog
+        open={open}
+        projectId={projectId}
+        onClose={() => {
+          setOpen(false);
+        }}
+      />
     </>
   );
 }

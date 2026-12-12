@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { createRoute } from '@tanstack/react-router';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hasText, named, renderApp, waitFor } from '../../../test/app';
-import { cleanup, click } from '../../../test/dom';
-import { project } from '../../../test/fixtures/v2';
+import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
+import { cleanup, click, focused } from '../../../test/dom';
+import { CREATED_SESSION_ID, project } from '../../../test/fixtures/v2';
 import { shellRoutes } from '../../app/registry';
 import { shellRoute } from '../../app/shell-route';
 import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH } from './paths';
+import { ProjectTaskDialog } from './ProjectTaskDialog';
+import { useProjectBoard } from './use-project-stream';
 
 /*
  * The board and the orchestrator chat are other features' pages. This file
@@ -15,10 +18,42 @@ import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH } from './paths';
  * routes as they are).
  */
 
+/**
+ * Stand-in of the board page: follows the project's stream and has an empty
+ * column's "+ Task", as the board feature will.
+ *
+ * @returns The page.
+ */
+function BoardStandIn() {
+  const { projectId } = boardRoute.useParams();
+  const { board } = useProjectBoard(projectId);
+  const [open, setOpen] = useState(false);
+  return (
+    <main>
+      Board page, {board?.columns.length ?? 0} columns
+      <button
+        type="button"
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        Add a task here
+      </button>
+      <ProjectTaskDialog
+        open={open}
+        projectId={projectId}
+        onClose={() => {
+          setOpen(false);
+        }}
+      />
+    </main>
+  );
+}
+
 const boardRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: PROJECT_BOARD_PATH,
-  component: () => <main>Board page</main>,
+  component: BoardStandIn,
 });
 
 const orchestratorRoute = createRoute({
@@ -39,10 +74,26 @@ describe('project pages of other features', () => {
   it('opens the board from /projects/:projectId once the board route exists', async () => {
     const { router } = await renderApp({ route: `/projects/${project.id}` });
     await waitFor(() => router.state.location.pathname === `/projects/${project.id}/board`);
-    await waitFor(() => hasText('Board page'));
+    await waitFor(() => hasText('Board page, 4 columns'));
     // The project stays selected in the sidebar on its board.
     const link = named<HTMLAnchorElement>('nav a', 'cctf-2');
     expect(link?.getAttribute('aria-current')).toBe('page');
+  });
+
+  it("opens the project's task dialog from a board with only the project id", async () => {
+    const { router, requests } = await renderApp({ route: `/projects/${project.id}/board` });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'));
+    expect(dialog.textContent).toContain('cctf-2');
+    await waitFor(() => focused() === field('Task'));
+    typeInto(field('Task')!, 'Web easy : la hotte du père Noël');
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(requests.find((request) => request.method === 'POST')?.body).toMatchObject({
+      projectId: project.id,
+      role: 'worker',
+      title: 'Web easy : la hotte du père Noël',
+    });
   });
 
   it('shows the orchestrator button once the orchestrator route exists', async () => {

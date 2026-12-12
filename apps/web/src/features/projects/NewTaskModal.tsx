@@ -54,7 +54,7 @@ function driverItems(drivers: readonly DriverInfo[]): MenuItem<AgentDriverId>[] 
 }
 
 /** Props of {@link NewTaskForm}. */
-interface NewTaskFormProps {
+export interface NewTaskFormProps {
   /** Project the worker belongs to. */
   project: Project;
   /** Receives the title input, the dialog's first focus. */
@@ -74,7 +74,7 @@ interface NewTaskFormProps {
  * @param props - Project, title ref, success and cancel handlers.
  * @returns The form.
  */
-function NewTaskForm({ project, titleRef, onCreated, onCancel }: NewTaskFormProps) {
+export function NewTaskForm({ project, titleRef, onCreated, onCancel }: NewTaskFormProps) {
   const queryClient = useQueryClient();
   const hub = useProjectStreamHub();
   const navigate = useNavigate();
