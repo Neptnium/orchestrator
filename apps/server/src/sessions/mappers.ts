@@ -2,6 +2,7 @@ import {
   type AgentDriverId,
   nextSessionActivity,
   type SandboxSummary,
+  SESSION_AUTOMATION_OFF,
   type SessionDetail,
   type SessionSummary,
 } from '@app/protocol';
@@ -39,8 +40,8 @@ export function toSandboxSummary(row: SandboxRow, now = Date.now()): SandboxSumm
  * Converts a `sessions` row to its API shape.
  *
  * @remarks
- * Projects, roles, titles, branches, pins, archives and
- * pull requests are not stored yet: their fields carry the protocol's
+ * Projects, roles, titles, branches, pins, archives, pull requests and
+ * automation toggles are not stored yet: their fields carry the protocol's
  * defaults. The activity is derived from the status alone, and the last
  * activity is the row's last update.
  *
@@ -71,6 +72,7 @@ export function toSessionSummary(row: SessionRow): SessionSummary {
     activity: nextSessionActivity('idle', row.status, null),
     lastActivityAt: row.updated_at.toISOString(),
     pullRequest: null,
+    automation: { ...SESSION_AUTOMATION_OFF },
   };
 }
 

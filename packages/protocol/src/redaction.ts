@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import { MediaTypeSchema, Sha256HexSchema } from './attachments.js';
-import { IdSchema, LocalIdSchema, TimestampSchema } from './common.js';
+import {
+  cutToLength,
+  IdSchema,
+  LocalIdSchema,
+  MIN_SECRET_LENGTH,
+  TimestampSchema,
+} from './common.js';
 import { EventPayloadSchemas, type SessionEventType } from './events.js';
+import { GitShaSchema } from './git.js';
 import { WorkspaceEntryPathSchema, WorkspacePathSchema } from './workspace.js';
 
 /** Text that replaces a redacted secret. */
@@ -9,7 +16,7 @@ export const REDACTED = '[redacted]';
 
 /**
  * Schemas of identifiers and other checked keys in event payloads: ids,
- * timestamps and digests. Their values are kept as they are by
+ * timestamps, digests and commit ids. Their values are kept as they are by
  * {@link SecretRedactor.redactEventPayload}.
  */
 const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
@@ -17,6 +24,7 @@ const IDENTIFIER_SCHEMAS: ReadonlySet<z.ZodType> = new Set<z.ZodType>([
   LocalIdSchema,
   TimestampSchema,
   Sha256HexSchema,
+  GitShaSchema,
 ]);
 
 /**
@@ -55,20 +63,6 @@ function unwrapSchema(schema: z.ZodType): z.ZodType {
 export const REDACTED_MEDIA_TYPE = 'application/octet-stream';
 
 /**
- * Cuts a string to at most `max` UTF-16 code units without leaving half of a
- * surrogate pair at the end.
- *
- * @param text - The string.
- * @param max - Largest length allowed.
- * @returns The string, cut if longer than `max`.
- */
-function cutToLength(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const last = text.charCodeAt(max - 1);
-  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
-}
-
-/**
  * Environment variables that hold credentials. Their values are registered
  * for redaction, and child processes only get the ones they need.
  */
@@ -82,9 +76,6 @@ export const SECRET_ENV_NAMES = [
   'GITHUB_TOKEN',
   'GH_TOKEN',
 ] as const;
-
-/** Values shorter than this are not treated as secrets (too likely to match ordinary text). */
-const MIN_SECRET_LENGTH = 8;
 
 /**
  * Removes known secret values from text and structured data.
@@ -200,8 +191,11 @@ export class SecretRedactor {
    *   by definition;
    * - identifiers ({@link IdSchema}, {@link LocalIdSchema}) are kept: they
    *   are opaque correlation keys (a permission answer names its request and
-   *   option by them); so are timestamps ({@link TimestampSchema}) and
-   *   digests ({@link Sha256HexSchema}), which a rewrite would make invalid;
+   *   option by them); so are timestamps ({@link TimestampSchema}), digests
+   *   ({@link Sha256HexSchema}) and commit ids ({@link GitShaSchema}), which
+   *   a rewrite would make invalid;
+   * - a value with several shapes (a discriminated union, such as a
+   *   prompt's `source`) is redacted by the schema of the shape it has;
    * - a list element with a workspace path ({@link WorkspacePathSchema})
    *   that holds a secret is left out (a rewritten path would no longer
    *   name its file): a `files.changed` entry then only counts in the
@@ -266,6 +260,13 @@ export class SecretRedactor {
       return value
         .filter((item: unknown) => !this.namesSecretPath(element, item))
         .map((item: unknown) => this.redactBySchema(element, item));
+    }
+    if (schema instanceof z.ZodDiscriminatedUnion) {
+      // The value is valid for exactly one option: the one of its discriminator.
+      const option = (schema.options as z.ZodType[]).find(
+        (candidate) => candidate.safeParse(value).success,
+      );
+      if (option !== undefined) return this.redactBySchema(option, value);
     }
     return this.redactDeep(value);
   }

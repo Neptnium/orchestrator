@@ -2,9 +2,11 @@
 
 The source of truth is `packages/protocol/src` (zod schemas); this document
 mirrors it. Every frame and body is JSON. Identifiers named `*Id` that are
-entity ids (`sessionId`, `sandboxId`, `commandId`) are UUIDs; ids chosen by a
-runner or driver (`turnId`, `messageId`, `toolCallId`, `requestId`,
-`optionId`, `planId`, `taskId`, `meterId`) are opaque non-empty strings.
+entity ids (`sessionId`, `sandboxId`, `commandId`, `reviewId`) are UUIDs; ids
+chosen by a runner or driver (`turnId`, `messageId`, `toolCallId`,
+`requestId`, `optionId`, `planId`, `taskId`, `meterId`) are opaque non-empty
+strings. The `requestId` that correlates a request with its answer outside
+the event log (workspace RPC, git credential) is a UUID.
 
 Protocol version: `1` (`PROTOCOL_VERSION`).
 
@@ -32,7 +34,15 @@ sandboxes can run different versions, so the protocol only grows:
 
 `packages/protocol/test/fixtures` keeps events, commands and bodies in their
 earlier shape; `compat.test.ts` checks that they keep parsing, and that
-parsing an earlier event adds nothing to it.
+parsing an earlier event adds nothing to it. Every event type has a stored
+example there (`stored-events-v1.json`, `composer-events-v1.json`,
+`timeline-v1.json`, `git-reviews-v1.json`).
+
+A payload must also stay valid after redaction (see `agent.error` below).
+So a string with a format (a URL, a strict branch name) does not go into an
+event payload unless the redactor keeps it as an identifier: branch names in
+events are plain bounded text, commit ids are identifiers, and no payload
+carries a URL.
 
 ## Session events
 
@@ -78,6 +88,12 @@ A session's history is an append-only list of events, stored in
 | `task.ended`                 | runner | unchanged                              |
 | `files.changed`              | runner | unchanged                              |
 | `usage.updated`              | runner | unchanged                              |
+| `branch.created`             | runner | unchanged                              |
+| `branch.pushed`              | runner | unchanged                              |
+| `pull_request.requested`     | runner | unchanged                              |
+| `pull_request.linked`        | runner | unchanged                              |
+| `pull_request.failed`        | runner | unchanged                              |
+| `review.submitted`           | runner | unchanged                              |
 | `permission.requested`       | runner | waiting_permission                     |
 | `permission.resolved`        | runner | running                                |
 | `turn.completed`             | runner | ready                                  |
@@ -95,6 +111,14 @@ The writer of an event also assigns its `seq`: the server for server events
 (it writes only while no runner owns the session), the runner for the
 others, as for every runner event. The activity state the sidebar shows is
 projected alongside the status, see "Session metadata".
+
+The server never appends to the log of a session a runner owns, so what it
+decides during a session reaches the log through the runner: the server
+stores a command, the runner writes the event and numbers it. That is how a
+prompt has always worked (`session.prompt` gives `user.message`), and how the
+pull request and review events work (see "Branches, pushes and pull
+requests"). What the server learns about a session that ended is kept in its
+own rows only: nothing is appended after a terminal event.
 
 ### Payload examples
 
@@ -170,11 +194,16 @@ the checked-out commit, or `null` for an empty workspace.
 the `POST /api/sessions/:id/prompts` response. The prompt is now **queued**
 (see "Prompt queue"). `attachments` (optional, added with the composer) are
 the files attached to the prompt, copied from the command; absent: none.
+`source` (optional, added with session automation) says where the prompt
+comes from when the user did not type it, copied from the command; absent:
+the user typed it (see "Prompt sources").
 
 ```json
 { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "Add a health check" }
 { "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "Plot this trace",
   "attachments": [ { "id": "5d1e…", "name": "trace.csv", "mediaType": "text/csv", "size": 2048 } ] }
+{ "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f", "text": "The checks of pull request #95 failed on 0a1b2c3: build. Fix them and push.",
+  "source": { "kind": "ci_failure", "pullRequestNumber": 95, "headCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", "attempt": 1, "checks": ["build"] } }
 ```
 
 `prompt.cancelled` (runner, seq from the runner): a queued prompt was
@@ -345,6 +374,104 @@ driver did not report it.
 }
 ```
 
+`branch.created` (runner): written once, when the runner first checked out
+the session's branch (the `branch` of `session.attach`): created from
+`baseBranch` at `baseCommit`, or taken from the remote when it already had
+the branch (`baseCommit` is then its head). `baseBranch` is `null` for the
+repository's default branch, `baseCommit` in a repository without commits.
+
+```json
+{
+  "branch": "orch/speed-trap/root",
+  "baseBranch": "main",
+  "baseCommit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+}
+```
+
+`branch.pushed` (runner): the session's branch moved on the remote after a
+push from the sandbox. `previousCommit` is `null` for the first push;
+`forced` is true when the previous commit is not an ancestor of the new
+head. `commitCount` counts the commits the push added; `commits` lists the
+newest of them, newest first, at most 50 (`MAX_PUSHED_COMMITS`), each with
+the first line of its message cut to 200 characters (`commitSubject`) and
+its author date (`null` when unknown).
+
+```json
+{
+  "branch": "orch/speed-trap/root",
+  "headCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+  "previousCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+  "forced": false,
+  "commitCount": 1,
+  "commits": [
+    {
+      "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+      "subject": "fix(osint_multi_speed-trap_qr): limit the speed flag to 3 attempts",
+      "authoredAt": "2026-12-10T20:13:00.000Z"
+    }
+  ]
+}
+```
+
+`pull_request.requested` (runner): the agent asks to open a pull request for
+the session's branch. `requestId` is chosen by the runner, unique in the
+session; `turnId` and `toolCallId` are `null` outside a turn or a tool call.
+There is no head and no base: the server uses the session's branch and the
+project's default branch. Title at most 256 characters, body 65,536.
+
+```json
+{
+  "requestId": "pr-1",
+  "turnId": "t-1",
+  "toolCallId": "c-9",
+  "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+  "body": "Adds the challenge, its solver and the write-up.",
+  "draft": false
+}
+```
+
+`pull_request.linked` (runner, on a `session.link_pull_request` command): a
+pull request is now linked to the session. `origin` is `agent` (opened on
+the `pull_request.requested` that `requestId` names), `user` (opened on the
+user's request) or `detected` (it already existed on the git host).
+`pull_request.failed` (runner, on a `session.fail_pull_request` command): the
+pull request the agent asked for could not be opened; `code` is one of the
+pull request error codes (see "Opening a pull request").
+
+```json
+{ "commandId": "0190…2e02", "requestId": "pr-1", "origin": "agent", "number": 95,
+  "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+  "draft": false, "headRef": "orch/speed-trap/root", "baseRef": "main" }
+{ "commandId": "0190…2e06", "requestId": "pr-2", "code": "rate_limited",
+  "message": "The git host limits requests; try again later." }
+```
+
+`review.submitted` (runner of a reviewer session): the agent submitted the
+result of a review, during the turn of the prompt whose source is
+`review_request`; `reviewId` comes from that source. `verdict` is `approved`
+or `changes_requested`; a comment has a `path` (relative to the repository
+root, a workspace path), a `line` (`null` for the whole file), a `body` and
+a `severity` (`blocking`, `suggestion`, `nit`). An approval has no
+`blocking` comment. At most 100 comments of 4,000 characters, summary
+10,000. See "Review".
+
+```json
+{
+  "reviewId": "5d1e6a1d-0000-4000-8000-000000000009",
+  "turnId": "t-1",
+  "verdict": "changes_requested",
+  "summary": "The challenge works; two things to fix before merging.",
+  "comments": [
+    {
+      "path": "osint_multi_speed-trap_qr/README.2.md",
+      "line": 14,
+      "body": "The flag format line still says 5 attempts; the challenge allows 3.",
+      "severity": "blocking"
+    }
+  ]
+}
+```
+
 `permission.requested` / `permission.resolved`: the turn blocks until the user
 answers. Option `kind` is one of `allow_once`, `allow_always`, `reject_once`,
 `reject_always`. `source` is `user`, `approval_mode` (allowed by the
@@ -381,9 +508,17 @@ model ids and labels) is cut back to that length after redaction, since
 `[redacted]` can be longer than the secret, so a redacted event always stays
 valid. An attachment media type that contains a secret becomes
 `application/octet-stream` (`REDACTED_MEDIA_TYPE`). Timestamps and SHA-256
-digests are kept as they are. A workspace path is never rewritten (it would
-no longer name its file): a `files.changed` entry whose path or previous
-path holds a secret is left out, and only the totals still count it.
+digests are kept as they are, and so are commit ids. A workspace path is
+never rewritten (it would no longer name its file): a `files.changed` entry
+whose path or previous path holds a secret is left out, and only the totals
+still count it; a `review.submitted` comment whose path holds one is left
+out the same way. A value with several shapes (a prompt's `source`) is
+redacted by the shape it has: its `kind`, ids and commit ids stay, its texts
+(check names, a base branch) are rewritten. Branch names in events are plain
+text, so a redacted one (`orch/[redacted]/root`) stays valid. A git
+credential is registered with the redactor of each process that holds it
+(see "Git credentials"), so one that an agent prints is replaced like any
+other known secret.
 
 ```json
 {
@@ -572,16 +707,25 @@ runner that announced `workspace.rpc`; never stored nor resent.
 
 Every command has `commandId`, `sessionId` and `kind`.
 
-| Kind                    | Extra fields                                                                       | Effect                                                                                                                                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session.attach`        | `name`, `driver`, `repoUrl`, `nextSeq`; optional `model`, `effort`, `approvalMode` | Prepare workspace, start driver with these settings, emit `session.ready`. Use `nextSeq` as the first seq.                                                                                   |
-| `session.prompt`        | `text`; optional `attachments`                                                     | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                                                       |
-| `session.permission`    | `requestId`, `decision`, `optionId`                                                | Resolve a pending permission request (see `choosePermissionOption`).                                                                                                                         |
-| `session.cancel`        | (none)                                                                             | Cancel the running turn only. Queued prompts stay queued and the next one starts after the turn ends.                                                                                        |
-| `session.cancel_prompt` | `promptCommandId`                                                                  | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
-| `session.configure`     | optional `model`, `effort`, `approvalMode`                                         | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
-| `session.detach`        | `reason`                                                                           | Abort startup or cancel the turn, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver and emit `session.detached` last. |
-| `session.stop_task`     | `taskId`                                                                           | Stop a running background task (`task.ended`, status `stopped`, naming the command). Rejected when unknown, ended or not stoppable.                                                          |
+| Kind                        | Extra fields                                                                                               | Effect                                                                                                                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session.attach`            | `name`, `driver`, `repoUrl`, `nextSeq`; optional `model`, `effort`, `approvalMode`, `branch`, `baseBranch` | Prepare workspace, check out the session's branch, start driver with these settings, emit `session.ready`. Use `nextSeq` as the first seq.                                                   |
+| `session.prompt`            | `text`; optional `attachments`, `source`                                                                   | Emit `user.message` (the prompt is queued), run its turn when the previous ones ended.                                                                                                       |
+| `session.permission`        | `requestId`, `decision`, `optionId`                                                                        | Resolve a pending permission request (see `choosePermissionOption`).                                                                                                                         |
+| `session.cancel`            | (none)                                                                                                     | Cancel the running turn only. Queued prompts stay queued and the next one starts after the turn ends.                                                                                        |
+| `session.cancel_prompt`     | `promptCommandId`                                                                                          | Drop a queued prompt (`prompt.cancelled`, reason `user`). Rejected when its turn started or it is unknown.                                                                                   |
+| `session.configure`         | optional `model`, `effort`, `approvalMode`                                                                 | Change the agent settings (absent: unchanged, `null`: default), emit `session.configured`.                                                                                                   |
+| `session.detach`            | `reason`                                                                                                   | Abort startup or cancel the turn, drop queued prompts (`prompt.cancelled`, reason `detached`, from runners with `session.cancel_prompt`), close the driver and emit `session.detached` last. |
+| `session.stop_task`         | `taskId`                                                                                                   | Stop a running background task (`task.ended`, status `stopped`, naming the command). Rejected when unknown, ended or not stoppable.                                                          |
+| `session.link_pull_request` | `requestId`, `origin`, `number`, `title`, `draft`, `headRef`, `baseRef`                                    | Emit `pull_request.linked` and answer the agent's waiting request `requestId` (null: none) with the pull request.                                                                            |
+| `session.fail_pull_request` | `requestId`, `code`, `message`                                                                             | Emit `pull_request.failed` and answer the agent's waiting request with the error.                                                                                                            |
+
+`session.attach.branch` is the session's branch (`workerBranchName`, the
+strict `GitBranchNameSchema`); `baseBranch` the branch to start it from
+(`GitRefNameSchema`, the rules of `git check-ref-format --branch`: a name
+git could read as an option or a revision expression is refused); absent:
+the repository's default branch. A runner without `git.branches` ignores
+both and stays on the cloned branch.
 
 When a `session.cancel` exceeds the runner's cancellation grace period,
 the runner reports fatal `agent.error` (`driver_cancel_timeout`), closes
@@ -607,6 +751,17 @@ the decided kind.
 { "type": "command", "command": { "kind": "session.configure", "commandId": "9e6b…", "sessionId": "0190…2e5f", "effort": "xhigh" } }
 { "type": "command", "command": { "kind": "session.detach", "commandId": "ad50…", "sessionId": "0190…2e5f", "reason": "stop_requested" } }
 { "type": "command", "command": { "kind": "session.stop_task", "commandId": "9e6b…", "sessionId": "0190…2e5f", "taskId": "bg-1" } }
+{ "type": "command", "command": { "kind": "session.attach", "commandId": "6f1c…", "sessionId": "0190…2e5f",
+  "name": "speed-trap", "driver": "claude-code", "repoUrl": "https://github.com/example/cctf-2.git", "nextSeq": 2,
+  "branch": "orch/speed-trap/root", "baseBranch": "main" } }
+{ "type": "command", "command": { "kind": "session.prompt", "commandId": "7a2d…", "sessionId": "0190…2e5f",
+  "text": "The checks of pull request #95 failed on 0a1b2c3: build. Fix them and push.",
+  "source": { "kind": "ci_failure", "pullRequestNumber": 95, "headCommit": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", "attempt": 1, "checks": ["build"] } } }
+{ "type": "command", "command": { "kind": "session.link_pull_request", "commandId": "0190…2e02", "sessionId": "0190…2e5f",
+  "requestId": "pr-1", "origin": "agent", "number": 95, "title": "feat: add Speed Trap", "draft": false,
+  "headRef": "orch/speed-trap/root", "baseRef": "main" } }
+{ "type": "command", "command": { "kind": "session.fail_pull_request", "commandId": "0190…2e06", "sessionId": "0190…2e5f",
+  "requestId": "pr-2", "code": "no_branch", "message": "The branch is not on the git host yet." } }
 ```
 
 ### Capabilities
@@ -630,12 +785,28 @@ resent on every connection):
 | `files.changed`         | writes `files.changed` at the end of turns                                                                       |
 | `usage.updated`         | writes `usage.updated` when its driver reports usage                                                             |
 | `workspace.rpc`         | answers `workspace.request`                                                                                      |
+| `git.credentials`       | gets git's credentials from the server, registers each for redaction and stores none (see "Git credentials")     |
+| `git.branches`          | checks out the `branch` of `session.attach` from `baseBranch`, writes `branch.created` and `branch.pushed`       |
+| `pull_requests`         | writes `pull_request.requested`, handles `session.link_pull_request` and `session.fail_pull_request`             |
+| `prompt.source`         | copies the `source` of `session.prompt` into `user.message`, and always writes `turn.started.commandId`          |
+| `reviews`               | in a reviewer session, checks out the commit of a `review_request` prompt and writes `review.submitted`          |
 
-The current runner announces none, and rejects (`command.reject`)
-`session.configure`, `session.cancel_prompt` and `session.stop_task` if it
-receives them, so a stray one is not resent forever. Event-only
-capabilities tell the UI whether a missing event means "not yet" or "this
-runner never writes it" (for example: usage unknown).
+The current runner announces `session.configure`, `session.cancel_prompt`,
+`approval_modes` and `agent.models`. It rejects (`command.reject`) the
+commands of the capabilities it does not announce (`session.stop_task`,
+`session.link_pull_request`, `session.fail_pull_request`) if it receives
+them, so a stray one is not resent forever. Event-only capabilities tell the
+UI whether a missing event means "not yet" or "this runner never writes it"
+(for example: usage unknown).
+
+What the server does without a capability: it attaches a session whose
+repository needs a credential only to a runner with `git.credentials`; it
+sends `source` only with `prompt.source`, and sends no automatic prompt (a
+fix, review comments, a review request) to a runner without it, so the log
+never shows as the user's a prompt the user did not write; it starts a
+review only with a reviewer runner that announced `reviews`; and without
+`pull_requests` the pull request it opened or found is still linked in its
+own rows, only the timeline has no line for it.
 
 ### Resend rules
 
@@ -710,31 +881,50 @@ of this version accept the new fields and ignore them until the PR named in
 - `SessionSummary` and `SessionDetail` also return the session metadata
   (see "Session metadata"); today with their defaults, the activity derived
   from the status alone and `lastActivityAt` equal to `updatedAt`.
+- `SessionSummary` and `SessionDetail` also return `automation` (see
+  "Session automation"); today every toggle off.
+- `PATCH /api/sessions/:id` (`UpdateSessionRequest`) also takes `automation`,
+  the toggles to change.
 
 ### Planned routes
 
 Contracts defined in `packages/protocol`; each is implemented by a later
 pull request.
 
-| Method and path                                          | Body                                 | Response                                                      |
-| -------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
-| `GET /api/projects`                                      |                                      | `Project[]` (`ProjectListSchema`), by name                    |
-| `POST /api/projects`                                     | `CreateProjectRequest`               | 201 `Project`                                                 |
-| `GET /api/projects/:id`                                  |                                      | `Project`                                                     |
-| `PATCH /api/projects/:id`                                | `UpdateProjectRequest`               | `Project`                                                     |
-| `GET /api/projects/:id/board`                            |                                      | `Board` (`buildBoard`)                                        |
-| `GET /api/projects/:scope/stream`                        |                                      | SSE, see "Project stream"; `:scope` is a project id or `none` |
-| `GET /api/sessions?projectId=&archived=`                 | query: `SessionListQuery`            | `SessionSummary[]`                                            |
-| `PATCH /api/sessions/:id`                                | `UpdateSessionRequest`               | `SessionDetail`                                               |
-| `POST /api/sessions/:id/config`                          | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                     |
-| `DELETE /api/sessions/:id/prompts/:commandId`            |                                      | 202 `{ commandId }`; 409 when the prompt is not queued        |
-| `POST /api/attachments`                                  | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                           |
-| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                       |
-| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                               |
-| `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                         |
-| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below     |
-| `GET /api/usage`                                         |                                      | `UsageReport[]`: the last `usage.updated` per driver          |
-| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments")     | the attachment's bytes, for runners only                      |
+| Method and path                                          | Body                                 | Response                                                                    |
+| -------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
+| `GET /api/projects`                                      |                                      | `Project[]` (`ProjectListSchema`), by name                                  |
+| `POST /api/projects`                                     | `CreateProjectRequest`               | 201 `Project`                                                               |
+| `GET /api/projects/:id`                                  |                                      | `Project`                                                                   |
+| `PATCH /api/projects/:id`                                | `UpdateProjectRequest`               | `Project`                                                                   |
+| `GET /api/projects/:id/board`                            |                                      | `Board` (`buildBoard`)                                                      |
+| `GET /api/projects/:scope/stream`                        |                                      | SSE, see "Project stream"; `:scope` is a project id or `none`               |
+| `GET /api/sessions?projectId=&archived=`                 | query: `SessionListQuery`            | `SessionSummary[]`                                                          |
+| `PATCH /api/sessions/:id`                                | `UpdateSessionRequest`               | `SessionDetail`                                                             |
+| `POST /api/sessions/:id/config`                          | `SessionConfigRequest`               | 202 `{ commandId }` (`session.configure`)                                   |
+| `DELETE /api/sessions/:id/prompts/:commandId`            |                                      | 202 `{ commandId }`; 409 when the prompt is not queued                      |
+| `POST /api/attachments`                                  | the file's bytes (see "Attachments") | 201 `AttachmentRef`                                                         |
+| `GET /api/sessions/:id/workspace/tree?path=`             | query: `WorkspaceTreeQuery`          | `WorkspaceListing`, see "Workspace RPC"                                     |
+| `GET /api/sessions/:id/workspace/file?path=`             | query: `WorkspaceFileQuery`          | `WorkspaceFile`                                                             |
+| `GET /api/sessions/:id/workspace/git`                    |                                      | `WorkspaceGitSummary`                                                       |
+| `POST /api/sessions/:id/tasks/:taskId/stop`              |                                      | 202 `{ commandId }` (`session.stop_task`); 409, see below                   |
+| `GET /api/usage`                                         |                                      | `UsageReport[]`: the last `usage.updated` per driver                        |
+| `GET /api/runner/sessions/:id/attachments/:attachmentId` | runner token (see "Attachments")     | the attachment's bytes, for runners only                                    |
+| `POST /api/runner/sessions/:id/git-credential`           | runner token, `GitCredentialRequest` | `GitCredentialResponse`, for runners only (see "Git credentials")           |
+| `GET /api/sessions/:id/pull-request`                     |                                      | `PullRequestDetail`; 404 when the session has none                          |
+| `POST /api/sessions/:id/pull-request`                    | `OpenPullRequestRequest`             | 201 `PullRequestDetail`, 200 when it existed (see "Opening a pull request") |
+| `GET /api/sessions/:id/reviews`                          |                                      | `SessionReviews`, see "Review"                                              |
+| `POST /api/sessions/:id/reviews`                         | `RequestReviewRequest`               | 201 `ReviewRun`; 409 `ReviewApiError`                                       |
+| `POST /api/reviews/:id/cancel`                           |                                      | `ReviewRun` (cancelled); 409 `already_finished`                             |
+| `POST /api/reviews/:id/deliver`                          |                                      | 202 `{ commandId }`: its comments sent to the worker; 409                   |
+| `PATCH /api/reviews/:id`                                 | `UpdateReviewRequest`                | `ReviewRun`; 409 `not_finished`                                             |
+| `GET /api/notifications?limit=&before=`                  | query: `NotificationListQuery`       | `NotificationList`, see "Notifications"                                     |
+| `POST /api/notifications/read`                           | `MarkNotificationsReadRequest`       | `NotificationCounts`                                                        |
+| `DELETE /api/notifications`                              |                                      | 204: "Clear all"                                                            |
+| `GET /api/notifications/stream`                          |                                      | SSE, see "Notification stream"                                              |
+| `GET /api/push/public-key`                               |                                      | `WebPushPublicKey`                                                          |
+| `POST /api/push/subscriptions`                           | `PushSubscriptionRequest`            | 201 `PushSubscriptionInfo`                                                  |
+| `POST /api/push/unsubscribe`                             | `PushUnsubscribeRequest`             | 204                                                                         |
 
 Example `SessionDetail`:
 
@@ -762,6 +952,12 @@ Example `SessionDetail`:
   "activity": "working",
   "lastActivityAt": "2026-12-10T22:00:05.000Z",
   "pullRequest": null,
+  "automation": {
+    "fixCiFailures": false,
+    "fixReviewComments": false,
+    "archiveOnMerge": false,
+    "autoReview": false
+  },
   "sandbox": {
     "id": "3b4f…0001",
     "status": "running",
@@ -800,6 +996,11 @@ data: {"seq":13,"type":"assistant.delta","payload":{…},"ts":"…"}
 - `status` frames carry a `SessionDetail` snapshot on connect and after
   changes. Updates are coalesced during bursts and while the response is
   blocked. Status frames have no id and are not replayed.
+- `pull-request` frames carry the session's `PullRequestDetail`, or `null`
+  when it has none, and `reviews` frames its `SessionReviews` (see "Pull
+  request" and "Review"). Like `status`: a snapshot on connect and after a
+  change (the server re-reads its rows on a bus signal), no id, never
+  replayed, coalesced. A client that does not know them ignores them.
 - A comment line is sent every 15 s when the stream is idle to keep proxies
   from closing it.
 - The server revalidates the login session before each page of events and
@@ -869,6 +1070,7 @@ parses.
 | `activity`        | `idle`           | Sidebar state, below                                                                         |
 | `lastActivityAt`  | `null`           | `ts` of the last event, or time of the last status change; null only from older servers      |
 | `pullRequest`     | `null`           | `SessionPullRequest`, see "Board"                                                            |
+| `automation`      | all off          | The toggles of "Session automation"                                                          |
 
 `model`, `effort` and `approvalMode` are a projection of `session.created`
 and `session.configured`, so the session shows a change once the runner
@@ -904,7 +1106,8 @@ orchestrator and reviewer sessions have their own views, archived sessions
 are listed under "Archived sessions", project-less sessions have no board.
 Stopped workers stay, so their pull requests stay visible.
 
-The pull request inputs are minimal enums the full GitHub DTOs will reuse:
+The pull request inputs are minimal enums, which the full pull request DTO
+reuses (see "Pull request"; `toSessionPullRequest` maps it onto them):
 
 | Field               | Values                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------- |
@@ -1041,8 +1244,9 @@ A prompt is queued from its `user.message` until the `turn.started` naming
 it (`commandId`), or until a `prompt.cancelled`. Older logs without
 `turn.started.commandId` start prompts in `user.message` order.
 `session.detached` and terminal events empty the queue. `queuedPrompts`
-computes the queue from the events; the composer shows it, and while a turn
-runs its placeholder reads "Next message you send will be queued".
+computes the queue from the events, each prompt with its `source` (null when
+the user typed it); the composer shows it, and while a turn runs its
+placeholder reads "Next message you send will be queued".
 `DELETE /api/sessions/:id/prompts/:commandId` drops a queued prompt
 (`session.cancel_prompt`).
 
@@ -1306,3 +1510,737 @@ model it applies to) and reports the account through `account/read`.
 - `limitReachedAt`: when usage reaches 100 % at its average pace since the
   window started, if that is before the reset ("At this pace you hit the
   limit on Thursday").
+
+## Git credentials
+
+A sandbox never holds a long-lived git secret. When git needs a credential
+(clone, fetch, push), the runner asks the server for one that is valid for
+the session's repository only and for about an hour
+(`packages/protocol/src/git.ts`). Over HTTP, with the runner token, like an
+attachment download:
+
+```
+POST /api/runner/sessions/:sessionId/git-credential     (runnerGitCredentialPath)
+Authorization: Bearer <runner token>
+Content-Type: application/json
+
+{ "requestId": "5d1e…", "operation": "push", "repoUrl": "https://github.com/example/cctf-2.git" }
+```
+
+```json
+{
+  "requestId": "5d1e…",
+  "username": "x-access-token",
+  "token": "<the secret>",
+  "expiresAt": "2026-12-10T23:00:00.000Z"
+}
+```
+
+- `requestId`: a UUID the runner chooses. The answer and the error body echo
+  it; it is what both sides log about a request, never the token.
+- `operation`: `fetch` (clone, fetch, pull: read access to the repository's
+  content) or `push` (write access).
+- `repoUrl`: the repository git asks about, as its credential helper
+  received it (`https`, a domain name, no credentials).
+- `token`: the secret, git's HTTPS password with `username`. 8 to 4,096
+  characters without control characters.
+- `expiresAt`: when the git host stops accepting it.
+
+### Rules
+
+What keeps a credential where it belongs (`decideGitCredential` for rules 2
+to 4):
+
+1. **One route, one caller.** Only a runner token opens the route, never a
+   browser cookie, so the answer cannot reach a browser. It is answered with
+   `Cache-Control: no-store`.
+2. **The session's own sandbox.** The session must be attached to the
+   sandbox of the token; anything else answers `not_found`, whatever the
+   reason. A session that ended answers `session_closed`.
+3. **The session's own repository.** The server issues the credential for
+   the repository of the session row, never for one the request names.
+   `repoUrl` is only compared with it (`sameRepository`: same host, same
+   path without `.git`, case ignored); another repository, another host or a
+   session without repository answers `repository_mismatch`. Git sends a
+   credential to the host it asked about, so this also keeps a credential
+   from ever reaching another host.
+4. **The least access.** `fetch` gets read access to the content. `push`
+   gets write access, and only a worker session that has a branch may ask
+   it (`forbidden` otherwise): an orchestrator or a reviewer never writes to
+   the repository. No credential ever carries a permission on pull requests,
+   workflows or settings: the server opens pull requests itself.
+5. **Short-lived.** The server only answers a credential that stays valid
+   for more than a minute (`GIT_CREDENTIAL_MIN_VALIDITY_MS`), and a runner
+   stops handing one to git at that margin (`isGitCredentialUsable`), then
+   asks again.
+6. **Nowhere else.** `GitCredentialResponseSchema` is the only schema of the
+   protocol with a field for the credential. It is not an event, not a
+   runner command (commands are stored in `runner_commands` and resent) and
+   not a WebSocket message (frames are buffered and can be logged): none of
+   them can carry it.
+7. **Always redactable, never an injection.** A token shorter than the
+   redactor's minimum (`MIN_SECRET_LENGTH`) or with a control character is
+   not a valid answer: git's credential helper protocol is line based, and a
+   line break would let a value add attributes.
+
+### In the runner
+
+- The runner gives the credential to git through a credential helper of its
+  own (`credential.helper`, with `credential.useHttpPath` so git tells the
+  repository), which answers `get` from memory and ignores `store` and
+  `erase`. It builds `repoUrl` as `https://<host>/<path>` from what git gave
+  the helper, and asks nothing for another protocol than `https`.
+- It never writes the credential to a remote URL, git's configuration, a
+  credential store or cache, a file of the volume (`events.jsonl`,
+  `state.json`), an environment variable of the agent's processes, a
+  command line, an event or a log line.
+- It registers the token with its `SecretRedactor` before handing it to
+  git, so the token is replaced by `[redacted]` in every event, log line
+  and frame it sends afterwards. The server registers it when the git host
+  issues it. Both redact, so a token an agent prints never enters the
+  history.
+- It keeps a credential in memory, per session and operation, and reuses it
+  while `isGitCredentialUsable` holds.
+- Git's helper protocol does not say whether git fetches or pushes. A worker
+  session with a branch asks `push` for every operation (write access
+  includes read); any other session asks `fetch`.
+- It waits 30 s for the answer (`GIT_CREDENTIAL_TIMEOUT_MS`). Without one,
+  git goes on without a credential: a public repository still works, as
+  before, and a private one fails with git's own error.
+
+### Errors
+
+`GitCredentialError` bodies: the API error plus `code`, `requestId` (null
+when the server could not read it) and `retryAt` (set for `rate_limited`).
+The message never contains a credential.
+
+| Code                     | HTTP | Meaning                                                          | Ask again    |
+| ------------------------ | ---- | ---------------------------------------------------------------- | ------------ |
+| `unauthorized`           | 401  | missing or invalid runner token                                  | no           |
+| `not_found`              | 404  | no such session, or not attached to the token's sandbox          | no           |
+| `session_closed`         | 410  | the session ended                                                | no           |
+| `repository_mismatch`    | 403  | the request is about another repository, or the session has none | no           |
+| `forbidden`              | 403  | the session may not do this operation, or the git host refuses   | no           |
+| `not_configured`         | 501  | the server has no git host for this repository                   | no           |
+| `repository_unavailable` | 422  | the server's identity on the git host cannot see the repository  | no           |
+| `rate_limited`           | 429  | the git host's rate limit                                        | at `retryAt` |
+| `host_unavailable`       | 502  | the git host failed or did not answer                            | yes          |
+| `internal`               | 500  | anything else                                                    | yes          |
+
+`isRetryableGitCredentialError` gives the last column. The server gets the
+credential from its git host client (`issueRepositoryCredential` with
+`contents: read` or `contents: write`, see [github.md](github.md)) and maps
+its failures (`GitHostError.kind`): `not_configured` as
+is, `not_found` to `repository_unavailable`, `forbidden` as is,
+`rate_limited` as is with `retryAt`, and `unauthorized`, `validation`,
+`server`, `transport` and `timeout` to `host_unavailable`.
+
+### Why HTTP, and what it does not cover
+
+A credential in a runner command would be stored in Postgres and resent on
+every connection; in a WebSocket frame it would sit in send buffers and in
+any frame log, next to events. An HTTP answer is read once by the code that
+asked. The route also works while the WebSocket reconnects, any server
+instance can answer it, and a server that does not know it answers a plain
+404: an answer that is not a `GitCredentialError` body counts as
+`not_configured`.
+
+- **Capability.** `git.credentials`: the runner asks this way and follows
+  the rules above.
+- **Not limited to a branch.** A git host limits a credential to a
+  repository, not to the session's branch: protect the default branch on
+  the host.
+- **Not revoked.** A credential stays valid until it expires, also after its
+  session ended.
+
+## Branches, pushes and pull requests
+
+A worker session works on its own branch, `<branchPrefix>/<slug>/root`
+(`workerBranchName`), pushes it from the sandbox with a git credential, and
+gets one pull request, which the server opens.
+
+1. **Branch.** `session.attach` carries `branch` and `baseBranch`. Once the
+   workspace is ready, a runner with `git.branches` creates the branch from
+   the base, checks it out and writes `branch.created`.
+2. **Push.** The agent commits and pushes with git. The runner notices that
+   the branch moved on the remote and writes `branch.pushed`. Suggested
+   detection: after each `execute` tool result and at the end of each turn,
+   compare `refs/remotes/origin/<branch>` with the commit it last reported
+   (kept in `state.json`), and list the commits in between.
+3. **Pull request, asked by the agent.** The agent uses a tool of the
+   runner; the runner writes `pull_request.requested`. The server handles
+   each request once (by session and `requestId`): it opens a pull request
+   from the session's branch to the project's default branch, or finds that
+   the branch already has an open one, stores it, and stores a
+   `session.link_pull_request` command (origin `agent`, or `detected` when it
+   existed) or a `session.fail_pull_request` command. The runner writes
+   `pull_request.linked` or `pull_request.failed` and gives the tool its
+   answer. The tool waits 60 s (`PULL_REQUEST_REQUEST_TIMEOUT_MS`); a later
+   answer is still written.
+4. **Pull request, asked by the user.** `POST /api/sessions/:id/pull-request`
+   (below). The server opens it during the request, then stores a
+   `session.link_pull_request` command (origin `user`) so the timeline shows
+   it.
+5. **Pull request, found.** When the server finds on the git host an open
+   pull request for the session's branch that it did not open, it links it
+   and stores the same command with origin `detected`.
+
+### Who writes the events
+
+Every event of this flow is written, and numbered, by the runner:
+
+| Event                    | Written when                                                        |
+| ------------------------ | ------------------------------------------------------------------- |
+| `branch.created`         | the runner checked out the session's branch                         |
+| `branch.pushed`          | the runner saw the branch move on the remote                        |
+| `pull_request.requested` | the agent asked through the runner's tool                           |
+| `pull_request.linked`    | the runner applied a `session.link_pull_request` command            |
+| `pull_request.failed`    | the runner applied a `session.fail_pull_request` command            |
+| `user.message` (source)  | the runner accepted a `session.prompt` command that has a `source`  |
+| `review.submitted`       | the agent of a reviewer session submitted through the runner's tool |
+
+The server could not write them itself: it appends to a log only while no
+runner owns the session (ARCHITECTURE.md, "Event log and resend protocol"),
+and all of this happens while one does. So its part travels as a command,
+which is stored, resent until acked and applied once, and the event appears
+when the runner has it.
+
+Two consequences:
+
+- **The rows are the truth, the events are the record.** The server keeps
+  the pull request of a session, its state and the review runs in its own
+  rows, from what the git host says. It never derives them from
+  `branch.pushed` or `pull_request.linked`, which a sandbox writes: those are
+  what the timeline and the Activity section show (a `branch.pushed` may at
+  most make the server read the git host sooner). The two events it does act
+  on are requests, and it checks them against its own state:
+  `pull_request.requested` only ever opens a pull request for the session's
+  own branch, and `review.submitted` only completes a run whose reviewer
+  session is the one that wrote it.
+- **Nothing after the end.** A pull request opened or found for a session
+  that ended, or whose runner did not announce `pull_requests`, is linked in
+  the server's rows and shown in `SessionSummary.pullRequest`; the log gets
+  no event.
+
+### Opening a pull request
+
+`POST /api/sessions/:id/pull-request` with `OpenPullRequestRequest`:
+`title` (trimmed, 1 to 256 characters), `body` (default empty, at most
+65,536) and `draft` (default false). The head is always the session's
+branch and the base the project's default branch: the body cannot name
+another. 201 with the `PullRequestDetail` when opened, 200 when the branch
+already had an open pull request, which is then linked. It also works for a
+session that ended, as long as its branch is on the git host.
+
+Errors are `PullRequestApiError` bodies (the API error plus `code`); the
+same codes are the `code` of `session.fail_pull_request` and
+`pull_request.failed`:
+
+| Code                     | HTTP | Meaning                                                                  |
+| ------------------------ | ---- | ------------------------------------------------------------------------ |
+| `not_configured`         | 501  | the server has no git host for the repository                            |
+| `no_branch`              | 409  | the session has no branch, or the branch is not on the git host yet      |
+| `repository_unavailable` | 422  | the server's identity on the git host cannot see the repository          |
+| `forbidden`              | 403  | the session may not open one (only a worker does), or the host refuses   |
+| `rejected`               | 422  | the git host refused it (no commit between base and head); see `message` |
+| `rate_limited`           | 429  | the git host's rate limit                                                |
+| `host_unavailable`       | 502  | the git host failed or did not answer                                    |
+| `internal`               | 500  | anything else                                                            |
+
+## Pull request
+
+`PullRequestDetail` (`packages/protocol/src/pull-requests.ts`) is what the
+Info panel shows of a session's pull request: `GET
+/api/sessions/:id/pull-request` and the `pull-request` frame of the session
+stream. It is a copy of what the git host says, kept by the server and
+refreshed by it (`syncedAt`); the browser never talks to the git host, and
+the DTO carries links, names and counts, never a credential.
+
+```json
+{
+  "host": "github",
+  "repository": { "owner": "example", "name": "cctf-2" },
+  "number": 95,
+  "url": "https://github.com/example/cctf-2/pull/95",
+  "title": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+  "state": "open",
+  "draft": false,
+  "author": "cctf-maintainer",
+  "head": { "ref": "orch/speed-trap/root", "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22" },
+  "base": { "ref": "main", "sha": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d" },
+  "changedFiles": 50,
+  "additions": 862,
+  "deletions": 0,
+  "commitCount": 3,
+  "commits": [
+    {
+      "sha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+      "subject": "fix(osint_multi_speed-trap_qr): limit the speed flag to 3 attempts",
+      "authoredAt": "2026-12-10T20:13:00.000Z",
+      "authorName": "cctf-maintainer",
+      "url": "https://github.com/example/cctf-2/commit/065ae1e0b01f91b314f59955a4e4d4e80d8edf22"
+    }
+  ],
+  "checks": {
+    "state": "pending",
+    "items": [
+      { "name": "build", "state": "passing", "url": "https://github.com/example/cctf-2/runs/1" },
+      { "name": "ci/legacy", "state": "pending", "url": null }
+    ]
+  },
+  "reviews": {
+    "state": "required",
+    "items": [
+      {
+        "id": "4242",
+        "source": "host",
+        "author": "octocat",
+        "state": "commented",
+        "summary": "Looks promising.",
+        "commitSha": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+        "submittedAt": "2026-12-10T20:30:00.000Z",
+        "url": "https://github.com/example/cctf-2/pull/95#pullrequestreview-4242"
+      }
+    ]
+  },
+  "mergeability": { "state": "unknown", "hostState": "unknown" },
+  "autoFixInProgress": false,
+  "createdAt": "2026-12-10T19:00:00.000Z",
+  "updatedAt": "2026-12-10T21:00:00.000Z",
+  "closedAt": null,
+  "mergedAt": null,
+  "syncedAt": "2026-12-10T21:00:02.000Z"
+}
+```
+
+Every value is explicit: `null` means the git host did not report it.
+Links are `https` only (`HttpsUrlSchema`); the server sends `null` for any
+other URL, since the web app puts them in `href` attributes. At most 250
+commits (oldest first), 200 checks and 100 reviews are listed.
+
+How the server fills it from its git host client (`GitHostProvider`, see
+[github.md](github.md)):
+
+| Field               | From                                                                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`, `draft`    | `pullRequestStateOf({ state, draft })`: an open draft is `draft`, else the host's `open`, `closed` or `merged`; `draft` is the flag      |
+| `commits`           | `listPullRequestCommits`: `sha`, `commitSubject(message)`, `authoredAt`, `authorName`, `url`                                             |
+| `checks.items`      | check runs (`name`, `checkRunState(status, conclusion)`, `url`) and commit statuses (`context`, `commitStatusState(state)`, `targetUrl`) |
+| `checks.state`      | `combineCheckStates` over every check of the head commit, also beyond the listed ones                                                    |
+| `reviews.items`     | the host's reviews (body cut to 2,000 characters), and each completed review run as a `built_in` review (below)                          |
+| `reviews.state`     | `reviewStateOf(items, { headCommit, required })`                                                                                         |
+| `mergeability`      | `state`: `mergeabilityOf({ mergeable, state })`; `hostState`: the host's merge state, which is the reason                                |
+| `autoFixInProgress` | an automatic fix runs, see "Session automation"                                                                                          |
+
+- **A check** is `pending` (queued or running), `passing` (`success`),
+  `skipped` (`skipped`, `neutral`) or `failing` (anything else once
+  completed: `failure`, `cancelled`, `timed_out`, `action_required`, `stale`,
+  and a result the server does not know, which is never a success). The
+  combined state is `none` without checks, `failing` when one failed, else
+  `pending` when one runs, else `passing`. The git host client does not say
+  which checks the repository requires, so every check counts.
+- **A review** is `approved`, `changes_requested`, `commented`, `dismissed`
+  or `pending`. The state of the pull request comes from the latest decision
+  of each reviewer (`decidingReviews`): `changes_requested` when one asks for
+  changes, else `approved` when one approves, else `required`, or `none` when
+  the project needs no review. `commented` and `pending` reviews change
+  nothing, and a `dismissed` one withdraws its author's decision. A completed
+  review run is a review whose `id` is the run's id, `author` the label of
+  its agent's model, `state` its verdict and `commitSha` the commit it
+  reviewed; it counts only while that commit is the head, since the code
+  changed after it. Until project settings say whether a review is needed (a
+  later protocol change), the server uses `required: true`.
+- **Mergeability** is `unknown`, `mergeable` or `conflicting`, with the
+  host's state as its reason (`clean`, `unstable`, `blocked`, `behind`,
+  `conflicting`, `draft`, `unknown`).
+
+**Board.** `toSessionPullRequest(detail)` reduces the DTO to
+`SessionSummary.pullRequest`: `number`, `url`, and the five inputs of
+`deriveBoardPlacement` (`state`, `checks.state`, `reviews.state`,
+`mergeability.state`, `autoFixInProgress`). The server stores both from the
+same reading of the git host, so the card and the panel always agree.
+
+**Merge row.** `mergeReadiness(pullRequest, hostState)` gives the last row of
+the pull request card, the first that applies for an open pull request, in
+the board's order:
+
+| When                                    | State      | Reason              | Label, explanation                                                                       |
+| --------------------------------------- | ---------- | ------------------- | ---------------------------------------------------------------------------------------- |
+| a check failed                          | `blocked`  | `checks_failing`    | Not mergeable yet, "A check failed."                                                     |
+| conflicts                               | `blocked`  | `conflicts`         | Not mergeable, "This branch has conflicts with its base branch."                         |
+| checks running, or mergeability unknown | `checking` |                     | Checking merge readiness, "Waiting for the latest checks and review state."              |
+| a review asked for changes              | `blocked`  | `changes_requested` | Not mergeable yet, "A review requested changes."                                         |
+| a review is required                    | `blocked`  | `review_required`   | Not mergeable yet, "A required review must be completed before this PR can merge."       |
+| the host says `behind`                  | `blocked`  | `behind`            | Not mergeable yet, "The branch must be updated with its base branch first."              |
+| the host says `blocked`                 | `blocked`  | `host_rule`         | Not mergeable yet, "A rule of the repository blocks the merge."                          |
+| otherwise                               | `ready`    |                     | Ready to merge, "All required checks pass and the review is approved." (or what applies) |
+
+A merged, closed or draft pull request gives `merged`, `closed` or `draft`.
+
+## Session automation
+
+Four toggles on a session say what the server does by itself around its
+pull request (`packages/protocol/src/automation.ts`): the "Session controls"
+of the Info panel and the "Auto review" of the Review panel. They live in
+`SessionSummary.automation` and change with `PATCH /api/sessions/:id`
+(`{ "automation": { "archiveOnMerge": true } }`: the toggles named, at least
+one; the others keep their value). `SESSION_AUTOMATION_INFO` has their
+labels and tooltips.
+
+| Toggle              | Label                             | New worker | What the server does when it is on                                                                                            |
+| ------------------- | --------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `fixCiFailures`     | Automatically fix CI failures     | on         | when the checks of the open pull request fail on its head, or it conflicts with its base, sends the worker a prompt to fix it |
+| `fixReviewComments` | Automatically fix review comments | on         | when a review asks for changes (a review run, or a review on the git host), sends the worker its comments                     |
+| `archiveOnMerge`    | Archive on merge                  | off        | when the pull request is merged, archives the session, as `PATCH { "archived": true }` does                                   |
+| `autoReview`        | Auto review                       | off        | starts a review when the pull request opens or becomes ready, and for each new head commit (see "Review")                     |
+
+"New worker" is `DEFAULT_WORKER_AUTOMATION`, what a worker session starts
+with once the server implements automation. In a response every toggle
+defaults to off, so the answer of a server without automation parses
+(`SESSION_AUTOMATION_OFF`), and servers of this version send every toggle
+off. The toggles only matter for a worker session with a pull request.
+
+Rules of the automatic prompts:
+
+- One problem, one prompt: a `ci_failure` prompt per head commit whose
+  checks failed, a `merge_conflict` prompt per time the pull request starts
+  to conflict, and none while an automatic fix is already in progress.
+- At most 3 in a row (`MAX_AUTO_FIX_ATTEMPTS`): `ci_failure` prompts are
+  counted since the checks last passed, `merge_conflict` prompts since the
+  pull request last merged cleanly. After the third the server stops, and
+  the card stays on "Checks failed" or "Not mergeable".
+- Only to a session that has not ended and whose runner announced
+  `prompt.source`. Otherwise nothing is sent; the `ci_failed` notification
+  still tells the user.
+
+### Prompt sources
+
+What the server writes when it acts is a prompt: a `session.prompt` command
+with a `source`, which the runner copies into `user.message`. The text is
+what the agent reads; the source lets the timeline show a line such as "CI
+failed on PR #95" (`promptSourceLabel`) and not a bubble of the user. No
+source means the user typed the prompt.
+
+| `kind`            | Fields                                                          | Sent                                                                     |
+| ----------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `ci_failure`      | `pullRequestNumber`, `headCommit`, `attempt` (1 to 3), `checks` | by "Automatically fix CI failures"; `checks` names up to 20 failing ones |
+| `merge_conflict`  | `pullRequestNumber`, `baseRef`, `attempt` (1 to 3)              | by the same toggle, when the pull request conflicts with its base        |
+| `review_comments` | `pullRequestNumber`, `origin`, `reviewId`, `commentCount`       | the comments of a review that asked for changes (see "Review")           |
+| `review_request`  | `reviewId`, `pullRequestNumber`, `headCommit`                   | to a reviewer session, to start a review run                             |
+
+`review_comments.origin` is `built_in` for a review run (`reviewId` names
+it) or `host` for reviews written on the git host (`reviewId` is null). A
+runner that announced `prompt.source` must know every kind above; a later
+kind needs its own capability, since a runner cannot parse a command whose
+source it does not know.
+
+**Automatic fix in progress.** `SessionPullRequest.autoFixInProgress` is true
+from the `user.message` of a prompt whose source is `ci_failure`,
+`merge_conflict` or `review_comments` until its turn completes, the prompt
+is cancelled, or the session is detached or ends. `activeAutoFix(events)`
+computes it from a log; the server projects it event by event. The board
+then shows `fixing_ci`, `fixing_conflicts` or `fixing_review`. Queued
+prompts carry their source too (`queuedPrompts`).
+
+## Activity
+
+The Activity section of the Info panel is derived, not stored:
+`sessionActivityEntries(events, session)` (`packages/protocol/src/activity.ts`)
+builds its rows from the session's events, which the web app already holds
+for the chat, and from the session for the first row. Each row has a `verb`
+(the label), a `detail` (muted, clipped; may be null) and a time `at`.
+
+| Row                                            | From                                                                          |
+| ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| "Idle", "Working", "Needs your input"…         | the session's `activity`, at `lastActivityAt`; always first (`current: true`) |
+| "Created workspace"                            | the first `workspace.ready`                                                   |
+| "Created branch" + the branch                  | `branch.created`                                                              |
+| "Committed" + the commit's subject             | each commit listed by a `branch.pushed`, at its author date                   |
+| "Opened PR #95", "Linked PR #95"               | `pull_request.linked` (origin `agent` or `user`; `detected`)                  |
+| "Fixing CI failures" + the checks              | `user.message` with a `ci_failure` source                                     |
+| "Resolving conflicts" + the base branch        | `user.message` with a `merge_conflict` source                                 |
+| "Addressing review" + "2 comments"             | `user.message` with a `review_comments` source                                |
+| "Reviewing PR #94"                             | in a reviewer session, `user.message` with a `review_request` source          |
+| "Approved", "Requested changes" + "2 comments" | in a reviewer session, `review.submitted`                                     |
+
+Rows after the first are sorted newest first, at most 50 in all
+(`MAX_ACTIVITY_ENTRIES`). A commit is listed once even when a forced push
+reports it again (same id, or same subject and author date after a rebase);
+its time is the push's when it has no author date or one later than the
+push. What happens on the git host without an event of the session (a
+merge, a review by a person) is not a row: the pull request card shows it.
+
+## Review
+
+A built-in review is done by a session with the `reviewer` role: it reads
+the head commit of a worker's pull request and submits a verdict, a summary
+and comments (`packages/protocol/src/reviews.ts`). One such pass is a
+**review run**, a row the server owns:
+
+```json
+{
+  "id": "5d1e6a1d-0000-4000-8000-000000000009",
+  "sessionId": "0190…2e5f",
+  "reviewerSessionId": "0190…2e60",
+  "pullRequestNumber": 95,
+  "pullRequestTitle": "feat(osint_multi_speed-trap_qr): add Speed Trap motion-blur challenge",
+  "headCommit": "065ae1e0b01f91b314f59955a4e4d4e80d8edf22",
+  "agent": { "driver": "codex", "model": null, "effort": null },
+  "trigger": "auto",
+  "status": "completed",
+  "verdict": "changes_requested",
+  "summary": "The challenge works; two things to fix before merging.",
+  "comments": [
+    {
+      "path": "osint_multi_speed-trap_qr/README.2.md",
+      "line": 14,
+      "body": "The flag format line still says 5 attempts; the challenge allows 3.",
+      "severity": "blocking"
+    }
+  ],
+  "delivery": { "commandId": "0190…2e04", "deliveredAt": "2026-12-10T21:00:00.000Z" },
+  "reason": null,
+  "requestedAt": "2026-12-10T20:30:00.000Z",
+  "startedAt": "2026-12-10T20:30:32.000Z",
+  "endedAt": "2026-12-10T20:58:00.000Z",
+  "archivedAt": null
+}
+```
+
+`sessionId` is the worker session whose pull request is reviewed,
+`reviewerSessionId` the reviewer session (null until it exists), `agent` the
+driver, model and effort the review runs with (null: the driver's
+defaults). `verdict`, `summary` and `comments` are set exactly when the run
+is `completed`. `trigger` is `manual` ("Trigger review"), `rerun` ("Re-run
+review") or `auto` ("Auto review"). `reviewRunLabel` gives the state of the
+summary card: Queued, Reviewing, Approved, Changes requested, Cancelled,
+Failed.
+
+### Lifecycle
+
+```
+requested ──▶ running ──▶ completed
+    │            ├──────▶ cancelled
+    └────────────┴──────▶ failed
+```
+
+| Status      | Means                                                                                                    |
+| ----------- | -------------------------------------------------------------------------------------------------------- |
+| `requested` | the run exists; its reviewer session is being created, or has not started the review prompt yet          |
+| `running`   | the reviewer session started the turn of the review prompt                                               |
+| `completed` | the reviewer submitted its result                                                                        |
+| `cancelled` | stopped on request, or replaced because the pull request got a new head commit, was closed or was merged |
+| `failed`    | the reviewer's turn ended without a result, or the reviewer session could not start, crashed or failed   |
+
+The last three are final (`canTransitionReviewRun`); `reason` then says why
+a run was cancelled or failed.
+
+1. **Request.** The user posts `POST /api/sessions/:id/reviews`, or the
+   server acts for the session's "Auto review" toggle. `decideReviewRequest`
+   decides (below). The server creates the run for the pull request's head
+   commit, with the request's `agent` or the session's reviewer.
+2. **Reviewer session.** The server creates a session with the role
+   `reviewer` in the worker's project, on the same repository and without a
+   branch (a reviewer only ever gets a `fetch` credential), and sets
+   `reviewerSessionId`. It sends it a `session.prompt` whose source is
+   `review_request` (`reviewId`, `pullRequestNumber`, `headCommit`). Only a
+   runner that announced `reviews` gets one.
+3. **Running.** The reviewer session's `turn.started` names that prompt: the
+   run is `running`. Before the turn, the runner fetches `headCommit` and
+   checks it out.
+4. **Submission.** The agent submits through a tool of the runner, which
+   writes `review.submitted` with the `reviewId` of the turn's prompt, once
+   per turn.
+5. **Completion.** The server completes a run with a `review.submitted`
+   only when the event comes from the run's own reviewer session, names the
+   run, and the run is `requested` or `running`. Anything else changes
+   nothing. A reviewer turn that completes without a submission fails the
+   run.
+6. **Afterwards.** The run counts as a `built_in` review of its commit in
+   the pull request's review state (see "Pull request"), a
+   `review_completed` notification is created, and the comments go to the
+   worker (below).
+
+### Starting a review
+
+`POST /api/sessions/:id/reviews` with `RequestReviewRequest`: `rerun`
+(default false) and `agent` (default null: the session's reviewer). 201
+with the `ReviewRun`, or 409 with a `ReviewApiError` (the API error plus
+`code`). `decideReviewRequest` gives the first that applies:
+
+| Case                                                                     | Outcome                           |
+| ------------------------------------------------------------------------ | --------------------------------- |
+| the session has no pull request                                          | `no_pull_request`                 |
+| it is closed or merged                                                   | `pull_request_closed`             |
+| it is a draft, and the automation asks                                   | `pull_request_draft`              |
+| a run of the session is `requested` or `running`                         | `review_in_progress`              |
+| the automation asks, and the head commit already had a run, even failed  | `already_reviewed`                |
+| the user asks, the head commit has a completed run, and `rerun` is false | `already_reviewed`                |
+| the user asks with `rerun`, and the head commit has a completed run      | a run, trigger `rerun`            |
+| otherwise                                                                | a run, trigger `manual` or `auto` |
+
+So the automation tries a head commit once (a review that keeps failing is
+not started again and again), and the user can always ask again after a
+cancelled or failed run. **Auto review**: with `automation.autoReview` on,
+the server asks when the pull request is linked or marked ready and for
+each new head commit; for a new head commit it first cancels a run still in
+progress for the older one.
+
+`GET /api/sessions/:id/reviews` and the `reviews` frame of the session
+stream give `SessionReviews`: `reviewer`, the agent the next run uses when
+the request names none, and `runs`, newest first, at most 50. For a worker
+session these are the runs of its pull request, for a reviewer session the
+runs it performs. `reviewer` is the project's reviewer agent once project
+settings define one (a later protocol change); until then the worker
+session's own driver with its default model and effort.
+
+| Route                           | Effect                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `POST /api/reviews/:id/cancel`  | cancels a run that is not final (the server cancels the reviewer's turn); 409 `already_finished`        |
+| `POST /api/reviews/:id/deliver` | sends the run's comments to the worker now; 409 `not_completed`, `already_delivered`, `session_closed`  |
+| `PATCH /api/reviews/:id`        | `{ "archived": true }` hides a final run ("Archive review"), `false` brings it back; 409 `not_finished` |
+
+Every refusal is a 409 (`REVIEW_ERROR_HTTP_STATUS`) with one of
+`REVIEW_ERROR_CODES`.
+
+### Comments to the worker
+
+A comment has a `path` (relative to the repository root, a workspace path),
+a `line` (1-based, null for the whole file), a `body` (Markdown, at most
+4,000 characters) and a `severity`: `blocking` (must be fixed before the
+merge), `suggestion` (the author may decline) or `nit`. An approval has no
+`blocking` comment; that is the only rule between verdict and comments, and
+one that leaving comments out cannot break (redaction leaves out a comment
+whose path holds a secret).
+
+Comments reach the worker as a prompt: a `session.prompt` whose source is
+`review_comments` (`origin: built_in`, the `reviewId`, `commentCount`). Its
+text carries the summary and each comment with its file, line and severity,
+within the prompt's 20,000 characters (it says how many comments it left
+out when they do not fit). The run's `delivery` then names the prompt
+("2 comments, sent to the agent").
+
+- With "Automatically fix review comments" on, the server sends them as soon
+  as a run completes with `changes_requested`.
+- Otherwise, and for an approval that has comments, the user sends them
+  with `POST /api/reviews/:id/deliver`.
+- Reviews written on the git host are sent the same way by that toggle, with
+  `origin: host` and no `reviewId`.
+
+The review is not written to the git host: posting it there as a pull
+request review needs a write operation the git host client does not have
+yet.
+
+## Notifications
+
+A notification belongs to one user, the owner of the session it is about,
+and is a row the server owns (`packages/protocol/src/notifications.ts`):
+
+```json
+{
+  "id": "9e6b6a1d-0000-4000-8000-000000000001",
+  "type": "review_completed",
+  "title": "Review complete for PR #95",
+  "description": "The reviewer requested 2 changes.",
+  "context": "cctf-2 · OSINT multi : radar et plaque floutée (speed-trap)",
+  "projectId": "7c1d…",
+  "sessionId": "0190…2e5f",
+  "pullRequest": { "number": 95, "url": "https://github.com/example/cctf-2/pull/95" },
+  "readAt": null,
+  "createdAt": "2026-12-10T20:58:01.000Z"
+}
+```
+
+| Type               | Created when (once per)                                                        | Title, description                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `needs_input`      | a session's activity becomes `needs_input` (each time it starts waiting)       | "`<session name>` needs your input", "Your agent is waiting on you to continue."                    |
+| `review_completed` | a review run completes (run)                                                   | "Review complete for PR #94", "The reviewer approved this pull request." or "…requested 2 changes." |
+| `ci_failed`        | the checks of a session's pull request fail (head commit)                      | "CI failed on PR #90", "A check failed. The agent is fixing it." when a fix prompt was sent         |
+| `pr_opened`        | a pull request is opened through the product (pull request; not when detected) | "PR #96 opened", "A worker opened a pull request against main."                                     |
+
+- The texts are written by the server when the notification is created
+  (`notificationText`, `notificationContext`) and never change: a title of
+  at most 200 characters, a description of 500, a context line of 300
+  ("project · session title", null when there is none). They never quote a
+  prompt or a tool output.
+- **Link target** (`notificationTarget`): the pull request's page when the
+  notification has one (the title then shows the "external" icon), else the
+  session; nothing once the session was deleted (`sessionId` null).
+- **Read state**: `readAt`, null while unread.
+- `NOTIFICATION_TYPE_TONES` gives the icon's colour family: orange for
+  needs input, green for review complete, pink for CI failed, blue for PR
+  opened.
+
+| Route                                   | Effect                                                                                                                      |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/notifications?limit=&before=` | `NotificationList`: a page, newest first (default 50, at most 100; `before` is the id of the last one of the previous page) |
+| `POST /api/notifications/read`          | `{ "ids": [...] }` (1 to 100) or `{ "all": true }`, exactly one; answers `NotificationCounts`. Unknown ids are ignored      |
+| `DELETE /api/notifications`             | 204: deletes every notification of the user ("Clear all")                                                                   |
+
+`NotificationList` is `{ notifications, unreadCount, total, hasMore }`.
+`unreadCount` is the bell's badge, `total` the count next to the popover's
+title. The server keeps the newest 500 per user
+(`MAX_STORED_NOTIFICATIONS`).
+
+### Notification stream
+
+`GET /api/notifications/stream` (`text/event-stream`), one per signed-in
+user, keeps the bell live. As on the project stream, the EventBus only
+carries a signal (a user's notifications changed); the server re-reads its
+rows and sends the data. Frames have no id and are never replayed: a client
+that reconnects gets a new `snapshot`. A comment line every 15 s keeps
+proxies from closing the stream.
+
+| Event          | Data                                   | Sent                                                                                        |
+| -------------- | -------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `snapshot`     | `NotificationList` (the newest page)   | first, on every connection; again after a change to many at once (mark all read, clear all) |
+| `notification` | `{ notification, unreadCount, total }` | one notification was created or read; upsert by id                                          |
+
+### Web Push
+
+- `GET /api/push/public-key` answers `{ "publicKey": "B…" }`: the server's
+  VAPID public key (the 65 bytes of the P-256 point in base64url), which the
+  browser passes as `applicationServerKey`. `null` when Web Push is not
+  configured: the app then offers no push. The private key never leaves the
+  server.
+- `POST /api/push/subscriptions` registers the browser's subscription for
+  the user. The body is what `PushSubscription.toJSON()` returns:
+
+  ```json
+  {
+    "endpoint": "https://updates.push.services.mozilla.com/wpush/v2/gAAAA…",
+    "expirationTime": null,
+    "keys": { "p256dh": "B…", "auth": "…" }
+  }
+  ```
+
+  `endpoint` is `https` with a domain name and no credentials; `p256dh` the
+  browser's public key; `auth` its 16-byte authentication secret. 201 with
+  `{ id, createdAt }`: no response ever returns an endpoint or a key. The
+  same endpoint again replaces its keys. The server posts to the endpoint,
+  so it must also refuse one that resolves to a private address.
+
+- `POST /api/push/unsubscribe` with `{ "endpoint": … }` removes it. 204,
+  also when it was not registered.
+
+For each new notification the server pushes one encrypted `PushMessage` to
+every subscription of the user (`toPushMessage`):
+
+```json
+{
+  "notificationId": "9e6b6a1d-0000-4000-8000-000000000001",
+  "type": "review_completed",
+  "title": "Review complete for PR #95",
+  "body": "The reviewer requested 2 changes.",
+  "context": "cctf-2 · OSINT multi : radar et plaque floutée (speed-trap)",
+  "sessionId": "0190…2e5f",
+  "unreadCount": 1
+}
+```
+
+Its texts are cut to 120, 240 and 160 characters and it carries no URL, so
+the message fits the 4 KiB of a push service whatever the characters. The
+service worker shows it, sets the app badge to `unreadCount`, and on click
+opens the app on the session (on the notifications when `sessionId` is
+null). A push service that answers 404 or 410 means the subscription is
+gone: the server deletes it.

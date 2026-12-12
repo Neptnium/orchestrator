@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AgentEffortSchema, ApprovalModeSchema, ModelIdSchema } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
+import { PromptSourceSchema } from './automation.js';
 import {
   AgentDriverIdSchema,
   IdSchema,
@@ -11,6 +12,14 @@ import {
 } from './common.js';
 import { SessionEventSchema } from './events.js';
 import { EventChunkMessageSchema } from './frames.js';
+import { GitRefNameSchema, GitRefTextSchema } from './git.js';
+import { GitBranchNameSchema } from './projects.js';
+import {
+  MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH,
+  MAX_PULL_REQUEST_TITLE_LENGTH,
+  PullRequestErrorCodeSchema,
+  PullRequestLinkOriginSchema,
+} from './pull-requests.js';
 import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from './workspace.js';
 
 /*
@@ -50,6 +59,19 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  * - `usage.updated`: the runner emits `usage.updated` when its driver
  *   reports usage.
  * - `workspace.rpc`: the runner answers `workspace.request` messages.
+ * - `git.credentials`: the runner gets git's credentials from the server
+ *   ({@link runnerGitCredentialPath}) for clone, fetch and push, registers
+ *   each for redaction and stores none. The server attaches a session whose
+ *   repository needs a credential only to such a runner.
+ * - `git.branches`: the runner checks out the `branch` of `session.attach`
+ *   (from `baseBranch`) and emits `branch.created` and `branch.pushed`.
+ * - `pull_requests`: the runner emits `pull_request.requested` and handles
+ *   the `session.link_pull_request` and `session.fail_pull_request`
+ *   commands (`pull_request.linked`, `pull_request.failed`).
+ * - `prompt.source`: the runner copies the `source` of `session.prompt`
+ *   into `user.message`, and always writes `turn.started.commandId`.
+ * - `reviews`: in a reviewer session, the runner emits `review.submitted`
+ *   for a prompt whose source is `review_request`; implies `prompt.source`.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -66,6 +88,11 @@ export const RUNNER_CAPABILITIES = [
   'files.changed',
   'usage.updated',
   'workspace.rpc',
+  'git.credentials',
+  'git.branches',
+  'pull_requests',
+  'prompt.source',
+  'reviews',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -101,6 +128,14 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     effort: AgentEffortSchema.nullable().optional(),
     /** Approval mode to start with; absent: `DEFAULT_APPROVAL_MODE`. */
     approvalMode: ApprovalModeSchema.optional(),
+    /**
+     * The session's branch (`workerBranchName`), to create and check out
+     * once the workspace is ready; absent: stay on the cloned branch. Acted
+     * on by runners announcing `git.branches` (`branch.created`).
+     */
+    branch: GitBranchNameSchema.optional(),
+    /** Branch to start `branch` from; absent: the repository's default branch. */
+    baseBranch: GitRefNameSchema.optional(),
   }),
   z.object({
     ...commandBase,
@@ -108,6 +143,12 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     text: z.string().min(1).max(MAX_PROMPT_LENGTH),
     /** Files attached to the prompt, copied into `user.message`; absent: none. */
     attachments: AttachmentListSchema.optional(),
+    /**
+     * Where the prompt comes from when the user did not type it, copied
+     * into `user.message`; absent: the user typed it. Sent only to runners
+     * announcing `prompt.source`.
+     */
+    source: PromptSourceSchema.optional(),
   }),
   z.object({
     ...commandBase,
@@ -152,6 +193,44 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     kind: z.literal('session.stop_task'),
     /** Id of the task, as in its `task.started`. */
     taskId: LocalIdSchema,
+  }),
+  /**
+   * Tells the runner that a pull request is now linked to the session: the
+   * server opened it (on the agent's `pull_request.requested`, then
+   * `requestId` names it, or on the user's request) or found it on the git
+   * host. The runner writes `pull_request.linked` and gives the agent's
+   * waiting request its answer. Sent only to runners announcing
+   * `pull_requests`.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.link_pull_request'),
+    /** The agent's request this answers, or null. */
+    requestId: LocalIdSchema.nullable(),
+    origin: PullRequestLinkOriginSchema,
+    /** Number of the pull request in its repository. */
+    number: z.int().min(1),
+    title: z.string().max(MAX_PULL_REQUEST_TITLE_LENGTH),
+    draft: z.boolean(),
+    /** Head branch, as the git host reports it. */
+    headRef: GitRefTextSchema,
+    /** Base branch, as the git host reports it. */
+    baseRef: GitRefTextSchema,
+  }),
+  /**
+   * Tells the runner that the pull request its agent asked for could not be
+   * opened. The runner writes `pull_request.failed` and gives the agent's
+   * waiting request the error. Sent only to runners announcing
+   * `pull_requests`.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.fail_pull_request'),
+    /** The agent's request this answers. */
+    requestId: LocalIdSchema,
+    code: PullRequestErrorCodeSchema,
+    /** Reason, for the agent and the user. */
+    message: z.string().max(MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH),
   }),
 ]);
 

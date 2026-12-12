@@ -1,4 +1,5 @@
 import type { AttachmentRef } from './attachments.js';
+import type { PromptSource } from './automation.js';
 import type { SessionEvent } from './events.js';
 
 /** A prompt accepted by the runner whose turn has not started yet. */
@@ -9,6 +10,8 @@ export interface QueuedPromptView {
   text: string;
   /** Attached files; empty when none. */
   attachments: AttachmentRef[];
+  /** Where the prompt comes from when the user did not type it; null: the user typed it. */
+  source: PromptSource | null;
   /** Seq of the `user.message` event. */
   seq: number;
   /** When the runner accepted the prompt. */
@@ -34,11 +37,12 @@ export function queuedPrompts(events: readonly SessionEvent[]): QueuedPromptView
   for (const event of events) {
     switch (event.type) {
       case 'user.message': {
-        const { commandId, text, attachments } = event.payload;
+        const { commandId, text, attachments, source } = event.payload;
         queue.push({
           commandId,
           text,
           attachments: attachments ?? [],
+          source: source ?? null,
           seq: event.seq,
           ts: event.ts,
         });

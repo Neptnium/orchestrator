@@ -1,0 +1,416 @@
+import { describe, expect, it } from 'vitest';
+import {
+  commitSubject,
+  decideGitCredential,
+  GIT_CREDENTIAL_ERROR_CODES,
+  GIT_CREDENTIAL_ERROR_HTTP_STATUS,
+  GIT_CREDENTIAL_MIN_VALIDITY_MS,
+  type GitCredentialSessionInput,
+  GitCommitSummarySchema,
+  GitCredentialErrorSchema,
+  GitCredentialRequestSchema,
+  GitCredentialResponseSchema,
+  GitRefNameSchema,
+  GitRefTextSchema,
+  GitShaSchema,
+  isGitCredentialUsable,
+  isRetryableGitCredentialError,
+  isSafeGitRefName,
+  MAX_COMMIT_SUBJECT_LENGTH,
+  MAX_GIT_CREDENTIAL_LENGTH,
+  MAX_GIT_REF_LENGTH,
+  MIN_SECRET_LENGTH,
+  parseRunnerMessage,
+  parseServerMessage,
+  repositoryKey,
+  runnerGitCredentialPath,
+  sameRepository,
+  SecretRedactor,
+  SESSION_STATUSES,
+} from './index.js';
+
+const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e5f';
+const SHA1 = '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d';
+const SHA256 = `${SHA1}${'0'.repeat(24)}`;
+const REPO = 'https://github.com/octocat/Hello-World.git';
+// A made-up value in the shape of an installation token; not a credential.
+const TOKEN = 'synthetic-installation-token-0001';
+
+describe('commit ids', () => {
+  it.each([
+    [SHA1, true],
+    [SHA256, true],
+    [SHA1.toUpperCase(), false],
+    [SHA1.slice(0, 39), false],
+    [`${SHA1}0`, false],
+    ['065ae1e', false],
+    ['', false],
+    [`${SHA1.slice(0, 39)}g`, false],
+  ])('%j is a commit id: %s', (value, valid) => {
+    expect(GitShaSchema.safeParse(value).success).toBe(valid);
+  });
+});
+
+describe('branch names', () => {
+  it.each([
+    ['main', true],
+    ['orch/elf-run/root', true],
+    ['feature/#123', true],
+    ['release-1.2.x', true],
+    ['déploiement', true],
+    ['a'.repeat(MAX_GIT_REF_LENGTH), true],
+    ['a'.repeat(MAX_GIT_REF_LENGTH + 1), false],
+    ['', false],
+    ['-rf', false],
+    ['--upload-pack=touch /tmp/x', false],
+    ['a b', false],
+    ['a\tb', false],
+    ['a\nb', false],
+    ['a\x7fb', false],
+    ['a..b', false],
+    ['a@{b', false],
+    ['@', false],
+    ['a~1', false],
+    ['a^', false],
+    ['a:b', false],
+    ['a?', false],
+    ['a*', false],
+    ['a[b', false],
+    ['a\\b', false],
+    ['/a', false],
+    ['a/', false],
+    ['a//b', false],
+    ['a/.b', false],
+    ['.a', false],
+    ['a.lock', false],
+    ['a.lock/b', false],
+    ['a.', false],
+  ])('%j is safe to hand to git: %s', (name, safe) => {
+    expect(isSafeGitRefName(name)).toBe(safe);
+    expect(GitRefNameSchema.safeParse(name).success).toBe(safe);
+  });
+
+  it('accepts any non-empty bounded text for display, a redacted name included', () => {
+    expect(GitRefTextSchema.parse('orch/[redacted]/root')).toBe('orch/[redacted]/root');
+    expect(GitRefTextSchema.parse('-rf')).toBe('-rf');
+    expect(GitRefTextSchema.safeParse('').success).toBe(false);
+    expect(GitRefTextSchema.safeParse('a'.repeat(MAX_GIT_REF_LENGTH + 1)).success).toBe(false);
+  });
+});
+
+describe('commit subjects', () => {
+  it('keeps the first line, trimmed', () => {
+    expect(commitSubject('fix: limit attempts\n\nThe answer is a multiple of ten.')).toBe(
+      'fix: limit attempts',
+    );
+    expect(commitSubject('  spaced  \r\nbody')).toBe('spaced');
+    expect(commitSubject('')).toBe('');
+    expect(commitSubject('\nsecond line only')).toBe('');
+  });
+
+  it('cuts a long subject without splitting a surrogate pair', () => {
+    const subject = commitSubject(`${'a'.repeat(MAX_COMMIT_SUBJECT_LENGTH - 1)}😀 tail`);
+    expect(subject).toBe('a'.repeat(MAX_COMMIT_SUBJECT_LENGTH - 1));
+    expect(commitSubject('b'.repeat(500))).toHaveLength(MAX_COMMIT_SUBJECT_LENGTH);
+  });
+
+  it('validates a commit summary', () => {
+    const commit = { sha: SHA1, subject: 'feat: x', authoredAt: '2026-12-10T22:00:00.000Z' };
+    expect(GitCommitSummarySchema.parse(commit)).toEqual(commit);
+    expect(GitCommitSummarySchema.parse({ ...commit, subject: '', authoredAt: null })).toEqual({
+      ...commit,
+      subject: '',
+      authoredAt: null,
+    });
+    expect(GitCommitSummarySchema.safeParse({ ...commit, sha: 'main' }).success).toBe(false);
+    expect(
+      GitCommitSummarySchema.safeParse({
+        ...commit,
+        subject: 'x'.repeat(MAX_COMMIT_SUBJECT_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(GitCommitSummarySchema.safeParse({ ...commit, authoredAt: 'yesterday' }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('repository identity', () => {
+  it.each([
+    ['https://github.com/octocat/Hello-World.git', 'github.com/octocat/hello-world'],
+    ['https://github.com/octocat/Hello-World', 'github.com/octocat/hello-world'],
+    ['https://GitHub.com/Octocat/hello-world/', 'github.com/octocat/hello-world'],
+    ['https://github.com/octocat/Hello-World.git/', 'github.com/octocat/hello-world'],
+    ['https://github.com:443/octocat/Hello-World.GIT', 'github.com/octocat/hello-world'],
+    ['https://git.example.com:8443/group/sub/repo.git', 'git.example.com:8443/group/sub/repo'],
+  ])('%s has the key %s', (url, key) => {
+    expect(repositoryKey(url)).toBe(key);
+  });
+
+  it.each([
+    'http://github.com/octocat/Hello-World.git',
+    'git@github.com:octocat/Hello-World.git',
+    'ssh://git@github.com/octocat/Hello-World.git',
+    'https://user:secret@github.com/octocat/Hello-World.git',
+    'https://token@github.com/octocat/Hello-World.git',
+    'https://github.com/octocat/Hello-World.git?ref=main',
+    'https://github.com/octocat/Hello-World.git#readme',
+    'https://github.com//octocat/Hello-World.git',
+    'https://github.com/',
+    'https://github.com',
+    'not a url',
+    '',
+  ])('%j has no key', (url) => {
+    expect(repositoryKey(url)).toBeNull();
+  });
+
+  it('compares repositories by key, and never equates two hosts', () => {
+    expect(sameRepository(REPO, 'https://github.com/OCTOCAT/hello-world')).toBe(true);
+    expect(sameRepository(REPO, 'https://github.com/octocat/Other.git')).toBe(false);
+    expect(sameRepository(REPO, 'https://github.com/octocat/Hello-World.git/extra')).toBe(false);
+    expect(sameRepository(REPO, 'https://github.com.evil.example/octocat/Hello-World.git')).toBe(
+      false,
+    );
+    expect(sameRepository(REPO, 'https://evil.example/github.com/octocat/Hello-World.git')).toBe(
+      false,
+    );
+    expect(sameRepository(REPO, 'https://github.com:8443/octocat/Hello-World.git')).toBe(false);
+    expect(sameRepository('not a url', 'not a url')).toBe(false);
+    expect(sameRepository(REPO, 'https://github.com/octocat%2FHello-World.git')).toBe(false);
+  });
+});
+
+describe('git credential route', () => {
+  it('builds the path from a session id only', () => {
+    expect(runnerGitCredentialPath(ID)).toBe(`/api/runner/sessions/${ID}/git-credential`);
+    expect(() => runnerGitCredentialPath('../../auth/me')).toThrow();
+    expect(() => runnerGitCredentialPath('')).toThrow();
+  });
+
+  it('validates a request', () => {
+    const request = { requestId: ID, operation: 'push', repoUrl: REPO };
+    expect(GitCredentialRequestSchema.parse(request)).toEqual(request);
+    expect(GitCredentialRequestSchema.parse({ ...request, operation: 'fetch' }).operation).toBe(
+      'fetch',
+    );
+    for (const invalid of [
+      { ...request, operation: 'admin' },
+      { ...request, requestId: 'r1' },
+      { ...request, repoUrl: 'http://github.com/octocat/Hello-World.git' },
+      { ...request, repoUrl: 'https://user:secret@github.com/octocat/Hello-World.git' },
+      { ...request, repoUrl: 'https://127.0.0.1/octocat/Hello-World.git' },
+      { requestId: ID, operation: 'push' },
+      { operation: 'push', repoUrl: REPO },
+    ]) {
+      expect(GitCredentialRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('has no field that selects a repository other than by comparison', () => {
+    const parsed = GitCredentialRequestSchema.parse({
+      requestId: ID,
+      operation: 'fetch',
+      repoUrl: REPO,
+      repository: { owner: 'other', name: 'private' },
+      permissions: { contents: 'write', workflows: 'write' },
+    });
+    expect(Object.keys(parsed).sort()).toEqual(['operation', 'repoUrl', 'requestId']);
+  });
+
+  it('validates a credential', () => {
+    const credential = {
+      requestId: ID,
+      username: 'x-access-token',
+      token: TOKEN,
+      expiresAt: '2026-12-10T23:00:00.000Z',
+    };
+    expect(GitCredentialResponseSchema.parse(credential)).toEqual(credential);
+    for (const invalid of [
+      { ...credential, token: 'x'.repeat(MIN_SECRET_LENGTH - 1) },
+      { ...credential, token: '' },
+      { ...credential, token: 'x'.repeat(MAX_GIT_CREDENTIAL_LENGTH + 1) },
+      { ...credential, token: `${TOKEN}\nhost=evil.example` },
+      { ...credential, token: `${TOKEN}\r` },
+      { ...credential, token: `${TOKEN}\0` },
+      { ...credential, username: '' },
+      { ...credential, username: 'x-access-token\npassword=other' },
+      { ...credential, expiresAt: 'in an hour' },
+      { requestId: ID, username: 'x-access-token', token: TOKEN },
+      { username: 'x-access-token', token: TOKEN, expiresAt: credential.expiresAt },
+    ]) {
+      expect(GitCredentialResponseSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('never accepts a token the redactor would ignore', () => {
+    const shortest = 'x'.repeat(MIN_SECRET_LENGTH);
+    const credential = GitCredentialResponseSchema.parse({
+      requestId: ID,
+      username: 'x-access-token',
+      token: shortest,
+      expiresAt: '2026-12-10T23:00:00.000Z',
+    });
+    const redactor = new SecretRedactor();
+    redactor.add(credential.token);
+    expect(redactor.redact(`remote: https://x-access-token:${shortest}@github.com/o/r`)).toBe(
+      'remote: https://x-access-token:[redacted]@github.com/o/r',
+    );
+  });
+
+  it('is not a WebSocket message: no frame can carry a credential', () => {
+    const response = {
+      type: 'git.credential.response',
+      requestId: ID,
+      username: 'x-access-token',
+      token: TOKEN,
+      expiresAt: '2026-12-10T23:00:00.000Z',
+    };
+    expect(() => parseServerMessage(JSON.stringify(response))).toThrow();
+    expect(() =>
+      parseRunnerMessage(JSON.stringify({ ...response, type: 'git.credential.request' })),
+    ).toThrow();
+  });
+
+  it('maps every error code to an HTTP status', () => {
+    expect(Object.keys(GIT_CREDENTIAL_ERROR_HTTP_STATUS).sort()).toEqual(
+      [...GIT_CREDENTIAL_ERROR_CODES].sort(),
+    );
+    expect(GIT_CREDENTIAL_ERROR_HTTP_STATUS).toMatchObject({
+      unauthorized: 401,
+      not_found: 404,
+      session_closed: 410,
+      repository_mismatch: 403,
+      forbidden: 403,
+      not_configured: 501,
+      rate_limited: 429,
+    });
+    for (const status of Object.values(GIT_CREDENTIAL_ERROR_HTTP_STATUS)) {
+      expect(status).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  it('validates an error body, with its defaults', () => {
+    const body = {
+      statusCode: 429,
+      error: 'Too Many Requests',
+      message: 'Rate limited',
+      code: 'rate_limited',
+    };
+    expect(GitCredentialErrorSchema.parse(body)).toEqual({
+      ...body,
+      requestId: null,
+      retryAt: null,
+    });
+    expect(
+      GitCredentialErrorSchema.parse({
+        ...body,
+        requestId: ID,
+        retryAt: '2026-12-10T23:00:00.000Z',
+      }),
+    ).toMatchObject({ requestId: ID, retryAt: '2026-12-10T23:00:00.000Z' });
+    expect(GitCredentialErrorSchema.safeParse({ ...body, code: 'teapot' }).success).toBe(false);
+    expect(
+      GitCredentialErrorSchema.safeParse({ statusCode: 404, error: 'e', message: 'm' }).success,
+    ).toBe(false);
+  });
+
+  it('retries only what can change by itself', () => {
+    expect(GIT_CREDENTIAL_ERROR_CODES.filter(isRetryableGitCredentialError)).toEqual([
+      'rate_limited',
+      'host_unavailable',
+      'internal',
+    ]);
+  });
+
+  it('stops using a credential before it expires', () => {
+    const now = Date.parse('2026-12-10T22:00:00.000Z');
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    expect(isGitCredentialUsable(at(60 * 60_000), now)).toBe(true);
+    expect(isGitCredentialUsable(at(GIT_CREDENTIAL_MIN_VALIDITY_MS), now)).toBe(true);
+    expect(isGitCredentialUsable(at(GIT_CREDENTIAL_MIN_VALIDITY_MS - 1), now)).toBe(false);
+    expect(isGitCredentialUsable(at(0), now)).toBe(false);
+    expect(isGitCredentialUsable(at(-1000), now)).toBe(false);
+    expect(isGitCredentialUsable(at(1000), now, 0)).toBe(true);
+    expect(isGitCredentialUsable('not a date', now)).toBe(false);
+  });
+});
+
+describe('decideGitCredential', () => {
+  const worker: GitCredentialSessionInput = {
+    status: 'running',
+    role: 'worker',
+    repoUrl: REPO,
+    branch: 'orch/elf-run/root',
+  };
+  const fetch = { operation: 'fetch', repoUrl: REPO } as const;
+  const push = { operation: 'push', repoUrl: REPO } as const;
+
+  it('gives a worker with a branch read access to fetch and write access to push', () => {
+    expect(decideGitCredential(worker, fetch)).toEqual({ allowed: true, access: 'read' });
+    expect(decideGitCredential(worker, push)).toEqual({ allowed: true, access: 'write' });
+  });
+
+  it('accepts the session repository written another way', () => {
+    expect(
+      decideGitCredential(worker, {
+        operation: 'push',
+        repoUrl: 'https://github.com/octocat/hello-world',
+      }),
+    ).toEqual({ allowed: true, access: 'write' });
+  });
+
+  it('refuses another repository, whatever the operation', () => {
+    for (const repoUrl of [
+      'https://github.com/octocat/Private.git',
+      'https://evil.example/octocat/Hello-World.git',
+      'https://github.com.evil.example/octocat/Hello-World.git',
+    ]) {
+      for (const operation of ['fetch', 'push'] as const) {
+        expect(decideGitCredential(worker, { operation, repoUrl })).toEqual({
+          allowed: false,
+          code: 'repository_mismatch',
+        });
+      }
+    }
+  });
+
+  it('refuses a session without a repository', () => {
+    expect(decideGitCredential({ ...worker, repoUrl: null }, fetch)).toEqual({
+      allowed: false,
+      code: 'repository_mismatch',
+    });
+  });
+
+  it('lets only a worker with a branch push', () => {
+    const forbidden = { allowed: false, code: 'forbidden' };
+    expect(decideGitCredential({ ...worker, branch: null }, push)).toEqual(forbidden);
+    expect(decideGitCredential({ ...worker, role: 'reviewer' }, push)).toEqual(forbidden);
+    expect(decideGitCredential({ ...worker, role: 'orchestrator' }, push)).toEqual(forbidden);
+    expect(decideGitCredential({ ...worker, role: 'reviewer' }, fetch)).toEqual({
+      allowed: true,
+      access: 'read',
+    });
+    expect(decideGitCredential({ ...worker, role: 'orchestrator', branch: null }, fetch)).toEqual({
+      allowed: true,
+      access: 'read',
+    });
+  });
+
+  it('gives nothing to a session that ended, and decides for every other status', () => {
+    for (const status of SESSION_STATUSES) {
+      const ended = status === 'stopped' || status === 'crashed' || status === 'failed';
+      expect(decideGitCredential({ ...worker, status }, push)).toEqual(
+        ended ? { allowed: false, code: 'session_closed' } : { allowed: true, access: 'write' },
+      );
+    }
+  });
+
+  it('reports the closed session before the repository', () => {
+    expect(
+      decideGitCredential(
+        { ...worker, status: 'stopped' },
+        { operation: 'fetch', repoUrl: 'https://github.com/octocat/Private.git' },
+      ),
+    ).toEqual({ allowed: false, code: 'session_closed' });
+  });
+});

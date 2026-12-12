@@ -2,24 +2,32 @@
  * Shared protocol of the orchestrator: naming constants, session events,
  * session and sandbox statuses, runner ↔ server messages, REST DTOs,
  * projects, the board, the project stream, the composer's settings, the
- * rich timeline, the workspace RPC and usage meters.
+ * rich timeline, the workspace RPC, usage meters, git credentials, pull
+ * requests, session automation, the activity timeline, reviews and
+ * notifications.
  *
  * @packageDocumentation
  */
+export * from './activity.js';
 export * from './agent.js';
 export * from './api.js';
 export * from './approval.js';
 export * from './attachments.js';
+export * from './automation.js';
 export * from './board.js';
 export * from './common.js';
 export * from './events.js';
 export * from './frames.js';
+export * from './git.js';
 export * from './naming.js';
+export * from './notifications.js';
 export * from './permission.js';
 export * from './project-stream.js';
 export * from './projects.js';
 export * from './prompt-queue.js';
+export * from './pull-requests.js';
 export * from './redaction.js';
+export * from './reviews.js';
 export * from './runner.js';
 export * from './session-meta.js';
 export * from './status.js';

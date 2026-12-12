@@ -7,6 +7,7 @@ import {
   ModelIdSchema,
 } from './agent.js';
 import { AttachmentListSchema } from './attachments.js';
+import { PromptSourceSchema } from './automation.js';
 import {
   AgentDriverIdSchema,
   IdSchema,
@@ -14,6 +15,20 @@ import {
   SeqSchema,
   TimestampSchema,
 } from './common.js';
+import {
+  GitCommitSummarySchema,
+  GitRefTextSchema,
+  GitShaSchema,
+  MAX_PUSHED_COMMITS,
+} from './git.js';
+import {
+  MAX_PULL_REQUEST_BODY_LENGTH,
+  MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH,
+  MAX_PULL_REQUEST_TITLE_LENGTH,
+  PullRequestErrorCodeSchema,
+  PullRequestLinkOriginSchema,
+} from './pull-requests.js';
+import { consistentReviewResult, reviewResultShape } from './reviews.js';
 import {
   ChangedFileSchema,
   consistentFilesChanged,
@@ -41,6 +56,12 @@ import { usageSnapshotShape } from './usage.js';
  * `.default()`: the server compares a resent event with the stored JSON as
  * is, and a default would make an event stored before the field existed
  * differ from its parsed resend (a false `seq_conflict`).
+ *
+ * Redaction: a payload must stay valid once `SecretRedactor` replaced a
+ * known secret in its free-form text. So a string with a format (a URL, a
+ * strict branch name) does not belong in a payload unless the redactor
+ * keeps it as an identifier: branch names here are plain text
+ * (`GitRefTextSchema`), and no payload carries a URL.
  */
 
 /**
@@ -137,6 +158,12 @@ export const EventPayloadSchemas = {
     text: z.string(),
     /** Files attached to the prompt; absent: none. */
     attachments: AttachmentListSchema.optional(),
+    /**
+     * Where the prompt comes from when the user did not type it (an
+     * automatic fix, review comments, a review request), copied from the
+     * command; absent: the user typed it.
+     */
+    source: PromptSourceSchema.optional(),
   }),
   /**
    * Written by the runner when a queued prompt is dropped before its turn
@@ -289,6 +316,112 @@ export const EventPayloadSchemas = {
    * written whenever it differs from the last one written for the session.
    */
   'usage.updated': z.object(usageSnapshotShape),
+  /**
+   * Written by the runner once, when it first checked out the session's
+   * branch (the `branch` of `session.attach`): created from `baseBranch` at
+   * `baseCommit`, or taken from the remote when it already had the branch
+   * (`baseCommit` is then its head).
+   */
+  'branch.created': z.object({
+    /** The session's branch. */
+    branch: GitRefTextSchema,
+    /** Branch it starts from, or null for the repository's default. */
+    baseBranch: GitRefTextSchema.nullable(),
+    /** Commit it starts from, or null in a repository without commits. */
+    baseCommit: GitShaSchema.nullable(),
+  }),
+  /**
+   * Written by the runner when it sees that the session's branch moved on
+   * the remote after a push from the sandbox. `commitCount` counts the
+   * commits the push added (reachable from `headCommit` and not from
+   * `previousCommit`, or not from the base for a first push); `commits`
+   * lists the newest of them, newest first.
+   */
+  'branch.pushed': z
+    .object({
+      branch: GitRefTextSchema,
+      /** Commit the branch points at on the remote now. */
+      headCommit: GitShaSchema,
+      /** Commit it pointed at before, or null for the first push. */
+      previousCommit: GitShaSchema.nullable(),
+      /** True when `previousCommit` is not an ancestor of `headCommit` (a forced push). */
+      forced: z.boolean(),
+      commitCount: z.int().min(0),
+      commits: z.array(GitCommitSummarySchema).max(MAX_PUSHED_COMMITS),
+    })
+    .refine(
+      (push) => push.commitCount >= push.commits.length,
+      'commitCount smaller than the listed commits',
+    ),
+  /**
+   * Written by the runner when the agent asks to open a pull request for
+   * the session's branch (through the runner's tool). The server opens it
+   * and answers with a `session.link_pull_request` or
+   * `session.fail_pull_request` command naming `requestId`. The request
+   * cannot name a head or a base: the server uses the session's branch and
+   * the project's default branch.
+   */
+  'pull_request.requested': z.object({
+    /** Id of the request, chosen by the runner, unique in the session. */
+    requestId: LocalIdSchema,
+    /** Turn the agent asked in, or null. */
+    turnId: LocalIdSchema.nullable(),
+    /** Tool call that asked, or null. */
+    toolCallId: LocalIdSchema.nullable(),
+    title: z.string().min(1).max(MAX_PULL_REQUEST_TITLE_LENGTH),
+    /** Description (Markdown); may be empty. */
+    body: z.string().max(MAX_PULL_REQUEST_BODY_LENGTH),
+    draft: z.boolean(),
+  }),
+  /**
+   * Written by the runner when it applied a `session.link_pull_request`
+   * command: a pull request is now linked to the session. The record of the
+   * timeline only: the server keeps the link, and the pull request's page
+   * and state, in its own rows (`SessionSummary.pullRequest`).
+   */
+  'pull_request.linked': z.object({
+    /** The `session.link_pull_request` command applied. */
+    commandId: IdSchema,
+    /** The agent's request this answers, or null. */
+    requestId: LocalIdSchema.nullable(),
+    origin: PullRequestLinkOriginSchema,
+    /** Number of the pull request in its repository. */
+    number: z.int().min(1),
+    title: z.string().max(MAX_PULL_REQUEST_TITLE_LENGTH),
+    draft: z.boolean(),
+    /** Head branch, as the git host reports it. */
+    headRef: GitRefTextSchema,
+    /** Base branch, as the git host reports it. */
+    baseRef: GitRefTextSchema,
+  }),
+  /**
+   * Written by the runner when it applied a `session.fail_pull_request`
+   * command: the pull request the agent asked for could not be opened.
+   */
+  'pull_request.failed': z.object({
+    /** The `session.fail_pull_request` command applied. */
+    commandId: IdSchema,
+    /** The agent's request this answers. */
+    requestId: LocalIdSchema,
+    code: PullRequestErrorCodeSchema,
+    /** Reason, for the agent and the user. */
+    message: z.string().max(MAX_PULL_REQUEST_ERROR_MESSAGE_LENGTH),
+  }),
+  /**
+   * Written by the runner of a reviewer session when its agent submits the
+   * result of a review (through the runner's tool), during the turn of the
+   * prompt whose source is `review_request`. The server completes the
+   * review run `reviewId` with it.
+   */
+  'review.submitted': z
+    .object({
+      /** The review run, from the source of the turn's prompt. */
+      reviewId: IdSchema,
+      /** Turn the agent submitted in. */
+      turnId: LocalIdSchema,
+      ...reviewResultShape,
+    })
+    .refine(consistentReviewResult, 'An approval has no blocking comment'),
   /** The agent asks the user for permission. The turn waits for `permission.resolved`. */
   'permission.requested': z.object({
     turnId: LocalIdSchema,

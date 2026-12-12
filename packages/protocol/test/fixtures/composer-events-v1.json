@@ -1,0 +1,148 @@
+{
+  "description": "Events of the composer additions (session.configured, agent.models, prompt.cancelled, and the optional fields added then) in the shape those additions defined them (protocol version 1, December 2026). Written when the git, pull request, review and notification additions were made, from schemas they did not change, so that every event type of that day has a stored example. Payloads are as the server stores them: parsed, defaults included. Never edit: later code must keep parsing these, and parsing must not add fields to them.",
+  "logs": {
+    "configure-models-and-cancelled-prompt": [
+      {
+        "seq": 1,
+        "type": "session.created",
+        "payload": {
+          "name": "elf-run",
+          "repoUrl": null,
+          "driver": "claude-code",
+          "sandboxId": "3b4f6a1d-0000-4000-8000-000000000001",
+          "model": "opus",
+          "effort": null,
+          "approvalMode": "approve_for_me"
+        },
+        "ts": "2026-12-10T22:00:00.000Z"
+      },
+      {
+        "seq": 2,
+        "type": "session.ready",
+        "payload": {
+          "workdir": "/data/workspace",
+          "driver": "claude-code",
+          "runnerVersion": "0.0.0"
+        },
+        "ts": "2026-12-10T22:00:20.000Z"
+      },
+      {
+        "seq": 3,
+        "type": "agent.models",
+        "payload": {
+          "driver": "claude-code",
+          "models": [
+            {
+              "id": "opus",
+              "label": "Opus 5.5",
+              "isDefault": true,
+              "supportedEfforts": ["low", "medium", "high", "xhigh"]
+            },
+            {
+              "id": "sonnet",
+              "label": "Sonnet 5.5",
+              "isDefault": false,
+              "supportedEfforts": []
+            }
+          ],
+          "currentModelId": "opus"
+        },
+        "ts": "2026-12-10T22:00:21.000Z"
+      },
+      {
+        "seq": 4,
+        "type": "session.configured",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e21",
+          "model": "sonnet",
+          "effort": "xhigh",
+          "approvalMode": "auto"
+        },
+        "ts": "2026-12-10T22:00:30.000Z"
+      },
+      {
+        "seq": 5,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e22",
+          "text": "Plot this trace",
+          "attachments": [
+            {
+              "id": "5d1e6a1d-0000-4000-8000-000000000021",
+              "name": "trace.csv",
+              "mediaType": "text/csv",
+              "size": 2048,
+              "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+            }
+          ]
+        },
+        "ts": "2026-12-10T22:01:00.000Z"
+      },
+      {
+        "seq": 6,
+        "type": "user.message",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e23",
+          "text": "Then write the report"
+        },
+        "ts": "2026-12-10T22:01:05.000Z"
+      },
+      {
+        "seq": 7,
+        "type": "turn.started",
+        "payload": {
+          "turnId": "t-1",
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e22"
+        },
+        "ts": "2026-12-10T22:01:06.000Z"
+      },
+      {
+        "seq": 8,
+        "type": "permission.requested",
+        "payload": {
+          "turnId": "t-1",
+          "requestId": "p-1",
+          "toolCallId": null,
+          "title": "Read trace.csv",
+          "description": null,
+          "options": [
+            { "optionId": "allow", "label": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "label": "Deny", "kind": "reject_once" }
+          ]
+        },
+        "ts": "2026-12-10T22:01:07.000Z"
+      },
+      {
+        "seq": 9,
+        "type": "permission.resolved",
+        "payload": {
+          "turnId": "t-1",
+          "requestId": "p-1",
+          "decision": "allow",
+          "optionId": "allow",
+          "source": "approval_mode"
+        },
+        "ts": "2026-12-10T22:01:07.000Z"
+      },
+      {
+        "seq": 10,
+        "type": "prompt.cancelled",
+        "payload": {
+          "commandId": "0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e23",
+          "reason": "user"
+        },
+        "ts": "2026-12-10T22:01:10.000Z"
+      },
+      {
+        "seq": 11,
+        "type": "turn.completed",
+        "payload": {
+          "turnId": "t-1",
+          "stopReason": "end_turn",
+          "usage": { "inputTokens": 1200, "outputTokens": 340 }
+        },
+        "ts": "2026-12-10T22:02:00.000Z"
+      }
+    ]
+  }
+}
