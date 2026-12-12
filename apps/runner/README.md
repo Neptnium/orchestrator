@@ -334,10 +334,11 @@ visible text. A command that acts on the page prints the page it ends on;
 `orch-browser --help` is the full description, written for an agent. Exit status: 0 done, 1 the
 command failed, 2 the runner cannot be reached or the command line was not
 understood. The command sends a `browser` request over `ORCH_RUNNER_SOCKET`,
-the Unix socket shared by `orch-pr`, `submit_review`, and the Git credential helper. It uses
-`ORCH_SESSION_ID` to name the session and prints the runner's answer. The
-runner passes both variables to the drivers. The agent can also open a
-local file in its own sandbox through this command.
+the Unix socket shared with the Git credential helper, `orch-pr`,
+`submit_review`, and the orchestrator commands. It uses `ORCH_SESSION_ID`
+to name the session and prints the runner's answer. The runner passes both
+variables to the drivers. The agent can also open a local file in its own
+sandbox through this command.
 
 When Chromium and the tool socket are available, Codex receives the command
 description with `thread/start`. The Claude Code driver appends it to the
@@ -399,7 +400,7 @@ ${ORCH_DATA_DIR}/
                                  branch, baseBranch), pushBaseline, attached / detached, the last 1000
                                  processed command ids, pending prompts and recovery
                                  checkpoint, when present
-  runner/tools.sock              Git credential helper, orch-pr, submit_review and orch-browser, mode 0600
+  runner/tools.sock              socket shared by the runner tools, mode 0600
   runner/bin/orch-pr             the pull request command, on the agents' PATH
   runner/bin/submit_review       the review submission command, on the agents' PATH
   runner/browser-profiles/       one temporary Chromium profile per open browser; emptied when the runner starts

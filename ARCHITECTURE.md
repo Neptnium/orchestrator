@@ -327,8 +327,9 @@ session in memory, only while that session has a viewer.
 sandbox's `PATH` (open, click, type, press, text, wait, scroll, eval,
 screenshot, back, forward, reload, status, close). The runner owns the
 browser. The command uses `/data/runner/tools.sock` (mode 0600), shared with
-`orch-pr`, `submit_review`, and the Git credential helper. Drivers pass `ORCH_RUNNER_SOCKET`
-and `ORCH_SESSION_ID` in the agent's environment.
+the Git credential helper, `orch-pr`, `submit_review`, and the orchestrator
+commands. Drivers pass `ORCH_RUNNER_SOCKET` and `ORCH_SESSION_ID` in the
+agent's environment.
 
 **Server** (`apps/server/src/browser`). `BrowserRelay` checks every binary
 frame (layout, a session watched through that very runner connection, the
@@ -613,7 +614,6 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,
   and the trade-off between sudo and `no-new-privileges`.
 - Scheduled and event-triggered automations (pg-boss cron), session handoff,
-  the Browser panel of the web app (its backend exists, see "Live browser"),
   dev-server preview, team features (audit log, budgets,
   policies), Redis EventBus for several server instances, S3 BlobStore,
   Kubernetes SandboxProvider, web push notifications.
