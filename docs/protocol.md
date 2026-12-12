@@ -3648,8 +3648,9 @@ writes a run `starting` and, in order:
    (`session_failed`).
 
 The session stays when the run ends: the user reads it, prompts it or stops
-it like any worker. `consistentAutomationRun` checks that status, reason,
-session and end agree. `GET /api/automations/:id/runs` pages the history,
+it like any worker. `consistentAutomationRun` checks that status, reason
+and end agree; `sessionId` becomes null when the run's session is deleted,
+and the run keeps parsing. `GET /api/automations/:id/runs` pages the history,
 newest first (20 by default, 50 at most, `before` is the id of the last run
 of the previous page); the server keeps the newest 200 runs per
 automation. `Automation.lastRun` is the newest. Deleting an automation
