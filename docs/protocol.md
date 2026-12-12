@@ -1162,6 +1162,11 @@ Bodies extended with the projects, board and composer contracts:
   "Session automation"); today every toggle off.
 - `PATCH /api/sessions/:id` (`UpdateSessionRequest`) also takes `automation`,
   the toggles to change; ignored until session automation lands.
+- `Project` also returns `defaultBranchAuto` and the whole `settings` (see
+  "Project settings"); today always `false` and the stored settings with
+  their defaults. `PATCH /api/projects/:id` (`UpdateProjectRequest`) also
+  takes `defaultBranchAuto` and `settings`; ignored until project settings
+  land (M1).
 
 ### Planned routes
 

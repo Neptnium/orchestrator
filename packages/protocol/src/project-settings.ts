@@ -116,6 +116,13 @@ export const ProjectSettingsSchema = z.object({
 /** A project's settings, see {@link ProjectSettingsSchema}. */
 export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
+/**
+ * A project's settings as stored: any part may be absent (a project created
+ * before it existed stores `{}`). Parse with {@link ProjectSettingsSchema}
+ * to get every default.
+ */
+export type ProjectSettingsInput = z.input<typeof ProjectSettingsSchema>;
+
 /** Settings of a project that never saved any (`ProjectSettingsSchema.parse({})`). */
 export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   agents: DEFAULT_PROJECT_AGENTS,
