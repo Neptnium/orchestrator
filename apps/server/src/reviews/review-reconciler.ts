@@ -112,6 +112,13 @@ export class ReviewReconciler {
               eb('sandbox.status', 'in', ['crashed', 'failed', 'stopped']),
               eb('prompt.status', '=', 'rejected'),
               eb('prompt.id', 'is', null),
+              eb.exists(
+                eb
+                  .selectFrom('runner_commands as detach')
+                  .select('detach.id')
+                  .whereRef('detach.session_id', '=', 'run.reviewer_session_id')
+                  .where('detach.kind', '=', 'session.detach'),
+              ),
             ]),
           ]),
           eb.and([
@@ -188,7 +195,10 @@ export class ReviewReconciler {
       reviewer?.sandbox_status == null ||
       isTerminalSessionStatus(reviewer.status) ||
       reviewer.status === 'stopping' ||
-      ['failed', 'crashed', 'stopped'].includes(reviewer.sandbox_status)
+      ['failed', 'crashed', 'stopped'].includes(reviewer.sandbox_status) ||
+      // A stop request fences input and aborts the turn while the session
+      // still projects a live status, until the runner reports it detached.
+      (reviewerId !== null && (await this.commands.findDetach(tx, reviewerId)) !== undefined)
     ) {
       return 'The reviewer session is unavailable.';
     }

@@ -23,7 +23,7 @@ import { hashPassword } from '../src/auth/password.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
-import { JobsService } from '../src/jobs/jobs.service.js';
+import { type JobPayloads, JobsService } from '../src/jobs/jobs.service.js';
 import type {
   ReviewInputs,
   ReviewPullRequest,
@@ -594,6 +594,50 @@ it('cancels the reviewer turn on request, and settles requested and running revi
   });
   await restart();
   expect(await status(orphan, 'failed')).toEqual(settled);
+});
+
+it('fails a review as soon as its reviewer has a pending stop, before the runner detaches', async () => {
+  const worker = await newWorker();
+  const run = await request(worker);
+  const reviewerId = run.reviewerSessionId!;
+  const reviewerPath = `/api/sessions/${reviewerId}`;
+  const runner = await begin(run);
+  const jobs = server.app.get(JobsService);
+  const send = jobs.send.bind(jobs);
+  // Keep cleanup from forcing the stop after its deadline: the forced
+  // `session.stopped` would fail the run through the event projection instead.
+  const deferStop = vi.spyOn(jobs, 'send').mockImplementation((name, data, options) => {
+    const stop = name === 'sandbox.stop' ? (data as JobPayloads['sandbox.stop']) : null;
+    return stop?.sessionId === reviewerId
+      ? send('sandbox.stop', stop, { ...options, startAfter: 120 })
+      : send(name, data, options);
+  });
+  try {
+    await api.json('POST', `${reviewerPath}/stop`);
+    expect((await runner.nextCommand('session.detach')).sessionId).toBe(reviewerId);
+    const failed = await waitFor(
+      async () => {
+        const current = (await history(worker.id)).find(({ id }) => id === run.id);
+        return current?.status === 'failed' ? current : undefined;
+      },
+      'review failed on a pending stop',
+      20_000,
+    );
+    expect(failed.reason).toBe('The reviewer session is unavailable.');
+    // The runner has not detached: the session still projects its live status.
+    expect((await api.json<SessionDetail>('GET', reviewerPath)).status).toBe('running');
+
+    await runner.emit(reviewerId, 4, [
+      { type: 'session.detached', payload: { reason: 'stop_requested' } },
+    ]);
+    await waitFor(async () => {
+      const session = await api.json<SessionDetail>('GET', reviewerPath);
+      return session.status === 'stopping' ? session : undefined;
+    }, 'stopping reviewer');
+    expect(await status(run, 'failed')).toEqual(failed);
+  } finally {
+    deferStop.mockRestore();
+  }
 });
 
 it.each(['running', 'completed'] as const)(
