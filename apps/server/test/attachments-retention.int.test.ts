@@ -611,3 +611,61 @@ it('bounds the number of attachments each user keeps, so empty used files cannot
     await db.selectFrom('attachments').select('id').where('owner_id', '=', owner.id).execute(),
   ).toHaveLength(5);
 });
+
+it('refuses a prompt with attachments when a stop arrives after its first checks, like send()', async () => {
+  const owner = await newUser();
+  const response = await upload(owner.client, 4);
+  expect(response.status).toBe(201);
+  const { id } = (await response.json()) as AttachmentRef;
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'stopping',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+
+  // The durable stop intent, as a stop request writes it, lands after the
+  // prompt's entry checks (the capability check runs in between).
+  const service = server.app.get(SessionsService);
+  const sessions = service as unknown as {
+    requireCapability: (...args: unknown[]) => Promise<void>;
+  };
+  const requireCapability = sessions.requireCapability;
+  sessions.requireCapability = async (...args) => {
+    await server.app.get(CommandsService).enqueue(db, sandboxId, {
+      kind: 'session.detach',
+      sessionId: session.id,
+      reason: 'stop_requested',
+    });
+    await requireCapability.apply(sessions, args);
+  };
+  let attached: Response;
+  try {
+    attached = await owner.client.request('POST', `/api/sessions/${session.id}/prompts`, {
+      text: 'with a file',
+      attachmentIds: [id],
+    });
+  } finally {
+    sessions.requireCapability = requireCapability;
+  }
+  expect(attached.status).toBe(409);
+  expect(((await attached.json()) as { message: string }).message).toMatch(/stopping/);
+  expect(
+    await db
+      .selectFrom('attachments')
+      .select('referenced_at')
+      .where('id', '=', id)
+      .executeTakeFirst(),
+  ).toEqual({ referenced_at: null });
+  expect(
+    await db
+      .selectFrom('runner_commands')
+      .select('id')
+      .where('session_id', '=', session.id)
+      .where('kind', '=', 'session.prompt')
+      .execute(),
+  ).toEqual([]);
+});
