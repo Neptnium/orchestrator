@@ -25,6 +25,8 @@ import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow, SessionRow } from '../db/schema.js';
+import { projectSettingsOf } from '../project-settings/project-settings.service.js';
+import { reviewRunChoice } from '../project-settings/session-agent.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { type Actor, SessionsService } from '../sessions/sessions.service.js';
 import {
@@ -149,7 +151,8 @@ export class ReviewsService {
                 .where('owner_id', '=', actor.id)
                 .executeTakeFirst()
             : session;
-        return { reviewer: defaultReviewer(worker ?? session), runs: runs.map(toReviewRun) };
+        const reviewer = await this.reviewerAgent(tx, session.project_id, worker ?? session);
+        return { reviewer, runs: runs.map(toReviewRun) };
       });
   }
 
@@ -523,7 +526,7 @@ export class ReviewsService {
     });
     if (!decision.allowed) return { code: decision.code };
     if (pr === null) throw new Error('Review request allowed without a pull request');
-    const agent = options.agent ?? defaultReviewer(worker);
+    const agent = options.agent ?? (await this.reviewerAgent(tx, worker.project_id, worker, true));
     const run = await tx
       .insertInto('review_runs')
       .values({
@@ -554,9 +557,8 @@ export class ReviewsService {
           projectId: worker.project_id,
           parentSessionId: worker.id,
           repoUrl: worker.repo_url,
-          ...agent,
         }),
-        false,
+        reviewRunChoice(options.agent ?? (worker.project_id === null ? agent : null)),
       );
     } catch (error) {
       // Expected provisioning refusals happen before createIn writes any rows.
@@ -587,6 +589,19 @@ export class ReviewsService {
   private notifyRequested({ run, created }: { run: ReviewRow; created: Creation | null }): void {
     if (created !== null) this.sessions.notifyCreated(created);
     this.notifyChanged(run);
+  }
+
+  private async reviewerAgent(
+    tx: Tx,
+    projectId: string | null,
+    fallback: Pick<SessionRow, 'driver'>,
+    lock = false,
+  ): Promise<ReviewerAgent> {
+    if (projectId === null) return defaultReviewer(fallback);
+    const query = tx.selectFrom('projects').select('settings').where('id', '=', projectId);
+    const project = await (lock ? query.forShare() : query).executeTakeFirstOrThrow();
+    const { driver, model, effort } = projectSettingsOf(project).agents.reviewer;
+    return { driver, model, effort };
   }
 
   private cancelIn(tx: Tx, run: ReviewRow, reason: string): Promise<ReviewRow | null> {

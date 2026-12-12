@@ -20,7 +20,7 @@ import {
   waitForSandboxStart,
 } from './harness.js';
 
-it.each(['sole', 'shared', 'fatal'])('enforces the history limit (%s)', async (mode) => {
+it.each(['sole', 'shared', 'fatal', 'script'])('enforces the history limit (%s)', async (mode) => {
   const shared = mode === 'shared';
   const database = await createTestDatabase();
   const config = testConfig(database.url, { ORCH_SESSION_HISTORY_MAX_BYTES: '2048' });
@@ -88,19 +88,26 @@ it.each(['sole', 'shared', 'fatal'])('enforces the history limit (%s)', async (m
             payload: { turnId: 't', message: 'Driver exited', code: 'driver_error', fatal: true },
           }
         : { ...body, seq: 3, ts };
-    const rejected: SessionEvent = {
-      type: 'tool.result',
-      seq: 4,
-      ts: accepted.ts,
-      payload: {
-        turnId: 't',
-        toolCallId: 'tool',
-        status: 'completed',
-        output: 'é'.repeat(700),
-        truncated: false,
-        blobKey: null,
-      },
-    };
+    const position = { seq: 4, ts: accepted.ts };
+    const output = { output: 'é'.repeat(700), truncated: false, blobKey: null };
+    const rejected: SessionEvent =
+      mode === 'script'
+        ? {
+            ...position,
+            type: 'script.finished',
+            payload: {
+              ...output,
+              runId: 'script',
+              outcome: 'succeeded',
+              exitCode: 0,
+              durationMs: 1,
+            },
+          }
+        : {
+            ...position,
+            type: 'tool.result',
+            payload: { ...output, turnId: 't', toolCallId: 'tool', status: 'completed' },
+          };
     sender.send({
       type: 'events',
       sessionId: session.id,

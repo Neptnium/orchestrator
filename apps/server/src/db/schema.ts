@@ -4,6 +4,7 @@ import type {
   AgentEffort,
   AgentModel,
   ApprovalMode,
+  CueKind,
   GitCredentialOperation,
   ProjectSettingsInput,
   SandboxStatus,
@@ -64,6 +65,8 @@ export interface ProjectsTable {
   /** Repository every session of the project clones; never changes. */
   repo_url: string;
   default_branch: string;
+  /** Whether `default_branch` follows the repository's `HEAD` ("auto" on the General tab). */
+  default_branch_auto: Generated<boolean>;
   /** Prefix of worker branches (`<prefix>/<slug>/root`). */
   branch_prefix: string;
   color: string;
@@ -289,6 +292,34 @@ export interface SessionPullRequestAdmissionsTable {
   admitted_at: GeneratedTimestamp;
 }
 
+/**
+ * Table `project_environment`: a project's environment variables. Values
+ * are never stored in clear, see `src/environment/environment-cipher.ts`.
+ */
+export interface ProjectEnvironmentTable {
+  project_id: string;
+  name: string;
+  /** Sealed value (AES-256-GCM envelope), or null for an empty value. */
+  value_encrypted: Buffer | null;
+  /** Id of the key that sealed the value, or null for an empty value. */
+  key_id: string | null;
+  /** Length of the value in UTF-16 code units, for the limits. */
+  value_length: number;
+  updated_at: GeneratedTimestamp;
+}
+
+/** Table `cues`: a project's reusable prompts and commands. */
+export interface CuesTable {
+  id: string;
+  project_id: string;
+  name: string;
+  kind: CueKind;
+  body: string;
+  description: string | null;
+  created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   users: UsersTable;
@@ -312,6 +343,8 @@ export interface Database extends NotificationTables {
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
   pull_requests: PullRequestsTable;
   pull_request_actions: PullRequestActionsTable;
+  project_environment: ProjectEnvironmentTable;
+  cues: CuesTable;
 }
 
 /** A selected `sessions` row. */
@@ -319,6 +352,9 @@ export type SessionRow = Selectable<SessionsTable>;
 
 /** A selected `projects` row. */
 export type ProjectRow = Selectable<ProjectsTable>;
+
+/** A selected `cues` row. */
+export type CueRow = Selectable<CuesTable>;
 
 /** A selected `sandboxes` row. */
 export type SandboxRow = Selectable<SandboxesTable>;

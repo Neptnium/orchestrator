@@ -404,6 +404,29 @@ it('uses the request decision table, the project repository, and the active-run 
   expect(reviewStateOf(reviews, { headCommit: NEW_HEAD, required: true })).toBe('required');
 });
 
+it("uses the project's reviewer settings for new review runs and in the snapshot", async () => {
+  const project = await api.json<Project>('POST', '/api/projects', {
+    name: 'reviewer settings',
+    repoUrl: REPO,
+    defaultBranch: 'main',
+  });
+  const agent = { driver: 'fake', model: 'review-model', effort: 'high' };
+  await api.json('PATCH', `/api/projects/${project.id}`, {
+    settings: { agents: { reviewer: { ...agent, approvalMode: 'auto' } } },
+  });
+  const worker = await api.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'review target',
+    projectId: project.id,
+  });
+  snapshots.set(worker.id, PR);
+  const snapshot = await api.json('GET', requestPath(worker.id));
+  expect(SessionReviewsSchema.parse(snapshot).reviewer).toEqual(agent);
+  const run = await request(worker);
+  expect(run.agent).toEqual(agent);
+  const reviewer = await api.json<SessionDetail>('GET', `/api/sessions/${run.reviewerSessionId!}`);
+  expect(reviewer).toMatchObject({ ...agent, approvalMode: 'auto' });
+});
+
 it('serializes competing requests and exposes snapshots on the worker and reviewer streams', async () => {
   const worker = await newWorker();
   const workerStream = new SseReader();

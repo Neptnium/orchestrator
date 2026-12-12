@@ -1,12 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
-  type EnsureOrchestratorRequestSchema,
   type OrchestratorHome,
+  type SessionAgentChoice,
   SESSION_ROLE_LABELS,
   type SessionSummary,
 } from '@app/protocol';
-import type { z } from 'zod';
 import { DATABASE, type Db } from '../db/database.js';
 import { toSessionSummary } from '../sessions/mappers.js';
 import { type Actor, SessionsService } from '../sessions/sessions.service.js';
@@ -62,8 +61,7 @@ export class OrchestratorService {
    *
    * @param actor - The signed-in user.
    * @param projectId - Project id.
-   * @param request - Validated agent settings.
-   * @param choseApprovalMode - Whether the request named an approval mode.
+   * @param choice - Agent fields the request explicitly chose.
    * @returns The home, and whether the session was created by this call.
    * @throws NotFoundException when the project is absent or owned by someone else.
    * @throws ConflictException when a session must be created and the driver is
@@ -73,8 +71,7 @@ export class OrchestratorService {
   async ensure(
     actor: Actor,
     projectId: string,
-    request: z.output<typeof EnsureOrchestratorRequestSchema>,
-    choseApprovalMode: boolean,
+    choice: SessionAgentChoice,
   ): Promise<EnsuredOrchestrator> {
     await this.sessions.requireScope(actor, projectId);
     const existing = await findOrchestratorSession(this.db, actor.id, projectId);
@@ -87,16 +84,12 @@ export class OrchestratorService {
         {
           name: SESSION_ROLE_LABELS.orchestrator,
           repoUrl: null,
-          driver: request.driver,
           projectId,
           role: 'orchestrator',
           title: null,
           parentSessionId: null,
-          model: request.model,
-          effort: request.effort,
-          approvalMode: request.approvalMode,
         },
-        choseApprovalMode,
+        choice,
       );
       return { home: this.homeOf(projectId, session), created: true };
     } catch (error) {

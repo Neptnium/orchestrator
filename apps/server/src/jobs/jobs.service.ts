@@ -30,12 +30,18 @@ export interface JobPayloads {
 /** Name of a job queue. */
 export type JobName = keyof JobPayloads;
 
+/**
+ * Seconds an attempt of `sandbox.stop` may run; a session with cleanup
+ * steps gets their time limits on top (`CommandsService.requestStop`).
+ */
+export const SANDBOX_STOP_EXPIRE_IN_SECONDS = 300;
+
 /** Queue settings: retries cover server crashes in the middle of a job. */
 const QUEUES: Record<JobName, { retryLimit: number; expireInSeconds: number }> = {
   'notifications.push': { retryLimit: 4, expireInSeconds: 30 },
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'sandbox.provision': { retryLimit: 3, expireInSeconds: 300 },
-  'sandbox.stop': { retryLimit: 5, expireInSeconds: 300 },
+  'sandbox.stop': { retryLimit: 5, expireInSeconds: SANDBOX_STOP_EXPIRE_IN_SECONDS },
   'reviews.reconcile': { retryLimit: 5, expireInSeconds: 60 },
   // Also retried while the git host fails: about 2, 4 and 8 seconds apart.
   'pull_request.open': { retryLimit: 3, expireInSeconds: 180 },
