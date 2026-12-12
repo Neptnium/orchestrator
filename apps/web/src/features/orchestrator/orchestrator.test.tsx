@@ -264,7 +264,7 @@ describe('orchestrator home', () => {
   });
 
   it('creates the orchestrator with the first prompt, then shows its chat', async () => {
-    const { requests, router, streams } = await renderApp({ route: ROUTE });
+    const { requests, router, streams, projectStreams } = await renderApp({ route: ROUTE });
     await sendFromHome(PROMPT);
     await waitFor(() => streams.some((stream) => stream.url.includes(STARTED_ORCHESTRATOR_ID)));
     const posts = requests.filter((request) => request.method === 'POST');
@@ -284,6 +284,12 @@ describe('orchestrator home', () => {
     expect(router.state.location.pathname).toBe(ROUTE);
     await waitFor(() => !hasText('What do you want to work on?'));
     await waitFor(() => document.activeElement?.closest('main') !== null);
+    // The home's project stream closes: the chat keeps one connection, its session stream.
+    const homeStreams = projectStreams.filter(
+      (stream) => stream.url === `/api/projects/${project.id}/stream`,
+    );
+    expect(homeStreams).not.toEqual([]);
+    await waitFor(() => homeStreams.every((stream) => stream.closed()));
   });
 
   it("starts from the project's orchestrator agent, and follows it until the user picks one", async () => {
@@ -292,24 +298,29 @@ describe('orchestrator home', () => {
       driver: 'codex',
       model: 'gpt-6.2-sol',
       effort: 'high',
-      approvalMode: 'auto',
+      approvalMode: 'auto_approve',
     });
     const app = await renderApp({ route: ROUTE, mock: { sampleProject: configured } });
     await waitFor(() => named('main button', 'Model: Codex, GPT-6.2-Sol, effort High'));
-    expect(named('main button', 'Approval mode: Auto')).not.toBeNull();
+    expect(named('main button', 'Approval mode: Auto-approve')).not.toBeNull();
 
-    // The settings change while the home is open (the settings modal, the project stream).
+    // The owner makes it stricter on another device: the home's project stream brings it.
     const changed = withOrchestratorAgent({
       driver: 'claude-code',
       model: 'sonnet-5.5',
       effort: null,
-      approvalMode: 'auto_approve',
+      approvalMode: 'approve_for_me',
     });
+    const stream = await waitFor(() =>
+      app.projectStreams.find(
+        (candidate) => candidate.url === `/api/projects/${project.id}/stream`,
+      ),
+    );
     act(() => {
-      app.router.options.context.queryClient.setQueryData(projectKeys.project(project.id), changed);
+      stream.send('project', changed);
     });
     await waitFor(() => named('main button', 'Model: Claude Code, Sonnet 5.5'));
-    expect(named('main button', 'Approval mode: Auto-approve')).not.toBeNull();
+    expect(named('main button', 'Approval mode: Approve for me')).not.toBeNull();
 
     typeInto(await waitFor(messageBox), PROMPT);
     click(named<HTMLButtonElement>('main button', 'Send')!);
@@ -321,7 +332,7 @@ describe('orchestrator home', () => {
       driver: 'claude-code',
       model: 'sonnet-5.5',
       effort: null,
-      approvalMode: 'auto_approve',
+      approvalMode: 'approve_for_me',
     });
   });
 

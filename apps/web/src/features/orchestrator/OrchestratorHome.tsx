@@ -12,6 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Icon, type IconName } from '../../ui/Icon';
+import { useProjectStream } from '../projects/use-project-stream';
 import { ApprovalMenu } from '../session/composer/ApprovalMenu';
 import { AttachmentChips } from '../session/composer/AttachmentChips';
 import { sendComposedPrompt } from '../session/composer/api';
@@ -172,7 +173,10 @@ export interface OrchestratorHomeProps {
  * @remarks
  * The composer starts with the project's orchestrator agent, model, effort
  * and approval mode, and follows a change of them until the user picks
- * another agent (or mode) in the composer. Opening the home starts nothing.
+ * another agent (or mode) in the composer. The home follows the project's
+ * stream for that: the sidebar opens none on this route (the chat holds a
+ * session stream), and a change made elsewhere must not be sent stale.
+ * Opening the home starts nothing.
  * Sending creates the session
  * (`POST /api/projects/:id/orchestrator`, which returns the existing one
  * when there is one) and then posts the prompt to it, as to any session. A
@@ -200,6 +204,8 @@ export function OrchestratorHome({
   onDraftChange,
 }: OrchestratorHomeProps) {
   const queryClient = useQueryClient();
+  // Its `project` frames update the project, so `agent`, while the home is up.
+  useProjectStream(projectId);
   const drivers = useQuery(driversQuery());
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
