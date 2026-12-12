@@ -1,4 +1,8 @@
-import type { HostMergeState, PullRequestReviewState } from './pull-requests.js';
+import type {
+  HostMergeState,
+  PullRequestChecksSource,
+  PullRequestReviewState,
+} from './pull-requests.js';
 
 /*
  * GitLab merge requests, read as the change requests of the protocol (its
@@ -241,4 +245,39 @@ export function gitLabCheckSource(version: string | null): GitLabCheckSource {
   return major > needMajor || (major === needMajor && minor >= needMinor)
     ? 'pipeline_statuses'
     : 'pipeline_jobs';
+}
+
+/** The fields of a GitLab merge request's `head_pipeline` the check lookup needs. */
+export interface GitLabHeadPipeline {
+  /** Pipeline id. */
+  id: number;
+  /** Project the pipeline runs in. */
+  project_id: number;
+  /** Commit the pipeline ran on: a temporary merge commit for a merged-results pipeline. */
+  sha: string;
+}
+
+/**
+ * Builds where the checks of a GitLab merge request are read, from its
+ * `head_pipeline` (the provider's `checksSource`).
+ *
+ * @remarks
+ * The pipeline's own commit, not the merge request's `sha`: a merged-results
+ * pipeline runs on a temporary merge commit, and reading the source
+ * branch's head would show no checks, or a branch pipeline's.
+ *
+ * @param headPipeline - The merge request's `head_pipeline`, or null when
+ *   GitLab gives none (nothing ran, or the user cannot see pipelines).
+ * @returns `pipeline` with its project, id and commit, or `none`.
+ */
+export function gitLabChecksSource(
+  headPipeline: GitLabHeadPipeline | null,
+): PullRequestChecksSource {
+  if (headPipeline === null) return { kind: 'none' };
+  return {
+    kind: 'pipeline',
+    projectId: String(headPipeline.project_id),
+    pipelineId: String(headPipeline.id),
+    sha: headPipeline.sha,
+  };
 }

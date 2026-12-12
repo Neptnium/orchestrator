@@ -407,6 +407,43 @@ export function mergeabilityOf(host: {
   return host.mergeable === true ? 'mergeable' : 'unknown';
 }
 
+/** Schema of a numeric identifier of the provider (a project, a pipeline), as text. */
+const ProviderNumericIdSchema = z.string().regex(/^\d{1,20}$/, 'Expected a numeric id');
+
+/**
+ * Schema of where the checks of a pull request are read: the provider
+ * reports it with the pull request (`getPullRequest`), and its check lookup
+ * receives it back (`listPullRequestChecks`), so the checks always belong to
+ * that pull request, never to whatever else ran on a commit.
+ *
+ * @remarks
+ * - `commit` (GitHub): the check runs and commit statuses of the head
+ *   commit `sha`.
+ * - `pipeline` (GitLab): the merge request's head pipeline: its project
+ *   (`projectId`, where the pipeline runs), `pipelineId`, and `sha`, the
+ *   commit the pipeline ran on. For a merged-results pipeline, that commit
+ *   is a temporary merge commit, not the head of the source branch.
+ * - `none`: nothing ran for the pull request yet (no head pipeline, or one
+ *   the connection's user cannot see): no checks.
+ *
+ * Server-side: a field of the provider's pull request and the input of its
+ * check lookup, not of a REST body. See docs/protocol.md, "The server
+ * side".
+ */
+export const PullRequestChecksSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('commit'), sha: GitShaSchema }),
+  z.object({
+    kind: z.literal('pipeline'),
+    projectId: ProviderNumericIdSchema,
+    pipelineId: ProviderNumericIdSchema,
+    sha: GitShaSchema,
+  }),
+  z.object({ kind: z.literal('none') }),
+]);
+
+/** Where the checks of a pull request are read, see {@link PullRequestChecksSourceSchema}. */
+export type PullRequestChecksSource = z.infer<typeof PullRequestChecksSourceSchema>;
+
 /** Most commits one pull request DTO lists (the git host lists no more). */
 export const MAX_PULL_REQUEST_COMMITS = 250;
 

@@ -70,10 +70,14 @@ use an account that is a Maintainer of the projects the server works on (a
 dedicated service account is best; its own projects then stay out of
 reach). One GitLab connection per GitLab URL.
 
-**Removing.** "Remove" in the settings revokes the connection's tokens
-(`POST /oauth/revoke`) and deletes its secrets. The OAuth application stays
-on GitLab: delete it there, which also deletes every grant and token it
-issued.
+**Removing.** "Remove" in the settings takes the connection out of use at
+once: no new credential, no sync. The server keeps its sealed authorization
+only until every deploy token and project access token it handed to a
+sandbox is revoked (the revocation jobs keep running and are retried) or past
+its date. Then it revokes the grant (`POST /oauth/revoke`) and deletes the
+secrets ([protocol.md](protocol.md), "Removing a connection"). The OAuth
+application stays on GitLab: delete it there, which also deletes every
+grant and token it issued.
 
 ## What the server stores
 
@@ -98,20 +102,20 @@ Every call is `Authorization: Bearer <access token>` on `<baseUrl>/api/v4`,
 for the project named by its URL-encoded path (`group%2Fsub%2Fproject`) until
 the server knows its numeric id (stable across renames and moves).
 
-| Operation                   | GitLab call                                                                                                                 |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `getRepository`             | `GET /projects/:id`: `id`, `path_with_namespace`, `default_branch`, `visibility`, `archived`, `http_url_to_repo`, `web_url` |
-| `getBranch`                 | `GET /projects/:id/repository/branches/:branch` (404: null)                                                                 |
-| `findPullRequestsByHead`    | `GET /projects/:id/merge_requests?source_branch=&state=opened` (same project only)                                          |
-| `getPullRequest`            | `GET /projects/:id/merge_requests/:iid`                                                                                     |
-| `createPullRequest`         | `POST /projects/:id/merge_requests` (a draft: title prefixed `Draft: `)                                                     |
-| `listPullRequestCommits`    | `GET /projects/:id/merge_requests/:iid/commits`                                                                             |
-| `listCheckRuns`             | the head pipeline only: `…/commits/:sha/statuses?pipeline_id=` (17.9+) or `…/pipelines/:id/jobs` and trigger jobs           |
-| `getCombinedStatus`         | nothing to ask: GitLab's statuses all come through `listCheckRuns`; an empty `pending` list                                 |
-| `listReviews`               | `GET /projects/:id/merge_requests/:iid/reviewers` and `…/approvals`                                                         |
-| `listReviewComments`        | `GET /projects/:id/merge_requests/:iid/discussions` (diff notes)                                                            |
-| `issueRepositoryCredential` | deploy tokens to read; project access tokens to push, under a confinement; below                                            |
-| connection check            | `GET /user`                                                                                                                 |
+| Operation                   | GitLab call                                                                                                                                          |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `getRepository`             | `GET /projects/:id`: `id`, `path_with_namespace`, `default_branch`, `visibility`, `archived`, `http_url_to_repo`, `web_url`                          |
+| `getBranch`                 | `GET /projects/:id/repository/branches/:branch` (404: null)                                                                                          |
+| `findPullRequestsByHead`    | `GET /projects/:id/merge_requests?source_branch=&state=opened` (same project only)                                                                   |
+| `getPullRequest`            | `GET /projects/:id/merge_requests/:iid`                                                                                                              |
+| `createPullRequest`         | `POST /projects/:id/merge_requests` (a draft: title prefixed `Draft: `)                                                                              |
+| `listPullRequestCommits`    | `GET /projects/:id/merge_requests/:iid/commits`                                                                                                      |
+| `listPullRequestChecks`     | the `checksSource` of `getPullRequest`, the head pipeline: `…/commits/:sha/statuses?pipeline_id=` (17.9+) or `…/pipelines/:id/jobs` and trigger jobs |
+| `getCombinedStatus`         | nothing to ask: GitLab's statuses all come through `listCheckRuns`; an empty `pending` list                                                          |
+| `listReviews`               | `GET /projects/:id/merge_requests/:iid/reviewers` and `…/approvals`                                                                                  |
+| `listReviewComments`        | `GET /projects/:id/merge_requests/:iid/discussions` (diff notes)                                                                                     |
+| `issueRepositoryCredential` | deploy tokens to read; project access tokens to push, under a confinement; below                                                                     |
+| connection check            | `GET /user`                                                                                                                                          |
 
 How their answers become a `PullRequestDetail` (states, checks from
 pipelines, reviews from reviewers and approvals, mergeability from

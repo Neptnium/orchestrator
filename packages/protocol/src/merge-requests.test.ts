@@ -5,6 +5,7 @@ import {
   CHANGE_REQUEST_TERMS,
   changeRequestTerms,
   GENERIC_CHANGE_REQUEST_TERMS,
+  gitLabChecksSource,
   gitLabCheckSource,
   gitLabJobCheckRun,
   gitLabMergeability,
@@ -12,6 +13,7 @@ import {
   gitLabReviewState,
   mergeabilityOf,
   mergeReadiness,
+  PullRequestChecksSourceSchema,
   type ReviewDecisionInput,
   reviewStateOf,
 } from './index.js';
@@ -189,5 +191,41 @@ describe('where GitLab checks are read', () => {
     expect(gitLabCheckSource('16.11.0')).toBe('pipeline_jobs');
     expect(gitLabCheckSource(null)).toBe('pipeline_jobs');
     expect(gitLabCheckSource('unknown')).toBe('pipeline_jobs');
+  });
+});
+
+describe('the checks source of a merge request', () => {
+  it('is the head pipeline, on its own commit, merged results included', () => {
+    const mergeCommit = 'c'.repeat(40);
+    const source = gitLabChecksSource({ id: 4242, project_id: 17, sha: mergeCommit });
+    expect(source).toEqual({
+      kind: 'pipeline',
+      projectId: '17',
+      pipelineId: '4242',
+      sha: mergeCommit,
+    });
+    expect(PullRequestChecksSourceSchema.parse(source)).toEqual(source);
+    expect(gitLabChecksSource(null)).toEqual({ kind: 'none' });
+  });
+
+  it('parses the three kinds and refuses an incomplete pipeline', () => {
+    const sha = 'a'.repeat(40);
+    expect(PullRequestChecksSourceSchema.parse({ kind: 'commit', sha })).toEqual({
+      kind: 'commit',
+      sha,
+    });
+    expect(PullRequestChecksSourceSchema.parse({ kind: 'none' })).toEqual({ kind: 'none' });
+    expect(PullRequestChecksSourceSchema.safeParse({ kind: 'pipeline', sha }).success).toBe(false);
+    expect(
+      PullRequestChecksSourceSchema.safeParse({
+        kind: 'pipeline',
+        projectId: 'x',
+        pipelineId: '1',
+        sha,
+      }).success,
+    ).toBe(false);
+    expect(PullRequestChecksSourceSchema.safeParse({ kind: 'commit', sha: 'main' }).success).toBe(
+      false,
+    );
   });
 });

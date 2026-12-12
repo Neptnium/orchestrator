@@ -2166,16 +2166,38 @@ Today the server talks to its one git host through `GitHostProvider`
   `UnconfiguredGitHostProvider` expresses today. The registry caches only
   rebuildable clients, never a choice.
 
-| Capability         | `GitHostProvider` operations (the git implementation)                                     |
-| ------------------ | ----------------------------------------------------------------------------------------- |
-| (every connection) | `repositoryOf`, `getRepository`                                                           |
-| `repository_fetch` | `issueRepositoryCredential` with `contents: read`                                         |
-| `repository_push`  | `issueRepositoryCredential` with `contents: write`                                        |
-| `branches`         | `getBranch` (a `listBranches` comes with the first caller that lists)                     |
-| `change_requests`  | `findPullRequestsByHead`, `getPullRequest`, `createPullRequest`, `listPullRequestCommits` |
-| `checks`           | `listCheckRuns`, `getCombinedStatus`                                                      |
-| `reviews`          | `listReviews`, `listReviewComments`                                                       |
-| `webhooks`         | the provider's webhook route: verify a delivery, name the change requests it concerns     |
+| Capability         | `GitHostProvider` operations (the git implementation)                                                      |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| (every connection) | `repositoryOf`, `getRepository`                                                                            |
+| `repository_fetch` | `issueRepositoryCredential` with `contents: read`                                                          |
+| `repository_push`  | `issueRepositoryCredential` with `contents: write`                                                         |
+| `branches`         | `getBranch` (a `listBranches` comes with the first caller that lists)                                      |
+| `change_requests`  | `findPullRequestsByHead`, `getPullRequest`, `createPullRequest`, `listPullRequestCommits`                  |
+| `checks`           | `listPullRequestChecks(repository, pullRequest)`: the checks of that pull request, from its `checksSource` |
+| `reviews`          | `listReviews`, `listReviewComments`                                                                        |
+| `webhooks`         | the provider's webhook route: verify a delivery, name the change requests it concerns                      |
+
+**Checks belong to a pull request, not to a commit.**
+`getPullRequest` reports `checksSource` (`PullRequestChecksSource`) with each
+pull request, and the new operation `listPullRequestChecks(repository,
+pullRequest)` reads the checks of exactly that source:
+
+- **GitHub:** `{ kind: 'commit', sha }` for the head commit. Its
+  implementation calls `listCheckRuns` and `getCombinedStatus` on that
+  commit, as today.
+- **GitLab:** `{ kind: 'pipeline', projectId, pipelineId, sha }` from the
+  merge request's `head_pipeline` (`gitLabChecksSource`), where `sha` is the
+  commit the pipeline ran on: a temporary merge commit for a merged-results
+  pipeline. Its implementation reads that pipeline only ("Merge requests on
+  GitLab").
+- **`{ kind: 'none' }`:** no checks.
+
+The pull request sync calls `getPullRequest`, then
+`listPullRequestChecks(repository, details)` with the pull request it just
+read. It never passes the source branch's head alone. Its result keeps the
+shapes of today (check runs and commit statuses) and the same validators
+for conditional reads. `listCheckRuns` and `getCombinedStatus` remain
+GitHub's implementation details.
 
 A caller asks the registry and checks the capability before calling the
 operation. An operation a connection does not declare is never called, and
@@ -2323,7 +2345,7 @@ flow. The webhooks need no login, because each delivery is signed.
 | `GET /api/source-control/connections`                                     |                         | `SourceControlConnection[]`, oldest first, the environment's App included                                                                       |
 | `GET /api/source-control/connections/:id`                                 |                         | `SourceControlConnection`                                                                                                                       |
 | `POST /api/source-control/connections/:id/check`                          |                         | `SourceControlConnection`, after asking the provider (reach, capabilities, status)                                                              |
-| `DELETE /api/source-control/connections/:id`                              |                         | 204; 409 `environment_managed`                                                                                                                  |
+| `DELETE /api/source-control/connections/:id`                              |                         | 204: out of use at once; cleanup of its sandbox tokens continues ("Removing a connection"); 409 `environment_managed`                           |
 | `POST /api/source-control/github/manifest`                                | `StartGitHubAppRequest` | 201 `GitHubManifestStart`; 409 `encryption_key_missing`, `limit_reached`                                                                        |
 | `GET /api/source-control/github/callback?code=&state=`                    | (browser, from GitHub)  | 303 to GitHub's installation page, or to the settings page with an error                                                                        |
 | `GET /api/source-control/github/:id/setup?installation_id=&setup_action=` | (browser, from GitHub)  | 303 to the settings page                                                                                                                        |
@@ -2389,13 +2411,46 @@ random bits in base64url (`SourceControlStateSchema`).
 - **Other failures:** another admin's login, or none, gets
   `admin_required`; a state the server never issued gets `state_invalid`.
 
-**Deleting** a connection removes its row, its sealed secrets and its open
-flows. It does not touch the provider:
+**Removing a connection** (`DELETE`) takes it out of use at once, but keeps
+its authorization until the sandbox tokens it issued can no longer be used.
 
-- The GitHub App and its installations stay on GitHub. The settings page
-  links to the App's page to delete it there.
-- The server revokes a GitLab connection's tokens (`POST /oauth/revoke`,
-  best effort), but the OAuth application stays on GitLab.
+1. **At once,** in the transaction that answers the `DELETE`:
+   - the row is marked removed (`removed_at`) and its open flows are
+     deleted;
+   - it is no longer listed, read (404) or ranked, so it serves no
+     repository;
+   - no credential is issued with it, and no pull request is read with it;
+   - it no longer counts towards `MAX_SOURCE_CONTROL_CONNECTIONS` nor
+     towards the one GitLab connection per base URL.
+2. **Its sealed authorization stays** (the GitHub App's key, or the GitLab
+   tokens with their refresh), only for cleanup. The revocation jobs of its
+   outstanding sandbox tokens keep running as scheduled ("Repository
+   credentials on GitLab", "Issuing and revoking"). A removal also revokes
+   at once every token of its live sessions, and refreshes a GitLab access
+   token under the row lock as usual when it is needed.
+   - **Outstanding:** every row of `git_credential_issuances` of that
+     connection whose token is neither confirmed revoked nor past the
+     provider's own expiry. On GitLab that expiry is the `expires_at` date;
+     on GitHub it is the hour of an installation token, which GitHub cannot
+     revoke by id, so its rows simply wait for that hour.
+   - **The retry:** each revocation is a pg-boss job, retried with backoff
+     (30 s doubling to 15 min) until the provider confirms (a 404 counts) or
+     the token's provider expiry passes.
+3. **Then the cleanup job** deletes the row and its secrets. A GitLab
+   connection's grant is revoked first (`POST /oauth/revoke` for the access
+   and refresh tokens).
+   - **When it runs:** the job is enqueued when the last outstanding token
+     is settled, and checked again every 15 minutes while any remains.
+   - **If the revocation fails:** it is retried with the same backoff for a
+     day, then the secrets are deleted anyway and the failure is logged.
+     The admin can still revoke the grant on GitLab, by deleting the OAuth
+     application.
+   - **Restarts:** the job reads everything from Postgres, so a restart
+     resumes it.
+
+It does not touch the provider's own objects. The GitHub App and its
+installations stay on GitHub, and the settings page links to the App's page
+to delete it there. The OAuth application stays on GitLab.
 
 Pull requests already stored keep their copy. Their repositories are then
 served by another connection on the same host, or by none
@@ -2924,7 +2979,11 @@ mapping functions of `packages/protocol/src/merge-requests.ts`:
   request's own job failed (GitLab:
   ci/pipelines/mr_pipeline_troubleshooting). So the server reads only the
   merge request's `head_pipeline`, in that pipeline's project
-  (`head_pipeline.project_id`).
+  (`head_pipeline.project_id`), on that pipeline's own commit
+  (`head_pipeline.sha`, a temporary merge commit for a merged-results
+  pipeline, never the source branch's `sha`). `getPullRequest` reports it
+  as the pull request's `checksSource` (`gitLabChecksSource`), and
+  `listPullRequestChecks` receives it back ("The server side").
   - **GitLab 17.9 and later** (`pipeline_statuses`):
     `GET /projects/:project_id/repository/commits/:sha/statuses?pipeline_id=:id`,
     with `sha` = `head_pipeline.sha`, the latest of each name. The

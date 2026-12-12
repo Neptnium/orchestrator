@@ -94,8 +94,10 @@ installation token is bound to the repository it names, so GitHub declares
 server's `GitHubGitHostProvider` is its git implementation ("The server
 side: `SourceControlProvider` and `GitHostProvider`").
 
-**Removing.** "Remove" in the settings deletes the connection and its
-secrets. The App itself stays on GitHub with its installations: delete it
+**Removing.** "Remove" in the settings takes the connection out of use at
+once, then deletes it and its secrets once the installation tokens it handed
+to sandboxes have expired (an hour at most: GitHub cannot revoke them by id;
+[protocol.md](protocol.md), "Removing a connection"). The App itself stays on GitHub with its installations: delete it
 there (the App's page, "Advanced", "Delete GitHub App") to revoke it
 entirely.
 
@@ -485,16 +487,16 @@ A later sync request also searches that branch for a new pull request.
 
 **What one sync reads**, one call after the other:
 
-| Part                     | Call                                       | Token permission      |
-| ------------------------ | ------------------------------------------ | --------------------- |
-| the repository (once)    | `getRepository`                            | `metadata: read`      |
-| the pull request to link | `findPullRequestsByHead` (until linked)    | `pull_requests: read` |
-| state, mergeability      | `getPullRequest`                           | `pull_requests: read` |
-| commits                  | `listPullRequestCommits`                   | `pull_requests: read` |
-| check runs of the head   | `listCheckRuns`                            | `checks: read`        |
-| statuses of the head     | `getCombinedStatus`                        | `statuses: read`      |
-| reviews                  | `listReviews`                              | `pull_requests: read` |
-| review comments          | `listReviewComments`, only with the toggle | `pull_requests: read` |
+| Part                     | Call                                                  | Token permission      |
+| ------------------------ | ----------------------------------------------------- | --------------------- |
+| the repository (once)    | `getRepository`                                       | `metadata: read`      |
+| the pull request to link | `findPullRequestsByHead` (until linked)               | `pull_requests: read` |
+| state, mergeability      | `getPullRequest`                                      | `pull_requests: read` |
+| commits                  | `listPullRequestCommits`                              | `pull_requests: read` |
+| check runs of the head   | `listCheckRuns` (through `listPullRequestChecks`)     | `checks: read`        |
+| statuses of the head     | `getCombinedStatus` (through `listPullRequestChecks`) | `statuses: read`      |
+| reviews                  | `listReviews`                                         | `pull_requests: read` |
+| review comments          | `listReviewComments`, only with the toggle            | `pull_requests: read` |
 
 An App without `Checks` or `Commit statuses` permission still works: that
 part is left out (the checks then read `none`), logged once, and asked again
