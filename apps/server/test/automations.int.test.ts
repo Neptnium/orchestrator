@@ -690,3 +690,71 @@ it.each([
     expect(second).toMatchObject({ reason, startedAt: now().toISOString() });
   },
 );
+
+it.each(['manual', 'schedule'] as const)(
+  'allows a %s run after the previous launch exhausted its retries',
+  async (trigger) => {
+    const { id } = await project();
+    const automation = await create(id);
+    const previousId = randomUUID();
+    const previousStart = new Date(currentTime - minimumIntervalMs);
+
+    // Persist the state left behind when the launch job reaches terminal failure.
+    await db.transaction().execute(async (tx) => {
+      await tx
+        .insertInto('automation_runs')
+        .values({
+          id: previousId,
+          automation_id: automation.id,
+          trigger: 'manual',
+          scheduled_for: previousStart,
+          started_at: previousStart,
+          status: 'starting',
+          reason: null,
+          message: null,
+          finished_at: null,
+          session_id: null,
+          prompt_command_id: null,
+        })
+        .execute();
+      await tx
+        .updateTable('automations')
+        .set({
+          last_admitted_start_at: previousStart,
+          last_admitted_trigger: 'manual',
+        })
+        .where('id', '=', automation.id)
+        .execute();
+      const job = await jobs().send(
+        'automation.launch',
+        { runId: previousId },
+        {
+          db: tx,
+          singletonKey: previousId,
+        },
+      );
+      await sql`update pgboss.job set state = 'failed', completed_on = now(), retry_count = retry_limit
+        where id = ${job}`.execute(tx);
+    });
+
+    let next: AutomationRun;
+    if (trigger === 'manual') {
+      next = await manual(automation.id);
+    } else {
+      await jobs().send('automation.run', { automationId: automation.id });
+      next = await waitFor(
+        async () => (await history(automation.id)).runs.find((run) => run.trigger === 'schedule'),
+        'recorded firing after exhausted launch',
+      );
+    }
+    const previous = (await history(automation.id)).runs.find((run) => run.id === previousId);
+    expect(previous).toMatchObject({
+      status: 'failed',
+      reason: 'session_not_created',
+      sessionId: null,
+      finishedAt: now().toISOString(),
+    });
+    expect(next.reason).toBeNull();
+    expect((await runState(automation.id, next.id, 'running')).sessionId).not.toBeNull();
+  },
+);

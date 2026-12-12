@@ -3549,10 +3549,11 @@ the protocol: `driver_unavailable` when the driver is not available,
 "reported"`) and the model is not among them (a static list is not trusted
 to be complete), `unsupported_effort` when the catalog lists the model (for
 a `null` model, the driver's default one) and its `supportedEfforts` lack
-the effort. The server checks each role a settings change names, and the
-resolved agent of an automation when it is created, changed to a different
-agent, or enabled. Any problem refuses the request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and
-every problem with its `role` and `field`).
+the effort. The server checks each role a settings change names. It checks
+an automation's resolved agent when creating the automation or when a
+`PATCH` includes `agent` or sets `enabled: true`. Any problem refuses the
+request with 422 `AgentSettingsApiError` (`code: "invalid_agent"`, and every
+problem with its `role` and `field`).
 
 ### Scripts
 
@@ -3801,7 +3802,9 @@ up to 10, `previewSchedule`), so the editor shows when the schedule will fire.
 1. skips it when the project is archived (`project_archived`) or the
    automation's previous run is still `starting` or `running`
    (`previous_run_active`): runs never overlap, and a manual run then
-   answers 409 `run_in_progress`. Under the same per-automation lock, compare
+   answers 409 `run_in_progress`. If a previous run is still `starting`
+   with no pending launch job, mark it failed with `session_not_created`
+   before checking for overlap. Under the same per-automation lock, compare
    the prospective start with the last admitted run's `startedAt` using
    `hasAutomationRunIntervalElapsed`. Between two scheduled runs, compare
    their starts at UTC minute precision so sub-minute pickup jitter does not

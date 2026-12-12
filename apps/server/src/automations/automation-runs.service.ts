@@ -207,10 +207,7 @@ export class AutomationRunsService {
       .where('status', 'in', ACTIVE)
       .forUpdate()
       .executeTakeFirst();
-    const previousActive =
-      active !== undefined &&
-      (active.status === 'starting' ||
-        (await followAutomationRun(tx, active, this.now)) === 'running');
+    const previousActive = active !== undefined && (await this.previousRunIsActive(tx, active));
     const started = this.now();
     const previousStart = automation.last_admitted_start_at;
     // Cron fires on UTC minute boundaries. Compare consecutive scheduled
@@ -258,6 +255,26 @@ export class AutomationRunsService {
     }
     await this.prune(tx, automationId);
     return run;
+  }
+
+  private async previousRunIsActive(tx: Tx, run: RunRow): Promise<boolean> {
+    if (run.status === 'running')
+      return (await followAutomationRun(tx, run, this.now)) === 'running';
+    if (await this.jobs.hasPending(tx, 'automation.launch', run.id)) return true;
+
+    // A terminal or missing launch job cannot advance this reservation.
+    // The run lock prevents an in-flight launch from committing at the same time.
+    await tx
+      .updateTable('automation_runs')
+      .set({
+        status: 'failed',
+        reason: 'session_not_created',
+        message: 'The launch job ended without creating a session.',
+        finished_at: this.now(),
+      })
+      .where('id', '=', run.id)
+      .execute();
+    return false;
   }
 
   private async queueLaunch(tx: Tx, runId: string): Promise<void> {
