@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '../../ui/Button';
 import { SettingsRow } from '../../ui/SettingsRow';
+import { meQuery } from '../auth/queries';
 import { isUnavailable, pushPublicKey } from './api';
 import { preparePush, pushPermission, pushState, subscribePush, unsubscribePush } from './push';
-
-const settingsKey = ['notification-push-settings'] as const;
+import { pushOwner } from './push-owner';
 
 const explanations = {
   default: 'Get alerts on this device for new notifications, even when the app is closed.',
@@ -22,6 +22,8 @@ const explanations = {
  */
 export function PushSettings() {
   const client = useQueryClient();
+  const userId = useQuery(meQuery()).data?.id;
+  const settingsKey = ['notification-push-settings', userId] as const;
   const settings = useQuery({
     queryKey: settingsKey,
     retry: false,
@@ -42,11 +44,12 @@ export function PushSettings() {
           ? ((await navigator.serviceWorker.getRegistration('/')) ?? null)
           : await preparePush();
       const subscription = await registration?.pushManager.getSubscription();
+      const subscribed = subscription != null && (await pushOwner()) === userId;
       return {
         key,
         registration,
-        subscribed: subscription != null,
-        status: pushState(permission, key, subscription != null),
+        subscribed,
+        status: pushState(permission, key, subscribed),
       };
     },
   });
@@ -55,9 +58,9 @@ export function PushSettings() {
       const { registration, key } = settings.data ?? {};
       if (registration == null) return;
       if (permission === null) {
-        await unsubscribePush(registration.pushManager);
-      } else if (key != null && (await permission) === 'granted') {
-        await subscribePush(registration.pushManager, key);
+        await unsubscribePush(registration);
+      } else if (key != null && userId !== undefined && (await permission) === 'granted') {
+        await subscribePush(registration, key, userId);
       }
     },
     onSettled: async () => {

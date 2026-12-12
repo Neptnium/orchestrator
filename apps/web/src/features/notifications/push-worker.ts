@@ -9,6 +9,7 @@ import {
   pushPath,
   updateAppBadge,
 } from './push-delivery';
+import { pushOwner, withPushLock } from './push-owner';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const navigator = worker.navigator as WorkerNavigator & {
@@ -62,6 +63,8 @@ async function deliver(payload: unknown): Promise<void> {
   const delivery = pushDelivery(payload);
   if (delivery === null) return;
   const { message, notification } = delivery;
+  const owner = await pushOwner();
+  if (owner === null) return;
   const clients =
     message.sessionId === null
       ? []
@@ -82,20 +85,31 @@ async function deliver(payload: unknown): Promise<void> {
 
   await Promise.all([
     badge,
-    worker.registration.showNotification(
-      message.title,
-      foreground ? { ...notification, silent: true } : notification,
-    ),
+    worker.registration.showNotification(message.title, {
+      ...notification,
+      data: { owner, sessionId: message.sessionId },
+      ...(foreground ? { silent: true } : {}),
+    }),
   ]);
 }
 
 /**
  * Focus the matching app window, navigate another app window, or launch the PWA.
  *
- * @param sessionId - Session id stored with the displayed notification.
+ * @param data - Account and session stored with the displayed notification.
  */
-async function openNotification(sessionId: unknown): Promise<void> {
-  const path = pushPath(sessionId);
+async function openNotification(data: unknown): Promise<void> {
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('owner' in data) ||
+    !('sessionId' in data) ||
+    typeof data.owner !== 'string' ||
+    (await pushOwner()) !== data.owner
+  ) {
+    return;
+  }
+  const path = pushPath(data.sessionId);
   const clients = (
     await worker.clients.matchAll({ type: 'window', includeUncontrolled: true })
   ).filter(({ frameType }) => frameType === 'top-level' || frameType === 'auxiliary');
@@ -131,19 +145,20 @@ worker.addEventListener('activate', (event) => {
 worker.addEventListener('push', (event) => {
   try {
     const payload: unknown = event.data?.json();
-    event.waitUntil(deliver(payload));
+    event.waitUntil(withPushLock(() => deliver(payload)));
   } catch {
     // Invalid payload. Never include it in diagnostics.
   }
 });
 worker.addEventListener('notificationclick', (event) => {
+  const data: unknown = event.notification.data;
   event.notification.close();
-  event.waitUntil(openNotification(event.notification.data));
+  event.waitUntil(withPushLock(() => openNotification(data)));
 });
 worker.addEventListener('pushsubscriptionchange', (event) => {
   const { oldSubscription, newSubscription } = event;
   event.waitUntil(
-    rotatePushSubscription(worker.registration.pushManager, oldSubscription, newSubscription).catch(
+    rotatePushSubscription(worker.registration, oldSubscription, newSubscription).catch(
       () => undefined,
     ),
   );

@@ -1,4 +1,8 @@
+import { fetchMe } from '../auth/api';
+import { isUnauthorized } from '../../lib/http';
 import { registerPush, removePush } from './api';
+import { updateAppBadge } from './push-delivery';
+import { pushOwner, setPushOwner, withPushLock } from './push-owner';
 
 /** Same-origin service worker entry, scoped to the app root. */
 export const PUSH_WORKER_URL = '/push-worker.js';
@@ -40,74 +44,171 @@ export function pushPermission(): NotificationPermission | null {
     : Notification.permission;
 }
 
+interface PushRegistration {
+  pushManager: Pick<PushManager, 'subscribe' | 'getSubscription'>;
+  getNotifications: () => Promise<readonly Pick<Notification, 'close'>[]>;
+}
+
 /**
- * Enable Web Push with the current browser subscription or a new one.
+ * Drop an endpoint and any local alerts, even when the previous account
+ * no longer has a cookie that can remove its server registration.
  *
- * @param manager - The ready service worker's PushManager.
- * @param key - Base64url VAPID public key.
+ * @param registration - The app's worker registration.
+ * @param subscription - The endpoint to invalidate in the browser, if any.
  */
-export async function subscribePush(manager: PushManager, key: string): Promise<void> {
-  const existing = await manager.getSubscription();
-  const subscription =
-    existing ??
-    (await manager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: Uint8Array.from(
-        atob(key.replaceAll('-', '+').replaceAll('_', '/')),
-        (character) => character.charCodeAt(0),
-      ),
-    }));
+async function discardLocalPush(
+  registration: PushRegistration,
+  subscription: PushSubscription | null,
+): Promise<void> {
+  const results = await Promise.allSettled([
+    setPushOwner(null),
+    subscription?.unsubscribe(),
+    registration.getNotifications().then((notifications) => {
+      for (const notification of notifications) notification.close();
+    }),
+    updateAppBadge(navigator, 0),
+  ]);
+  if (results.some(({ status }) => status === 'rejected')) {
+    throw new Error('Could not clear this device’s push state.');
+  }
+}
+
+/**
+ * Enable Web Push for the account that selected Enable.
+ *
+ * @param registration - The ready app worker registration.
+ * @param key - Base64url VAPID public key.
+ * @param userId - Account initiating opt-in.
+ */
+export async function subscribePush(
+  registration: PushRegistration,
+  key: string,
+  userId: string,
+): Promise<void> {
+  await withPushLock(async () => {
+    if ((await fetchMe()).id !== userId) throw new Error('The active account changed.');
+    const { pushManager } = registration;
+    const owner = await pushOwner();
+    const existing = await pushManager.getSubscription();
+    if (owner !== userId && (owner !== null || existing !== null)) {
+      await discardLocalPush(registration, existing);
+    }
+    const subscription =
+      (owner === userId ? existing : null) ??
+      (await pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: Uint8Array.from(
+          atob(key.replaceAll('-', '+').replaceAll('_', '/')),
+          (character) => character.charCodeAt(0),
+        ),
+      }));
+    try {
+      await registerPush(subscription.toJSON());
+      await setPushOwner(userId);
+    } catch (error) {
+      await removePush(subscription.endpoint).catch(() => undefined);
+      await discardLocalPush(registration, subscription).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+/**
+ * Remove the endpoint with the live cookie, then retire it on the device.
+ * Local cleanup still runs when the API fails or the cookie has expired.
+ *
+ * @param registration - The app worker registration.
+ */
+export async function unsubscribePush(registration: PushRegistration): Promise<void> {
+  await withPushLock(async () => {
+    const subscription = await registration.pushManager.getSubscription();
+    try {
+      if (subscription !== null) await removePush(subscription.endpoint);
+    } finally {
+      await discardLocalPush(registration, subscription);
+    }
+  });
+}
+
+/** Release this device's Web Push subscription before logout. */
+export async function releasePushOnLogout(): Promise<void> {
+  const registration =
+    'serviceWorker' in navigator && typeof PushManager !== 'undefined'
+      ? await navigator.serviceWorker.getRegistration('/')
+      : undefined;
+  if (registration === undefined) await updateAppBadge(navigator, 0);
+  else await unsubscribePush(registration);
+}
+
+/**
+ * Read the account associated with the current cookie, including expiry.
+ *
+ * @returns The authenticated account ID, or null once the session expires.
+ */
+async function currentAccount(): Promise<string | null> {
   try {
-    await registerPush(subscription.toJSON());
+    return (await fetchMe()).id;
   } catch (error) {
-    // Roll back a new local subscription so the control remains actionable after a failed POST.
-    if (existing === null) await subscription.unsubscribe().catch(() => undefined);
+    if (isUnauthorized(error)) return null;
     throw error;
   }
 }
 
 /**
- * Disable Web Push for this browser. Remove the server registration first
- * so a transient network failure keeps the known endpoint available for retry.
+ * Register a rotated subscription only for its opted-in, authenticated owner.
  *
- * @param manager - The service worker's PushManager.
- */
-export async function unsubscribePush(manager: PushManager): Promise<void> {
-  const subscription = await manager.getSubscription();
-  if (subscription === null) return;
-  await removePush(subscription.endpoint);
-  await subscription.unsubscribe();
-}
-
-/**
- * Register the rotated browser subscription and retire the previous endpoint.
- *
- * @param manager - The worker's push manager.
+ * @param registration - The worker's registration.
  * @param previous - Old subscription, if the browser supplied one.
  * @param replacement - New subscription, if the browser already renewed it.
  */
 export async function rotatePushSubscription(
-  manager: Pick<PushManager, 'subscribe'>,
+  registration: PushRegistration,
   previous: PushSubscription | null | undefined,
   replacement: PushSubscription | null | undefined,
 ): Promise<void> {
-  const renewed =
-    replacement ?? (previous == null ? null : await manager.subscribe(previous.options));
-  if (renewed === null) return;
-  await registerPush(renewed.toJSON());
-  if (previous != null && previous.endpoint !== renewed.endpoint)
-    await removePush(previous.endpoint);
+  await withPushLock(async () => {
+    const owner = await pushOwner();
+    if (owner === null || (await currentAccount()) !== owner) {
+      const current = replacement ?? (await registration.pushManager.getSubscription());
+      await discardLocalPush(registration, current);
+      return;
+    }
+    const renewed =
+      replacement ??
+      (previous == null ? null : await registration.pushManager.subscribe(previous.options));
+    if (renewed === null) return;
+    await registerPush(renewed.toJSON());
+    if (previous != null && previous.endpoint !== renewed.endpoint)
+      await removePush(previous.endpoint);
+  });
 }
 
 /**
  * Resynchronize an opted-in browser on launch and when it goes back online.
- * This also covers browsers that cannot send the rotation event to the worker.
+ * A leftover endpoint from another account is retired on the device.
+ *
+ * @param userId - Account loaded by the signed-in layout.
  */
-export async function reconcilePush(): Promise<void> {
-  if (pushPermission() !== 'granted') return;
-  const registration = await navigator.serviceWorker.getRegistration('/');
-  const subscription = await registration?.pushManager.getSubscription();
-  if (subscription != null) await registerPush(subscription.toJSON());
+export async function reconcilePush(userId: string): Promise<void> {
+  if (pushPermission() === null) return;
+  await withPushLock(async () => {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    if (registration === undefined) return;
+    const subscription = await registration.pushManager.getSubscription();
+    const owner = await pushOwner();
+    if (owner === null && subscription === null) return;
+    const activeAccount = await currentAccount();
+    if (
+      owner === null ||
+      activeAccount !== owner ||
+      subscription === null ||
+      Notification.permission !== 'granted'
+    ) {
+      await discardLocalPush(registration, subscription);
+      return;
+    }
+    if (activeAccount === userId) await registerPush(subscription.toJSON());
+  });
 }
 
 /**

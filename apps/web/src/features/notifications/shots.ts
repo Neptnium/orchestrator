@@ -84,6 +84,7 @@ export default [
         ...open,
         name: 'notifications-push-enabled',
         mock: { webPush: 'configured' },
+        clicks: [bell, 'button:has-text("Enable push")'],
         waitForAfter: 'button:has-text("Disable push")',
         initScript: () => {
           Object.defineProperty(Notification, 'permission', { value: 'granted' });
@@ -100,7 +101,12 @@ export default [
               keys: { p256dh: 'B' + 'A'.repeat(86), auth: 'A'.repeat(22) },
             }),
           };
-          PushManager.prototype.getSubscription = () => Promise.resolve(subscription);
+          let current: PushSubscription | null = null;
+          PushManager.prototype.subscribe = () => {
+            current = subscription;
+            return Promise.resolve(subscription);
+          };
+          PushManager.prototype.getSubscription = () => Promise.resolve(current);
         },
       },
       {

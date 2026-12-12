@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { account } from '../../../test/fixtures/v2/auth/account';
 import { pushFixture } from '../../../test/fixtures/v2/notifications/fixtures';
 import { CHECK_VISIBLE_SESSION, pushPath } from './push-delivery';
+import { pushOwner } from './push-owner';
+
+vi.mock('./push-owner', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./push-owner')>()),
+  pushOwner: vi.fn(),
+}));
 
 const message = pushFixture.message;
 const showNotification = vi.fn<(title: string, options: NotificationOptions) => Promise<void>>();
@@ -38,6 +45,7 @@ afterAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   navigator.userAgentData = undefined;
+  vi.mocked(pushOwner).mockResolvedValue(account.id);
   showNotification.mockResolvedValue(undefined);
   setAppBadge.mockResolvedValue(undefined);
   matchAll.mockResolvedValue([matchingWindow]);
@@ -81,5 +89,31 @@ describe('foreground Web Push', () => {
 
     expect(showNotification).toHaveBeenCalledOnce();
     expect(showNotification.mock.calls[0]?.[1].silent).toBeUndefined();
+  });
+
+  it('ignores a queued push once the device has been unlinked', async () => {
+    vi.mocked(pushOwner).mockResolvedValue(null);
+    await deliverPush();
+
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(setAppBadge).not.toHaveBeenCalled();
+  });
+
+  it('closes a notification from a previous owner without opening a session', async () => {
+    vi.mocked(pushOwner).mockResolvedValue(null);
+    const close = vi.fn();
+    const waitUntil = vi.fn<(work: Promise<void>) => void>();
+    worker.dispatchEvent(
+      Object.assign(new Event('notificationclick'), {
+        notification: { close, data: { owner: account.id, sessionId: message.sessionId } },
+        waitUntil,
+      }),
+    );
+    const work = waitUntil.mock.calls[0]?.[0];
+    if (work === undefined) throw new Error('The worker did not handle the click');
+    await work;
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(matchAll).not.toHaveBeenCalled();
   });
 });

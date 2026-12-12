@@ -1,6 +1,10 @@
+import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { reconcilePush } from './push';
+import { beforeLogout } from '../auth/before-logout';
+import { meQuery } from '../auth/queries';
+import { reconcilePush, releasePushOnLogout } from './push';
 import { CHECK_VISIBLE_SESSION, updateAppBadge } from './push-delivery';
+import { pushOwner, withPushLock } from './push-owner';
 import { useNotifications } from './store';
 
 /**
@@ -11,17 +15,26 @@ import { useNotifications } from './store';
  */
 export function NotificationHost() {
   const { state, centre } = useNotifications();
+  const userId = useQuery(meQuery()).data?.id;
   useEffect(() => centre.start(), [centre]);
+  useEffect(() => beforeLogout(releasePushOnLogout), []);
   const unread = state.list?.unreadCount;
   useEffect(() => {
     if (
+      userId === undefined ||
       unread === undefined ||
       typeof Notification === 'undefined' ||
       Notification.permission !== 'granted'
     )
       return;
-    void updateAppBadge(navigator, unread);
-  }, [unread]);
+    let active = true;
+    void withPushLock(async () => {
+      if ((await pushOwner()) === userId && active) await updateAppBadge(navigator, unread);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [userId, unread]);
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
@@ -34,7 +47,7 @@ export function NotificationHost() {
       });
     };
     const sync = (): void => {
-      void reconcilePush().catch(() => undefined);
+      if (userId !== undefined) void reconcilePush(userId).catch(() => undefined);
     };
     workers.addEventListener('message', respond);
     workers.startMessages();
@@ -44,6 +57,6 @@ export function NotificationHost() {
       workers.removeEventListener('message', respond);
       window.removeEventListener('online', sync);
     };
-  }, []);
+  }, [userId]);
   return null;
 }

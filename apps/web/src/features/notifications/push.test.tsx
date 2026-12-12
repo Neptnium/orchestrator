@@ -1,14 +1,30 @@
 // @vitest-environment jsdom
+import { MeSchema } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasText, named, renderApp, waitFor } from '../../../test/app';
 import { button, cleanup, click } from '../../../test/dom';
+import { account } from '../../../test/fixtures/v2/auth/account';
 import { pushFixture } from '../../../test/fixtures/v2/notifications/fixtures';
-import { error } from '../../../test/fixtures/v2/responses';
+import { error, json } from '../../../test/fixtures/v2/responses';
+import { fixtureId } from '../../../test/fixtures/v2/shared/ids';
 import { rotatePushSubscription } from './push';
+import { setPushOwner } from './push-owner';
+
+const ownership = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock('./push-owner', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./push-owner')>()),
+  pushOwner: () => Promise.resolve(ownership.value),
+  setPushOwner: (value: string | null) => {
+    ownership.value = value;
+    return Promise.resolve();
+  },
+}));
 
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(navigator, 'serviceWorker');
+  Reflect.deleteProperty(navigator, 'clearAppBadge');
+  ownership.value = null;
   vi.unstubAllGlobals();
 });
 
@@ -45,7 +61,15 @@ function installPush(
     permission = accepted;
     return Promise.resolve(permission);
   });
-  const registration = { pushManager: { getSubscription, subscribe } };
+  const closeNotification = vi.fn();
+  const clearAppBadge = vi.fn(() => Promise.resolve());
+  const registration = {
+    pushManager: {
+      getSubscription,
+      subscribe,
+    },
+    getNotifications: vi.fn(() => Promise.resolve([{ close: closeNotification }])),
+  };
   const workers = Object.assign(new EventTarget(), {
     startMessages: vi.fn(),
     getRegistration: vi.fn(() => Promise.resolve(registration)),
@@ -53,6 +77,7 @@ function installPush(
     ready: Promise.resolve(registration),
   });
   Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: workers });
+  Object.defineProperty(navigator, 'clearAppBadge', { configurable: true, value: clearAppBadge });
   vi.stubGlobal('PushManager', vi.fn());
   vi.stubGlobal('Notification', {
     get permission() {
@@ -60,7 +85,16 @@ function installPush(
     },
     requestPermission,
   });
-  return { subscription, subscribe, unsubscribe, requestPermission, workers };
+  return {
+    subscription,
+    subscribe,
+    unsubscribe,
+    requestPermission,
+    workers,
+    closeNotification,
+    clearAppBadge,
+    registration,
+  };
 }
 
 /**
@@ -84,6 +118,76 @@ async function openPush(configured: true | 'missing' | false = true) {
 }
 
 describe('device push opt-in', () => {
+  it('removes the subscription and clears existing alerts before signing out', async () => {
+    const browser = installPush('granted');
+    const app = await openPush();
+    click(button('Enable push'));
+    await waitFor(() => named('button', 'Disable push'));
+
+    click(button('Log out'));
+    await waitFor(() => app.router.state.location.pathname === '/login');
+
+    const endpoints = app.requests
+      .filter(({ method }) => method === 'POST')
+      .map(({ path }) => path);
+    expect(endpoints).toEqual([
+      '/api/push/subscriptions',
+      '/api/push/unsubscribe',
+      '/api/auth/logout',
+    ]);
+    expect(browser.unsubscribe).toHaveBeenCalledOnce();
+    expect(browser.closeNotification).toHaveBeenCalled();
+    expect(browser.clearAppBadge).toHaveBeenCalled();
+    expect(ownership.value).toBeNull();
+  });
+
+  it('drops the previous account subscription after an expired login without enrolling the new account', async () => {
+    const browser = installPush('granted');
+    await openPush();
+    click(button('Enable push'));
+    await waitFor(() => named('button', 'Disable push'));
+    cleanup();
+
+    const nextAccount = MeSchema.parse({
+      ...account,
+      id: fixtureId(1, 2),
+      email: 'two@example.com',
+    });
+    const app = await renderApp({
+      route: '/',
+      mock: { webPush: 'configured' },
+      respond: ({ pathname }) => (pathname === '/api/auth/me' ? json(200, nextAccount) : undefined),
+    });
+    expect(app.requests.some(({ path }) => path === '/api/push/subscriptions')).toBe(false);
+    expect(browser.unsubscribe).toHaveBeenCalledOnce();
+    expect(browser.closeNotification).toHaveBeenCalled();
+    expect(browser.clearAppBadge).toHaveBeenCalled();
+    click(button('Notifications, 2 unread'));
+    await waitFor(() => named('button', 'Enable push'));
+  });
+
+  it('detaches the local endpoint even if the server removal fails at logout', async () => {
+    const browser = installPush('granted');
+    const app = await renderApp({
+      route: '/',
+      mock: { webPush: 'configured' },
+      respond: ({ pathname }) =>
+        pathname === '/api/push/unsubscribe'
+          ? error(503, 'Unavailable', 'Temporary failure')
+          : undefined,
+    });
+    click(button('Notifications, 2 unread'));
+    click(await waitFor(() => named('button', 'Enable push')));
+    await waitFor(() => named('button', 'Disable push'));
+    click(button('Log out'));
+    await waitFor(() => app.router.state.location.pathname === '/login');
+
+    expect(browser.unsubscribe).toHaveBeenCalledOnce();
+    expect(browser.closeNotification).toHaveBeenCalled();
+    expect(browser.clearAppBadge).toHaveBeenCalled();
+    expect(ownership.value).toBeNull();
+  });
+
   it('only prompts on Enable, registers the browser key and removes the subscription on Disable', async () => {
     const browser = installPush('default');
     const app = await openPush();
@@ -183,7 +287,8 @@ describe('device push opt-in', () => {
     const previous = Object.assign({}, browser.subscription, {
       endpoint: 'https://push.example.com/old-device',
     });
-    await rotatePushSubscription({ subscribe: browser.subscribe }, previous, browser.subscription);
+    await setPushOwner(account.id);
+    await rotatePushSubscription(browser.registration, previous, browser.subscription);
     expect(
       app.requests.filter(({ method, path }) => method === 'POST' && path.startsWith('/api/push')),
     ).toEqual([
@@ -191,5 +296,24 @@ describe('device push opt-in', () => {
       { method: 'POST', path: '/api/push/unsubscribe', body: { endpoint: previous.endpoint } },
     ]);
     expect(browser.subscribe).not.toHaveBeenCalled();
+  });
+
+  it('never sends a rotated endpoint under a different cookie', async () => {
+    const browser = installPush('granted');
+    const nextAccount = MeSchema.parse({
+      ...account,
+      id: fixtureId(1, 2),
+      email: 'two@example.com',
+    });
+    const app = await renderApp({
+      route: '/',
+      respond: ({ pathname }) => (pathname === '/api/auth/me' ? json(200, nextAccount) : undefined),
+    });
+    await setPushOwner(account.id);
+    await rotatePushSubscription(browser.registration, null, browser.subscription);
+
+    expect(app.requests.some(({ path }) => path === '/api/push/subscriptions')).toBe(false);
+    expect(browser.unsubscribe).toHaveBeenCalledOnce();
+    expect(ownership.value).toBeNull();
   });
 });
