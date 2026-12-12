@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import type { AttachmentRef, SessionDetail } from '@app/protocol';
+import {
+  type AttachmentRef,
+  type CommandAccepted,
+  RUNNER_CAPABILITIES,
+  type SessionDetail,
+} from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { AttachmentRetentionService } from '../src/jobs/attachment-retention.service.js';
+import { JobsService } from '../src/jobs/jobs.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -190,4 +196,105 @@ it('records an upload as pending before its bytes, so the sweep removes what a c
     release();
     blobs.put = put;
   }
+});
+
+it('deletes attachments no prompt used after the delay, used ones later, and those of deleted users', async () => {
+  const owner = await newUser();
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const response = await upload(owner.client, 7);
+    expect(response.status).toBe(201);
+    ids.push(((await response.json()) as AttachmentRef).id);
+  }
+  const [unused = '', used = '', fresh = ''] = ids;
+  const keyOf = (id: string): string => `attachments/${owner.id}/${id}`;
+  const blobs = server.app.get<BlobStore>(BLOB_STORE);
+  const held = async (): Promise<string[]> =>
+    (
+      await db
+        .selectFrom('attachments')
+        .select('id')
+        .where('owner_id', '=', owner.id)
+        .orderBy('id')
+        .execute()
+    ).map(({ id }) => id);
+
+  const session = await owner.client.json<SessionDetail>('POST', '/api/sessions', {
+    name: 'retention',
+  });
+  const sandboxId = session.sandboxId ?? '';
+  await waitForSandboxStart(owner.client, session.id);
+  const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(runner);
+  await runner.connect([], [...RUNNER_CAPABILITIES]);
+  await runner.nextCommand('session.attach');
+  const command = await owner.client.json<CommandAccepted>(
+    'POST',
+    `/api/sessions/${session.id}/prompts`,
+    { text: 'use it', attachmentIds: [used] },
+  );
+  expect(await runner.nextCommand('session.prompt')).toMatchObject({
+    commandId: command.commandId,
+  });
+
+  // Two uploads are 7 hours old: past the default delay of unused ones (6 hours).
+  await db
+    .updateTable('attachments')
+    .set({ created_at: sql<Date>`now() - interval '7 hours'` })
+    .where('id', 'in', [unused, used])
+    .execute();
+  const retention = server.app.get(AttachmentRetentionService);
+  await retention.sweep();
+  expect(await held()).toEqual([used, fresh].sort());
+  await vi.waitFor(
+    async () => {
+      expect(await blobs.get(keyOf(unused))).toBeNull();
+    },
+    {
+      timeout: 10_000,
+    },
+  );
+  expect(await blobs.get(keyOf(used))).not.toBeNull();
+  expect(await blobs.get(keyOf(fresh))).not.toBeNull();
+
+  // A used one goes 7 days (the default) after its last use, here through the scheduled job.
+  await db
+    .updateTable('attachments')
+    .set({ referenced_at: sql<Date>`now() - interval '8 days'` })
+    .where('id', '=', used)
+    .execute();
+  await server.app.get(JobsService).send('attachments.retain', {});
+  await vi.waitFor(
+    async () => {
+      expect(await held()).toEqual([fresh]);
+    },
+    { timeout: 10_000 },
+  );
+  await vi.waitFor(
+    async () => {
+      expect(await blobs.get(keyOf(used))).toBeNull();
+    },
+    {
+      timeout: 10_000,
+    },
+  );
+
+  // A deleted user's attachments go with the user, and their bytes after them.
+  const gone = await newUser();
+  const response = await upload(gone.client, 9);
+  expect(response.status).toBe(201);
+  const { id } = (await response.json()) as AttachmentRef;
+  expect(await blobs.get(`attachments/${gone.id}/${id}`)).not.toBeNull();
+  await db.deleteFrom('users').where('id', '=', gone.id).execute();
+  expect(
+    await db.selectFrom('attachments').select('id').where('id', '=', id).executeTakeFirst(),
+  ).toBeUndefined();
+  await vi.waitFor(
+    async () => {
+      expect(await blobs.get(`attachments/${gone.id}/${id}`)).toBeNull();
+    },
+    {
+      timeout: 10_000,
+    },
+  );
 });
