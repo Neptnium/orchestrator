@@ -69,6 +69,7 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_NETWORK: z.string().default('orch-sandboxes'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
+  ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default(''),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
@@ -204,6 +205,8 @@ export interface AppConfig {
     image: string;
     /** Image with the real agent CLIs, for `claude-code` and `codex` sessions. */
     agentsImage: string;
+    /** Images whose runners are configured to support orchestrator prompt sources. */
+    orchestratorPromptRunnerImages: ReadonlySet<string>;
     cpus: number;
     memoryBytes: number;
     pidsLimit: number;
@@ -309,6 +312,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       network: c.ORCH_SANDBOX_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
+      orchestratorPromptRunnerImages: new Set(
+        c.ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES.split(',')
+          .map((image) => image.trim())
+          .filter(Boolean),
+      ),
       cpus: c.ORCH_SANDBOX_CPUS,
       memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
       pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,

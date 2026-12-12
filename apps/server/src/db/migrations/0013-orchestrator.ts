@@ -17,6 +17,8 @@ import { type Kysely, sql } from 'kysely';
  *   request gets the same answer and acts once.
  * - `orchestrator_worker_cursors` holds, per worker that has a parent, the
  *   seq up to which its log was folded and the status and activity there.
+ * - Existing sessions have unknown redaction provenance and keep a false
+ *   guarantee. New sessions start with null until their first runner hello.
  *
  * @param db - Database to migrate.
  */
@@ -39,6 +41,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       where role = 'orchestrator' and archived_at is null
         and status not in ('stopped', 'crashed', 'failed');
 
+    alter table sessions
+      add column orchestrator_initial_prompt_id uuid,
+      add column runner_stream_redacted boolean default false;
+    alter table sessions alter column runner_stream_redacted drop default;
+
     create table orchestrator_requests (
       session_id uuid not null references sessions (id) on delete cascade,
       request_id uuid not null,
@@ -59,7 +66,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 }
 
 /**
- * Removes the orchestrator tables and the unique index. Sessions archived by
+ * Removes the orchestrator tables, columns and unique index. Sessions archived by
  * {@link up} stay archived.
  *
  * @param db - Database to migrate.
@@ -69,5 +76,6 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     drop table orchestrator_worker_cursors;
     drop table orchestrator_requests;
     drop index sessions_project_orchestrator_idx;
+    alter table sessions drop column orchestrator_initial_prompt_id, drop column runner_stream_redacted;
   `.execute(db);
 }

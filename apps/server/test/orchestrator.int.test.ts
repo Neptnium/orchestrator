@@ -102,7 +102,11 @@ async function signIn(): Promise<void> {
 beforeAll(async () => {
   database = await createTestDatabase();
   // Sessions are not stopped between tests: leave room for all of them.
-  config = testConfig(database.url, { ORCH_MAX_SANDBOXES: '1000' });
+  config = testConfig(database.url, {
+    ORCH_MAX_SANDBOXES: '1000',
+    ORCH_SANDBOX_IMAGE: 'test-orchestrator-runner',
+    ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'test-orchestrator-runner',
+  });
   provider = new StubSandboxProvider();
   server = await startTestServer(config, provider);
   await server.app
@@ -735,6 +739,98 @@ describe('orchestrator tools', () => {
     expect(await sessionIds(project.id, 'worker')).toEqual([]);
   });
 
+  it('refuses to create a worker when its selected runner image lacks configured support', async () => {
+    const { project, lead } = await startOrchestrator();
+    const active = await server.app.get(SandboxesService).countActive();
+    const image = config.sandbox.image;
+    config.sandbox.image = 'unknown-orchestrator-runner';
+    try {
+      expect(codeOf(await lead.ask(creation()))).toBe('unsupported');
+      expect(await sessionIds(project.id, 'worker')).toEqual([]);
+      expect(await server.app.get(SandboxesService).countActive()).toBe(active);
+    } finally {
+      config.sandbox.image = image;
+    }
+  });
+
+  it.each(['missing capability', 'rejected prompt'])(
+    'fails a worker just once when its first prompt cannot start (%s)',
+    async (failure) => {
+      const { project, lead } = await startOrchestrator();
+      const stream = await openStream(project.id);
+      const active = await server.app.get(SandboxesService).countActive();
+      const request = creation({ title: 'Initial prompt fails' });
+      const requestId = randomUUID();
+      const answer = await lead.ask(request, requestId);
+      const { worker } = okOf(answer, 'create_worker');
+      const workerDetail = await detailOf(worker.sessionId);
+      const first = (await promptCommands(worker.sessionId))[0]!;
+      const attached = await attach(
+        workerDetail,
+        failure === 'missing capability' ? ['prompt.source'] : CAPABILITIES,
+      );
+      const reject = () => {
+        attached.runner.send({
+          type: 'command.reject',
+          commandId: first.commandId,
+          message: 'Cannot queue the initial prompt',
+        });
+      };
+      if (failure === 'rejected prompt') {
+        await waitFor(
+          () =>
+            attached.runner.received.find(
+              (message) =>
+                message.type === 'command' && message.command.commandId === first.commandId,
+            ),
+          'initial prompt delivery',
+        );
+        reject();
+        reject();
+      }
+
+      await waitForStatus(worker.sessionId, 'failed');
+      await waitFor(
+        () => (streamed(stream, worker.sessionId)?.status === 'failed' ? true : undefined),
+        'failed worker on the project stream',
+      );
+      expect(await server.app.get(SandboxesService).countActive()).toBe(active);
+      const rejected = await db
+        .selectFrom('runner_commands')
+        .select(['status', 'error'])
+        .where('id', '=', first.commandId)
+        .executeTakeFirstOrThrow();
+      expect(rejected.status).toBe('rejected');
+      expect(rejected.error).toMatch(/initial prompt failed/i);
+      const notice = await lead.nextPrompt();
+      expect(notice.text).toMatch(/Initial prompt fails.*initial prompt failed/i);
+      expect(notice.source).toMatchObject({
+        kind: 'worker_waiting',
+        sessionId: worker.sessionId,
+        reason: 'failed',
+      });
+      const reconnect = new FakeRunner(
+        server.url,
+        attached.runner.sandboxId,
+        provider.tokenOf(attached.runner.sandboxId),
+      );
+      await expect(reconnect.connect([], CAPABILITIES)).rejects.toThrow('HTTP 401');
+      expect(await lead.ask(request, requestId)).toEqual(answer);
+      const listed = okOf(
+        await lead.ask({ op: 'list_workers', includeArchived: false }),
+        'list_workers',
+      );
+      expect(listed.workers).toEqual([
+        expect.objectContaining({ sessionId: worker.sessionId, status: 'failed' }),
+      ]);
+      const page = await api.json<EventsPage>('GET', `/api/sessions/${worker.sessionId}/events`);
+      const failures = page.events.filter((event) => event.type === 'session.failed');
+      expect(failures.map((failure) => failure.payload.reason)).toEqual(['protocol_error']);
+      await settled();
+      expect(await notices(lead.sessionId)).toHaveLength(1);
+    },
+  );
+
   it('sends a worker a prompt marked as the orchestrator’s', async () => {
     const { lead } = await startOrchestrator();
     const worker = await spawn(lead);
@@ -782,7 +878,7 @@ describe('orchestrator tools', () => {
   });
 
   it('refuses a message a worker cannot take', async () => {
-    const { lead } = await startOrchestrator();
+    const { lead, project } = await startOrchestrator();
     const message = (worker: OrchestratorWorker): OrchestratorToolRequest => ({
       op: 'message_worker',
       workerSessionId: worker.sessionId,
@@ -790,14 +886,16 @@ describe('orchestrator tools', () => {
     });
 
     // A runner that connected without `orchestrator.prompts` cannot record it.
-    const legacy = await spawn(lead);
-    await startWorker(legacy, ['prompt.source']);
-    expect(codeOf(await lead.ask(message(legacy)))).toBe('unsupported');
-    expect(await promptCommands(legacy.sessionId)).toHaveLength(1);
+    const legacy = await createSession({ projectId: project.id });
+    await start(legacy, ['prompt.source']);
+    expect(
+      codeOf(await lead.ask({ op: 'message_worker', workerSessionId: legacy.id, text: 'Hello' })),
+    ).toBe('unsupported');
+    expect(await promptCommands(legacy.id)).toHaveLength(0);
 
     // A runner that never connected has announced nothing: the message is
-    // queued like the first prompt, and both are rejected at delivery when
-    // the runner turns out not to know their source.
+    // queued like the first prompt. When the initial prompt is rejected at
+    // delivery, ending the worker also settles the queued message.
     const cold = await spawn(lead);
     const queued = okOf(await lead.ask(message(cold)), 'message_worker');
     const coldRunner = await attach(await detailOf(cold.sessionId), []);
@@ -849,7 +947,7 @@ describe('orchestrator tools', () => {
   it('reads the end of a worker’s conversation', async () => {
     const { lead } = await startOrchestrator();
     const worker = await spawn(lead, { prompt: 'List the files.' });
-    const attached = await startWorker(worker);
+    const attached = await startWorker(worker, [...CAPABILITIES, 'redaction.stream']);
     const first = await attached.nextPrompt();
     const read = async (maxChars = 12_000) =>
       okOf(
@@ -862,7 +960,7 @@ describe('orchestrator tools', () => {
         'GET',
         `/api/sessions/${worker.sessionId}/events?limit=1000`,
       );
-      return recentWorkerOutput(page.events, secrets, maxChars);
+      return recentWorkerOutput(page.events, { redactor: secrets, maxChars, streamRedacted: true });
     };
     expect(await read()).toMatchObject({ entries: [], truncated: false });
 
@@ -916,7 +1014,11 @@ describe('orchestrator tools', () => {
     // Reasoning, tool inputs and tool outputs are left out, and not reading
     // them from the database changes nothing to what the fold returns.
     for (const left of ['rrr', 'iii', 'ooo']) expect(JSON.stringify(waiting)).not.toContain(left);
-    expect({ entries: waiting.entries, truncated: waiting.truncated }).toEqual(await folded());
+    expect(await folded()).toEqual({
+      entries: waiting.entries,
+      truncated: waiting.truncated,
+      textOmitted: waiting.textOmitted,
+    });
 
     // A secret the server knows, written by the agent in two chunks: each
     // stored event holds half of it, and the output must not rebuild it.
@@ -943,7 +1045,11 @@ describe('orchestrator tools', () => {
       ['user_prompt', 'thanks'],
     ]);
     expect(JSON.stringify(done)).not.toContain('fixture-value');
-    expect({ entries: done.entries, truncated: done.truncated }).toEqual(await folded());
+    expect(await folded()).toEqual({
+      entries: done.entries,
+      truncated: done.truncated,
+      textOmitted: done.textOmitted,
+    });
 
     // The newest entries are kept within the size asked; a longer text keeps its end.
     const short = await read(10);
@@ -954,19 +1060,83 @@ describe('orchestrator tools', () => {
     ]);
   });
 
+  it('withholds assistant text when any connection lacks stream redaction, even after restart', async () => {
+    const { lead } = await startOrchestrator();
+    const worker = await spawn(lead);
+    const capable = [...CAPABILITIES, 'redaction.stream'];
+    const attached = await startWorker(worker, capable);
+    const first = await attached.nextPrompt();
+    await attached.emit(
+      userMessage(first),
+      turnStarted('t1'),
+      assistant('t1', 'm1', 'Worker text'),
+    );
+    const request = {
+      op: 'read_worker_output',
+      workerSessionId: worker.sessionId,
+      maxChars: 1000,
+    } as const;
+    expect(okOf(await lead.ask(request), request.op)).toMatchObject({
+      textOmitted: false,
+      entries: [
+        expect.objectContaining({ kind: 'orchestrator_prompt' }),
+        expect.objectContaining({ kind: 'assistant' }),
+      ],
+    });
+
+    await attached.runner.close();
+    await attached.runner.connect(
+      [{ sessionId: worker.sessionId, lastSeq: attached.lastSeq }],
+      CAPABILITIES,
+    );
+    expect(okOf(await lead.ask(request), request.op)).toMatchObject({
+      textOmitted: true,
+      entries: [expect.objectContaining({ kind: 'orchestrator_prompt' })],
+    });
+
+    await restartServer();
+    const reconnect = async (session: Attached, capabilities: string[]) => {
+      const sandboxId = session.runner.sandboxId;
+      const runner = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
+      cleanups.push(() => runner.close());
+      await runner.connect(
+        [{ sessionId: session.sessionId, lastSeq: session.lastSeq }],
+        capabilities,
+      );
+      return runner;
+    };
+    await reconnect(attached, capable);
+    const leadRunner = await reconnect(lead, CAPABILITIES);
+    expect(okOf(await leadRunner.orchestrate(lead.sessionId, request), request.op)).toMatchObject({
+      textOmitted: true,
+      entries: [expect.objectContaining({ kind: 'orchestrator_prompt' })],
+    });
+  });
+
   it('reads the last 2,000 events of a worker only, and says the output is partial', async () => {
     const { lead } = await startOrchestrator();
     const worker = await spawn(lead);
-    const attached = await startWorker(worker);
+    const attached = await startWorker(worker, [...CAPABILITIES, 'redaction.stream']);
     await attached.emit(
       { type: 'user.message', payload: { commandId: randomUUID(), text: 'An old prompt' } },
       turnStarted('t1'),
     );
-    // One long answer, whose first chunks leave the window.
+    // The first retained chunk starts with the suffix of a server-known secret.
     const chunks = MAX_ORCHESTRATOR_OUTPUT_EVENTS + 20;
+    const firstRetained = chunks - (MAX_ORCHESTRATOR_OUTPUT_EVENTS - 4);
+    const secretHead = 'window-secret-';
+    const secretTail = 'suffix-fixture';
+    secrets.add(secretHead + secretTail);
     for (let sent = 0; sent < chunks; sent += 500) {
       const count = Math.min(500, chunks - sent);
-      await attached.emit(...Array.from({ length: count }, () => assistant('t1', 'm1', 'x')));
+      await attached.emit(
+        ...Array.from({ length: count }, (_, index) => {
+          const position = sent + index;
+          if (position === firstRetained - 1) return assistant('t1', 'm1', secretHead);
+          if (position === firstRetained) return assistant('t1', 'm1', secretTail);
+          return assistant('t1', 'm1', 'x');
+        }),
+      );
     }
     await attached.emit(
       turnCompleted('t1'),
@@ -984,13 +1154,12 @@ describe('orchestrator tools', () => {
     );
     // Events are missing before the ones read: the fold says so by itself.
     expect(output.truncated).toBe(true);
-    // The old prompt is out of the window, and so is the start of the long
-    // answer: a text whose first chunks are missing is left out whole, since
-    // they could hold the start of a secret. What lies inside comes back.
+    expect(output.textOmitted).toBe(false);
     expect(output.entries.map((entry) => [entry.kind, entry.text])).toEqual([
+      ['assistant', `[redacted]${'x'.repeat(chunks - firstRetained - 1)}`],
       ['assistant', 'A recent answer.'],
     ]);
-    expect(output.entries[0]?.seq).toBe(attached.lastSeq - 1);
+    expect(output.entries.at(-1)?.seq).toBe(attached.lastSeq - 1);
   });
 });
 
@@ -1513,6 +1682,12 @@ describe('a worker waits', () => {
       permissionRequested('t1', 'r1'),
     );
     const notice = await lead.nextPrompt();
+    const notification = await db
+      .selectFrom('notifications')
+      .select('id')
+      .where('session_id', '=', worker.sessionId)
+      .where('type', '=', 'needs_input')
+      .executeTakeFirstOrThrow();
     expect(notice).toMatchObject({
       sessionId: lead.sessionId,
       source: {
@@ -1520,8 +1695,7 @@ describe('a worker waits', () => {
         sessionId: worker.sessionId,
         title: 'speed-trap',
         reason: 'needs_input',
-        // No notification backend yet: the notice names no notification.
-        notificationId: null,
+        notificationId: notification.id,
       },
     });
     expect(notice.text).toContain(worker.sessionId);

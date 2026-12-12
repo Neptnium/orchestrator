@@ -31,7 +31,10 @@ let runner: FakeRunner | undefined;
 
 beforeAll(async () => {
   database = await createTestDatabase();
-  config = testConfig(database.url, { ORCH_MAX_SANDBOXES: '2' });
+  config = testConfig(database.url, {
+    ORCH_MAX_SANDBOXES: '2',
+    ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: 'orch-sandbox:local',
+  });
   server = await startTestServer(config, provider);
   api = new ApiClient(server.url);
   expect((await api.login()).status).toBe(200);

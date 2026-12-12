@@ -128,9 +128,16 @@ export class CommandsService {
    * @param sandboxId - Sandbox of the runner that answered.
    * @param commandId - Command id.
    * @param error - Rejection message, or null for an ack.
+   * @param db - Connection or transaction holding a related lifecycle change.
+   * @returns Whether this call settled a pending command.
    */
-  async settle(sandboxId: string, commandId: string, error: string | null): Promise<void> {
-    await this.db
+  async settle(
+    sandboxId: string,
+    commandId: string,
+    error: string | null,
+    db: DbOrTx = this.db,
+  ): Promise<boolean> {
+    const result = await db
       .updateTable('runner_commands')
       .set({
         status: error === null ? 'acked' : 'rejected',
@@ -140,7 +147,8 @@ export class CommandsService {
       .where('id', '=', commandId)
       .where('sandbox_id', '=', sandboxId)
       .where('status', '=', 'pending')
-      .execute();
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
   }
 
   /**

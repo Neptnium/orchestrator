@@ -193,8 +193,8 @@ per run in the job transaction. Its current default is a no-op.
 
 Each project has one orchestrator session, whose agent creates workers and
 talks to them (`src/orchestrator/`; the contract is "Orchestrator agent" in
-`docs/protocol.md`). Migration `0095-orchestrator` adds the unique index and
-the two tables below.
+`docs/protocol.md`). Migration `0013-orchestrator` adds the unique index,
+the request and cursor tables, and per-session worker start and redaction state.
 
 - **Home.** `GET /api/projects/:id/orchestrator` reads the project's
   orchestrator session (the one with the `orchestrator` role that has not
@@ -222,13 +222,20 @@ the two tables below.
 - **Effects.** `create_worker` goes through `SessionsService.create` like
   "+ Task", with the orchestrator session as parent, an approval mode capped
   to the orchestrator's own, and the first prompt stored in the same
-  transaction. `message_worker` stores a `session.prompt` whose source is the
-  orchestrator. `stop_worker` is `SessionsService.stop`. `read_worker_output`
+  transaction. The selected image must be in
+  `ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES`, a comma-separated list of exact
+  image references configured on the server. It defaults to empty. If the
+  connected runner lacks `orchestrator.prompts` or rejects that command, the
+  server fails the worker and releases its sandbox slot. `message_worker`
+  stores a `session.prompt` whose source is the orchestrator. `stop_worker`
+  uses the session stop path. `read_worker_output`
   gives `recentWorkerOutput` the worker's last 2,000 events, every one and in
   order, with the server's secret registry: the fold redacts each text after
-  joining its chunks, and tells by itself when older events are missing.
-  Tool inputs, tool outputs and reasoning, which the output never holds, are
-  not read from the database.
+  joining its chunks, and detects when older events are missing. It includes
+  assistant text only when every runner connection announced
+  `redaction.stream`. Postgres keeps this guarantee across reconnections
+  and server restarts. Earlier sessions start with unknown provenance and
+  have their assistant text withheld.
 - **Idempotency.** The answer of a request that changed something is a row
   of `orchestrator_requests`, written in the transaction of the effect and
   kept a day. The same request id from the same session gets that answer
@@ -243,10 +250,10 @@ the two tables below.
   announce `orchestrator.prompts`, while a notice about the same worker is
   still queued, or for an idle worker that has a prompt queued. The notice
   names the user's `needs_input` notification through `WorkerWaitNotifications`
-  (`worker-notifications.ts`); without a notification backend it is null.
-- The server writes no event of its own here: `worker.spawned` and the
-  `user.message` lines are written and numbered by the runner that owns the
-  session, and the server's part travels as prompt commands. A prompt whose
+  (`worker-notifications.ts`) when the notification is available.
+- The runner writes and numbers `worker.spawned` and `user.message` in
+  the session it owns. The server ends runner ownership before persisting
+  `session.failed` for a rejected initial worker prompt. A prompt whose
   source is `orchestrator` or `worker_waiting` is delivered only to a runner
   that announced `orchestrator.prompts`, and rejected otherwise.
 

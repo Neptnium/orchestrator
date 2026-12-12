@@ -136,6 +136,10 @@ export interface SessionsTable {
   branch: string | null;
   /** Orchestrator session that spawned this one, or null. */
   parent_session_id: string | null;
+  /** Initial prompt queued by `create_worker`, if it created this session. */
+  orchestrator_initial_prompt_id: Generated<string | null>;
+  /** Whether every runner connection guaranteed stream redaction, or null before hello. */
+  runner_stream_redacted: Generated<boolean | null>;
   pinned_at: NullableTimestamp;
   archived_at: NullableTimestamp;
   /** Projection of the status and the events (`nextSessionActivity`), written with the status. */

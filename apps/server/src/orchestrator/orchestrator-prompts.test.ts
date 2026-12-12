@@ -26,7 +26,6 @@ import {
   toolFailure,
   workerNameFromTitle,
 } from './orchestrator-tools.service.js';
-import { NoWorkerWaitNotifications } from './worker-notifications.js';
 
 const id = '01900000-0000-7000-8000-000000002e71';
 
@@ -115,11 +114,5 @@ describe('rethrowOrchestratorConflict', () => {
     expect(() => rethrowOrchestratorConflict(plain)).toThrow(plain);
     expect(() => rethrowOrchestratorConflict(null)).toThrow();
     expect(() => rethrowOrchestratorConflict('text')).toThrow('text');
-  });
-});
-
-describe('NoWorkerWaitNotifications', () => {
-  it('names no notification', async () => {
-    expect(await new NoWorkerWaitNotifications().needsInputNotificationId()).toBeNull();
   });
 });

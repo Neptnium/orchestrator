@@ -12,7 +12,7 @@ import * as usage from './migrations/0008-usage.js';
 import * as notifications from './migrations/0009-notifications.js';
 import * as reviews from './migrations/0010-reviews.js';
 import * as git from './migrations/0011-git.js';
-import * as orchestrator from './migrations/0095-orchestrator.js';
+import * as orchestrator from './migrations/0013-orchestrator.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -46,7 +46,7 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
   '0009-notifications': notifications,
   '0010-reviews': reviews,
   '0011-git': git,
-  '0095-orchestrator': orchestrator,
+  '0013-orchestrator': orchestrator,
 };
 
 /** Receives errors of idle pooled connections. */

@@ -52,7 +52,7 @@ import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-sessio
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { CommandsService } from './commands.service.js';
-import { driverAvailability } from './drivers.js';
+import { driverAvailability, sandboxImageForDriver } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
 
@@ -181,13 +181,16 @@ export class SessionsService {
     choseApprovalMode: boolean,
     hooks: SessionCreationHooks = {},
   ): Promise<SessionDetail> {
-    const session = await this.db.transaction().execute(async (tx) => {
-      await this.lockCreation(tx);
-      await hooks.before?.(tx);
-      const created = await this.createIn(tx, actor, request, choseApprovalMode);
-      await hooks.after?.(tx, created);
-      return created;
-    }).catch(rethrowOrchestratorConflict);
+    const session = await this.db
+      .transaction()
+      .execute(async (tx) => {
+        await this.lockCreation(tx);
+        await hooks.before?.(tx);
+        const created = await this.createIn(tx, actor, request, choseApprovalMode);
+        await hooks.after?.(tx, created);
+        return created;
+      })
+      .catch(rethrowOrchestratorConflict);
     this.notifyCreated(session);
     return this.get(actor, session.sessionId);
   }
@@ -264,8 +267,7 @@ export class SessionsService {
         owner_id: actor.id,
         status: 'provisioning',
         provider: this.provider.name,
-        image:
-          request.driver === 'fake' ? this.config.sandbox.image : this.config.sandbox.agentsImage,
+        image: sandboxImageForDriver(this.config, request.driver),
         provider_ref: null,
         volume_ref: null,
         runner_token_hash: null,

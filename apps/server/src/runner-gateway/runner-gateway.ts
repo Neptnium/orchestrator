@@ -357,12 +357,7 @@ export class RunnerGateway {
           commandId: message.commandId,
           message: message.message,
         });
-        // The reason is the runner's text, and it is stored: redacted like an event.
-        await this.commands.settle(
-          connection.sandboxId,
-          message.commandId,
-          secrets.redact(message.message),
-        );
+        await this.rejectCommand(connection, message.commandId, message.message);
         return;
     }
   }
@@ -491,11 +486,15 @@ export class RunnerGateway {
     const capabilities = RUNNER_CAPABILITIES.filter((capability) =>
       hello.capabilities?.includes(capability),
     );
-    await this.trackWrite(
+    const connected = await this.trackWrite(
       connection.sandboxId,
       this.sandboxes.runnerConnected(connection.sandboxId, capabilities),
     );
     if (!this.isCurrent(connection)) return;
+    if (!connected) {
+      this.closeWithError(connection, 'unauthorized', 'The sandbox no longer accepts runners');
+      return;
+    }
     connection.capabilities = new Set(capabilities);
     if (!connection.capabilities.has('reviews') && live.some(({ role }) => role === 'reviewer')) {
       await this.trackWrite(
@@ -560,15 +559,17 @@ export class RunnerGateway {
             );
             continue;
           }
-          if (isOrchestratorPromptSource(command.source) && !supports('orchestrator.prompts')) {
-            await this.commands.settle(
-              connection.sandboxId,
-              command.commandId,
-              'Runner does not support prompts of an orchestrator',
-            );
-            continue;
-          }
-          if (command.source !== undefined && !isOrchestratorPromptSource(command.source)) {
+          if (isOrchestratorPromptSource(command.source)) {
+            if (!supports('orchestrator.prompts')) {
+              const ended = await this.rejectCommand(
+                connection,
+                command.commandId,
+                'Runner does not support prompts of an orchestrator',
+              );
+              if (ended || !this.isCurrent(connection)) return;
+              continue;
+            }
+          } else if (command.source !== undefined) {
             const review = command.source.kind === 'review_request';
             const capability = review ? 'reviews' : 'prompt.source';
             if (!supports(capability) && (review || !supports('reviews'))) {
@@ -631,6 +632,27 @@ export class RunnerGateway {
       if (!this.isCurrent(connection)) return;
       this.send(connection, { type: 'command', command });
     }
+  }
+
+  private async rejectCommand(
+    connection: Connection,
+    commandId: string,
+    reason: string,
+  ): Promise<boolean> {
+    const ended = await this.trackWrite(
+      connection.sandboxId,
+      this.sandboxes.failWorkerStart(connection.sandboxId, commandId, reason, () =>
+        this.isCurrent(connection),
+      ),
+    );
+    if (this.isCurrent(connection)) {
+      if (ended) {
+        this.closeWithError(connection, 'protocol_error', 'The worker’s initial prompt failed');
+      } else {
+        await this.commands.settle(connection.sandboxId, commandId, secrets.redact(reason));
+      }
+    }
+    return ended;
   }
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {

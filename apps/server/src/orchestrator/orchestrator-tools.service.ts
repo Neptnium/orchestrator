@@ -12,6 +12,7 @@ import {
   capWorkerApprovalMode,
   CreateSessionRequestSchema,
   decideOrchestratorTool,
+  decideWorkerPromptSupport,
   MAX_ORCHESTRATOR_ERROR_MESSAGE_LENGTH,
   MAX_ORCHESTRATOR_LIVE_WORKERS,
   MAX_ORCHESTRATOR_OUTPUT_EVENTS,
@@ -40,7 +41,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import { CommandsService } from '../sessions/commands.service.js';
-import { driverAvailability } from '../sessions/drivers.js';
+import { driverAvailability, sandboxImageForDriver } from '../sessions/drivers.js';
 import { toSessionSummary } from '../sessions/mappers.js';
 import { selectSessions, type SessionSummaryRow } from '../sessions/session-query.js';
 import { SessionsService } from '../sessions/sessions.service.js';
@@ -351,28 +352,36 @@ export class OrchestratorToolsService implements OnModuleDestroy {
     workerSessionId: string,
     maxChars: number,
   ): Promise<OrchestratorToolResponse> {
-    const { caller, worker } = await this.reach(
-      this.db,
-      session,
-      'read_worker_output',
-      workerSessionId,
-    );
-    const rows = await this.db
-      .selectFrom('session_events')
-      .select([
-        'seq',
-        'type',
-        'created_at',
-        sql`case
-          when type in ('tool.call', 'tool.updated') then payload - 'input'
-          when type = 'tool.result' then payload - 'output'
-          when type = 'reasoning.delta' then payload - 'text'
-          else payload end`.as('payload'),
-      ])
-      .where('session_id', '=', worker.id)
-      .orderBy('seq', 'desc')
-      .limit(MAX_ORCHESTRATOR_OUTPUT_EVENTS)
-      .execute();
+    // The guarantee and the log must come from the same snapshot. A legacy
+    // runner can reconnect and add events between two read-committed queries.
+    const { caller, worker, rows } = await this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (tx) => {
+        const { caller, worker } = await this.reach(
+          tx,
+          session,
+          'read_worker_output',
+          workerSessionId,
+        );
+        const rows = await tx
+          .selectFrom('session_events')
+          .select([
+            'seq',
+            'type',
+            'created_at',
+            sql`case
+              when type in ('tool.call', 'tool.updated') then payload - 'input'
+              when type = 'tool.result' then payload - 'output'
+              when type = 'reasoning.delta' then payload - 'text'
+              else payload end`.as('payload'),
+          ])
+          .where('session_id', '=', worker.id)
+          .orderBy('seq', 'desc')
+          .limit(MAX_ORCHESTRATOR_OUTPUT_EVENTS)
+          .execute();
+        return { caller, worker, rows };
+      });
     const events = rows.reverse().map(
       (row) =>
         ({
@@ -382,12 +391,14 @@ export class OrchestratorToolsService implements OnModuleDestroy {
           ts: row.created_at.toISOString(),
         }) as SessionEvent,
     );
-    const view = recentWorkerOutput(events, secrets, maxChars);
     return {
       op: 'read_worker_output',
       worker: toWorker(toSessionSummary(worker), caller),
-      entries: view.entries,
-      truncated: view.truncated,
+      ...recentWorkerOutput(events, {
+        redactor: secrets,
+        maxChars,
+        streamRedacted: worker.runner_stream_redacted === true,
+      }),
     };
   }
 
@@ -451,14 +462,29 @@ export class OrchestratorToolsService implements OnModuleDestroy {
             null,
             await this.countLiveWorkers(tx, current.id),
           );
+          const image = sandboxImageForDriver(this.config, driver);
+          const capabilities = this.config.sandbox.orchestratorPromptRunnerImages.has(image)
+            ? [ORCHESTRATOR_PROMPTS_CAPABILITY]
+            : undefined;
+          if (!decideWorkerPromptSupport(capabilities).allowed) {
+            throw new ToolRefusal(
+              'unsupported',
+              'The selected runner image is not configured for orchestrator prompts.',
+            );
+          }
         },
         after: async (tx, created) => {
-          await this.commands.enqueue(tx, created.sandboxId, {
+          const prompt = await this.commands.enqueue(tx, created.sandboxId, {
             kind: 'session.prompt',
             sessionId: created.sessionId,
             text: request.prompt,
             source: { kind: 'orchestrator', sessionId: caller.id },
           });
+          await tx
+            .updateTable('sessions')
+            .set({ orchestrator_initial_prompt_id: prompt.commandId })
+            .where('id', '=', created.sessionId)
+            .execute();
           const worker = await this.findSession(tx, created.sessionId);
           if (worker === undefined) throw new Error('The created worker cannot be read');
           answer.result = ok({

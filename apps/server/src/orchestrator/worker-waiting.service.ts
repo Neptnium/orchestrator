@@ -39,7 +39,12 @@ const FOLD_PAGE = 5_000;
 const MAX_UNWATCHED = 10_000;
 
 /** Event types whose payload the fold reads (`fatal`, `stopReason`, the request's ids). */
-const FOLDED_PAYLOAD_TYPES = ['agent.error', 'turn.completed', 'permission.requested'] as const;
+const FOLDED_PAYLOAD_TYPES = [
+  'agent.error',
+  'turn.completed',
+  'permission.requested',
+  'session.failed',
+] as const;
 
 /** Event types that decide which prompts are still queued (`queuedPrompts`). */
 const QUEUE_EVENT_TYPES = [
@@ -294,7 +299,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
     if ((await this.queuedSources(tx, parent.id)).some(noticed)) return null;
     const notificationId =
       wait.reason === 'needs_input' && wait.event.type === 'permission.requested'
-        ? await this.notifications.needsInputNotificationId({
+        ? await this.notifications.needsInputNotificationId(tx, {
             workerSessionId: worker.id,
             ownerId: worker.owner_id,
             turnId: wait.event.payload.turnId,
@@ -302,10 +307,14 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
           })
         : null;
     const title = sessionDisplayTitle(worker).slice(0, MAX_SESSION_TITLE_LENGTH);
+    const initialPromptFailed =
+      worker.orchestrator_initial_prompt_id !== null &&
+      wait.event.type === 'session.failed' &&
+      wait.event.payload.reason === 'protocol_error';
     await this.commands.enqueue(tx, parent.sandbox_id, {
       kind: 'session.prompt',
       sessionId: parent.id,
-      text: workerWaitingText(wait.reason, title, worker.id),
+      text: workerWaitingText(wait.reason, title, worker.id, initialPromptFailed),
       source: {
         kind: 'worker_waiting',
         sessionId: worker.id,

@@ -1,3 +1,5 @@
+import type { Tx } from '../db/database.js';
+
 /** Injection token of the configured {@link WorkerWaitNotifications}. */
 export const WORKER_WAIT_NOTIFICATIONS = Symbol('WORKER_WAIT_NOTIFICATIONS');
 
@@ -30,24 +32,9 @@ export interface WorkerWaitNotifications {
    * Finds the user's `needs_input` notification about a permission request
    * of a worker.
    *
+   * @param tx - Transaction queuing the orchestrator notice.
    * @param wait - The worker and the permission request it waits on.
    * @returns The notification's id, or null when there is none.
    */
-  needsInputNotificationId(wait: WorkerPermissionWait): Promise<string | null>;
-}
-
-/**
- * The implementation without a notification backend: there is no
- * notification to name, so every `worker_waiting` prompt carries
- * `notificationId: null`.
- */
-export class NoWorkerWaitNotifications implements WorkerWaitNotifications {
-  /**
-   * Answers that the wait has no notification.
-   *
-   * @returns Always null.
-   */
-  needsInputNotificationId(): Promise<string | null> {
-    return Promise.resolve(null);
-  }
+  needsInputNotificationId(tx: Tx, wait: WorkerPermissionWait): Promise<string | null>;
 }
