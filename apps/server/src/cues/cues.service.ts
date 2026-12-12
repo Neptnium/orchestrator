@@ -83,16 +83,6 @@ export function toCue(row: CueRow): Cue {
 }
 
 /**
- * Tells whether a session status no longer takes cues.
- *
- * @param status - Session status.
- * @returns True while stopping and once ended.
- */
-function isClosing(status: SessionStatus): boolean {
-  return status === 'stopping' || isTerminalSessionStatus(status);
-}
-
-/**
  * A project's cues (the Cues tab) and running them in a session.
  *
  * @remarks
@@ -254,7 +244,7 @@ export class CuesService {
       .where('project_id', '=', session.project_id)
       .executeTakeFirst();
     if (cue === undefined) throw new NotFoundException('Cue not found');
-    if (isClosing(session.status)) throw cueError('session_closed');
+    if (await this.isClosing(this.db, sessionId, session.status)) throw cueError('session_closed');
     if (cue.kind === 'prompt') {
       const { commandId } = await this.sessions.prompt(actor, sessionId, {
         text: cue.body,
@@ -276,7 +266,7 @@ export class CuesService {
         .where('id', '=', sessionId)
         .forUpdate()
         .executeTakeFirstOrThrow();
-      if (isClosing(locked.status)) throw cueError('session_closed');
+      if (await this.isClosing(tx, sessionId, locked.status)) throw cueError('session_closed');
       if (await this.cueScriptRuns(tx, sessionId)) throw cueError('script_running');
       const command = await this.commands.enqueue(tx, sandboxId, {
         kind: 'session.run_script',
@@ -317,7 +307,9 @@ export class CuesService {
       .where('kind', '=', 'session.run_script')
       .executeTakeFirst();
     if (run === undefined) throw new NotFoundException('Script run not found');
-    if (isClosing(session.status)) throw new ConflictException(`Session is ${session.status}`);
+    if (await this.isClosing(this.db, sessionId, session.status)) {
+      throw new ConflictException(CUE_ERROR_MESSAGES.session_closed);
+    }
     const events = await this.scriptEvents(this.db, sessionId);
     const started = events.find(
       (event) =>
@@ -337,6 +329,14 @@ export class CuesService {
     });
     this.commands.notify(run.sandbox_id);
     return { commandId: command.commandId };
+  }
+
+  private async isClosing(db: DbOrTx, sessionId: string, status: SessionStatus): Promise<boolean> {
+    return (
+      status === 'stopping' ||
+      isTerminalSessionStatus(status) ||
+      (await this.commands.findDetach(db, sessionId)) !== undefined
+    );
   }
 
   /**

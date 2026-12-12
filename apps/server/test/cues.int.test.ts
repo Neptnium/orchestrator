@@ -291,14 +291,23 @@ describe('running a cue', () => {
     await refused(await run(old.session, other.id), 'unsupported');
   });
 
-  it('refuses any cue of a stopping or ended session (409 session_closed)', async () => {
+  it('refuses cue requests while detach is queued and status is still ready', async () => {
     const { project, session: target, runner } = await session();
     const prompt = await cue(project, { name: 'P', kind: 'prompt', body: 'hi' });
     const command = await cue(project, { name: 'C', kind: 'command', body: 'true' });
-    await test.api.json('POST', `/api/sessions/${target.id}/stop`);
+    const active = await accepted(await run(target, command.id));
+    await runner.nextCommand('session.run_script');
+    expect(await test.api.json('POST', `/api/sessions/${target.id}/stop`)).toMatchObject({
+      status: 'ready',
+    });
+    await runner.nextCommand('session.detach');
     await refused(await run(target, prompt.id), 'session_closed');
     await refused(await run(target, command.id), 'session_closed');
-    await runner.nextCommand('session.detach');
+    const stop = await test.api.request(
+      'POST',
+      `/api/sessions/${target.id}/scripts/${active.commandId}/stop`,
+    );
+    expect(stop.status).toBe(409);
   });
 
   it("answers 404 for a cue of another project, a session without project, or another user's", async () => {

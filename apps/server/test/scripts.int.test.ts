@@ -280,7 +280,7 @@ describe('script events', () => {
     expect(read.lastSeq).toBe(1);
   });
 
-  it('leaves a session whose setup failed provisioning, with the activity failed', async () => {
+  it('refuses prompts after fatal setup failure and records the drained session as failed', async () => {
     const { session, runner } = await running();
     await runner.emit(session.id, 2, [
       READY[0] as EventBody,
@@ -299,29 +299,24 @@ describe('script events', () => {
     const read = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
     expect(read.status).toBe('provisioning');
     expect(read.activity).toBe('failed');
-    // Prompts are still accepted: the runner ends their turns (driver_unavailable).
+    const detach = await runner.nextCommand('session.detach');
+    expect(detach.reason).toBe('driver_failed');
     const prompt = await test.api.request('POST', `/api/sessions/${session.id}/prompts`, {
       text: 'hello',
     });
-    expect(prompt.status).toBe(202);
-    const command = await runner.nextCommand('session.prompt');
-    // What a runner without an agent writes for a prompt (session-runtime.ts).
+    expect(prompt.status).toBe(409);
     await runner.emit(session.id, 6, [
-      { type: 'user.message', payload: { text: 'hello', commandId: command.commandId } },
-      { type: 'turn.started', payload: { turnId: 't1', commandId: command.commandId } },
-      {
-        type: 'agent.error',
-        payload: {
-          turnId: 't1',
-          message: 'Setup step 1 (Step 1) failed with exit code 1',
-          code: 'driver_unavailable',
-          fatal: true,
-        },
-      },
-      { type: 'turn.completed', payload: { turnId: 't1', stopReason: 'error', usage: null } },
+      { type: 'session.detached', payload: { reason: detach.reason } },
     ]);
-    const after = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+    const after = await waitForStatus(test.api, session.id, 'failed');
     expect(after.activity).toBe('failed');
+    expect((await history(test.api, session.id)).at(-1)).toMatchObject({
+      type: 'session.failed',
+      payload: {
+        reason: 'driver_failed',
+        message: 'Setup step 1 (Step 1) failed with exit code 1',
+      },
+    });
   });
 });
 
@@ -390,13 +385,17 @@ describe('stopping a session with cleanup steps', () => {
           await waitForStatus(parallel.api, slow.id, 'stopped');
         });
       }
-      await waitFor(async () => {
+      const activeStops = async (): Promise<number> => {
         const { rows } = await sql<{ count: number }>`
           select count(*)::int as count from pgboss.job
           where name = 'sandbox.stop' and state = 'active'
         `.execute(parallel.db);
-        return rows[0]?.count === 5 ? true : undefined;
-      }, 'five active cleanup stop jobs');
+        return rows[0]?.count ?? 0;
+      };
+      await waitFor(
+        async () => ((await activeStops()) === 5 ? true : undefined),
+        'five active cleanup stop jobs',
+      );
 
       const fast = await createSession(parallel.api);
       const { runner: fastRunner } = await attach(parallel, fast, ['scripts']);
@@ -407,13 +406,7 @@ describe('stopping a session with cleanup steps', () => {
         { type: 'session.detached', payload: { reason: fastDetach.reason } },
       ]);
       await waitForStatus(parallel.api, fast.id, 'stopped');
-      expect(
-        await parallel.db
-          .selectFrom('sessions')
-          .select('id')
-          .where('status', '=', 'stopping')
-          .execute(),
-      ).toHaveLength(5);
+      expect(await activeStops()).toBe(5);
     } finally {
       await stopSettingsServer(parallel);
     }

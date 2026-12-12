@@ -3710,8 +3710,9 @@ the user's message, a `command` cue runs in the session's sandbox.
   path, unchanged, so it queues and shows as the user's message. A command
   cue becomes a `session.run_script` with the cue's name, command and a 30
   minute limit, recorded as a script run whose origin names the command and
-  the cue. It is refused (409 `CueApiError`) when the session is stopping
-  or ended (`session_closed`), before its agent started (`session_not_ready`),
+  the cue. Either kind is refused (409 `CueApiError`) once a stop is
+  requested or the session ends (`session_closed`). A command cue is also
+  refused before its agent started (`session_not_ready`),
   while another command cue runs (`script_running`, from `runningScripts`),
   or when its runner did not announce `scripts` (`unsupported`).
 - `POST /api/sessions/:id/scripts/:commandId/stop` stops a command cue
