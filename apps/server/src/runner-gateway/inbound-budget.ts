@@ -31,6 +31,11 @@ export interface InboundHold {
  * arrive after that is what `ws` had already read from the socket, so a
  * connection holds at most its limit plus about one frame
  * (`MAX_FRAME_BYTES`).
+ *
+ * A connection that holds nothing may always be read, even when the server
+ * holds all it may: a runner with no backlog then still gets its frames
+ * handled one at a time (a stop's last events, a handshake), and the server
+ * holds at most its limits plus about one frame per connection.
  */
 export class InboundBudget {
   private readonly total: InboundHold = { bytes: 0, frames: 0 };
@@ -88,17 +93,18 @@ export class InboundBudget {
   }
 
   /**
-   * Tells whether a connection may be read: it holds less than its limits
-   * and the server less than its own.
+   * Tells whether a connection may be read: it holds nothing, or less than
+   * its limits while the server holds less than its own.
    *
    * @param hold - The connection's hold.
    * @returns True when the connection may be read.
    */
   allows(hold: InboundHold): boolean {
     return (
-      hold.bytes < this.limits.connectionBytes &&
-      hold.frames < this.limits.connectionFrames &&
-      this.totalAllows()
+      hold.frames === 0 ||
+      (hold.bytes < this.limits.connectionBytes &&
+        hold.frames < this.limits.connectionFrames &&
+        this.totalAllows())
     );
   }
 

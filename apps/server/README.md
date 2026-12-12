@@ -290,14 +290,16 @@ Pending events written under larger limits retain their original size on resend.
 
 The inbound limits close nothing (SEC-02). The server handles a runner's
 messages one at a time. While the frames waiting for their turn reach a
-connection's limit, it stops reading that runner's socket (every runner's at a
-server-wide limit) until they are handled. The runner's sends then wait in its
-own socket, which it already watches, and a stalled runner is not counted as
-dead meanwhile. A new connection is not read while the server-wide budget is
-spent, and a replacement is not read until the writes of the connection it
-replaces settle (its `hello` would wait for them, holding budget). A limit is
-a threshold: the frame that reaches it is kept, so a connection can hold its
-limit plus one frame (8 MiB). Keep the server-wide
+connection's limit, it stops reading that runner's socket until they are
+handled. At a server-wide limit it stops reading every runner with frames
+waiting; one with nothing waiting is still read a frame at a time, so that a
+stop's last events or a handshake go through. The runner's sends then wait in
+its own socket, which it already watches, and a stalled runner is not counted
+as dead meanwhile. A replacement connection is not read until the writes of
+the connection it replaces settle (its `hello` would wait for them, holding
+budget). A limit is a threshold: the frame that reaches it is kept, so a
+connection can hold its limit plus one frame (8 MiB), and the server its
+limits plus about one frame per connected runner. Keep the server-wide
 budgets above `ORCH_MAX_SANDBOXES` times the per-connection ones, so that one
 runner cannot pause the others.
 

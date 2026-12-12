@@ -268,9 +268,8 @@ export class RunnerGateway {
     };
     this.connections.set(sandboxId, connection);
     this.logger.info('runner connected', { sandboxId });
-    // Nothing a new connection sends may get around the inbound budget.
+    // A replacement's hello would wait for these writes, holding budget.
     if (this.writes.has(sandboxId)) this.gate(connection);
-    else if (!this.inbound.totalAllows()) this.pause(connection);
 
     const helloTimer = setTimeout(() => {
       if (!connection.ready) this.closeWithError(connection, 'hello_timeout', 'No hello received');
@@ -341,13 +340,17 @@ export class RunnerGateway {
 
   /**
    * Stops reading the connection when it holds its share of the inbound
-   * budget, and every connection when the server holds all of it.
+   * budget, and, when the server holds all of it, every connection with
+   * frames waiting. One with none is still read, a frame at a time, so
+   * that a runner with no backlog can, say, finish a detach in time.
    *
    * @param connection - The connection that just received a frame.
    */
   private throttle(connection: Connection): void {
     if (!this.inbound.totalAllows()) {
-      for (const current of this.connections.values()) this.pause(current);
+      for (const current of this.connections.values()) {
+        if (!this.inbound.allows(current.held)) this.pause(current);
+      }
     } else if (!this.inbound.allows(connection.held)) {
       this.pause(connection);
     }

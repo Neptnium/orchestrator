@@ -36,7 +36,7 @@ describe('InboundBudget', () => {
     expect(budget.allows(hold)).toBe(false);
   });
 
-  it('stops every connection while the server-wide bytes or frames are spent', () => {
+  it('stops every connection with frames waiting while the server-wide bytes or frames are spent', () => {
     const budget = new InboundBudget(limits);
     const busy = budget.open();
     const other = budget.open();
@@ -44,9 +44,14 @@ describe('InboundBudget', () => {
     budget.take(busy, 90);
     budget.take(other, 60);
     expect(budget.totalAllows()).toBe(false);
-    expect(budget.allows(third)).toBe(false);
-    budget.give(busy, 90);
+    expect(budget.allows(other)).toBe(false);
+    // One with nothing waiting is still read, a frame at a time.
     expect(budget.allows(third)).toBe(true);
+    budget.take(third, 1);
+    expect(budget.allows(third)).toBe(false);
+    budget.give(third, 1);
+    budget.give(busy, 90);
+    expect(budget.allows(other)).toBe(true);
 
     budget.take(busy, 1);
     budget.take(busy, 1);
