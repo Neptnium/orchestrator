@@ -16,7 +16,9 @@ import {
 import pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -75,11 +77,16 @@ async function stack(overrides: Record<string, string>) {
    * Stalls every ingest of a session, the way a slow or busy database does:
    * another transaction holds the session row that each ingest locks first.
    */
-  async function stall(sessionId: string): Promise<() => Promise<void>> {
+  function stall(sessionId: string): Promise<() => Promise<void>> {
+    return hold('select id from sessions where id = $1 for update', sessionId);
+  }
+
+  /** Locks rows in another transaction until the returned function is called. */
+  async function hold(query: string, id: string): Promise<() => Promise<void>> {
     const blocker = new pg.Client({ connectionString: database.url });
     await blocker.connect();
     await blocker.query('begin');
-    await blocker.query('select id from sessions where id = $1 for update', [sessionId]);
+    await blocker.query(query, [id]);
     let released = false;
     const release = async (): Promise<void> => {
       if (released) return;
@@ -128,7 +135,7 @@ async function stack(overrides: Record<string, string>) {
     };
   }
 
-  return { api, attached, created, open, stall };
+  return { api, attached, created, hold, open, server, stall };
 }
 
 function delta(seq: number, text: string): SessionEvent {
@@ -354,5 +361,53 @@ describe('SEC-02: handshakes do not get around the inbound budget', () => {
     // The stalled runner was paused, and loses nothing either.
     await release();
     await allAcked(busy.runner, busy.sessionId, last);
+  });
+
+  it('reads a replacement only once the handlers of the connections it replaces are done', async () => {
+    const { api, attached, hold, open, server } = await stack({});
+    const { sessionId, runner } = await attached('blocked');
+    // A command this runner cannot run: delivering it settles its row, which
+    // another transaction holds, so the delivery waits (as a review prompt
+    // waits on its locked run).
+    const commands = server.app.get(CommandsService);
+    const command = await commands.enqueue(server.app.get<Db>(DATABASE), runner.sandboxId, {
+      kind: 'session.stop_task',
+      sessionId,
+      taskId: 'task-1',
+    });
+    const release = await hold(
+      'select id from runner_commands where id = $1 for update',
+      command.commandId,
+    );
+    commands.notify(runner.sandboxId);
+    await sleep(200);
+
+    // Whoever holds the token replaces the connection again and again. A
+    // replacement's hello would deliver the same command and wait as well.
+    const replacements: Awaited<ReturnType<typeof open>>[] = [];
+    for (let i = 0; i < 12; i++) {
+      const socket = await Promise.race([
+        open(runner.sandboxId),
+        sleep(3_000).then(() => undefined),
+      ]);
+      // Not even upgraded: the database pool is held by waiting handshakes.
+      if (socket === undefined) break;
+      socket.hello();
+      replacements.push(socket);
+      await sleep(100);
+    }
+
+    // The waiting handshakes hold no database connection: the server answers.
+    const answered = await Promise.race([
+      api.request('GET', '/api/sessions').then((response) => response.status),
+      sleep(5_000).then(() => 'no answer'),
+    ]);
+    expect(answered).toBe(200);
+    expect(replacements).toHaveLength(12);
+
+    const last = replacements.at(-1);
+    expect(last?.welcomed()).toBe(false);
+    await release();
+    await waitFor(() => (last?.welcomed() === true ? true : undefined), 'welcome');
   });
 });
