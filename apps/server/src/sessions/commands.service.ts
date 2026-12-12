@@ -62,7 +62,7 @@ export class CommandsService {
    * @remarks
    * A unique index allows one `session.link_pull_request` or
    * `session.fail_pull_request` per session and `requestId` (migration
-   * `0092-git`), so the job that handles a request can run twice and the
+   * `0011-git`), so the job that handles a request can run twice and the
    * runner still gets one answer.
    *
    * @param db - Connection or transaction.

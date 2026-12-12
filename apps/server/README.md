@@ -51,7 +51,7 @@ has a 15-second deadline.
 
 ## Git credentials and pull requests
 
-Migration `0092-git` adds `git_credential_issuances`, `session_branches`,
+Migration `0011-git` adds `git_credential_issuances`, `session_branches`,
 `session_pull_request_links` and a unique index on `runner_commands`. The
 rules and their reasons are in `docs/github.md`; in short:
 
