@@ -115,6 +115,8 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   `artifact.created`.
  * - `automation.prompts`: the runner knows the prompt source `automation`
  *   and copies it into `user.message`; implies `prompt.source`.
+ * - `command.receipts`: the runner keeps durable receipts until the server
+ *   confirms settlement. Both sides support receipt reconciliation on reconnect.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -144,10 +146,16 @@ export const RUNNER_CAPABILITIES = [
   'environment',
   'artifacts',
   'automation.prompts',
+  'command.receipts',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
 export type RunnerCapability = (typeof RUNNER_CAPABILITIES)[number];
+
+/** Maximum command ids in a receipt reconciliation frame. */
+export const MAX_COMMAND_RECEIPTS_PER_FRAME = 500;
+
+const commandReceiptIds = z.array(IdSchema).min(1).max(MAX_COMMAND_RECEIPTS_PER_FRAME);
 
 /** Fields shared by every runner command. */
 const commandBase = {
@@ -356,6 +364,7 @@ export const RunnerMessageSchema = z.discriminatedUnion('type', [
   }),
   EventChunkMessageSchema,
   z.object({ type: z.literal('command.ack'), commandId: IdSchema }),
+  z.object({ type: z.literal('command.receipts'), commandIds: commandReceiptIds }),
   z.object({
     type: z.literal('command.reject'),
     commandId: IdSchema,
@@ -379,6 +388,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     acked: z.array(z.object({ sessionId: IdSchema, lastSeq: z.int().min(0) })),
     /** Sessions the runner must forget (terminal on the server side). */
     closed: z.array(IdSchema),
+    /** This connection supports command receipt reconciliation. */
+    commandReceipts: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal('ack'),
@@ -387,6 +398,11 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     upToSeq: z.int().min(0),
   }),
   z.object({ type: z.literal('command'), command: RunnerCommandSchema }),
+  z.object({
+    type: z.literal('command.settled'),
+    sessionId: IdSchema,
+    commandIds: commandReceiptIds,
+  }),
   z.object({
     type: z.literal('session.closed'),
     sessionId: IdSchema,

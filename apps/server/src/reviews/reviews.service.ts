@@ -221,7 +221,7 @@ export class ReviewsService {
     });
     this.commands.notify(result.sandboxId);
     this.notifyChanged(result.run);
-    return { commandId: result.commandId };
+    return { commandId: result.commandId, mayBeCancelledOnStop: true };
   }
 
   /**

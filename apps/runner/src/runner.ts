@@ -1,5 +1,6 @@
 import {
   isCompatibleProtocol,
+  MAX_COMMAND_RECEIPTS_PER_FRAME,
   planEventFrames,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
@@ -75,6 +76,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'automation.prompts',
   'scripts',
   'environment',
+  'command.receipts',
 ];
 
 /**
@@ -601,7 +603,10 @@ export class Runner {
         this.sessions.get(message.sessionId)?.store.ack(message.upToSeq);
         return;
       case 'command':
-        this.enqueueCommand(message.command);
+        this.enqueueCommand(message.command, this.epoch);
+        return;
+      case 'command.settled':
+        this.enqueueSettlement(message.sessionId, message.commandIds, this.epoch);
         return;
       case 'workspace.request':
         void this.inspectWorkspace(message, this.epoch);
@@ -749,7 +754,21 @@ export class Runner {
     }
     this.welcomed = true;
     this.log.info('Welcomed by the server', { sessions: this.sessions.size });
+    if (message.commandReceipts) this.reconcileReceipts(epoch);
     for (const sessionId of this.sessions.keys()) this.queueFlush(sessionId);
+  }
+
+  private reconcileReceipts(epoch: number): void {
+    for (const { store } of this.sessions.values()) {
+      const ids = store.state.processedCommandIds;
+      for (let offset = 0; offset < ids.length; offset += MAX_COMMAND_RECEIPTS_PER_FRAME) {
+        if (epoch !== this.epoch) return;
+        this.send({
+          type: 'command.receipts',
+          commandIds: ids.slice(offset, offset + MAX_COMMAND_RECEIPTS_PER_FRAME),
+        });
+      }
+    }
   }
 
   /**
@@ -886,10 +905,13 @@ export class Runner {
    * example, a prompt never races the attach that creates its session.
    *
    * @param command - The command.
+   * @param epoch - Connection epoch at receipt.
    */
-  private enqueueCommand(command: RunnerCommand): void {
+  private enqueueCommand(command: RunnerCommand, epoch: number): void {
     this.commands = this.commands
-      .then(() => this.handleCommand(command))
+      .then(() => {
+        if (epoch === this.epoch) return this.handleCommand(command, epoch);
+      })
       .catch((error: unknown) => {
         // Not acked: the server resends it on the next connection.
         this.log.error('Command failed', {
@@ -900,21 +922,36 @@ export class Runner {
       });
   }
 
+  private enqueueSettlement(sessionId: string, commandIds: string[], epoch: number): void {
+    // A redelivery already queued on this connection must see the receipt.
+    this.commands = this.commands.then(async () => {
+      if (epoch !== this.epoch || this.stopping) return;
+      const runtime = this.sessions.get(sessionId);
+      if (runtime === undefined || runtime.storageFailed) return;
+      try {
+        await runtime.store.settleCommands(commandIds);
+      } catch (error) {
+        runtime.reportStorageFailure(error);
+      }
+    });
+  }
+
   /**
    * Handles one command: ack-only for an id already processed, reject for an
    * unknown session, otherwise persist, ack and act.
    *
    * @param command - The command.
+   * @param epoch - Connection epoch at receipt.
    */
-  private async handleCommand(command: RunnerCommand): Promise<void> {
+  private async handleCommand(command: RunnerCommand, epoch: number): Promise<void> {
     if (this.stopping) return;
     const { commandId, sessionId } = command;
     const ack = (): void => {
-      this.send({ type: 'command.ack', commandId });
+      if (epoch === this.epoch) this.send({ type: 'command.ack', commandId });
     };
     const reject = (message: string): void => {
       this.log.warn('Rejecting command', { commandId, kind: command.kind, message });
-      this.send({ type: 'command.reject', commandId, message });
+      if (epoch === this.epoch) this.send({ type: 'command.reject', commandId, message });
     };
     const runtime = this.sessions.get(sessionId);
 

@@ -33,8 +33,7 @@ const LOG_READ_BYTES = 64 * 1024;
 const MAX_SENT_REPLAY_CHECKPOINTS = 64;
 const NEWLINE = 0x0a;
 
-/** How many processed command ids a session remembers, for idempotency. */
-export const MAX_PROCESSED_COMMAND_IDS = 1000;
+const MAX_RECOVERY_COMMAND_IDS = 1000;
 
 /** Name of the event buffer in a session directory. */
 export const EVENTS_FILE = 'events.jsonl';
@@ -75,7 +74,7 @@ export const SessionStateSchema = z.object({
   attached: z.boolean(),
   /** Set by a `session.detach` command; the session accepts no more prompts. */
   detached: z.object({ reason: z.string() }).nullable(),
-  /** Ids of the commands already processed, oldest first, at most {@link MAX_PROCESSED_COMMAND_IDS}. */
+  /** Durable command receipts retained until the server confirms settlement. */
   processedCommandIds: z.array(z.string()),
   /** Accepted prompts whose turn has not started yet, in order. */
   queuedPrompts: z.array(
@@ -248,7 +247,9 @@ export class SessionStore {
   /** A bounded set of later line boundaries, ordered by offset. */
   private readonly sentReplayCheckpoints: { seq: number; offset: number }[] = [];
   /** Ids in `state.processedCommandIds`, for O(1) lookup. */
-  private readonly processed: Set<string>;
+  private processed: Set<string>;
+  /** Receipt changes waiting to be included in the next state write. */
+  private readonly receiptChanges = new Map<string, boolean>();
   /** Tail of the disk operation queue. */
   private queue: Promise<unknown> = Promise.resolve();
   /** Pending (not yet started) state write that new mutations can join. */
@@ -311,7 +312,7 @@ export class SessionStore {
       processedCommandIds: [init.commandId],
       queuedPrompts: [],
     };
-    await writeStateFile(dir, state);
+    await writeStateFile(dir, () => state);
     const events = await open(join(dir, EVENTS_FILE), 'a+');
     const { size } = await events.stat();
     return new SessionStore(
@@ -556,7 +557,7 @@ export class SessionStore {
         startedTurnIds: queued.map(turnIdFor).filter((id) => summary.startedTurnIds.has(id)),
         userMessageCommandIds: userMessages.filter(
           (id, index) =>
-            queuedIds.has(id) || index >= userMessages.length - MAX_PROCESSED_COMMAND_IDS,
+            queuedIds.has(id) || index >= userMessages.length - MAX_RECOVERY_COMMAND_IDS,
         ),
         cancelledPromptIds: [...cancelled].filter((id) => summary.cancelledPromptIds.has(id)),
         configuredCommandIds:
@@ -567,7 +568,7 @@ export class SessionStore {
         lastModelReport: summary.lastModelReport,
         openTaskIds: [...summary.openTaskIds],
         ...(summary.browserOpen ? { browserOpen: true } : {}),
-        stoppedTaskCommandIds: [...summary.stoppedTaskCommandIds].slice(-MAX_PROCESSED_COMMAND_IDS),
+        stoppedTaskCommandIds: [...summary.stoppedTaskCommandIds].slice(-MAX_RECOVERY_COMMAND_IDS),
         lastUsage: summary.lastUsage,
         detachedEmitted: summary.detachedEmitted,
         branchCreated: summary.branchCreated,
@@ -579,7 +580,7 @@ export class SessionStore {
             : [],
       };
       // Recovery ignores checkpointed lines if interrupted before the log rename.
-      await writeStateFile(this.dir, this.state);
+      await this.persistState();
       const directory = await open(this.dir, 'r');
       try {
         await directory.sync();
@@ -753,25 +754,56 @@ export class SessionStore {
   }
 
   /**
-   * Records a command id as processed (keeping the last
-   * {@link MAX_PROCESSED_COMMAND_IDS}) and persists the state, together with
-   * any other mutation made before the call.
+   * Records a command receipt with any other state mutation made before the
+   * call. The receipt is visible to deduplication once the save succeeds.
    *
    * @param commandId - Command id.
    * @returns Resolves once `state.json` contains the id.
    * @throws Error when the state cannot be written.
    */
   recordCommand(commandId: string): Promise<void> {
-    if (!this.processed.has(commandId)) {
-      this.processed.add(commandId);
-      const ids = this.state.processedCommandIds;
-      ids.push(commandId);
-      while (ids.length > MAX_PROCESSED_COMMAND_IDS) {
-        const dropped = ids.shift();
-        if (dropped !== undefined) this.processed.delete(dropped);
-      }
-    }
+    this.receiptChanges.set(commandId, true);
     return this.save();
+  }
+
+  /**
+   * Drops receipts for commands the server durably settled.
+   *
+   * @param commandIds - Ids confirmed by the server.
+   * @returns Resolves once the remaining receipts are durable.
+   * @throws Error when the state cannot be written.
+   */
+  settleCommands(commandIds: readonly string[]): Promise<void> {
+    let changed = false;
+    for (const id of commandIds) {
+      if (!this.processed.has(id)) continue;
+      this.receiptChanges.set(id, false);
+      changed = true;
+    }
+    return changed ? this.save() : Promise.resolve();
+  }
+
+  private async persistState(): Promise<void> {
+    let committed: SessionState;
+    try {
+      committed = await writeStateFile(this.dir, () => {
+        if (this.receiptChanges.size === 0) return this.state;
+        const processed = new Set(this.processed);
+        for (const [id, recorded] of this.receiptChanges) {
+          if (recorded) processed.add(id);
+          else processed.delete(id);
+        }
+        this.receiptChanges.clear();
+        return { ...this.state, processedCommandIds: [...processed] };
+      });
+    } catch (error) {
+      this.markFailed(error);
+      throw error;
+    }
+    if (committed.processedCommandIds !== this.state.processedCommandIds) {
+      this.state.processedCommandIds = committed.processedCommandIds;
+      this.processed = new Set(committed.processedCommandIds);
+    }
   }
 
   /**
@@ -793,7 +825,7 @@ export class SessionStore {
         });
         if (compacted) return;
       }
-      await writeStateFile(this.dir, this.state);
+      await this.persistState();
     });
     this.pendingSave = write;
     // A write that never started (store closed) must not be joined forever.
@@ -852,18 +884,28 @@ export class SessionStore {
  * Writes `state.json` atomically: temporary file, fsync, rename.
  *
  * @param dir - Session directory.
- * @param state - State to write.
+ * @param snapshot - Captures the state and receipt changes together at serialization.
+ * @returns The state that was written.
  */
-async function writeStateFile(dir: string, state: SessionState): Promise<void> {
+async function writeStateFile(dir: string, snapshot: () => SessionState): Promise<SessionState> {
   const tmp = join(dir, `${STATE_FILE}.tmp`);
   const handle = await open(tmp, 'w');
+  let state: SessionState;
   try {
+    state = snapshot();
     await handle.writeFile(`${JSON.stringify(state, null, 2)}\n`);
     await handle.sync();
   } finally {
     await handle.close();
   }
   await rename(tmp, join(dir, STATE_FILE));
+  const directory = await open(dir, 'r');
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+  return state;
 }
 
 /**

@@ -175,6 +175,10 @@ export class FakeServer {
   commitEvents: boolean;
   // When true, acks of committed events are held until releaseAcks() (a slow commit).
   holdAcks = false;
+  // Opt in to the receipt exchange; the default represents an older server.
+  commandReceipts = false;
+  // Simulates a settlement committed just before losing the response.
+  holdReceiptConfirmations = false;
   private readonly heldAcks: { ws: WebSocket; message: ServerMessage }[] = [];
   // Events received while not committing.
   uncommittedReceipts = 0;
@@ -190,6 +194,7 @@ export class FakeServer {
   readonly browserResponses = new Map<string, BrowserRpcResult>();
   private readonly sockets = new Set<WebSocket>();
   private readonly welcomed = new Set<WebSocket>();
+  private readonly receiptSockets = new Set<WebSocket>();
   private readonly assemblers = new Map<WebSocket, EventChunkAssembler>();
   private pingTimer: NodeJS.Timeout | null = null;
 
@@ -425,6 +430,7 @@ export class FakeServer {
     ws.on('close', () => {
       this.sockets.delete(ws);
       this.welcomed.delete(ws);
+      this.receiptSockets.delete(ws);
     });
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
@@ -460,6 +466,9 @@ export class FakeServer {
           return;
         }
         const known = message.sessions.map((s) => s.sessionId);
+        const commandReceipts =
+          this.commandReceipts && message.capabilities?.includes('command.receipts') === true;
+        if (commandReceipts) this.receiptSockets.add(ws);
         this.sendTo(ws, {
           type: 'welcome',
           protocolVersion: PROTOCOL_VERSION,
@@ -468,6 +477,7 @@ export class FakeServer {
             .filter((id) => !storage.closed.has(id))
             .map((sessionId) => ({ sessionId, lastSeq: storage.lastContiguous(sessionId) })),
           closed: known.filter((id) => storage.closed.has(id)),
+          ...(commandReceipts ? { commandReceipts: true } : {}),
         });
         this.welcomed.add(ws);
         for (const record of storage.commands.values()) {
@@ -537,9 +547,13 @@ export class FakeServer {
         if (record) {
           record.acks += 1;
           record.status = 'acked';
+          this.confirmReceipts(ws, [message.commandId]);
         }
         return;
       }
+      case 'command.receipts':
+        this.confirmReceipts(ws, message.commandIds);
+        return;
       case 'command.reject': {
         const record = storage.commands.get(message.commandId);
         if (record) {
@@ -552,6 +566,20 @@ export class FakeServer {
       case 'browser.response':
         this.browserResponses.set(message.requestId, message.result);
         return;
+    }
+  }
+
+  private confirmReceipts(ws: WebSocket, ids: string[]): void {
+    if (!this.receiptSockets.has(ws) || this.holdReceiptConfirmations) return;
+    for (const id of ids) {
+      const record = this.storage.commands.get(id);
+      if (record && record.status !== 'pending') {
+        this.sendTo(ws, {
+          type: 'command.settled',
+          sessionId: record.command.sessionId,
+          commandIds: [id],
+        });
+      }
     }
   }
 

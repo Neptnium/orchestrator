@@ -6,13 +6,7 @@ import { setupProgress, type EventBody } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readBufferedEvents } from '../../test/helpers.js';
 import { createLogger } from '../log.js';
-import {
-  EVENTS_FILE,
-  MAX_PROCESSED_COMMAND_IDS,
-  SessionStore,
-  sessionsRoot,
-  STATE_FILE,
-} from './session-store.js';
+import { EVENTS_FILE, SessionStore, sessionsRoot, STATE_FILE } from './session-store.js';
 
 const log = createLogger('silent');
 let dataDir: string;
@@ -137,20 +131,25 @@ describe('SessionStore', () => {
     await again.close();
   });
 
-  it('remembers processed command ids, keeping the last 1000', async () => {
+  it('F12: removes only confirmed receipts and persists their removal', async () => {
     const store = await newStore();
-    const ids = Array.from({ length: MAX_PROCESSED_COMMAND_IDS + 5 }, () => randomUUID());
-    // Concurrent records share state writes.
-    await Promise.all(ids.map((id) => store.recordCommand(id)));
-    expect(store.hasCommand(ids[0]!)).toBe(false);
-    expect(store.hasCommand(ids.at(-1)!)).toBe(true);
-    await store.close();
+    const settled = randomUUID();
+    const pending = randomUUID();
+    const write = store.recordCommand(settled);
+    expect(store.hasCommand(settled)).toBe(false);
+    await Promise.all([write, store.recordCommand(pending)]);
+    await store.settleCommands([settled, randomUUID()]);
+    expect(store.hasCommand(settled)).toBe(false);
+    expect(store.hasCommand(pending)).toBe(true);
+    await store.close({ save: false });
 
     const loaded = await SessionStore.load(store.dir, log);
-    expect(loaded.state.processedCommandIds).toHaveLength(MAX_PROCESSED_COMMAND_IDS);
-    expect(loaded.hasCommand(ids[5]!)).toBe(true);
-    expect(loaded.hasCommand(ids[4]!)).toBe(false);
-    await loaded.close();
+    try {
+      expect(loaded.hasCommand(settled)).toBe(false);
+      expect(loaded.hasCommand(pending)).toBe(true);
+    } finally {
+      await loaded.close();
+    }
   });
 
   it('F12: retains unsettled command receipts across a long backlog and a restart', async () => {
@@ -189,7 +188,7 @@ describe('SessionStore', () => {
     }
   });
 
-  it('recovers composer metadata from acknowledged history after prompt id eviction', async () => {
+  it('recovers composer metadata from acknowledged history after receipt settlement', async () => {
     const store = await newStore();
     const promptId = randomUUID();
     const configId = randomUUID();
@@ -206,9 +205,7 @@ describe('SessionStore', () => {
     });
     await store.append({ type: 'agent.models', payload: catalog });
     store.ack(store.lastSeq);
-    await Promise.all(
-      Array.from({ length: MAX_PROCESSED_COMMAND_IDS }, () => store.recordCommand(randomUUID())),
-    );
+    await store.settleCommands([promptId]);
     expect(store.state.processedCommandIds).not.toContain(promptId);
     expect(store.hasCommand(promptId)).toBe(true);
     await store.close();
