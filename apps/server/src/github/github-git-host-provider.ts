@@ -252,10 +252,10 @@ export class GitHubGitHostProvider implements GitHostProvider {
    * @remarks
    * GitHub answers 404 for a branch that does not exist and for a
    * repository the token cannot see. Only the first is "no such branch":
-   * a 404 of the ref request itself, once {@link GitHubGitHostProvider.call}
-   * has ruled out a stale token. A 404 met while obtaining the token (the
-   * App is not installed) is reported as `not_found`. An empty repository
-   * (409) has no branch at all.
+   * a 404 of the ref request itself, once a stale token is ruled out (the
+   * check every call of this class makes). A 404 met while obtaining the
+   * token (the App is not installed) is reported as `not_found`. An empty
+   * repository (409) has no branch at all.
    *
    * @param repository - The repository.
    * @param branch - Branch name.

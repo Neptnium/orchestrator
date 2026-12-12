@@ -6,10 +6,11 @@ are each limited to one repository. Code: `apps/server/src/git-host/` (the
 `apps/server/src/github/` (the GitHub implementation). See also
 ARCHITECTURE.md, "Security model".
 
-**Status.** This is the foundation only. Nothing in the product calls it yet:
-there is no API route, no database table and no protocol message for it.
-Giving sandboxes git credentials, opening pull requests from sessions and
-tracking them come in later changes that build on this module.
+**Status.** Two things use it: sandboxes get their git credentials from it
+("Credentials for sandboxes" below), and the server opens the pull request
+of a session through it ("Pull requests of sessions"). Following a pull
+request (checks, reviews, mergeability) and receiving webhooks come in later
+changes.
 
 ## Without GitHub
 
@@ -40,14 +41,15 @@ a `GitHostError` of kind `not_configured`.
 
 ## Configuration
 
-| Variable                           | Meaning                                                                                               |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `ORCH_GIT_HOST`                    | `github` or `none`. Default: `github` when the App id or key is set, otherwise `none`.                |
-| `ORCH_GITHUB_APP_ID`               | App id (or client id). Required for GitHub.                                                           |
-| `ORCH_GITHUB_APP_PRIVATE_KEY`      | The private key, PEM text. Newlines may be written as `\n` to keep it on one line.                    |
-| `ORCH_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` file, instead of the variable above. Set one of the two, not both.                 |
-| `ORCH_GITHUB_API_URL`              | REST API base URL. Default `https://api.github.com`; GitHub Enterprise Server: `https://HOST/api/v3`. |
-| `ORCH_GITHUB_WEBHOOK_SECRET`       | Secret that signs webhook deliveries, 16 characters or more. Optional; no webhook route exists yet.   |
+| Variable                           | Meaning                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `ORCH_GIT_HOST`                    | `github` or `none`. Default: `github` when the App id or key is set, otherwise `none`.                                               |
+| `ORCH_GITHUB_APP_ID`               | App id (or client id). Required for GitHub.                                                                                          |
+| `ORCH_GITHUB_APP_PRIVATE_KEY`      | The private key, PEM text. Newlines may be written as `\n` to keep it on one line.                                                   |
+| `ORCH_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` file, instead of the variable above. Set one of the two, not both.                                                |
+| `ORCH_GITHUB_API_URL`              | REST API base URL. Default `https://api.github.com`; GitHub Enterprise Server: `https://HOST/api/v3`.                                |
+| `ORCH_GITHUB_HOST`                 | Host of repository URLs (`https://HOST/owner/name`). Default `github.com`, or the host of the API URL when that is not github.com's. |
+| `ORCH_GITHUB_WEBHOOK_SECRET`       | Secret that signs webhook deliveries, 16 characters or more. Optional; no webhook route exists yet.                                  |
 
 The server refuses to start when the configuration is incomplete or the key
 does not parse; the message names the variable and never quotes its value.
@@ -55,6 +57,16 @@ With `ORCH_GIT_HOST=none` the GitHub variables are ignored, valid or not:
 none of them is checked unless GitHub is selected. A plain `http://`
 API URL is accepted (tests use it) with a warning in the logs: tokens would
 travel in clear text.
+
+`ORCH_GITHUB_HOST` decides which repositories are GitHub's: only a URL
+`https://<that host>/<owner>/<name>` (with or without `.git`) designates one
+(`GitHostProvider.repositoryOf`). No subdomain, no other port, no other
+scheme. This is a security boundary, not a convenience: git sends a
+credential to the host of the URL it asked about, so a session whose
+repository is `https://elsewhere.example/acme/widgets` must never be given a
+GitHub token for `acme/widgets`. For such a session the server has no git
+host: no credential, no pull request, and the session works as it does
+without GitHub.
 
 **With compose**, put these variables in the secrets file (`.env.secrets`,
 see `ORCH_SECRETS_FILE` in `deploy/compose/.env.example`), not in `.env`: the
@@ -75,7 +87,11 @@ ORCH_GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END 
    It only opens two endpoints: finding the installation of a repository and
    creating a token.
 2. **Installation.** `GET /repos/{owner}/{repo}/installation`. A 404 means
-   the App is not installed on that repository (`not_found`).
+   the App is not installed on that repository (`not_found`). The answer
+   lists what the account granted the App; a permission the request needs
+   and the installation lacks ends the call there, as `forbidden`, before a
+   token is asked. (Without that list, GitHub's own refusal of the token
+   request is reported, as `validation`.)
 3. **Installation access token.**
    `POST /app/installations/{id}/access_tokens` with `repositories: [name]`
    and the `permissions` of the caller. The server never asks without both:
@@ -85,10 +101,16 @@ ORCH_GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END 
    permissions (plus the `metadata: read` GitHub always adds). A broader
    token is refused with a `server` error and never handed out.
 
-Tokens last one hour on GitHub. They are cached in server memory per
-repository and permission set, reused until five minutes before they expire,
-then replaced. The cache holds nothing that cannot be issued again: after a
-restart the next request asks GitHub. Postgres never sees a token.
+Tokens last one hour on GitHub. The tokens of the calls the server makes
+itself are cached in server memory per repository and permission set, reused
+until five minutes before they expire, then replaced. The cache holds
+nothing that cannot be issued again: after a restart the next request asks
+GitHub. Postgres never sees a token.
+
+A token that leaves the server is asked `exclusive`
+(`RepositoryCredentialRequest.exclusive`): the cache is neither read nor
+filled, and the request does not join one already in flight, so no two
+callers ever receive the same token. That is how sandboxes get theirs.
 
 The cache is looked up by name, but GitHub binds a token to a repository id,
 and the two can come apart: a repository is renamed and another one takes its
@@ -115,6 +137,7 @@ permission it needs:
 | Operation                                         | Token permission       |
 | ------------------------------------------------- | ---------------------- |
 | `getRepository`                                   | `metadata: read`       |
+| `getBranch`                                       | `contents: read`       |
 | `getPullRequest`, `findPullRequestsByHead`        | `pull_requests: read`  |
 | `listPullRequestCommits`, `listReviews`, comments | `pull_requests: read`  |
 | `createPullRequest`                               | `pull_requests: write` |
@@ -124,9 +147,114 @@ permission it needs:
 
 `issueRepositoryCredential` is the one operation that returns a token, for a
 consumer outside the server (a sandbox running git). The caller names the
-repository and the permissions, for example `contents: write` and
-`pullRequests: write` for a worker, `contents: read` for a clone. Git uses the
-token as the HTTPS password with the username `x-access-token`.
+repository and the permissions: `contents: read` to clone and fetch,
+`contents: write` to push. Git uses the token as the HTTPS password with the
+username `x-access-token`.
+
+`getBranch` answers null for a branch that is not on GitHub (nothing was
+pushed to it), and fails with `not_found` only when the App cannot see the
+repository: GitHub answers 404 to both, and the two mean different things to
+whoever asked for a pull request.
+
+## Credentials for sandboxes
+
+A runner asks `POST /api/runner/sessions/:id/git-credential` when git needs
+a credential (the wire contract is in [protocol.md](protocol.md), "Git
+credentials"). Code: `apps/server/src/git-credentials/`. Every rule is
+enforced by the server; a runner is not trusted to apply any of them.
+
+1. **Who.** Only a runner token opens the route (a login cookie does not).
+   The session must be attached to the sandbox of that token. Another
+   sandbox's session, an unknown one and a malformed id get the same answer.
+2. **Which repository.** The one of the session row, which is its project's.
+   The repository the request names is only compared with it. And only when
+   that URL is on `ORCH_GITHUB_HOST`.
+3. **Which access.** One permission, on the repository's content: read to
+   fetch; write to push, for a worker session that has a branch. Never a
+   permission on pull requests, workflows or settings. The answer of the git
+   host client is checked once more before it leaves: anything but that one
+   permission is not handed out.
+4. **One token per request.** Each answer is a new token, asked `exclusive`.
+   Two sandboxes of the same repository never hold the same one, and the
+   server never answers a request with a token it issued before. A token
+   one sandbox leaked or lost says nothing about the others, and revoking it
+   on GitHub cuts nobody else off.
+5. **How often.** At most 10 requests per session reach GitHub in any 10
+   minutes (`GIT_CREDENTIAL_RATE_LIMIT`), both operations together, whatever
+   their outcome; and one `fresh` credential per session and operation per
+   minute. A refused request costs GitHub nothing and answers `rate_limited`
+   with the time to ask again. A runner keeps a credential for its hour, so
+   it asks a few times an hour; the limit leaves room for a burst.
+6. **Recorded.** A row of `git_credential_issuances` is written before
+   GitHub is asked: sandbox, session, owner, project, repository, operation,
+   access, `fresh`, the runner's request id, then the outcome and the
+   token's expiry. A row left `pending` means the outcome is not known (the
+   server stopped in between). The same rows are what the limit counts, so
+   both hold across restarts and server instances. The table has no column
+   for a token, nor for anything derived from one.
+7. **Nowhere else.** The token is registered for redaction when GitHub
+   issues it, and leaves the server in the answer only: it is not written to
+   Postgres, to a log line or to an event. In the server it lives in one
+   place, the redaction registry: in memory, as a value to replace by
+   `[redacted]`, until a day after it expires ("Secrets" below). What GitHub
+   said about a failure goes to the server's log; the sandbox gets one fixed
+   sentence per error code.
+
+**Ending a session** ends issuance at once (`session_closed`, then
+`unauthorized` once its sandbox is gone). It does not revoke what the
+session already holds: nothing records which tokens a session received (the
+redaction registry holds values, not their owners). Those tokens stop
+working when they expire, within the hour. Because every token belongs to
+one session, a later change can revoke them without touching any other
+session (by remembering them per session until they expire, or by having
+the runner revoke its own at detach).
+
+**What GitHub does not limit.** A token is bound to a repository, not to a
+branch: a worker's write token can push to any branch its repository lets
+the App push to. Protect the default branch on GitHub.
+
+## Pull requests of sessions
+
+The server opens them; a sandbox never holds a permission on pull requests.
+Code: `apps/server/src/pull-requests/`.
+
+- **Always the session's own branch.** From `sessions.branch` to the
+  project's default branch. A request (the agent's `pull_request.requested`
+  event, or the user's `POST /api/sessions/:id/pull-request`) brings a
+  title, a description and the draft flag, nothing else. Only a worker
+  session has one.
+- **GitHub is asked, events are not believed.** Whether the branch was
+  pushed (`getBranch`) and whether it already has an open pull request
+  (`findPullRequestsByHead`) come from GitHub each time. `branch.pushed`
+  events are written by a sandbox; the server records them in
+  `session_branches` as a hint and decides nothing from them.
+- **Idempotent.** An open pull request of the branch is linked, not
+  duplicated (the one that targets the default branch when there are
+  several). A creation GitHub refuses because another request opened it a
+  moment before ends the same way.
+- **One answer per request.** The agent's request is handled by a job
+  enqueued in the transaction that stores its event, and answered with a
+  `session.link_pull_request` or `session.fail_pull_request` command: the
+  runner writes `pull_request.linked` or `pull_request.failed`, since the
+  server never appends to the log of a session a runner owns. A unique index
+  allows one answer per session and request id, so a job that runs twice
+  answers once. While GitHub fails the job is retried (three times, a few
+  seconds apart), then answers `host_unavailable`.
+- **The link only.** `session_pull_request_links` says which pull request
+  belongs to a session (one per session), and how it came to be linked. The
+  state of the pull request is not stored: that is the pull request sync's.
+  The answer of the route is what GitHub said when the pull request was
+  opened or found; it lists no commit, check or review.
+
+| What happened                                                            | Code                             |
+| ------------------------------------------------------------------------ | -------------------------------- |
+| No GitHub App configured, or the repository is not on `ORCH_GITHUB_HOST` | `not_configured`                 |
+| The session is not a worker; the App may not write pull requests         | `forbidden`                      |
+| The session has no branch; nothing was pushed to it yet                  | `no_branch`                      |
+| The App is not installed on the repository                               | `repository_unavailable`         |
+| GitHub refused it (nothing to merge, an invalid title)                   | `rejected`, with GitHub's reason |
+| GitHub's rate limit                                                      | `rate_limited`                   |
+| GitHub failed or did not answer                                          | `host_unavailable`               |
 
 ## Client behaviour
 
@@ -174,17 +302,17 @@ token as the HTTPS password with the username `x-access-token`.
 
 Every failure is a `GitHostError` with a `kind`:
 
-| Kind             | When                                                                  |
-| ---------------- | --------------------------------------------------------------------- |
-| `not_configured` | No git host is configured.                                            |
-| `not_found`      | 404, 410: no such object, or the App cannot see it.                   |
-| `unauthorized`   | 401: wrong App id or key, or a token rejected twice.                  |
-| `forbidden`      | 403 that is not a rate limit: the token lacks the permission.         |
-| `rate_limited`   | 403 or 429 with a rate limit; `retryAt` says when to try again.       |
-| `validation`     | Other 4xx (422 mostly): invalid input, or a pull request that exists. |
-| `server`         | 5xx, or an answer that cannot be used (not JSON, unexpected shape).   |
-| `transport`      | No answer: network failure, or the caller aborted.                    |
-| `timeout`        | No answer within the time limit.                                      |
+| Kind             | When                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------- |
+| `not_configured` | No git host is configured.                                                              |
+| `not_found`      | 404, 410: no such object, or the App cannot see it.                                     |
+| `unauthorized`   | 401: wrong App id or key, or a token rejected twice.                                    |
+| `forbidden`      | 403 that is not a rate limit, or an installation without the permission the call needs. |
+| `rate_limited`   | 403 or 429 with a rate limit; `retryAt` says when to try again.                         |
+| `validation`     | Other 4xx (422 mostly): invalid input, or a pull request that exists.                   |
+| `server`         | 5xx, or an answer that cannot be used (not JSON, unexpected shape).                     |
+| `transport`      | No answer: network failure, or the caller aborted.                                      |
+| `timeout`        | No answer within the time limit.                                                        |
 
 ## Secrets
 
@@ -226,15 +354,30 @@ HTTP server that implements the endpoints above with GitHub's rules:
 
 State is scripted with `addInstallation`, `addRepository`, `addBranch`,
 `addPullRequest`, `addCommit`, `addCheckRun`, `addStatus`, `addReview` and
-`addReviewComment`. The file imports only `node:` modules and runs under
-plain Node, so a later change can start it as its own process for the
-end-to-end test.
+`addReviewComment`. `webOrigin` sets the origin of the pages it reports (a
+real host reports `https` pages, the fake listens on plain HTTP), and
+`clearFaults` drops the faults no request consumed. The file imports only
+`node:` modules and runs under plain Node, so a later change can start it as
+its own process for the end-to-end test.
+
+The server's side of sandbox credentials and pull requests is tested in
+`apps/server/test/git-credentials.int.test.ts` and
+`apps/server/test/pull-requests.int.test.ts`: the real server, the fake
+GitHub and a scripted runner.
 
 ## Not covered yet
 
-- No route, job or table uses the module; nothing reaches a sandbox.
+- The state of a pull request (checks, reviews, mergeability) is not read or
+  stored, and `SessionSummary.pullRequest` stays null: the pull request sync.
+- A pull request opened outside the product is linked when a request meets
+  it, not found on its own.
 - Webhook deliveries are not received (only the signature check exists).
 - Tokens are not revoked when a session ends; they expire after an hour.
+- The record of issued credentials has no API, and its rows are never
+  removed.
+- Pull request requests are handled one at a time per server instance.
+- The end-to-end test does not run the fake GitHub: git credentials and pull
+  requests are covered by integration tests only.
 - The token and response caches are per server process. Several server
   instances each keep their own, which costs requests, not correctness.
 - Write operations other than opening a pull request (comment, merge, update

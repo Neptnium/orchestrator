@@ -99,6 +99,20 @@ belongs to the sandbox.
    A container that exited or was OOM-killed marks the sandbox `crashed` and
    writes `session.crashed {reason, exitCode, oomKilled}` to each of its
    sessions.
+10. **Git.** A worker of a project is attached with its branch and the
+    project's default branch as its base. When git needs a credential, the
+    runner asks `POST /api/runner/sessions/:id/git-credential` with its
+    runner token and gets a token of its own for the session's repository,
+    valid an hour (read to fetch, write to push). What the runner reports
+    about the branch (`branch.created`, `branch.pushed`) is kept in
+    `session_branches`, as a hint.
+11. **Pull request.** The agent asks through the runner
+    (`pull_request.requested`), or the user through
+    `POST /api/sessions/:id/pull-request`. The server opens it on the git
+    host, from the session's branch to the project's default branch, or
+    links the one the branch already has, stores the link
+    (`session_pull_request_links`) and a `session.link_pull_request` or
+    `session.fail_pull_request` command; the runner writes the event.
 
 ## The pluggable interfaces
 
@@ -135,12 +149,15 @@ add tests that run the shared contract tests if they exist.
   server creates keys (`sessions/<session>/events/<seq>/output.txt`), only for
   an event it is inserting for the first time; a runner-supplied reference is
   refused, and an output is served only from its own session's namespace.
-- **GitHostProvider** is the git hosting service: it issues a short-lived
-  credential for one repository and the permissions a caller names, opens
-  pull requests, and reads their commits, check runs, statuses, reviews and
-  mergeability. Optional: without configuration it reports "not configured".
-  Nothing calls it yet (see docs/github.md); it keeps only rebuildable caches
-  (tokens until shortly before expiry, answers for conditional requests).
+- **GitHostProvider** is the git hosting service: it says which repository
+  URLs are its own, issues a short-lived credential for one repository and
+  the permissions a caller names, reads branches, opens pull requests, and
+  reads their commits, check runs, statuses, reviews and mergeability.
+  Optional: without configuration it reports "not configured". Sandboxes get
+  their git credentials from it and sessions their pull request (see
+  docs/github.md); it keeps only rebuildable caches (the tokens of its own
+  calls until shortly before expiry, answers for conditional requests). A
+  credential handed to a sandbox is never cached.
 
 ## Event log and resend protocol
 
@@ -249,8 +266,9 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   not take it over. Several server instances starting together each print a
   token; only the last one stored works.
 - **Runners**: one random token per sandbox, only its hash stored, presented
-  as a bearer token on the WebSocket upgrade. A runner can only write to
-  sessions attached to its sandbox.
+  as a bearer token on the WebSocket upgrade and on the routes under
+  `/api/runner`. A runner can only write to sessions attached to its
+  sandbox, and only ask git credentials for them.
 - **Docker**: the server never mounts the Docker socket. It talks to a
   `wollomatic/socket-proxy:1.14.0` container that allows only the calls the
   provider makes (ping/version, list containers, create/start/stop/inspect/
@@ -297,8 +315,24 @@ processed (the last 1,000). SSE clients resume with `Last-Event-ID` (or
   signs JWTs that live nine minutes and obtain installation access tokens;
   each token is limited to one repository and to the permissions asked,
   lasts one hour, is checked against the request before use, and is never
-  written to Postgres, a log or an error. No sandbox receives one yet. See
-  docs/github.md.
+  written to Postgres, a log or an error. See docs/github.md.
+- **Git credentials in sandboxes**: never a long-lived secret. A runner asks
+  the server when git needs a credential, and the server decides everything:
+  the session must be attached to the sandbox of the runner token; the
+  credential is for the repository of the session row, and only when that
+  URL is on the server's git host (git sends a credential to the host it
+  asked about); it carries one permission, on the repository's content (read
+  to fetch, write to push for a worker with a branch), never one on pull
+  requests, which the server opens itself. Each answer is a token of its
+  own, never shared between sandboxes and never answered twice; the server
+  holds its value only in the redaction registry (in memory, see below). A
+  session gets at most 10 in 10 minutes, and each request is recorded before
+  the git host is asked (`git_credential_issuances`: who, when, which
+  repository and operation, never the token). What a compromised sandbox
+  still has: read or write access to its own repository's content for up to
+  an hour after its last request, on any branch the git host lets the App
+  push to (a token is bound to a repository, not to a branch: protect the
+  default branch on the host). Tokens are not revoked when a session ends.
 - **Redaction**: the exact values of known secrets (runner token, credential
   environment variables, the admin and database passwords, the GitHub App key
   and webhook secret, every git host token from the moment it is issued
@@ -343,11 +377,11 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - Protect the agent process from the OOM killer so heavy commands die first;
   restart a crashed sandbox on its volume to resume the session (the runner
   buffer already survives on the volume).
-- Git credentials: never a long-lived secret in a sandbox; short-lived,
-  single-repository tokens issued by the server (GitHub App installation
-  tokens). The server side that issues them exists (`GitHostProvider`,
-  docs/github.md); handing them to sandboxes, opening pull requests from
-  sessions and tracking them are next.
+- Git in sandboxes: the server issues the credentials and opens the pull
+  requests (docs/github.md). Next: the runner side (credential helper,
+  branch, the agent's pull request tool), following a pull request (checks,
+  reviews, mergeability, `SessionSummary.pullRequest`), webhooks, and
+  revoking a session's tokens when it ends.
 - Optional mode where the agent runs in a separate host service and executes
   tools in remote sandboxes.
 - Sandbox hardening: rootless Docker or user namespaces, dropped capabilities,

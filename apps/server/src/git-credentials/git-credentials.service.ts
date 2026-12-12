@@ -141,12 +141,14 @@ interface PreparedIssuance {
  * - a row is written in `git_credential_issuances` before the git host is
  *   asked, and the rows of the session are its rate limit, so both hold
  *   across restarts and server instances;
- * - the token is registered for redaction, and is neither stored nor
- *   logged: it only exists in the answer.
+ * - the token is registered for redaction, and is neither written to
+ *   Postgres nor logged: it leaves the server in the answer only. (The
+ *   redaction registry holds its value in memory, to replace it by
+ *   `[redacted]`, until a day after it expires.)
  *
  * Ending a session ends issuance at once (`session_closed`). The tokens it
- * already received are not revoked: the server keeps no copy of them. They
- * stop working when they expire (an hour on GitHub).
+ * already received are not revoked: nothing records which tokens a session
+ * received. They stop working when they expire (an hour on GitHub).
  */
 @Injectable()
 export class GitCredentialsService {
