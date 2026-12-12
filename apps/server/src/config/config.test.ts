@@ -109,6 +109,20 @@ describe('config', () => {
     );
   });
 
+  it('SEC-09: allows runner clocks 5 minutes ahead by default, as the Compose example says', () => {
+    const example = parseEnv(
+      readFileSync(new URL('../../../../deploy/compose/.env.example', import.meta.url), 'utf8'),
+    );
+    expect(loadConfig(base).runnerClockSkewSeconds).toBe(300);
+    expect(Number(example.ORCH_RUNNER_CLOCK_SKEW_SECONDS)).toBe(300);
+    expect(
+      loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '30' }).runnerClockSkewSeconds,
+    ).toBe(30);
+    expect(() => loadConfig({ ...base, ORCH_RUNNER_CLOCK_SKEW_SECONDS: '0' })).toThrow(
+      /ORCH_RUNNER_CLOCK_SKEW_SECONDS/,
+    );
+  });
+
   it('lists every invalid variable', () => {
     expect(() =>
       loadConfig({ ORCH_ADMIN_EMAIL: 'not-an-email', ORCH_ADMIN_PASSWORD: 'short' }),
