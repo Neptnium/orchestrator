@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   type AutoFixSource,
   cutToLength,
+  isAutoFixSource,
   isTerminalSessionStatus,
   MAX_PROMPT_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
@@ -974,7 +975,7 @@ export class PullRequestSyncService {
       .executeTakeFirst();
     const command = queued?.command as RunnerCommand | undefined;
     const source = command?.kind === 'session.prompt' ? command.source : undefined;
-    if (source === undefined || source.kind === 'review_request') return null;
+    if (!isAutoFixSource(source)) return null;
 
     const automation = automationOf(session);
     const sameOpenPull = pr.hostState === 'open' && source.pullRequestNumber === pr.number;

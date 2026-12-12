@@ -3,6 +3,7 @@ import type { Duplex } from 'node:stream';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   EventChunkAssembler,
+  isAutoFixSource,
   isCompatibleProtocol,
   MAX_FRAME_BYTES,
   isTerminalSessionStatus,
@@ -610,6 +611,7 @@ export class RunnerGateway {
               continue;
             }
             if (
+              isAutoFixSource(command.source) &&
               !(await this.commands.reserveAutomationPrompt(
                 connection.sandboxId,
                 command.commandId,
