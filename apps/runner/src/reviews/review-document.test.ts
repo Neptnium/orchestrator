@@ -136,4 +136,38 @@ describe('checkCommentLocations', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('checks lines of a file larger than git output the runner buffers, without reading it whole', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-review-big-'));
+    const git = (...args: string[]) =>
+      promisify(execFile)('git', args, {
+        cwd: dir,
+        env: {
+          ...process.env,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_NAME: 'T',
+          GIT_AUTHOR_EMAIL: 't@example.invalid',
+          GIT_COMMITTER_NAME: 'T',
+          GIT_COMMITTER_EMAIL: 't@example.invalid',
+        },
+      });
+    try {
+      await git('init', '--quiet');
+      // 17 MiB of 8-byte lines: 2,228,224 lines.
+      const lines = (17 * 1024 * 1024) / 8;
+      await writeFile(join(dir, 'big.txt'), 'xxxxxxx\n'.repeat(lines));
+      await git('add', 'big.txt');
+      await git('commit', '--quiet', '-m', 'Big');
+      const commit = (await git('rev-parse', 'HEAD')).stdout.trim();
+      const comment = (line: number) =>
+        ({ path: 'big.txt', line, severity: 'nit', body: 'x' }) as const;
+      expect(await checkCommentLocations(dir, commit, [comment(1), comment(lines)])).toEqual([]);
+      expect(await checkCommentLocations(dir, commit, [comment(lines + 1)])).toEqual([
+        `comments[0].line: big.txt has ${String(lines)} lines in ${commit.slice(0, 12)}, not ${String(lines + 1)}`,
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

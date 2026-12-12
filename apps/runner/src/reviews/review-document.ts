@@ -145,7 +145,19 @@ export async function checkCommentLocations(
     const [, type, oid] = record.slice(0, tab).split(' ');
     if (type === 'blob' && oid !== undefined) blobs.set(record.slice(tab + 1), oid);
   }
+  // Lines are counted from a stream, only as far as the furthest line
+  // asked for in each file: a large file is never read whole.
+  const furthest = new Map<string, number>();
+  for (const comment of comments) {
+    const oid = blobs.get(comment.path);
+    if (oid !== undefined && comment.line !== null) {
+      furthest.set(oid, Math.max(furthest.get(oid) ?? 0, comment.line));
+    }
+  }
   const lineCounts = new Map<string, number>();
+  for (const [oid, limit] of furthest) {
+    lineCounts.set(oid, await countLinesUpTo(dir, oid, limit, signal));
+  }
   const problems: string[] = [];
   const short = commit.slice(0, 12);
   for (const [index, comment] of comments.entries()) {
@@ -157,12 +169,8 @@ export async function checkCommentLocations(
       continue;
     }
     if (comment.line === null) continue;
-    let count = lineCounts.get(oid);
-    if (count === undefined) {
-      const content = await runGit(['cat-file', 'blob', oid], { cwd: dir, signal });
-      count = countLines(content.stdout);
-      lineCounts.set(oid, count);
-    }
+    // Below the furthest line asked for, the count is exact.
+    const count = lineCounts.get(oid) ?? 0;
     if (comment.line > count) {
       problems.push(
         `comments[${String(index)}].line: ${comment.path} has ${String(count)} line${count === 1 ? '' : 's'} in ${short}, not ${String(comment.line)}`,
@@ -173,13 +181,39 @@ export async function checkCommentLocations(
 }
 
 /**
- * Counts the lines of a file's content.
+ * Counts the lines of a blob, streaming it, up to a limit.
  *
- * @param text - The content.
- * @returns The number of lines; a last line without a newline counts.
+ * @param dir - The clone.
+ * @param oid - The blob.
+ * @param limit - Stop counting once the blob has this many lines.
+ * @param signal - Aborts git.
+ * @returns The number of lines (a last line without a newline counts), or
+ *   `limit` when the blob has at least that many.
+ * @throws GitCommandError when git fails.
  */
-function countLines(text: string): number {
-  if (text === '') return 0;
-  const newlines = text.split('\n').length - 1;
-  return text.endsWith('\n') ? newlines : newlines + 1;
+async function countLinesUpTo(
+  dir: string,
+  oid: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  // An object: the stream callback updates it after this function's own checks.
+  const seen = { newlines: 0, pending: false };
+  await runGit(['cat-file', 'blob', oid], {
+    cwd: dir,
+    signal,
+    onStdout: (chunk) => {
+      for (const byte of chunk) {
+        if (byte === 0x0a) {
+          seen.newlines += 1;
+          seen.pending = false;
+          if (seen.newlines >= limit) return true;
+        } else {
+          seen.pending = true;
+        }
+      }
+      return false;
+    },
+  });
+  return Math.min(limit, seen.newlines + (seen.pending ? 1 : 0));
 }
