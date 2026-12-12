@@ -332,22 +332,23 @@ once. Existing history is included in the budget on upgrade and remains readable
 If the sandbox has no live sessions left, the server reclaims its container and
 keeps its workspace volume.
 
-| Variable                                 |               Default | Scope                                                             |
-| ---------------------------------------- | --------------------: | ----------------------------------------------------------------- |
-| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`        | `268435456` (256 MiB) | JSONL buffer per runner session                                   |
-| `ORCH_RUNNER_CHUNK_MAX_BYTES`            |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                  |
-| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`         |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server |
-| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`   |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled   |
-| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`  |                `1024` | Frames one runner connection has waiting to be handled            |
-| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`        | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server          |
-| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`       |               `16384` | Waiting frames across connections on one server                   |
-| `ORCH_BLOB_MAX_OBJECT_BYTES`             |   `33554432` (32 MiB) | One stored blob                                                   |
-| `ORCH_BLOB_MAX_SESSION_BYTES`            | `536870912` (512 MiB) | All blob bytes in one session namespace                           |
-| `ORCH_BLOB_MAX_STORE_BYTES`              |  `8589934592` (8 GiB) | All blob bytes under the local store directory                    |
-| `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments no prompt used yet, per user                 |
-| `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user    |
-| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` |                   `6` | Hours an attachment no prompt used is kept after its upload       |
-| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |             `0` (off) | Hours an attachment a prompt used is kept after its last use      |
+| Variable                                 |               Default | Scope                                                                    |
+| ---------------------------------------- | --------------------: | ------------------------------------------------------------------------ |
+| `ORCH_RUNNER_EVENT_LOG_MAX_BYTES`        | `268435456` (256 MiB) | JSONL buffer per runner session                                          |
+| `ORCH_RUNNER_CHUNK_MAX_BYTES`            |   `33554432` (32 MiB) | UTF-8 bytes of one chunked event                                         |
+| `ORCH_RUNNER_CHUNKS_TOTAL_BYTES`         |   `67108864` (64 MiB) | UTF-8 bytes of unfinished events across connections on one server        |
+| `ORCH_RUNNER_INBOUND_CONNECTION_BYTES`   |   `16777216` (16 MiB) | Bytes of frames one runner connection has waiting to be handled          |
+| `ORCH_RUNNER_INBOUND_CONNECTION_FRAMES`  |                `1024` | Frames one runner connection has waiting to be handled                   |
+| `ORCH_RUNNER_INBOUND_TOTAL_BYTES`        | `134217728` (128 MiB) | Bytes of waiting frames across connections on one server                 |
+| `ORCH_RUNNER_INBOUND_TOTAL_FRAMES`       |               `16384` | Waiting frames across connections on one server                          |
+| `ORCH_BLOB_MAX_OBJECT_BYTES`             |   `33554432` (32 MiB) | One stored blob                                                          |
+| `ORCH_BLOB_MAX_SESSION_BYTES`            | `536870912` (512 MiB) | All blob bytes in one session namespace                                  |
+| `ORCH_BLOB_MAX_STORE_BYTES`              |  `8589934592` (8 GiB) | All blob bytes under the local store directory                           |
+| `ORCH_ATTACHMENT_MAX_USER_COUNT`         |                 `200` | Composer attachments no prompt used yet, per user                        |
+| `ORCH_ATTACHMENT_MAX_USER_BYTES`         |  `1073741824` (1 GiB) | Bytes of the composer attachments no prompt used yet, per user           |
+| `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`   |  `2147483648` (2 GiB) | Bytes of all the composer attachments one user keeps, used ones included |
+| `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` |                   `6` | Hours an attachment no prompt used is kept after its upload              |
+| `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS`   |             `0` (off) | Hours an attachment a prompt used is kept after its last use             |
 
 A chunk quota breach closes the runner connection with a protocol error and
 leaves the event unacknowledged. When a blob quota prevents offloading, the server
@@ -360,9 +361,12 @@ mutation, the next quota check rebuilds the totals from disk. One server owns
 the directory. Full tool outputs that fit the blob quotas stream from disk.
 Pending events written under larger limits retain their original size on resend.
 
-The attachment quotas (SEC-08) count the user's attachments no prompt has used
-yet (pending or ready). Used ones stay with the session history and no longer
-count. The server checks them before it reads the body (from `Content-Length`) and again,
+The attachment draft quotas (SEC-08) count the user's attachments no prompt
+has used yet (pending or ready). Used ones stay with the session history and
+leave the draft quotas, but `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES` bounds the
+bytes of all of them, used ones included. The server never deletes a used one
+to make room: above the total, uploads are refused until retention frees space.
+The server checks the quotas before it reads the body (from `Content-Length`) and again,
 under a lock on the user's row, before it stores the bytes. An upload above
 either answers 409 with the code `limit_reached`, and nothing is stored.
 

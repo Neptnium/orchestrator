@@ -32,6 +32,17 @@ import { BLOB_STORE, type BlobStore } from './blob-store.js';
 const readRawBody = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES, inflate: false });
 
 /**
+ * Formats a byte limit for a quota message.
+ * @param bytes - The limit.
+ * @returns Whole MiB from 1 MiB up, bytes below.
+ */
+function formatBytes(bytes: number): string {
+  return bytes >= 1024 ** 2
+    ? `${Math.floor(bytes / 1024 ** 2).toString()} MiB`
+    : `${bytes.toString()} bytes`;
+}
+
+/**
  * Builds the final error of an upload above the owner's quota. The protocol
  * has no attachment upload codes: this reuses the artifact upload's
  * `limit_reached` body and status, and the web app shows its message.
@@ -65,7 +76,7 @@ export class AttachmentsController {
    * @param request - Request with a media type and URL-encoded X-Attachment-Name.
    * @param response - Response passed through to the raw body parser.
    * @returns The stored metadata (201).
-   * @throws HttpException 409 `limit_reached` when the owner's attachment quota is full.
+   * @throws HttpException 409 `limit_reached` when the owner's draft quota or total cap is full.
    */
   @RawMutation()
   @Post()
@@ -161,25 +172,29 @@ export class AttachmentsController {
   }
 
   private async assertQuota(db: DbOrTx, ownerId: string, size: number): Promise<void> {
-    const { maxUserCount, maxUserBytes } = this.config.attachments;
+    const { maxUserCount, maxUserBytes, maxUserTotalBytes } = this.config.attachments;
+    // The draft quota counts uploads no prompt used yet; used ones stay with
+    // the session history, and only the total cap bounds them.
     const held = await db
       .selectFrom('attachments')
       .select([
-        sql<number>`count(*)::integer`.as('count'),
-        sql<number>`coalesce(sum(size), 0)::float8`.as('bytes'),
+        sql<number>`(count(*) filter (where referenced_at is null))::integer`.as('count'),
+        sql<number>`coalesce(sum(size) filter (where referenced_at is null), 0)::float8`.as(
+          'bytes',
+        ),
+        sql<number>`coalesce(sum(size), 0)::float8`.as('totalBytes'),
       ])
       .where('owner_id', '=', ownerId)
-      // Used ones are kept with the session history; only unused uploads count.
-      .where('referenced_at', 'is', null)
       .executeTakeFirstOrThrow();
+    if (held.totalBytes + size > maxUserTotalBytes)
+      throw quotaError(
+        `Attachment storage full: at most ${formatBytes(maxUserTotalBytes)} per user, ` +
+          'including files already sent in prompts',
+      );
     if (held.count < maxUserCount && held.bytes + size <= maxUserBytes) return;
-    const limit =
-      maxUserBytes >= 1024 ** 2
-        ? `${Math.floor(maxUserBytes / 1024 ** 2).toString()} MiB`
-        : `${maxUserBytes.toString()} bytes`;
     throw quotaError(
-      `Attachment quota reached: at most ${maxUserCount.toString()} files and ${limit} per user ` +
-        'waiting to be sent in a prompt',
+      `Attachment quota reached: at most ${maxUserCount.toString()} files and ` +
+        `${formatBytes(maxUserBytes)} per user waiting to be sent in a prompt`,
     );
   }
 }

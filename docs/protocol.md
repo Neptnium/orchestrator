@@ -1681,7 +1681,9 @@ valid. Event redaction keeps `sha256` as it is.
 
 Each user holds at most `ORCH_ATTACHMENT_MAX_USER_COUNT` attachments that no
 prompt has named yet, and `ORCH_ATTACHMENT_MAX_USER_BYTES` bytes of them (200
-and 1 GiB by default). An upload above either answers 409 with the body of an
+and 1 GiB by default), and at most `ORCH_ATTACHMENT_MAX_USER_TOTAL_BYTES`
+bytes of attachments in all, named ones included (2 GiB by default). An upload
+above any of them answers 409 with the body of an
 artifact upload error, code `limit_reached` (final), and stores nothing. The
 server deletes an attachment no prompt named
 `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` after its upload (6 by default). One
