@@ -40,6 +40,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'automation.prompts',
     'scripts',
     'environment',
+    'command.receipts',
     'artifacts',
     'orchestrator.tools',
   ]);
