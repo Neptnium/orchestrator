@@ -189,10 +189,7 @@ export function SessionPage({ sessionId }: SessionPageProps) {
     scrollRef,
     `${timeline.lastSeq}:${timeline.items.length}:${queued.length}`,
   );
-  const openSheet = useCallback(() => {
-    setSheetOpen(true);
-  }, []);
-  const onReview = useReviewTarget(openSheet);
+  const onReview = useReviewTarget();
 
   useEffect(() => {
     document.title = `${title} · ${APP_DISPLAY_NAME}`;
@@ -206,7 +203,9 @@ export function SessionPage({ sessionId }: SessionPageProps) {
       activity={activity}
       driver={session?.driver}
       sheetOpen={sheetOpen}
-      onOpenSheet={openSheet}
+      onOpenSheet={() => {
+        setSheetOpen(true);
+      }}
       panelButtonRef={panelButtonRef}
     />
   ) : (
