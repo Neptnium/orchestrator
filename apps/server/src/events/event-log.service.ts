@@ -182,7 +182,6 @@ export class EventLogService {
       gap: false,
       changed: false,
       reviewWorkerId: null as string | null,
-      rejected: null as string | null,
       conflictSeq: null,
       superseded: false,
       notificationOwner: null as string | null,
