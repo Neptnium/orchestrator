@@ -46,6 +46,7 @@ import { idleCandidates, sleepConfirmed } from './idle-queries.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { sessionMembership } from '../organizations/resource-membership.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
@@ -896,12 +897,14 @@ export class SandboxesService {
    *
    * @param sandboxId - Current sandbox of the authorized session.
    * @param sessionId - Session that received the activity.
+   * @param userId - Authenticated account whose session visibility is checked.
    * @param viewerLeaseMs - Optional lifetime of a live browser viewer lease.
    * @returns Lifecycle state after recording access, if it still has a sandbox.
    */
   async touchForAccess(
     sandboxId: string | null,
     sessionId: string,
+    userId: string,
     viewerLeaseMs?: number,
   ): Promise<SandboxStatus | undefined> {
     if (sandboxId === null) return undefined;
@@ -912,7 +915,8 @@ export class SandboxesService {
         ...(viewerLeaseMs === undefined
           ? {}
           : {
-              idle_browser_until: sql<Date>`clock_timestamp() + ${viewerLeaseMs} * interval '1 millisecond'`,
+              idle_stream_until: sql<Date>`greatest(idle_stream_until,
+                clock_timestamp() + ${viewerLeaseMs} * interval '1 millisecond')`,
             }),
       })
       .where('id', '=', sandboxId)
@@ -922,6 +926,7 @@ export class SandboxesService {
             .selectFrom('sessions')
             .select('id')
             .where('id', '=', sessionId)
+            .where(sessionMembership(userId))
             .whereRef('sessions.sandbox_id', '=', 'sandboxes.id')
             .where('status', 'not in', TERMINAL_STATUSES),
         ),

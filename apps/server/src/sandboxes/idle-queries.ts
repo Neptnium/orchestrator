@@ -26,7 +26,7 @@ export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandbox
       and ${SANDBOX_SLEEP_CAPABILITY} = any(b.runner_capabilities)
       and b.volume_ref is not null and s.status = 'ready'
       and policy.minutes > 0
-      and (b.idle_browser_until is null or b.idle_browser_until <= statement_timestamp())
+      and (b.idle_stream_until is null or b.idle_stream_until <= statement_timestamp())
       and (${sandboxId ?? null}::uuid is null or b.id = ${sandboxId ?? null}::uuid)
       and (b.idle_activity_at is null or b.idle_activity_at <= idle.deadline)
       and s.updated_at <= idle.deadline

@@ -8,12 +8,14 @@ The Postgres monitor considers a sandbox once its runner advertises sleep
 support and its only live session is ready. A turn waiting for permission
 keeps the session busy. An open project script or an unsettled runner command
 also prevents sleep. Recovery and terminal events close any scripts that
-were still running, as they do in the timeline. The idle clock uses the most recent session event
-projection, command creation, runner connection, authenticated workspace
-read, browser command, or viewer activity. A live browser viewer renews a
-short Postgres lease. The passive Git badge does not change the idle clock or wake a sandbox when
-the conversation opens. The sweep uses indexed checks for recent commands,
-pending work, and script events.
+were still running, as they do in the timeline. The idle clock uses the most
+recent session event projection, command creation, runner connection,
+authenticated workspace read, browser command, or dev-server preview request.
+A live browser viewer or an authorized preview stream renews a short
+Postgres lease. Replicas share the preview write throttle, so a burst of
+requests renews the lease once per five seconds. The passive Git badge does
+not change the idle clock or wake a sandbox when the conversation opens. The
+sweep uses indexed checks for recent commands, pending work, and script events.
 
 The runner checks its local queue and active work before closing the driver
 and flushing events. The server waits for the runner's sleep event in

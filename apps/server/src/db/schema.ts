@@ -311,8 +311,9 @@ export interface SandboxesTable {
   /** Last usable port snapshot, scoped to the connection that reported it. */
   preview_ports: Generated<number[]>;
   preview_ports_connection_id: Generated<string | null>;
-  /** Most recent authorized workspace, browser or wake activity. */
-  idle_browser_until: ColumnType<Date | null, undefined, Date | string | null>;
+  /** Latest expiry of an authorized live browser or preview stream lease. */
+  idle_stream_until: ColumnType<Date | null, undefined, Date | string | null>;
+  /** Most recent authorized workspace, browser, preview or wake activity. */
   idle_activity_at: ColumnType<Date | null, undefined, Date | string | null>;
   /** Quiesce command for the current idle stop and subsequent wake. */
   wake_attempt_id: ColumnType<string | null, undefined, string | null>;

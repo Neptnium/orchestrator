@@ -92,7 +92,7 @@ export class BrowserController {
       });
     }
     if (!isTerminalSessionStatus(session.status)) {
-      const state = await this.sandboxes.touchForAccess(session.sandboxId, session.id);
+      const state = await this.sandboxes.touchForAccess(session.sandboxId, session.id, user.id);
       if (
         state === 'idle_stopping' ||
         state === 'sleeping' ||

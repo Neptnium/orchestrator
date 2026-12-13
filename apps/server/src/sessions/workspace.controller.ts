@@ -136,7 +136,7 @@ export class WorkspaceController {
     const state =
       request.op === 'git_summary'
         ? session.sandbox?.status
-        : await this.sandboxes.touchForAccess(session.sandboxId, session.id);
+        : await this.sandboxes.touchForAccess(session.sandboxId, session.id, user.id);
     if (
       state === 'idle_stopping' ||
       state === 'sleeping' ||

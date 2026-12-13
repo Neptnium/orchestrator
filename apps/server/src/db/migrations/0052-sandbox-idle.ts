@@ -8,7 +8,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   await db.schema
     .alterTable('sandboxes')
     .addColumn('idle_activity_at', 'timestamptz')
-    .addColumn('idle_browser_until', 'timestamptz')
+    .addColumn('idle_stream_until', 'timestamptz')
     .addColumn('idle_command_id', 'uuid')
     .addColumn('wake_attempt_id', 'uuid')
     .execute();
@@ -37,7 +37,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await db.schema
     .alterTable('sandboxes')
     .dropColumn('idle_activity_at')
-    .dropColumn('idle_browser_until')
+    .dropColumn('idle_stream_until')
     .dropColumn('idle_command_id')
     .dropColumn('wake_attempt_id')
     .execute();

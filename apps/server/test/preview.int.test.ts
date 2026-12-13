@@ -9,6 +9,7 @@ import {
   type Project,
   type SessionDetail,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { SESSION_COOKIE } from '../src/auth/auth.service.js';
@@ -48,6 +49,7 @@ beforeAll(async () => {
     testConfig(database.url, {
       ORCH_PUBLIC_ORIGIN: APP,
       ORCH_PREVIEW_HOST: 'preview.example.net',
+      ORCH_MONITOR_INTERVAL_MS: '60000',
     });
   a = await startTestServer(config(), provider);
   cleanup.push(() => a.close());
@@ -78,7 +80,7 @@ beforeAll(async () => {
   const sandboxId = session.sandboxId ?? '';
   runner = new FakeRunner(a.url, sandboxId, provider.tokenOf(sandboxId));
   cleanup.push(() => runner.close());
-  await runner.connect([], ['preview']);
+  await runner.connect([], ['preview', 'sandbox.sleep']);
   expect(runner.welcome?.preview).toBe(true);
   await runner.nextCommand('session.attach');
   await runner.emit(session.id, 2, [
@@ -554,4 +556,64 @@ it('limits streams and body sizes on the owning server and carries upgrades acro
     'closed port removed',
   );
   expect((await previewRequest(b, address, '/', { cookie })).status).toBe(401);
+});
+
+it('keeps an idle sandbox awake for authorized previews and throttles updates across replicas', async () => {
+  runner.send({ type: 'preview.ports', ports: [PORT] });
+  await waitFor(
+    async () =>
+      (await api.json<PreviewPorts>('GET', `${path}/ports`)).ports.includes(PORT) || undefined,
+    'preview port available again',
+  );
+  const address = await issue();
+  const cookie = await redeem(address, b);
+  await api.json<Project>('PATCH', `/api/projects/${projectId}`, {
+    settings: { sandboxIdleStopMinutes: 1 },
+  });
+
+  const sandboxId = runner.sandboxId;
+  const past = sql<Date>`statement_timestamp() - interval '2 minutes'`;
+  const state = () =>
+    databaseConnection
+      .selectFrom('sandboxes')
+      .select(['status', sql<string>`idle_activity_at::text`.as('activity')])
+      .where('id', '=', sandboxId)
+      .executeTakeFirstOrThrow();
+  await databaseConnection
+    .updateTable('sessions')
+    .set({ updated_at: past })
+    .where('sandbox_id', '=', sandboxId)
+    .execute();
+  await databaseConnection
+    .updateTable('runner_commands')
+    .set({ created_at: past })
+    .where('sandbox_id', '=', sandboxId)
+    .execute();
+  await databaseConnection
+    .updateTable('sandboxes')
+    .set({ idle_activity_at: past, idle_stream_until: past })
+    .where('id', '=', sandboxId)
+    .execute();
+  const before = await state();
+
+  expect((await previewRequest(b, address, '/idle')).status).toBe(401);
+  expect(await state()).toEqual(before);
+  expect((await previewRequest(b, address, '/idle', { cookie })).status).toBe(200);
+  const active = await state();
+  expect(active.activity).not.toBe(before.activity);
+  expect((await previewRequest(a, address, '/idle', { cookie })).status).toBe(200);
+  expect(await state()).toEqual(active);
+
+  const monitor = b.app.get(SandboxesService);
+  await monitor.monitorTick();
+  expect((await state()).status).toBe('running');
+
+  await databaseConnection
+    .updateTable('sandboxes')
+    .set({ idle_activity_at: past, idle_stream_until: past })
+    .where('id', '=', sandboxId)
+    .execute();
+  await monitor.monitorTick();
+  expect((await state()).status).toBe('idle_stopping');
+  await runner.nextCommand('sandbox.sleep');
 });

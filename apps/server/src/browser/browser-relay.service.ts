@@ -70,6 +70,7 @@ export type WatchedSession = Pick<SessionDetail, 'id' | 'sandboxId' | 'status'> 
 /** One open viewer stream. */
 interface Viewer {
   socket: WebSocket;
+  userId: string;
   /** Login cookie it was opened with, rechecked while it is open. */
   token: string;
   /** False from a ping until its pong. */
@@ -431,13 +432,15 @@ export class BrowserRelay implements OnModuleDestroy {
    * Adds a viewer to a session, starting the stream for the first one.
    *
    * @param socket - The viewer's WebSocket, just accepted.
-   * @param session - The session, which the viewer owns.
+   * @param session - The session the viewer can access.
    * @param token - Login cookie the stream was opened with.
+   * @param userId - Authorized viewer account.
    */
-  private attach(socket: WebSocket, session: WatchedSession, token: string): void {
+  private attach(socket: WebSocket, session: WatchedSession, token: string, userId: string): void {
     const viewer: Viewer = {
       socket,
       token,
+      userId,
       alive: true,
       checkStartedAt: null,
       accessPaused: false,
@@ -642,9 +645,12 @@ export class BrowserRelay implements OnModuleDestroy {
   /** Pings every viewer, and drops the ones that did not answer the previous ping. */
   private pingViewers(): void {
     for (const watch of this.watches.values()) {
-      if (watch.link !== null && [...watch.viewers].some((viewer) => viewer.alive)) {
+      const activeViewer = [...watch.viewers].find(
+        (viewer) => viewer.alive && !viewer.accessPaused,
+      );
+      if (watch.link !== null && activeViewer !== undefined) {
         void this.sandboxes
-          .touchForAccess(watch.sandboxId, watch.sessionId, 2 * VIEWER_PING_MS)
+          .touchForAccess(watch.sandboxId, watch.sessionId, activeViewer.userId, 2 * VIEWER_PING_MS)
           .catch((error: unknown) => {
             this.logger.warn('could not renew browser activity', {
               sessionId: watch.sessionId,
@@ -783,7 +789,12 @@ export class BrowserRelay implements OnModuleDestroy {
       return;
     }
     if (!isTerminalSessionStatus(session.status) && session.sandbox?.status !== 'wake_failed') {
-      await this.sandboxes.touchForAccess(session.sandboxId, session.id, 2 * VIEWER_PING_MS);
+      await this.sandboxes.touchForAccess(
+        session.sandboxId,
+        session.id,
+        user.id,
+        2 * VIEWER_PING_MS,
+      );
     }
     // The runner may be connected to another server: that server takes the
     // viewer, and checks it again. Unreachable, the viewer is answered here.
@@ -794,7 +805,7 @@ export class BrowserRelay implements OnModuleDestroy {
     const here = (): void => {
       this.wss.handleUpgrade(request, socket, head, (ws) => {
         socket.off('error', onError);
-        this.attach(ws, session, token);
+        this.attach(ws, session, token, user.id);
       });
     };
     if (target === null) {
