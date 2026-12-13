@@ -211,6 +211,7 @@ export const AUDIT_TARGET_KINDS = [
   'review',
   'artifact',
   'identity_provider',
+  'provisioning',
   'scim_group',
 ] as const;
 

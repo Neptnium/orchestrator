@@ -24,12 +24,12 @@ const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']
   'POST /api/sso/saml': ['saml.provider_create', 'identity_provider'],
   'PUT /api/sso/saml/:id/metadata': ['saml.provider_update', 'identity_provider'],
   'DELETE /api/sso/saml/:id': ['saml.provider_delete', 'identity_provider'],
-  'POST /api/organizations/:id/provisioning/credential': ['scim.credential_issue', 'organization'],
+  'POST /api/organizations/:id/provisioning/credential': ['scim.credential_issue', 'provisioning'],
   'DELETE /api/organizations/:id/provisioning/credential': [
     'scim.credential_revoke',
     'organization',
   ],
-  'PUT /api/organizations/:id/provisioning/role-mappings': ['scim.mappings_update', 'organization'],
+  'PUT /api/organizations/:id/provisioning/role-mappings': ['scim.mappings_update', 'provisioning'],
   'PUT /api/projects/:id/environment/:name': ['environment.variable_set', 'project'],
   'POST /api/projects/:id/environment/import': ['environment.import', 'project'],
   'DELETE /api/projects/:id/environment/:name': ['environment.variable_delete', 'project'],
@@ -187,7 +187,7 @@ function refusalEvents(key: string, id: string | null, request: Request, user: M
         {
           action,
           target: { kind, id },
-          organizationId: kind === 'organization' ? id : undefined,
+          organizationId: kind === 'provisioning' ? id : undefined,
           metadata: refusalMetadata(action, request),
         },
       ];

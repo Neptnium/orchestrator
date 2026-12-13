@@ -250,6 +250,7 @@ export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
   review: 'Review',
   artifact: 'Artifact',
   identity_provider: 'Identity provider',
+  provisioning: 'Provisioning',
   scim_group: 'Directory group',
 };
 

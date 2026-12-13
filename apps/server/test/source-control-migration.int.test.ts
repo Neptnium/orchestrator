@@ -11,6 +11,7 @@ import * as connections from '../src/db/migrations/0023-source-control-connectio
 import * as manifests from '../src/db/migrations/0024-source-control-github-manifests.js';
 import * as gitlab from '../src/db/migrations/0025-gitlab.js';
 import * as organizations from '../src/db/migrations/0039-organizations.js';
+import * as samlScim from '../src/db/migrations/0045-saml-scim.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -56,6 +57,7 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
   const db: Db = createDatabase(database.url, 2);
   try {
     const raw = db as unknown as Kysely<unknown>;
+    await samlScim.down(raw);
     await organizations.down(db);
     await gitlab.down(raw);
     await manifests.down(raw);
@@ -97,6 +99,7 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
       .execute();
     await gitlab.up(raw);
     await organizations.up(db);
+    await samlScim.up(raw);
   } finally {
     await db.destroy();
   }

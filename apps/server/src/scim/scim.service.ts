@@ -197,7 +197,7 @@ export class ScimService {
         action: enabled ? 'scim.credential_issue' : 'scim.credential_revoke',
         actor: userActor(user),
         organizationId: scope.organizationId,
-        target: { kind: 'organization', id: scope.organizationId },
+        target: { kind: 'provisioning', id: scope.organizationId },
         origin: scope.origin,
         outcome: 'success',
       });
@@ -236,7 +236,7 @@ export class ScimService {
         actor: userActor(user),
         origin: scope.origin,
         organizationId,
-        target: { kind: 'organization', id: organizationId },
+        target: { kind: 'provisioning', id: organizationId },
         outcome: 'success',
         metadata: { mappingCount: mappings.length },
       });
@@ -437,7 +437,7 @@ export class ScimService {
         await this.audit.record({
           action: 'scim.authentication_refused',
           actor: ANONYMOUS_ACTOR,
-          target: { kind: 'organization', id: scope.organizationId },
+          target: { kind: 'provisioning', id: scope.organizationId },
           organizationId: scope.organizationId,
           origin: scope.origin,
           outcome: 'denied',
