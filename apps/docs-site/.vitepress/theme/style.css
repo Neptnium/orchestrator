@@ -2,7 +2,7 @@
  * derived from its neutral palette, with darker blue for contrast on white. */
 :root {
   --vp-font-family-base: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --vp-font-family-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   --vp-c-bg: #fff;
   --vp-c-bg-alt: #f5f6f8;
   --vp-c-bg-elv: #fff;
