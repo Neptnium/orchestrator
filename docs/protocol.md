@@ -1265,12 +1265,14 @@ server keeps receipts until it can reconcile them with a supporting server.
 
 All routes are under `/api`. JSON bodies; errors are
 `{ "statusCode": 400, "error": "Bad Request", "message": "..." }`. All routes
-except login, first-run setup, health, metrics and the git host webhooks
-require the session cookie; the routes under `/api/source-control` require an
-admin's (see "Source control"). Routes under `/api/runner` use a runner token.
-`/api/metrics` uses the metrics bearer token instead (docs/observability.md).
-With organizations, a route that acts on a project or one of its resources
-also needs a role in the project's organization (see "Organizations and
+except login, the sign-in routes under `/api/auth/sso`, first-run setup,
+health, metrics and the git host webhooks require the session cookie; the
+routes under `/api/source-control` and `/api/sso` require an admin's (see
+"Source control" and "Single sign-on"). Routes under `/api/runner` use a runner
+token. `/api/metrics` uses the metrics bearer token instead
+(docs/observability.md). With organizations, a route that acts on a project or
+one of its resources also needs a role in the project's organization (see
+"Organizations and
 access").
 
 | Method and path                                  | Body                                | Response                                                                          |
@@ -1284,6 +1286,9 @@ access").
 | `GET /api/auth/me`                               |                                     | `Me`                                                                              |
 | `GET /api/setup`                                 |                                     | `{ needed }`: true while no account exists                                        |
 | `POST /api/setup`                                | `{ token, email, password }`        | `Me`, sets the cookie; 403 wrong or expired token; 409 once an account exists     |
+| `GET /api/auth/sso`                              |                                     | `SsoLoginOptions`: the identity providers of the login page                       |
+| `POST /api/auth/sso/:slug/start`                 | `SsoStartRequest`                   | `SsoStart`, sets the `orch_sso` cookie; see "Single sign-on"                      |
+| `GET /api/auth/sso/:slug/callback`               | query: `code`, `state`, `iss`       | 303, sets the session cookie; on failure 303 to `/login?sso_error=`               |
 | `GET /api/drivers`                               |                                     | `DriverInfo[]`: `{ id, available, reason }` per driver                            |
 | `GET /api/projects`                              |                                     | `Project[]` (`ProjectListSchema`), by name, archived ones included                |
 | `POST /api/projects`                             | `CreateProjectRequest`              | 201 `Project`                                                                     |
@@ -3800,6 +3805,116 @@ mapping functions of `packages/protocol/src/merge-requests.ts`:
 - **Review comments** are discussions, and GitLab says which threads are
   resolved. So "Automatically fix review comments" can skip resolved ones,
   which GitHub's REST API does not allow.
+
+## Single sign-on
+
+People sign in with an identity provider over OpenID Connect
+(`packages/protocol/src/sso.ts`; setup and provider steps in
+[sso.md](sso.md), security model in ARCHITECTURE.md). An admin configures
+the providers; the login page offers one button per provider. The server is a
+confidential client: authorization code flow with PKCE (`S256`), `state` and
+`nonce`, scopes `openid email profile`, client authentication
+`client_secret_basic` (or `client_secret_post` when the provider offers only
+that), and it validates the ID token itself.
+
+### Providers
+
+A provider (`SsoProviderSchema`, strict: never a secret) has an `id`, a
+`slug` (`SSO_PROVIDER_SLUG_PATTERN`, it names its routes), a `displayName`,
+the `issuer` its discovery document announces, a `clientId`, its
+`allowedDomains`, `passwordLogin`, its `callbackUrl` (the redirect URI to
+register at the provider: `ssoCallbackPath(slug)` on the server's
+browser-facing origin), how many accounts are linked to it
+(`linkedAccounts`), and its times. At most `MAX_SSO_PROVIDERS` (10). The
+slug, the issuer and the client id never change (account links are per
+provider and subject); the display name, the client secret, the domains and
+`passwordLogin` do.
+
+The client secret is write-only. It is sealed like a source control secret
+("Secrets at rest" above), with the HKDF info `sso-secrets-v1` and the
+additional data `<provider id>\0client_secret`; without
+`ORCH_ENVIRONMENT_KEY` no provider can be added (`encryption_key_missing`).
+
+### Settings routes
+
+Admins only (403 `admin_required`); errors are `SsoApiError` bodies (the
+code, its status in `SSO_ERROR_HTTP_STATUS`); answers carry
+`Cache-Control: no-store`.
+
+| Method and path                 | Body                       | Response                                                                                                   |
+| ------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /api/sso/options`          |                            | `SsoOptions`: `publicOrigin` (for callback URLs), `encryptionAvailable`                                    |
+| `GET /api/sso/providers`        |                            | `SsoProvider[]`, oldest first                                                                              |
+| `POST /api/sso/providers`       | `CreateSsoProviderRequest` | 201 `SsoProvider`; 422 `discovery_failed`; 409 `already_exists`, `limit_reached`, `encryption_key_missing` |
+| `PATCH /api/sso/providers/:id`  | `UpdateSsoProviderRequest` | `SsoProvider`; 404 `not_found`                                                                             |
+| `DELETE /api/sso/providers/:id` |                            | 204; removes its account links and its sign-ins in progress (the accounts stay)                            |
+
+Adding a provider reads `<issuer>/.well-known/openid-configuration` first.
+`discovery_failed` (with the reason) when it cannot be read, its `issuer`
+differs from the one entered (up to a trailing slash), it does not offer the
+`code` response type, it lists PKCE methods without `S256`, it signs ID
+tokens with no asymmetric algorithm, or an endpoint is not `https:` (`http:`
+only on a loopback host, `isAllowedSsoUrl`).
+
+### Sign-in
+
+1. The login page reads `GET /api/auth/sso` (no login):
+   `{ providers: [{ slug, displayName }] }`.
+2. A button posts `POST /api/auth/sso/:slug/start` with
+   `{ redirect? }` (a same-site path, `isSafeRedirectPath`). The server
+   stores the sign-in (SHA-256 of a 256-bit `state`, of a `nonce` and of the
+   browser's binding cookie; the PKCE verifier sealed; the redirect URI; the
+   path; ten minutes, `SSO_FLOW_TTL_MS`), sets the binding cookie `orch_sso`
+   (HTTP-only, `SameSite=Lax`, path `/api/auth/sso`, ten minutes; reused when
+   the browser already has one) and answers `{ authorizationUrl }`. 404
+   unknown provider, 429 past 10 starts a minute from one address or IPv6
+   `/64` (with `Retry-After`), 502 the provider's discovery failed, 409 no
+   encryption key.
+3. The web app sends the browser to `authorizationUrl`; the provider sends
+   it back to `GET /api/auth/sso/:slug/callback?code=&state=` (or
+   `error=`), with `iss` when it supports RFC 9207.
+4. The callback consumes the sign-in (single use, alive, of this provider,
+   from the browser holding the binding cookie), exchanges the code with the
+   client secret and the verifier, validates the ID token (signature with the
+   provider's keys, `iss`, `aud` and `azp`, `exp` and `iat` with 60 s of
+   skew, `sub`, `nonce`), and reads the email (`email` with `email_verified`,
+   or Entra ID's `xms_edov`; from the userinfo endpoint when the ID token
+   lacks them and its `sub` matches).
+5. It finds the account (below), opens a login session exactly like a
+   password login (the `orch_sid` cookie) and redirects (303) to the path
+   of step 2, or to `/login?sso_error=<code>` (`ssoLoginErrorUrl`).
+
+`SSO_LOGIN_ERROR_CODES`: `state_invalid` (unknown state, another provider's,
+or another browser), `state_expired`, `state_used`, `denied` (the provider
+answered `access_denied`), `provider_error` (another error from the
+provider), `provider_unavailable`, `token_invalid` (code refused, ID token
+invalid, or a callback `iss` that differs or is missing when announced),
+`email_missing`, `email_unverified`, `domain_not_allowed`,
+`identity_conflict`, `provider_removed`, `internal`. Clients read an unknown
+code as `internal` (`SsoLoginErrorCodeSchema`). The URL never carries the
+email or a detail; the server logs the detail.
+
+### Accounts
+
+In one transaction, under an advisory lock on the email:
+
+1. the account linked to (provider, `sub`) in `sso_identities`, whatever its
+   email is now (the link keeps the last verified email for the record);
+2. else the account with that email, linked now; refused with
+   `identity_conflict` when it is already linked to another subject of this
+   provider (one identity per account and provider);
+3. else, when the email's domain (`emailDomain`) is one of the provider's
+   `allowedDomains`, a new account without a password (`users.password_hash`
+   null) and its link, then `SsoUserProvisioning.userCreated` in the same
+   transaction: the hook of organizations (E1), a no-op today;
+4. else `domain_not_allowed`.
+
+`Me.admin` stays the first account's. Password login treats an account
+without a password as an unknown email. A provider whose `passwordLogin` is
+false refuses a verified password login (403, `code: 'sso_required'`, "Password
+login is off for this account: sign in with <name>.") for the accounts linked
+to it and those whose email domain is one of its `allowedDomains`, except the
+first account.
 
 ## Git credentials
 

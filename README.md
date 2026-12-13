@@ -161,6 +161,7 @@ docs               protocol reference and guides
 - [docs/github.md](docs/github.md): the optional GitHub App integration (git host).
 - [docs/gitlab.md](docs/gitlab.md): the optional GitLab integration (git host).
 - [docs/issue-trackers.md](docs/issue-trackers.md): link GitHub Issues, Jira Cloud or Linear and start work from a ticket.
+- [docs/sso.md](docs/sso.md): single sign-on with OpenID Connect (Google, Microsoft Entra ID, Okta, Keycloak).
 - [CONTRIBUTING.md](CONTRIBUTING.md): local setup, tests, conventions, renaming.
 - [DECISIONS.md](DECISIONS.md): decisions and their alternatives.
 - [CLAUDE.md](CLAUDE.md) / [AGENTS.md](AGENTS.md): instructions for coding agents.

@@ -35,6 +35,7 @@ through the socket proxy.
 | `src/pull-requests/`     | Pull request of each worker: sync job, stored copy, toggles, webhook                                                                                                                        |
 | `src/git-host/`          | `GitHostProvider` interface, its errors, selection by configuration                                                                                                                         |
 | `src/source-control/`    | Source control connections: store, sealed secrets, flow states, registry, kits, generic routes, cleanup                                                                                     |
+| `src/sso/`               | Single sign-on (OpenID Connect): `OidcClient` (discovery, PKCE, ID token checks with `jose`), providers, sign-in                                                                            |
 | `src/github/`            | GitHub App: JWT, single-repository tokens, REST client, webhook check, kit, one-click App flow                                                                                              |
 | `src/gitlab/`            | GitLab: OAuth application and refresh, REST client, provider, sandbox tokens and their revocation                                                                                           |
 | `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                                                                                                       |
