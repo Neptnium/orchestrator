@@ -558,17 +558,30 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   (pull requests, waiting workers, reviews, automations, the sandbox monitor,
   blob cleanup) claim or lock their rows, so any number of servers run them.
   A blob write's cleanup intent is leased while it is written, so another
-  server's sweep never deletes it.
+  server's sweep never deletes it. Issue-comment delivery claims its link
+  row, outgoing webhooks lease each attempt, and delivery workers share
+  pg-boss. Agent sign-in reconciliation claims rows before starting a
+  container or removing a container or home volume. Builders lock matching
+  Dockerfile inputs through the shared image cache check and build.
+- **Admission.** Login, personal access token and automation quotas hold
+  across replicas. A replica joining during first-run setup preserves the
+  live issuer's token. Restricted egress uses a shared proxy credential
+  file and reserves each denial notice window in Postgres alongside the
+  command that reports it.
 - **Redaction.** Configuration secrets are each server's own; issued git
   tokens are recognised by their format everywhere; serving a project's
-  environment values publishes `project.environment`, and every server
-  registers them from Postgres, since the events quoting them may reach
-  another server.
+  environment values records their encrypted versions for the sandbox in
+  Postgres before returning them. Ingestion reads them even if the
+  `project.environment` signal was missed or a variable has since been
+  replaced. The snapshots are resealed at key rotation and removed with
+  the sandbox.
 - **Kept per server on purpose**: the inbound frame and chunk budgets of
   runner connections (they bound this process's memory), the login and setup
-  checks in flight (CPU), the caches of git host tokens and answers
-  (rebuildable), and the model gateway's requests in flight (the connections
-  this server relays, ended through bus signals and a 15 s re-check).
+  checks in flight (CPU), and rebuildable git host ETags and GitHub
+  installation grants. The configured GitHub App's latest reach and health
+  check, GitLab OAuth grants and model routing documents are read from
+  Postgres on use. The model gateway tracks the requests
+  this server relays, ending them through bus signals and a 15 s re-check.
 
 ## Observability
 
@@ -622,9 +635,9 @@ Details, the metric list and a dashboard: docs/observability.md.
   (compose fills in one left out with its former default, so older `.env`
   files keep working; the server alone refuses one without the other).
   Leave both unset (the compose default) for the first-run setup: while no
-  account exists ("setup needed", always read from Postgres), each start
+  account exists ("setup needed", always read from Postgres), the first server
   issues a random 256-bit token, stores only its SHA-256 with a one-hour
-  expiry (`setup_tokens`, one row, replaced by the next start) and prints it
+  expiry (`setup_tokens`, one row, shared by every replica) and prints it
   once in the logs. That log line is the one place a secret is logged on
   purpose: the token is registered with the redactor and only that line
   skips redaction (and the log level). `POST /api/setup` with the token, an
@@ -643,8 +656,8 @@ Details, the metric list and a dashboard: docs/observability.md.
   shipping or backup) can create the admin before the owner; nothing else
   can, short of guessing 256 bits. Anyone who can reach the server in that
   window can spend the global quota and delay the setup a minute at a time,
-  not take it over. Several server instances starting together each print a
-  token; only the last one stored works.
+  not take it over. A later startup replaces the token once its issuer is
+  gone or the token has expired.
 - **Single sign-on** (OpenID Connect, [docs/sso.md](docs/sso.md)): an admin
   adds identity providers (issuer URL, client id and secret, allowed email
   domains, password login on or off). The server reads the issuer's

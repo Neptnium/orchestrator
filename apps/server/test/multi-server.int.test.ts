@@ -2,15 +2,19 @@
 // as behind a load balancer: a runner connected to server A, and everything
 // else (viewer, commands, previews, prompts, streams, outputs) on server B.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import {
   browserStreamPath,
   BrowserViewerMessageSchema,
+  EGRESS_DECISION_PATH,
   encodeBrowserFrame,
   runnerArtifactUploadPath,
+  runnerEnvironmentPath,
   type BrowserRequestMessage,
   type BrowserViewerMessage,
   type EventBody,
@@ -20,18 +24,31 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
 import WebSocket from 'ws';
+import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
 import { BLOB_STORE, type BlobStore } from '../src/blob/blob-store.js';
+import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import { RedisEventBus } from '../src/bus/redis-event-bus.js';
 import { JsonLogger } from '../src/common/logger.js';
 import { secrets } from '../src/common/secrets.js';
 import type { AppConfig } from '../src/config/config.js';
-import { DATABASE, type Db } from '../src/db/database.js';
-import { sealValue } from '../src/environment/environment-cipher.js';
+import { DATABASE, type Db, type Tx } from '../src/db/database.js';
+import { EgressService } from '../src/egress/egress.service.js';
+import { parseEnvironmentKey, sealFor, sealValue } from '../src/environment/environment-cipher.js';
+import { EnvironmentService } from '../src/environment/environment.service.js';
+import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
 import { FORWARDED_BY_HEADER } from '../src/instances/forwarding.js';
 import { ServerInstances } from '../src/instances/server-instances.service.js';
 import { RunnerGateway } from '../src/runner-gateway/runner-gateway.js';
+import { ProjectSandboxImages } from '../src/sandbox/project-sandbox-images.service.js';
+import { RepositoryBuildContext } from '../src/sandbox/repository-build-context.js';
+import type { SandboxImageBuild } from '../src/sandbox/sandbox-provider.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
+import {
+  sealConnectionSecret,
+  SourceControlSecrets,
+} from '../src/source-control/source-control-secrets.js';
+import { SsoProvidersService } from '../src/sso/sso-providers.service.js';
 import {
   MINIO_PASSWORD,
   MINIO_USER,
@@ -52,7 +69,10 @@ import {
 } from './harness.js';
 
 // One provider for both servers: it stands for the one Docker engine.
-const provider = new StubSandboxProvider();
+const provider = Object.assign(new StubSandboxProvider(), {
+  buildImage: (_spec: SandboxImageBuild, _base: string, _signal: AbortSignal) =>
+    Promise.resolve({ image: 'fake-image', cached: false }),
+});
 let redis: TestContainer;
 let minio: TestContainer;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -62,7 +82,42 @@ let b: RunningServer;
 let apiA: ApiClient;
 let apiB: ApiClient;
 let db: Db;
+let credentialDirectory: string;
 const cleanups: (() => Promise<unknown>)[] = [];
+
+function barrier(): { promise: Promise<void>; resolve: () => void } {
+  let release = (): void => {
+    throw new Error('Barrier was not initialized');
+  };
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, resolve: release };
+}
+
+async function replaceDuringRotation(
+  table: string,
+  write: (tx: Tx) => Promise<unknown>,
+  rotate: () => Promise<void>,
+): Promise<void> {
+  let running: Promise<void> | undefined;
+  try {
+    await db.transaction().execute(async (tx) => {
+      await write(tx);
+      running = rotate();
+      await waitFor(async () => {
+        const { rows } = await sql`
+          select pid from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query like ${`update "${table}"%`}
+        `.execute(db);
+        return rows.length > 0 ? true : undefined;
+      }, `rotation waiting on ${table}`);
+    });
+  } finally {
+    await running;
+  }
+}
 
 /** A viewer of a session's browser, on one server. */
 class Viewer {
@@ -131,9 +186,11 @@ async function attached(
   server: RunningServer,
   client: ApiClient,
   capabilities = ['browser', 'workspace.rpc'],
+  projectId?: string,
 ): Promise<{ session: SessionDetail; runner: FakeRunner }> {
   const session = await client.json<SessionDetail>('POST', '/api/sessions', {
     name: 'two servers',
+    projectId,
   });
   await waitForSandboxStart(client, session.id);
   const sandboxId = session.sandboxId ?? '';
@@ -258,6 +315,7 @@ beforeAll(async () => {
   await s3.send(new CreateBucketCommand({ Bucket: bucket }));
   s3.destroy();
   database = await createTestDatabase();
+  credentialDirectory = await mkdtemp(join(tmpdir(), 'orch-multi-egress-'));
   const overrides = {
     ORCH_EVENT_BUS: 'redis',
     ORCH_REDIS_URL: `redis://127.0.0.1:${String(redis.port)}`,
@@ -267,6 +325,9 @@ beforeAll(async () => {
     ORCH_S3_ACCESS_KEY_ID: MINIO_USER,
     ORCH_S3_SECRET_ACCESS_KEY: MINIO_PASSWORD,
     ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+    ORCH_EGRESS_TOKEN_FILE: join(credentialDirectory, 'proxy-token'),
+    ORCH_EGRESS_PROXY_URL: 'http://127.0.0.1:3128',
+    ORCH_SANDBOX_DOCKERFILE_BUILDS: 'true',
   };
   configs = [testConfig(database.url, overrides), testConfig(database.url, overrides)];
   a = await startTestServer(configs[0] as AppConfig, provider);
@@ -286,12 +347,468 @@ afterAll(async () => {
   await b.close();
   await a.close();
   await database.drop();
+  await rm(credentialDirectory, { recursive: true, force: true });
   for (const config of configs) await rm(config.blob.dir, { recursive: true, force: true });
   redis.stop();
   minio.stop();
 });
 
 describe('two servers', () => {
+  it('authenticates the same egress proxy and queues one denial across replicas', async () => {
+    const configA = configs[0] as AppConfig;
+    const configB = configs[1] as AppConfig;
+    const file = join(credentialDirectory, 'proxy-token');
+    const token = (await readFile(file, 'utf8')).trim();
+    configA.egress.mode = configB.egress.mode = 'restricted';
+    const address = '10.82.2.3';
+    cleanups.push(async () => {
+      configA.egress.mode = configB.egress.mode = 'open';
+      provider.restrictedAddresses.delete(address);
+      await Promise.resolve();
+    });
+    await b.app.get(EgressService).start();
+    const { session } = await attached(a, apiA);
+    provider.restrictedAddresses.set(address, session.sandboxId ?? '');
+    const payload = { address, host: 'blocked.example.test', port: 443 };
+    const headers = { authorization: `Bearer ${token}` };
+    const poll = () =>
+      Promise.all([
+        apiA.request('POST', EGRESS_DECISION_PATH, payload, headers),
+        apiB.request('POST', EGRESS_DECISION_PATH, payload, headers),
+      ]);
+    const notices = () =>
+      db
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.network_denied')
+        .execute();
+    for (const response of await poll()) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ allow: false, reason: 'not_allowed' });
+    }
+    expect(await notices()).toHaveLength(1);
+    await db
+      .updateTable('egress_denial_notices')
+      .set({ expires_at: sql<Date>`now()` })
+      .where('sandbox_id', '=', session.sandboxId ?? '')
+      .execute();
+    for (const response of await poll()) expect(response.status).toBe(200);
+    expect(await notices()).toHaveLength(2);
+  });
+
+  it('claims a recovered agent sign-in start and its eventual cleanup once', async () => {
+    const loginsA = a.app.get(AgentLoginsService);
+    const loginsB = b.app.get(AgentLoginsService);
+    await Promise.all([loginsA.stop(), loginsB.stop()]);
+    cleanups.push(async () => {
+      loginsA.start();
+      loginsB.start();
+      await Promise.resolve();
+    });
+    const login = await apiA.json<{ id: string }>('POST', '/api/agent-accounts/logins', {
+      agent: 'codex',
+    });
+    const running = provider.states.get(login.id);
+    if (running?.status !== 'running') throw new Error('Fake sign-in did not start');
+    provider.states.set(login.id, { ...running, status: 'created' });
+    const start = provider.start.bind(provider);
+    const unblockStart = barrier();
+    const enteredStart = barrier();
+    let starts = 0;
+    const starting = vi.spyOn(provider, 'start').mockImplementation(async (id) => {
+      if (id === login.id && ++starts === 1) {
+        enteredStart.resolve();
+        await unblockStart.promise;
+      }
+      await start(id);
+    });
+    const pendingStart = loginsA.tick();
+    try {
+      await enteredStart.promise;
+      await loginsB.tick();
+    } finally {
+      unblockStart.resolve();
+      await pendingStart;
+      starting.mockRestore();
+    }
+    expect(starts).toBe(1);
+    expect(provider.states.get(login.id)?.status).toBe('running');
+
+    // Simulates a replica that committed cancellation and exited before its cleanup pass.
+    await b.app
+      .get<Db>(DATABASE)
+      .updateTable('agent_logins')
+      .set({ status: 'cancelled' })
+      .where('id', '=', login.id)
+      .execute();
+    const remove = provider.remove.bind(provider);
+    const unblockRemove = barrier();
+    const enteredRemove = barrier();
+    let removals = 0;
+    const removing = vi.spyOn(provider, 'remove').mockImplementation(async (id, options) => {
+      if (id === login.id && ++removals === 1) {
+        enteredRemove.resolve();
+        await unblockRemove.promise;
+      }
+      await remove(id, options);
+    });
+    const pendingRemove = loginsA.tick();
+    try {
+      await enteredRemove.promise;
+      await loginsB.tick();
+    } finally {
+      unblockRemove.resolve();
+      await pendingRemove;
+      removing.mockRestore();
+    }
+    expect(removals).toBe(1);
+    expect(provider.states.has(login.id)).toBe(false);
+
+    const { account_id: accountId } = await db
+      .selectFrom('agent_logins')
+      .select('account_id')
+      .where('id', '=', login.id)
+      .executeTakeFirstOrThrow();
+    if (accountId === null) throw new Error('Fake sign-in has no account');
+    await db
+      .updateTable('agent_accounts')
+      .set({ removing: true })
+      .where('id', '=', accountId)
+      .execute();
+    const removeHome = provider.removeAgentHome.bind(provider);
+    const enteredHome = barrier();
+    const unblockHome = barrier();
+    let homeRemovals = 0;
+    const removingHome = vi.spyOn(provider, 'removeAgentHome').mockImplementation(async (id) => {
+      if (id === accountId && ++homeRemovals === 1) {
+        enteredHome.resolve();
+        await unblockHome.promise;
+      }
+      await removeHome(id);
+    });
+    const pendingHome = loginsA.tick();
+    try {
+      await enteredHome.promise;
+      await loginsB.tick();
+    } finally {
+      unblockHome.resolve();
+      await pendingHome;
+      removingHome.mockRestore();
+    }
+    expect(homeRemovals).toBe(1);
+    expect(
+      await db
+        .selectFrom('agent_accounts')
+        .select('id')
+        .where('id', '=', accountId)
+        .executeTakeFirst(),
+    ).toBeUndefined();
+  });
+
+  it('serializes Dockerfile preparation for the same project and context', async () => {
+    const project = await apiA.json<{ id: string }>('POST', '/api/projects', {
+      name: 'Shared image build',
+      repoUrl: 'https://example.com/image/project.git',
+    });
+    const [{ session: first }, { session: second }] = await Promise.all([
+      attached(a, apiA, [], project.id),
+      attached(b, apiB, [], project.id),
+    ]);
+    const repoA = vi
+      .spyOn(a.app.get(RepositoryBuildContext), 'read')
+      .mockResolvedValue(Buffer.from('same context'));
+    const repoB = vi
+      .spyOn(b.app.get(RepositoryBuildContext), 'read')
+      .mockResolvedValue(Buffer.from('same context'));
+    const entered = barrier();
+    const release = barrier();
+    let active = 0;
+    let parallel = false;
+    let cached = false;
+    const build = vi.spyOn(provider, 'buildImage').mockImplementation(async () => {
+      const reused = cached;
+      if (!reused) {
+        active++;
+        parallel ||= active > 1;
+        entered.resolve();
+        await release.promise;
+        cached = true;
+        active--;
+      }
+      return { image: 'fake-image', cached: reused };
+    });
+    const prepare = (server: RunningServer, session: SessionDetail) => {
+      const logs: string[] = [];
+      return server.app
+        .get(ProjectSandboxImages)
+        .prepare(
+          {
+            id: session.sandboxId ?? '',
+            image: 'fake-base',
+            image_source: { kind: 'dockerfile', branch: 'main', path: 'Dockerfile' },
+          },
+          AbortSignal.timeout(6000),
+          (log) => logs.push(log.status),
+        )
+        .then((image) => ({ image, logs }));
+    };
+    const preparingA = prepare(a, first);
+    try {
+      await entered.promise;
+      const preparingB = prepare(b, second);
+      await waitFor(() => (repoB.mock.calls.length > 0 ? true : undefined), 'second build context');
+      await sleep(100);
+      release.resolve();
+      expect(await Promise.all([preparingA, preparingB])).toEqual([
+        { image: 'fake-image', logs: ['built'] },
+        { image: 'fake-image', logs: ['cached'] },
+      ]);
+      expect(parallel).toBe(false);
+    } finally {
+      release.resolve();
+      await preparingA.catch(() => undefined);
+      build.mockRestore();
+      repoA.mockRestore();
+      repoB.mockRestore();
+    }
+  });
+
+  it('uses the GitLab grant another replica committed after the previous read', async () => {
+    const connection = await apiA.json<{ id: string }>(
+      'POST',
+      '/api/source-control/gitlab/applications',
+      {
+        applicationId: 'a'.repeat(64),
+        secret: ['gloas', 'b'.repeat(64)].join('-'),
+      },
+    );
+    const key = configs[0]?.environmentKeys.current;
+    if (!key) throw new Error('No environment key');
+    const setGrant = (server: RunningServer, accessToken: string) =>
+      server.app
+        .get<Db>(DATABASE)
+        .transaction()
+        .execute(async (tx) => {
+          for (const [name, value] of Object.entries({
+            access_token: accessToken,
+            refresh_token: randomUUID(),
+            oauth_grant: JSON.stringify({ expiresAt: Date.now() + 3_600_000, redirectUri: '' }),
+          })) {
+            const { sealed, keyId } = sealConnectionSecret(key, connection.id, name, value);
+            await tx
+              .insertInto('source_control_secrets')
+              .values({ connection_id: connection.id, name, sealed, key_id: keyId })
+              .onConflict((conflict) =>
+                conflict.columns(['connection_id', 'name']).doUpdateSet({ sealed, key_id: keyId }),
+              )
+              .execute();
+          }
+        });
+    const old = randomUUID();
+    await setGrant(a, old);
+    const tokens = a.app.get(GitLabConnections).tokenSource(connection.id);
+    expect(await tokens.accessToken()).toBe(old);
+    const latest = randomUUID();
+    await setGrant(b, latest);
+    expect(await tokens.accessToken()).toBe(latest);
+  });
+
+  it('redacts a replaced environment value without a Redis wake-up', async () => {
+    const project = await apiA.json<{ id: string }>('POST', '/api/projects', {
+      name: 'Redaction after a missed signal',
+      repoUrl: 'https://example.com/redaction/project.git',
+    });
+    const { session, runner } = await attached(b, apiB, [], project.id);
+    const key = configs[0]?.environmentKeys.current;
+    if (!key) throw new Error('No environment key');
+    const value = `sandbox-environment-${randomUUID()}`;
+    const sealed = sealValue(key, project.id, 'API_TOKEN', value);
+    await db
+      .insertInto('project_environment')
+      .values({
+        project_id: project.id,
+        name: 'API_TOKEN',
+        value_encrypted: sealed.sealed,
+        key_id: sealed.keyId,
+        value_length: value.length,
+      })
+      .execute();
+    const add = secrets.add.bind(secrets);
+    const local = vi.spyOn(secrets, 'add').mockImplementation((secret) => {
+      if (secret !== value) add(secret);
+    });
+    const bus = a.app.get<EventBus>(EVENT_BUS);
+    const publish = bus.publish.bind(bus);
+    const messages = vi.spyOn(bus, 'publish').mockImplementation((topic, signal) => {
+      if (topic !== 'project.environment') publish(topic, signal);
+    });
+    try {
+      const response = await apiA.request(
+        'POST',
+        runnerEnvironmentPath(session.id),
+        {
+          requestId: randomUUID(),
+        },
+        { authorization: `Bearer ${provider.tokenOf(session.sandboxId ?? '')}` },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ variables: [{ name: 'API_TOKEN', value }] });
+    } finally {
+      messages.mockRestore();
+      local.mockRestore();
+    }
+    await b.app
+      .get<Db>(DATABASE)
+      .deleteFrom('project_environment')
+      .where('project_id', '=', project.id)
+      .execute();
+    expect(secrets.redact(value)).toBe(value);
+    await runner.emit(session.id, 3, [toolOutput(value)]);
+    const event = await db
+      .selectFrom('session_events')
+      .select('payload')
+      .where('session_id', '=', session.id)
+      .where('seq', '=', 3)
+      .executeTakeFirstOrThrow();
+    expect(event.payload).toMatchObject({ output: '[redacted]' });
+  });
+
+  it('preserves same-key edits committed during startup resealing on another replica', async () => {
+    const config = configs[1] as AppConfig;
+    const before = config.environmentKeys;
+    const former = parseEnvironmentKey(randomBytes(32).toString('base64'));
+    config.environmentKeys = { ...before, previous: [former, ...before.previous] };
+    const environments = new EnvironmentService(
+      b.app.get<Db>(DATABASE),
+      config,
+      b.app.get<EventBus>(EVENT_BUS),
+      new JsonLogger('error'),
+    );
+    try {
+      const project = await apiA.json<{ id: string }>('POST', '/api/projects', {
+        name: 'Rotation race',
+        repoUrl: 'https://example.com/rotation/project.git',
+      });
+      const envName = 'ROTATION_TEST';
+      const oldEnv = sealValue(former, project.id, envName, randomUUID());
+      const newEnv = sealValue(former, project.id, envName, randomUUID());
+      await db
+        .insertInto('project_environment')
+        .values({
+          project_id: project.id,
+          name: envName,
+          key_id: former.id,
+          value_encrypted: oldEnv.sealed,
+          value_length: 36,
+        })
+        .execute();
+      await replaceDuringRotation(
+        'project_environment',
+        (tx) =>
+          tx
+            .updateTable('project_environment')
+            .set({ value_encrypted: newEnv.sealed })
+            .where('project_id', '=', project.id)
+            .where('name', '=', envName)
+            .execute(),
+        () => environments.start(),
+      );
+      expect(
+        (
+          await db
+            .selectFrom('project_environment')
+            .select('value_encrypted')
+            .where('project_id', '=', project.id)
+            .where('name', '=', envName)
+            .executeTakeFirstOrThrow()
+        ).value_encrypted,
+      ).toEqual(newEnv.sealed);
+
+      const connection = await apiA.json<{ id: string }>(
+        'POST',
+        '/api/source-control/gitlab/applications',
+        {
+          baseUrl: 'https://rotation.example.test',
+          applicationId: 'c'.repeat(64),
+          secret: ['gloas', 'd'.repeat(64)].join('-'),
+        },
+      );
+      const secretName = 'access_token';
+      const oldGrant = sealConnectionSecret(former, connection.id, secretName, randomUUID());
+      const newGrant = sealConnectionSecret(former, connection.id, secretName, randomUUID());
+      await db
+        .insertInto('source_control_secrets')
+        .values({
+          connection_id: connection.id,
+          name: secretName,
+          key_id: former.id,
+          sealed: oldGrant.sealed,
+        })
+        .execute();
+      await replaceDuringRotation(
+        'source_control_secrets',
+        (tx) =>
+          tx
+            .updateTable('source_control_secrets')
+            .set({ sealed: newGrant.sealed })
+            .where('connection_id', '=', connection.id)
+            .where('name', '=', secretName)
+            .execute(),
+        () => b.app.get(SourceControlSecrets).start(),
+      );
+      expect(
+        (
+          await db
+            .selectFrom('source_control_secrets')
+            .select('sealed')
+            .where('connection_id', '=', connection.id)
+            .where('name', '=', secretName)
+            .executeTakeFirstOrThrow()
+        ).sealed,
+      ).toEqual(newGrant.sealed);
+
+      const id = randomUUID();
+      const aad = `${id}\0client_secret`;
+      const oldSso = sealFor('sso', former, aad, randomUUID());
+      const newSso = sealFor('sso', former, aad, randomUUID());
+      await db
+        .insertInto('sso_providers')
+        .values({
+          id,
+          slug: 'rotation-test',
+          display_name: 'Rotation test',
+          issuer: 'https://sso.example.test',
+          client_id: 'test-client',
+          client_secret_key_id: former.id,
+          client_secret_sealed: oldSso.sealed,
+        })
+        .execute();
+      await replaceDuringRotation(
+        'sso_providers',
+        (tx) =>
+          tx
+            .updateTable('sso_providers')
+            .set({ client_secret_sealed: newSso.sealed })
+            .where('id', '=', id)
+            .execute(),
+        () => b.app.get(SsoProvidersService).start(),
+      );
+      expect(
+        (
+          await db
+            .selectFrom('sso_providers')
+            .select('client_secret_sealed')
+            .where('id', '=', id)
+            .executeTakeFirstOrThrow()
+        ).client_secret_sealed,
+      ).toEqual(newSso.sealed);
+    } finally {
+      environments.onModuleDestroy();
+      config.environmentKeys = before;
+    }
+  });
+
   it('serves a viewer, commands, previews, prompts, streams and outputs on B for a runner on A', async () => {
     const { session, runner } = await attached(a, apiB);
     expect((await sandboxRow(session.sandboxId ?? '')).runner_server_id).toBe(serverId(a));

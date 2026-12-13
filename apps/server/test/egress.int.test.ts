@@ -196,12 +196,17 @@ describe('the decision route', () => {
     expect((await decide(address, 'denied.example')).allow).toBe(false);
     expect((await decide(address, 'denied.example', 80)).allow).toBe(false);
     expect((await runner.nextCommand('session.network_denied')).port).toBe(80);
-    const later = Date.now() + 61_000;
-    egress.now = () => later;
+    const db = test.server.app.get<Db>(DATABASE);
+    await db
+      .updateTable('egress_denial_notices')
+      .set({ expires_at: new Date(0) })
+      .where('sandbox_id', '=', session.sandboxId ?? '')
+      .where('host', '=', 'denied.example')
+      .where('port', '=', 443)
+      .execute();
     expect((await decide(address, 'denied.example')).allow).toBe(false);
     expect((await runner.nextCommand('session.network_denied')).port).toBe(443);
-    const told = await test.server.app
-      .get<Db>(DATABASE)
+    const told = await db
       .selectFrom('runner_commands')
       .select('id')
       .where('session_id', '=', session.id)

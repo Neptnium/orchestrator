@@ -230,8 +230,7 @@ export class SourceControlService {
     await pruneSourceControlStates(this.db);
     const due = Date.now() - SOURCE_CONTROL_CHECK_INTERVAL_MS;
     for (const record of await this.registry.connections()) {
-      // The environment's App counts as checked when the server started.
-      const last = record.checkedAt ?? (record.source === 'environment' ? record.createdAt : null);
+      const last = record.checkedAt;
       if (last !== null && last.getTime() > due) continue;
       try {
         await this.registry.kit(record.provider)?.check(record.id, signal);

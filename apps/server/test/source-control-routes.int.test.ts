@@ -41,6 +41,7 @@ let server: RunningServer;
 let api: ApiClient;
 let other: ApiClient;
 let db: Db;
+let overrides: Record<string, string>;
 
 /** Stores a connection row with a secret, as a provider's flow would. */
 async function storeConnection(): Promise<string> {
@@ -79,17 +80,15 @@ beforeAll(async () => {
   fake.addRepository({ owner: 'acme', name: 'widgets' });
   fake.addInstallation({ account: 'octocat', accountType: 'User', repositorySelection: 'all' });
   database = await createTestDatabase();
-  server = await startTestServer(
-    testConfig(database.url, {
-      ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
-      ORCH_GITHUB_APP_ID: fake.appId,
-      ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
-      ORCH_GITHUB_API_URL: fake.url,
-      ORCH_GITHUB_HOST: 'github.example',
-      ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-    }),
-    new StubSandboxProvider(),
-  );
+  overrides = {
+    ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
+    ORCH_GITHUB_APP_ID: fake.appId,
+    ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
+    ORCH_GITHUB_API_URL: fake.url,
+    ORCH_GITHUB_HOST: 'github.example',
+    ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+  };
+  server = await startTestServer(testConfig(database.url, overrides), new StubSandboxProvider());
   db = server.app.get<Db>(DATABASE);
   api = new ApiClient(server.url);
   await api.login();
@@ -241,6 +240,31 @@ describe("the environment's App", () => {
       expect(GitHubConnectionDetailsSchema.parse(checked.details).installations).toHaveLength(2);
     } finally {
       app.active = true;
+    }
+  });
+
+  it('reads the latest environment App check on a second server', async () => {
+    const second = await startTestServer(
+      testConfig(database.url, overrides),
+      new StubSandboxProvider(),
+    );
+    try {
+      const client = new ApiClient(second.url);
+      expect((await client.login()).status).toBe(200);
+      const id = ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
+      const observed = SourceControlConnectionSchema.parse(
+        await api.json('POST', sourceControlCheckPath(id)),
+      );
+      expect(observed.checkedAt).not.toBeNull();
+      expect(observed.status).toBe('connected');
+      const relayed = await client.json('GET', sourceControlConnectionPath(id));
+      expect(relayed).toMatchObject({
+        checkedAt: observed.checkedAt,
+        status: observed.status,
+        details: observed.details,
+      });
+    } finally {
+      await second.close();
     }
   });
 });

@@ -236,8 +236,8 @@ export async function startServer(
         await metricsEndpoint.stop();
         gateway.close();
         sandboxes.stop();
-        agentLogins.stop();
         grantBackfillAbort.abort();
+        await agentLogins.stop();
         await blobCleanup.stop();
         await webhookDispatcher.stop();
         await reviews.stop();

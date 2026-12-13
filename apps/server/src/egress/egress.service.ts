@@ -1,6 +1,6 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
@@ -13,6 +13,7 @@ import {
   parseEgressRule,
   TERMINAL_SESSION_STATUSES,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { randomToken } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -34,9 +35,6 @@ export const EGRESS_DECISION_TTL_SECONDS = 0;
 /** At most one denial notice (log line and session event) per sandbox, host and port in this window. */
 export const DENIAL_NOTICE_INTERVAL_MS = 60_000;
 
-/** Most sandbox, host and port keys the notice throttle remembers. */
-const MAX_THROTTLE_KEYS = 10_000;
-
 /** How long the proxy's resolved addresses are reused, in milliseconds. */
 const PROXY_ADDRESS_TTL_MS = 30_000;
 
@@ -49,51 +47,10 @@ const PROXY_ADDRESS_RETRY_MS = 2_000;
 /** Resolves a host name to every address (`dns.lookup` with `all: true`). */
 export type ResolveAddresses = (host: string) => Promise<string[]>;
 
-/**
- * Remembers when each key last got a notice, to send at most one per
- * interval.
- *
- * @remarks
- * Memory only, and bounded: a lost or evicted entry costs one more notice,
- * never a missed decision (decisions never depend on it).
- */
-export class NoticeThrottle {
-  private readonly last = new Map<string, number>();
-
-  /**
-   * Creates the throttle.
-   *
-   * @param intervalMs - Minimum time between two notices for one key.
-   * @param maxKeys - Keys remembered; the oldest is forgotten first.
-   */
-  constructor(
-    private readonly intervalMs: number,
-    private readonly maxKeys: number = MAX_THROTTLE_KEYS,
-  ) {}
-
-  /**
-   * Tells whether a key may get a notice now, and records it when it may.
-   *
-   * @param key - What the notice is about.
-   * @param now - Current time in milliseconds.
-   * @returns True when no notice for the key was sent within the interval.
-   */
-  take(key: string, now: number): boolean {
-    const previous = this.last.get(key);
-    if (previous !== undefined && now - previous < this.intervalMs) return false;
-    this.last.delete(key);
-    this.last.set(key, now);
-    while (this.last.size > this.maxKeys) {
-      const oldest = this.last.keys().next().value;
-      if (oldest === undefined) break;
-      this.last.delete(oldest);
-    }
-    return true;
-  }
-}
-
 /** Prefix of the egress proxy's credential, so it is recognizable in a leak. */
 export const EGRESS_TOKEN_PREFIX = 'egress_';
+
+const tokenPattern = new RegExp(`^${EGRESS_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 
 /** Why the decision route refuses its caller. */
 export class EgressCallerRefused extends Error {
@@ -118,7 +75,7 @@ export class EgressCallerRefused extends Error {
  * Postgres and the provider at each decision, the sandbox at an address
  * included, and answers carry `ttlSeconds` 0 and the sandbox they are for:
  * Docker hands a released address to the next container. The caches here
- * (the proxy's own addresses, the notice throttle) decide nothing about a
+ * (the proxy's own addresses) decide nothing about a
  * sandbox. A refusal is logged and told to the sandbox's sessions through
  * the runner (`session.network_denied`), at most once a minute per sandbox,
  * host and port.
@@ -126,13 +83,10 @@ export class EgressCallerRefused extends Error {
 @Injectable()
 export class EgressService {
   private readonly logger: JsonLogger;
-  private readonly throttle = new NoticeThrottle(DENIAL_NOTICE_INTERVAL_MS);
   private proxyAddresses: { addresses: Set<string>; resolvedAt: number } | null = null;
-  /** SHA-256 of the proxy's credential of this start; null before `start` or without a file. */
-  private tokenHash: Buffer | null = null;
   /** Replaced by tests: how the proxy's host name is resolved. */
   resolveAddresses: ResolveAddresses = resolveAll;
-  /** Replaced by tests: the clock of the caches and the throttle. */
+  /** Replaced by tests: the clock of the DNS cache. */
   now: () => number = () => Date.now();
 
   constructor(
@@ -146,16 +100,12 @@ export class EgressService {
   }
 
   /**
-   * Issues the egress proxy's credential for this start: a new random token,
-   * written to `ORCH_EGRESS_TOKEN_FILE` (owner and group read only, replaced
-   * atomically) and registered for redaction. The proxy reads the file for
-   * each question, so a restart of the server needs nothing from it.
+   * Initializes the proxy's shared credential file, readable by its owner and group.
    *
    * @remarks
-   * The credential binds the decision route to the proxy: the caller's
-   * address alone could be one Docker gave a sandbox after the proxy was
-   * recreated. It is not stored in Postgres: it is worth nothing after the
-   * process that issued it, and a restart issues another.
+   * The proxy and every serving replica read the same file. Publishing it
+   * atomically without replacing an existing file lets replicas start in
+   * either order without invalidating the credential.
    *
    * In `restricted` mode it also checks the restricted network once
    * (`SandboxProvider.checkRestrictedEgress`) and logs an error when the
@@ -178,13 +128,25 @@ export class EgressService {
     }
     const file = this.config.egress.tokenFile;
     if (file === null) return;
+    const existing = await readCredential(file);
+    if (existing !== null) {
+      secrets.add(existing);
+      return;
+    }
     const token = `${EGRESS_TOKEN_PREFIX}${randomToken()}`;
-    secrets.add(token);
+    const temporary = `${file}.${randomUUID()}.tmp`;
     await mkdir(dirname(file), { recursive: true });
-    const temporary = `${file}.${String(process.pid)}.tmp`;
-    await writeFile(temporary, `${token}\n`, { mode: 0o640 });
-    await rename(temporary, file);
-    this.tokenHash = sha256(token);
+    await writeFile(temporary, `${token}\n`, { mode: 0o640, flag: 'wx' });
+    try {
+      await link(temporary, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    const shared = await readCredential(file);
+    if (shared === null) throw new Error('Egress proxy credential disappeared during startup');
+    secrets.add(shared);
   }
 
   /**
@@ -203,7 +165,7 @@ export class EgressService {
     peer: string | undefined,
     authorization: string | undefined,
   ): Promise<EgressDecision> {
-    if (!this.hasCredential(authorization)) throw new EgressCallerRefused();
+    if (!(await this.hasCredential(authorization))) throw new EgressCallerRefused();
     if (peer === undefined || !(await this.isProxy(peer))) throw new EgressCallerRefused();
     const ttlSeconds = EGRESS_DECISION_TTL_SECONDS;
     const host = normalizeEgressHost(request.host);
@@ -280,10 +242,21 @@ export class EgressService {
     host: string,
     port: number,
   ): Promise<void> {
-    if (!this.throttle.take(`${sandboxId}|${host}|${port}`, this.now())) return;
-    this.logger.warn('egress denied', { sandboxId, sessionIds, host, port });
-    if (sessionIds.length === 0) return;
-    await this.db.transaction().execute(async (tx) => {
+    const admitted = await this.db.transaction().execute(async (tx) => {
+      const now = sql<Date>`statement_timestamp()`;
+      const expiresAt = sql<Date>`${now} + ${DENIAL_NOTICE_INTERVAL_MS} * interval '1 millisecond'`;
+      const notice = await tx
+        .insertInto('egress_denial_notices')
+        .values({ sandbox_id: sandboxId, host, port, expires_at: expiresAt })
+        .onConflict((conflict) =>
+          conflict
+            .columns(['sandbox_id', 'host', 'port'])
+            .doUpdateSet({ expires_at: expiresAt })
+            .where('egress_denial_notices.expires_at', '<=', now),
+        )
+        .returning('sandbox_id')
+        .executeTakeFirst();
+      if (notice === undefined) return false;
       for (const sessionId of sessionIds) {
         await this.commands.enqueue(tx, sandboxId, {
           kind: 'session.network_denied',
@@ -292,8 +265,19 @@ export class EgressService {
           port,
         });
       }
+      await sql`
+        delete from egress_denial_notices where (sandbox_id, host, port) in (
+          select sandbox_id, host, port from egress_denial_notices
+          where expires_at <= statement_timestamp()
+          order by expires_at limit 100 for update skip locked
+        )
+      `.execute(tx);
+      return true;
     });
-    this.commands.notify(sandboxId);
+    if (admitted) {
+      this.logger.warn('egress denied', { sandboxId, sessionIds, host, port });
+      if (sessionIds.length > 0) this.commands.notify(sandboxId);
+    }
   }
 
   /**
@@ -317,15 +301,17 @@ export class EgressService {
   }
 
   /**
-   * Tells whether a request carries the proxy's credential of this start.
+   * Tells whether a request carries the proxy's shared credential.
    *
    * @param authorization - The `Authorization` header.
    * @returns True for `Bearer <credential>`, compared in constant time.
    */
-  private hasCredential(authorization: string | undefined): boolean {
+  private async hasCredential(authorization: string | undefined): Promise<boolean> {
     const match = /^Bearer (\S+)$/.exec(authorization ?? '');
-    if (this.tokenHash === null || match?.[1] === undefined) return false;
-    return timingSafeEqual(sha256(match[1]), this.tokenHash);
+    const file = this.config.egress.tokenFile;
+    if (file === null || match?.[1] === undefined || !tokenPattern.test(match[1])) return false;
+    const token = await readCredential(file).catch(() => null);
+    return token !== null && timingSafeEqual(sha256(match[1]), sha256(token));
   }
 
   /**
@@ -356,6 +342,17 @@ export class EgressService {
     }
     this.proxyAddresses = { addresses: new Set(addresses.map(normalize)), resolvedAt: now };
     return this.proxyAddresses.addresses.has(address);
+  }
+}
+
+async function readCredential(file: string): Promise<string | null> {
+  try {
+    const token = (await readFile(file, 'utf8')).trim();
+    if (!tokenPattern.test(token)) throw new Error('Invalid egress proxy credential file');
+    return token;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 }
 

@@ -33,7 +33,7 @@ services:
     pids_limit: 256
     environment:
       ORCH_EGRESS_SERVER_URL: http://server:3000
-      # Written by the server at each start; the decision route requires it.
+      # Initialized by the servers; the decision route requires it.
       ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
       ORCH_EGRESS_PRIVATE_NETWORKS: ${ORCH_EGRESS_PRIVATE_NETWORKS:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
@@ -44,16 +44,24 @@ services:
     networks: [sandboxes-restricted, egress]
 
   server:
-    environment:
+    environment: &restricted-environment
       ORCH_EGRESS_MODE: restricted
       ORCH_EGRESS_ALLOWLIST: ${ORCH_EGRESS_ALLOWLIST:-}
       ORCH_EGRESS_PROXY_URL: http://egress-proxy:3128
       ORCH_EGRESS_TOKEN_FILE: /var/lib/orch/egress/proxy-token
       ORCH_SANDBOX_RESTRICTED_NETWORK: &restricted-network ${ORCH_SANDBOX_RESTRICTED_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes-restricted}
-    volumes:
-      # The egress proxy's credential, rewritten at each start; the proxy
+    volumes: &restricted-volumes
+      # The egress proxy's shared credential; the proxy
       # mounts it read-only.
       - egress-credential:/var/lib/orch/egress
+    networks:
+      sandboxes-restricted:
+        aliases: [server]
+
+  server-b:
+    profiles: [multi]
+    environment: *restricted-environment
+    volumes: *restricted-volumes
     networks:
       sandboxes-restricted:
         aliases: [server]

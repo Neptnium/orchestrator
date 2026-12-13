@@ -77,7 +77,7 @@ export class AgentLoginReportRefused extends Error {
 export class AgentLoginsService {
   private readonly logger: JsonLogger;
   private timer: NodeJS.Timeout | null = null;
-  private ticking = false;
+  private running: Promise<void> | null = null;
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -94,10 +94,11 @@ export class AgentLoginsService {
     this.timer = setInterval(() => void this.tick(), this.config.sandbox.monitorIntervalMs);
   }
 
-  /** Stops the periodic pass. */
-  stop(): void {
+  /** Stops scheduling passes and waits for the current one. */
+  async stop(): Promise<void> {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
+    await this.running;
   }
 
   /**
@@ -442,10 +443,16 @@ export class AgentLoginsService {
    * their deadline, fails those whose container stopped, removes the
    * containers of finished ones, and deletes the credential volumes of
    * removed accounts (a volume still in use is tried again at the next pass).
+   * @returns When this replica's current pass finishes.
    */
-  async tick(): Promise<void> {
-    if (this.ticking) return;
-    this.ticking = true;
+  tick(): Promise<void> {
+    this.running ??= this.reconcile().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  private async reconcile(): Promise<void> {
     try {
       const pending = await this.db
         .selectFrom('agent_logins')
@@ -473,22 +480,7 @@ export class AgentLoginsService {
         .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
         .where('provisioned_at', 'is not', null)
         .execute();
-      for (const { id } of running) {
-        const state = await this.provider.inspect(id).catch(() => null);
-        if (state?.status === 'created') {
-          // Committed but never started (the server stopped in between):
-          // start it now; starting a running container changes nothing.
-          await this.startSandbox(id);
-          continue;
-        }
-        if (state?.status !== 'exited' && state?.status !== 'missing') continue;
-        await this.db.transaction().execute(async (tx) => {
-          const row = await this.lockLogin(tx, id);
-          if (row !== undefined && isActive(row)) {
-            await this.finish(tx, { loginId: id }, 'failed', 'sandbox_failed');
-          }
-        });
-      }
+      for (const { id } of running) await this.reconcileSandbox(id);
 
       const finished = await this.db
         .selectFrom('agent_logins')
@@ -498,14 +490,7 @@ export class AgentLoginsService {
         .execute();
       for (const { id } of finished) {
         try {
-          // Even when it was never marked provisioned: a crash can leave a
-          // container behind before that commits. Removal is idempotent.
-          await this.provider.remove(id, { removeVolume: true });
-          await this.db
-            .updateTable('agent_logins')
-            .set({ cleaned_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
-            .where('id', '=', id)
-            .execute();
+          await this.db.transaction().execute((tx) => this.cleanupSandbox(tx, id, true));
         } catch (error) {
           this.logger.warn('agent sign-in cleanup failed', { loginId: id, error: String(error) });
         }
@@ -518,13 +503,20 @@ export class AgentLoginsService {
         .execute();
       for (const { id } of removals) {
         try {
-          await this.provider.removeAgentHome(id);
-          await this.db
-            .deleteFrom('agent_accounts')
-            .where('id', '=', id)
-            .where('removing', '=', true)
-            .execute();
-          this.logger.info('agent account credential volume removed', { accountId: id });
+          await this.db.transaction().execute(async (tx) => {
+            const account = await tx
+              .selectFrom('agent_accounts')
+              .select('id')
+              .where('id', '=', id)
+              .where('removing', '=', true)
+              .forUpdate()
+              .skipLocked()
+              .executeTakeFirst();
+            if (account === undefined) return;
+            await this.provider.removeAgentHome(id);
+            await tx.deleteFrom('agent_accounts').where('id', '=', id).execute();
+            this.logger.info('agent account credential volume removed', { accountId: id });
+          });
         } catch (error) {
           // Most often a container still mounts it: the next pass tries again.
           this.logger.debug('agent account credential volume kept for now', {
@@ -535,8 +527,6 @@ export class AgentLoginsService {
       }
     } catch (error) {
       this.logger.error('agent sign-in pass failed', { error: String(error) });
-    } finally {
-      this.ticking = false;
     }
   }
 
@@ -577,14 +567,7 @@ export class AgentLoginsService {
           .where('status', 'not in', ACTIVE_AGENT_LOGIN_STATUSES)
           .where('cleaned_at', 'is', null)
           .execute();
-        for (const { id } of superseded) {
-          await this.provider.remove(id, { removeVolume: true });
-          await tx
-            .updateTable('agent_logins')
-            .set({ cleaned_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
-            .where('id', '=', id)
-            .execute();
-        }
+        for (const { id } of superseded) await this.cleanupSandbox(tx, id, false);
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
         await this.provider.create({
@@ -633,27 +616,55 @@ export class AgentLoginsService {
         .execute();
       return true;
     });
-    if (created) await this.startSandbox(loginId);
+    if (created) await this.reconcileSandbox(loginId);
   }
 
-  /**
-   * Starts a sign-in's container, whose token is committed; fails the
-   * sign-in when it cannot start.
-   *
-   * @param loginId - The sign-in.
-   */
-  private async startSandbox(loginId: string): Promise<void> {
-    try {
-      await this.provider.start(loginId);
-    } catch (error) {
-      this.logger.warn('agent sign-in sandbox failed', {
-        loginId,
-        message: error instanceof Error ? error.message : String(error),
-      });
-      await this.db.transaction().execute(async (tx) => {
+  private async reconcileSandbox(loginId: string): Promise<void> {
+    await this.db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom('agent_logins')
+        .select('id')
+        .where('id', '=', loginId)
+        .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
+        .where('provisioned_at', 'is not', null)
+        .forUpdate()
+        .skipLocked()
+        .executeTakeFirst();
+      if (row === undefined) return;
+      const state = await this.provider.inspect(loginId).catch(() => null);
+      if (state?.status === 'created') {
+        // The token is committed before the runner starts. Keep the claim
+        // through start so another replica cannot act on the same inspection.
+        try {
+          await this.provider.start(loginId);
+        } catch (error) {
+          this.logger.warn('agent sign-in sandbox failed', { loginId, error: String(error) });
+          await this.finish(tx, { loginId }, 'failed', 'sandbox_failed');
+        }
+      } else if (state?.status === 'exited' || state?.status === 'missing') {
         await this.finish(tx, { loginId }, 'failed', 'sandbox_failed');
-      });
-    }
+      }
+    });
+  }
+
+  private async cleanupSandbox(tx: Tx, loginId: string, skipLocked: boolean): Promise<void> {
+    const row = await tx
+      .selectFrom('agent_logins')
+      .select('id')
+      .where('id', '=', loginId)
+      .where('status', 'not in', ACTIVE_AGENT_LOGIN_STATUSES)
+      .where('cleaned_at', 'is', null)
+      .forUpdate()
+      .$if(skipLocked, (query) => query.skipLocked())
+      .executeTakeFirst();
+    if (row === undefined) return;
+    // A crash can leave a container even when provisioning did not commit.
+    await this.provider.remove(loginId, { removeVolume: true });
+    await tx
+      .updateTable('agent_logins')
+      .set({ cleaned_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+      .where('id', '=', loginId)
+      .execute();
   }
 
   /**

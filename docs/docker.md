@@ -255,12 +255,12 @@ so every client works, Chromium included.
 The decision route (`POST /api/egress/decisions`) answers only the proxy,
 and refuses anyone else with `403`. Two checks:
 
-- **A credential.** At each start the server writes a new random token
+- **A credential.** At startup the servers initialize one shared random token
   (`egress_…`, registered for redaction) to `ORCH_EGRESS_TOKEN_FILE`, on
   the `egress-credential` volume, owner and group read only; the proxy
   mounts the volume read-only and sends the token with each question
-  (`Authorization: Bearer`), reading the file each time, so a restarted
-  server needs nothing from the proxy. Sandboxes never see the volume.
+  (`Authorization: Bearer`). Every replica and the proxy read the same
+  file. Sandboxes never see the volume.
   This is what binds the route to the proxy: Docker can give a recreated
   proxy's old address to a sandbox.
 - **The address.** The direct socket peer must also be one of the
@@ -268,8 +268,10 @@ and refuses anyone else with `403`. Two checks:
   name, resolved by Docker's DNS, which a sandbox cannot change).
 
 `restricted` mode refuses to start without `ORCH_EGRESS_TOKEN_FILE`
-(compose sets it). The credential lives only in the server's memory and
-that file: it is worth nothing after the process that issued it.
+(compose sets it). With the `multi` profile, both servers mount the same
+credential volume and join the restricted network. To rotate the credential,
+remove the file and start a server to create its replacement. Decision
+requests fail closed while the file is absent.
 
 ### The allowlist
 

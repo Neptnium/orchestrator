@@ -72,7 +72,7 @@ function registryWith(
       return found === undefined ? Promise.reject(new Error('no secrets')) : Promise.resolve(found);
     },
     check: () => Promise.resolve(),
-    environmentConnections: () => environment,
+    environmentConnections: () => Promise.resolve(environment),
   };
   const all = [...records, ...environment];
   const grants = all.map((record) => ({

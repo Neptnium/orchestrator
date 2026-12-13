@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/config.js';
 import { DEFAULT_EGRESS_ALLOWLIST, parseEgressAllowlist, urlHostRule } from './egress-allowlist.js';
 import { egressProxyEnvironment } from './egress-environment.js';
-import { NoticeThrottle } from './egress.service.js';
 
 const base = {
   ORCH_DATABASE_URL: 'postgres://x',
@@ -87,20 +86,6 @@ describe('egressProxyEnvironment', () => {
     expect(egressProxyEnvironment('http://p:1', 'ws://localhost:3000').NO_PROXY).toBe(
       'localhost,127.0.0.1,::1',
     );
-  });
-});
-
-describe('NoticeThrottle', () => {
-  it('lets one notice through per key and interval, and forgets the oldest key', () => {
-    const throttle = new NoticeThrottle(60_000, 2);
-    expect(throttle.take('a', 0)).toBe(true);
-    expect(throttle.take('a', 59_999)).toBe(false);
-    expect(throttle.take('a', 60_000)).toBe(true);
-    expect(throttle.take('b', 60_001)).toBe(true);
-    expect(throttle.take('c', 60_002)).toBe(true);
-    // `a` was forgotten to keep two keys.
-    expect(throttle.take('a', 60_003)).toBe(true);
-    expect(throttle.take('c', 60_004)).toBe(false);
   });
 });
 

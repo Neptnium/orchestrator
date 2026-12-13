@@ -530,7 +530,7 @@ export interface AppConfig {
      */
     proxyHost: string;
     /**
-     * File the server writes the proxy's credential to at each start
+     * Shared file the servers initialize with the proxy's credential
      * (`ORCH_EGRESS_TOKEN_FILE`, on a volume the proxy mounts read-only);
      * the decision route requires it. Null: no credential, the route
      * refuses everyone, and `restricted` mode is refused.

@@ -13,11 +13,11 @@ import {
   type SourceControlConnectionStatus,
   type SourceControlLimitation,
 } from '@app/protocol';
-import { sql } from 'kysely';
+import { type ColumnType, sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DATABASE, type Db } from '../db/database.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
 import { SealedValueError } from '../environment/environment-cipher.js';
 import {
   GIT_HOST_PROVIDER,
@@ -55,6 +55,14 @@ export interface GitHubCheckResult {
   details: Record<string, unknown> | null;
   /** The reach; undefined to keep the previous one (a failed check). */
   reach?: SourceControlAccountReach[] | null;
+}
+
+/** Latest observation of a configured GitHub App, shared by every replica. */
+export interface GitHubEnvironmentChecksTable {
+  app_id: string;
+  api_url: string;
+  checked_at: ColumnType<Date, Date, Date>;
+  observation: ColumnType<GitHubCheckResult, string, string>;
 }
 
 /**
@@ -135,17 +143,15 @@ export function gitHubDetails(input: {
  * Apps connected from the settings, and the check of every GitHub App.
  *
  * @remarks
- * The environment's App has no row: its last check is kept in memory, a
- * rebuildable copy of what GitHub says (re-read at start, hourly and on
- * demand). Until its first check its reach is unknown (null), so it ranks as
- * reaching every repository of its host, as before connections existed.
+ * The environment's App has no editable connection row. Its last provider
+ * observation is shared in Postgres. Until the first check its reach is
+ * unknown (null), so it ranks as reaching every repository of its host.
  */
 @Injectable()
 export class GitHubSourceControlKit implements SourceControlProviderKit {
   readonly provider = 'github' as const;
   private readonly logger: JsonLogger;
   private readonly startedAt = new Date();
-  private environmentCheck: (GitHubCheckResult & { checkedAt: Date }) | null = null;
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -160,12 +166,14 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
   /**
    * The App of the `ORCH_GITHUB_*` variables, when they configure one.
    *
+   * @param db - Connection or transaction of the registry read.
    * @returns Zero or one connection.
    */
-  environmentConnections(): readonly SourceControlConnectionRecord[] {
+  async environmentConnections(db: DbOrTx): Promise<readonly SourceControlConnectionRecord[]> {
     if (this.config.gitHost.provider !== 'github') return [];
     const { appId, apiUrl, host, webhookSecret } = this.config.gitHost.github;
-    const checked = this.environmentCheck;
+    const observed = await this.environmentCheck(db, appId, apiUrl);
+    const checked = observed?.observation;
     const details =
       checked?.details ??
       gitHubDetails({
@@ -196,7 +204,7 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
         createdBy: null,
         createdAt: this.startedAt,
         updatedAt: this.startedAt,
-        checkedAt: checked?.checkedAt ?? null,
+        checkedAt: observed?.checked_at ?? null,
       },
     ];
   }
@@ -229,17 +237,35 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
     if (connectionId === ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID) {
       if (this.config.gitHost.provider !== 'github') return;
       const { appId, apiUrl, privateKey } = this.config.gitHost.github;
-      const result = await this.inspect(
-        { appId, apiUrl, privateKey: () => Promise.resolve(privateKey) },
-        this.environmentCheck?.statusReason ?? null,
-        bounded,
-      );
-      this.environmentCheck = {
-        ...result,
-        details: result.details ?? this.environmentCheck?.details ?? null,
-        reach: result.reach === undefined ? (this.environmentCheck?.reach ?? null) : result.reach,
-        checkedAt: new Date(),
-      };
+      await this.db.transaction().execute(async (tx) => {
+        const key = JSON.stringify(['orch.github.environment', appId, apiUrl]);
+        const claim = await sql<{ locked: boolean }>`
+          select pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) as locked
+        `.execute(tx);
+        if (claim.rows[0]?.locked !== true) return;
+        const previous = (await this.environmentCheck(tx, appId, apiUrl))?.observation;
+        const result = await this.inspect(
+          { appId, apiUrl, privateKey: () => Promise.resolve(privateKey) },
+          previous?.statusReason ?? null,
+          bounded,
+        );
+        signal?.throwIfAborted();
+        const observation = JSON.stringify({
+          ...result,
+          details: result.details ?? previous?.details ?? null,
+          reach: result.reach === undefined ? (previous?.reach ?? null) : result.reach,
+        });
+        const checkedAt = new Date();
+        await tx
+          .insertInto('github_environment_checks')
+          .values({ app_id: appId, api_url: apiUrl, checked_at: checkedAt, observation })
+          .onConflict((conflict) =>
+            conflict
+              .columns(['app_id', 'api_url'])
+              .doUpdateSet({ checked_at: checkedAt, observation }),
+          )
+          .execute();
+      });
       return;
     }
     const row = await this.db
@@ -264,6 +290,15 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
       bounded,
     );
     await this.storeCheck(row.id, result);
+  }
+
+  private environmentCheck(db: DbOrTx, appId: string, apiUrl: string) {
+    return db
+      .selectFrom('github_environment_checks')
+      .select(['checked_at', 'observation'])
+      .where('app_id', '=', appId)
+      .where('api_url', '=', apiUrl)
+      .executeTakeFirst();
   }
 
   /**

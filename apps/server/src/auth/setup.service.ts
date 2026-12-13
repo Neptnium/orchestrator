@@ -12,6 +12,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { goneBefore, ServerInstances } from '../instances/server-instances.service.js';
 import {
   AuthService,
   consumeAuthAttempt,
@@ -74,7 +75,7 @@ interface StoredToken {
  * environment and no account exists, {@link SetupService.prepare} issues a
  * random token (256 bits) at start, stores only its SHA-256 with an expiry
  * in `setup_tokens` (one row) and prints the token once in the logs. A
- * restart while setup is still needed replaces it. {@link SetupService.complete}
+ * restart replaces it when its issuer has stopped. {@link SetupService.complete}
  * creates the admin, consumes the token and opens a login session in one
  * transaction that locks `users` against concurrent inserts, so two
  * concurrent requests create one admin, never two.
@@ -90,6 +91,7 @@ export class SetupService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(ServerInstances) private readonly servers: ServerInstances,
   ) {
     this.logger = logger.child('setup');
   }
@@ -111,7 +113,7 @@ export class SetupService {
    * @remarks
    * With the admin seeded from the environment no token is ever created
    * (and a leftover one is deleted). Otherwise, when no account exists, a
-   * new token replaces any previous one, in a transaction holding the same
+   * new token replaces an expired token or one from a gone server, under the same
    * lock on `users` as {@link SetupService.complete}; it is printed only
    * after that commits. The printed line is the only place the token ever
    * appears: it is registered with the redactor, and that line alone skips
@@ -129,15 +131,29 @@ export class SetupService {
         await tx.deleteFrom('setup_tokens').execute();
         return null;
       }
+      const current = await tx
+        .selectFrom('setup_tokens')
+        .innerJoin('server_instances', 'server_instances.id', 'setup_tokens.issued_by')
+        .select('setup_tokens.id')
+        .where('setup_tokens.expires_at', '>', sql<Date>`statement_timestamp()`)
+        .where('server_instances.heartbeat_at', '>', goneBefore())
+        .executeTakeFirst();
+      if (current !== undefined) return null;
       const expiresAt = sql<Date>`statement_timestamp() + ${SETUP_TOKEN_TTL_MINUTES} * interval '1 minute'`;
       return tx
         .insertInto('setup_tokens')
-        .values({ id: 1, token_hash: hashToken(token), expires_at: expiresAt })
+        .values({
+          id: 1,
+          token_hash: hashToken(token),
+          expires_at: expiresAt,
+          issued_by: this.servers.id,
+        })
         .onConflict((oc) =>
           oc.column('id').doUpdateSet({
             token_hash: (eb) => eb.ref('excluded.token_hash'),
             created_at: sql<Date>`statement_timestamp()`,
             expires_at: (eb) => eb.ref('excluded.expires_at'),
+            issued_by: (eb) => eb.ref('excluded.issued_by'),
           }),
         )
         .returning('expires_at')

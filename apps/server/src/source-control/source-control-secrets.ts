@@ -269,6 +269,7 @@ export class SourceControlSecrets {
         .where('connection_id', '=', row.connection_id)
         .where('name', '=', row.name)
         .where('key_id', '=', row.key_id)
+        .where('sealed', '=', row.sealed)
         .execute();
       resealed++;
     }

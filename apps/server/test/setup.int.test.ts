@@ -141,6 +141,35 @@ async function userCount(): Promise<number> {
 }
 
 describe('first-run setup token', () => {
+  it('keeps the first token when a second server joins and accepts it on either server', async () => {
+    const token = printedToken(await start());
+    const config = testConfig(database.url, SETUP_MODE);
+    blobDirs.push(config.blob.dir);
+    const lines: string[] = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    const second = await startTestServer(config, new StubSandboxProvider()).finally(() => {
+      write.mockRestore();
+    });
+    try {
+      expect(lines.some((line) => line.includes(MARKER))).toBe(false);
+      expect(await db().selectFrom('setup_tokens').select('token_hash').execute()).toEqual([
+        { token_hash: hashToken(token) },
+      ]);
+      const created = await new ApiClient(second.url).request('POST', '/api/setup', {
+        token,
+        email: OWNER_EMAIL,
+        password: OWNER_PASSWORD,
+      });
+      expect(created.status).toBe(200);
+      expect(await setupStatus()).toEqual({ needed: false });
+    } finally {
+      await second.close();
+    }
+  });
+
   it('is printed once, in one marked line at any log level, and stored only as a hash', async () => {
     const lines = await start();
     const token = printedToken(lines);
