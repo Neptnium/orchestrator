@@ -11,6 +11,7 @@ import type { SandboxRow } from '../db/schema.js';
 export const RUNNER_STATUSES = [
   'starting',
   'running',
+  'idle_stopping',
   'stopping',
 ] as const satisfies readonly SandboxStatus[];
 

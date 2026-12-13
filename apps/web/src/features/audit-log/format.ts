@@ -120,6 +120,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'preview.grant_issue': 'Preview grant issued',
   'preview.grant_redeem': 'Preview opened',
   'preview.request': 'Preview request sent',
+  'sandbox.idle_stop': 'Idle sandbox stopped',
+  'sandbox.wake': 'Sandbox wake requested',
 };
 
 /** The actions by group, as the action filter lists them. */
@@ -143,6 +145,7 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
   },
   { label: 'Policies', actions: ['organization.policy_update', 'instance.policy_defaults_update'] },
   { label: 'Preview', actions: ['preview.grant_issue', 'preview.grant_redeem', 'preview.request'] },
+  { label: 'Sandboxes', actions: ['sandbox.idle_stop', 'sandbox.wake'] },
   {
     label: 'Projects',
     actions: [

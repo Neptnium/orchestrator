@@ -21,6 +21,7 @@ import {
 import type { Request } from 'express';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { BrowserRelay } from './browser-relay.service.js';
@@ -51,6 +52,7 @@ function browserError({ code, message }: BrowserError): HttpException {
 export class BrowserController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(BrowserRelay) private readonly relay: BrowserRelay,
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
   ) {}
@@ -88,6 +90,18 @@ export class BrowserController {
         message:
           'Expected navigate (with an http or https url without credentials), back, forward or reload',
       });
+    }
+    if (!isTerminalSessionStatus(session.status)) {
+      const state = await this.sandboxes.touchForAccess(session.sandboxId, session.id, user.id);
+      if (
+        state === 'idle_stopping' ||
+        state === 'sleeping' ||
+        state === 'waking' ||
+        state === 'starting' ||
+        state === 'wake_failed'
+      ) {
+        throw browserError({ code: 'runner_unavailable', message: 'Sandbox is waking up' });
+      }
     }
     const forwarded = isTerminalSessionStatus(session.status)
       ? null

@@ -152,6 +152,8 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
   const samples: Record<SessionEventType, unknown> = {
     'session.created': { name: 'n', repoUrl: null, driver: 'claude-code', sandboxId: UUID },
     'session.restarted': { sandboxId: UUID },
+    'session.sleeping': { commandId: UUID },
+    'session.resume_result': { attemptId: UUID, error: 'Could not load conversation' },
     'session.ready': { workdir: '/w', driver: 'claude-code', runnerVersion: '1' },
     'session.configured': {
       commandId: UUID,

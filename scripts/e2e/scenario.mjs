@@ -1069,7 +1069,10 @@ async function restrictedEgressFlow(client) {
       '-e',
       "const s = require('node:http').createServer((q, r) => r.end('host')); s.listen(0, '0.0.0.0', () => console.log(s.address().port));",
     );
-    const hostPort = await waitFor(() => docker('logs', hostListener).trim(), 'host listener port');
+    const hostPort = await waitFor(() => {
+      const port = Number(docker('logs', hostListener).trim());
+      return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
+    }, 'host listener port');
     const toHost = run(
       `const s = require('node:net').connect(${hostPort}, '${firstHost}');
        s.setTimeout(3000, () => { console.log('unreachable timeout'); process.exit(0); });
@@ -1173,6 +1176,92 @@ async function runTurn(client, stream, sessionId, text, decision, attachmentIds 
 function serverContainerHealth() {
   const id = compose('ps', '-q', 'server').trim();
   return id === '' ? '' : docker('inspect', '--format', '{{.State.Health.Status}}', id);
+}
+
+async function idleSandboxFlow(client) {
+  const project = await client.json('POST', '/api/projects', {
+    name: 'e2e idle sandbox',
+    repoUrl: REPO,
+    defaultBranch: 'master',
+  });
+  await client.json('PATCH', `/api/projects/${project.id}`, {
+    settings: { sandboxIdleStopMinutes: 0.1 },
+  });
+  const session = await client.json('POST', '/api/sessions', {
+    name: 'e2e sleep and wake',
+    projectId: project.id,
+    driver: 'fake',
+  });
+  const container = `orch-sbx-${session.sandboxId}`;
+  const stream = new Stream(client, session.id);
+  try {
+    await waitFor(
+      () => stream.find((event) => event.type === 'session.ready'),
+      'idle session ready',
+      120_000,
+    );
+    const before = docker('container', 'inspect', '-f', '{{.Id}}', container);
+    await client.json('POST', `/api/sessions/${session.id}/prompts`, {
+      text: '[fake:remember] sandpiper',
+    });
+    await waitFor(
+      () => stream.find((event) => event.type === 'turn.completed'),
+      'first idle-session turn',
+    );
+    await waitFor(
+      async () => (await client.session(session.id)).sandbox.status === 'sleeping',
+      'sandbox sleeping',
+    );
+    assert(!dockerOk('container', 'inspect', container), 'sleep removes the container');
+    await client.json('POST', `/api/sessions/${session.id}/prompts`, { text: '[fake:recall]' });
+    const restored = await waitFor(
+      () =>
+        stream.find(
+          (event) => event.type === 'session.resume_result' && event.payload.error === null,
+        ),
+      'conversation restored',
+    );
+    const completed = await waitFor(
+      () => stream.find((event) => event.seq > restored.seq && event.type === 'turn.completed'),
+      'turn after wake',
+    );
+    const events = await client.allEvents(session.id);
+    assert(
+      events.filter((event) => event.type === 'session.sleeping').length === 1,
+      'one sleep event',
+    );
+    assert(
+      events.filter(
+        (event) => event.type === 'user.message' && event.payload.text === '[fake:recall]',
+      ).length === 1,
+      'wake prompt delivered once',
+    );
+    const reply = events
+      .filter(
+        (event) =>
+          event.type === 'assistant.delta' && event.payload.turnId === completed.payload.turnId,
+      )
+      .map((event) => event.payload.text)
+      .join('');
+    assert(completed.payload.stopReason === 'end_turn', 'the resumed turn completed normally');
+    assert(reply === 'sandpiper', 'the resumed fake driver remembers its previous turn');
+    assert(
+      docker('container', 'inspect', '-f', '{{.Id}}', container) !== before,
+      'wake creates new compute',
+    );
+    await client.json('POST', `/api/sessions/${session.id}/stop`);
+    await waitFor(
+      async () => (await client.session(session.id)).status === 'stopped',
+      'woken session stopped',
+    );
+    assert(
+      (await client.request('DELETE', `/api/sessions/${session.id}`)).status === 204,
+      'delete woken session',
+    );
+  } finally {
+    stream.close();
+  }
+  log('idle sandbox: compute removed and conversation restored on the same volume');
 }
 
 async function main() {
@@ -1612,6 +1701,7 @@ async function main() {
   assert(!dockerOk('container', 'inspect', crashContainer), 'crashed container removed on delete');
   log(`extra: killed sandbox detected as crashed (exit code ${crashEvent.payload.exitCode})`);
 
+  await idleSandboxFlow(client);
   await projectsFlow(client);
   await orchestratorFlow(client);
   await agentCredentialFlow(client);

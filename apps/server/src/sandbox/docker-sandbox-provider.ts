@@ -543,17 +543,21 @@ export class DockerSandboxProvider implements SandboxProvider {
     // Volume: POST /volumes/create returns the existing volume when the name
     // is taken, so verify ownership afterwards rather than trusting it.
     try {
-      await this.request(
-        (abortSignal) =>
-          this.docker.createVolume({
-            ...withQueryAndBody<Docker.VolumeCreateOptions>(
-              {},
-              { Name: handle.volumeRef, Labels: labels },
-            ),
-            abortSignal,
-          }),
-        signal,
-      );
+      if (spec.existingVolumeRef === undefined) {
+        await this.request(
+          (abortSignal) =>
+            this.docker.createVolume({
+              ...withQueryAndBody<Docker.VolumeCreateOptions>(
+                {},
+                { Name: handle.volumeRef, Labels: labels },
+              ),
+              abortSignal,
+            }),
+          signal,
+        );
+      } else if (spec.existingVolumeRef !== handle.volumeRef) {
+        throw new DockerSandboxError('create', sandboxId, 'unexpected workspace volume', null);
+      }
       const volume = await this.request(
         (abortSignal) => this.docker.getVolume(handle.volumeRef).inspect({ abortSignal }),
         signal,

@@ -1031,6 +1031,16 @@ export class RunnerGateway {
         continue;
       }
       switch (command.kind) {
+        case 'sandbox.sleep':
+          if (!supports('sandbox.sleep')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not support idle stop',
+            );
+            continue;
+          }
+          break;
         case 'session.configure':
         case 'session.cancel_prompt':
           if (
@@ -1099,7 +1109,7 @@ export class RunnerGateway {
               continue;
             }
             if (review || builtIn) {
-              const { dispatched, refused } = await this.reviews.dispatchPrompt(
+              const { dispatched, refused, deferred } = await this.reviews.dispatchPrompt(
                 command,
                 connection.grant,
                 () => {
@@ -1111,7 +1121,7 @@ export class RunnerGateway {
                 this.refuse(connection, refused);
                 return;
               }
-              if (!dispatched) {
+              if (!dispatched && deferred !== true) {
                 await this.commands.settle(
                   connection.sandboxId,
                   command.commandId,
@@ -1247,7 +1257,21 @@ export class RunnerGateway {
       () =>
         this.db.transaction().execute(async (tx) => {
           const refusal = await checkRunnerGrant(tx, connection.grant, true);
-          if (refusal === null) this.sendCommand(connection, command);
+          if (refusal === null) {
+            const sandbox = await tx
+              .selectFrom('sandboxes')
+              .select(['status', 'idle_command_id', 'wake_attempt_id'])
+              .where('id', '=', connection.sandboxId)
+              .executeTakeFirstOrThrow();
+            // A runner that lost its buffer needs the recovery attach to report readiness.
+            const recoveryAttach = command.kind === 'session.attach' && command.recovery === true;
+            if (
+              (sandbox.wake_attempt_id === null || recoveryAttach) &&
+              (sandbox.status !== 'idle_stopping' || sandbox.idle_command_id === command.commandId)
+            ) {
+              this.sendCommand(connection, command);
+            }
+          }
           return refusal;
         }),
     );

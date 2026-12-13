@@ -35,6 +35,8 @@ export interface SessionBrowserHooks {
    * closed, without an event.
    */
   sessionClosing(): Promise<void>;
+  /** Whether a viewer is still watching this browser. */
+  isViewed(): boolean;
 }
 
 /** Overrides of the browser's collaborators, for tests. */
@@ -152,6 +154,7 @@ export class BrowserManager {
       turnEnding: async () => {
         await this.browsers.get(sessionId)?.agentStopped();
       },
+      isViewed: () => this.browsers.get(sessionId)?.isViewed ?? false,
       sessionClosing: () =>
         this.closeSession(sessionId).catch((error: unknown) => {
           this.options.log.error('Could not close the browser of a session', {

@@ -462,6 +462,46 @@ describe('orchestrator home', () => {
     expect(requests.indexOf(prompt!)).toBeGreaterThan(requests.indexOf(third!));
   });
 
+  it('sends a prompt with files from the home while the existing sandbox sleeps', async () => {
+    vi.stubGlobal('XMLHttpRequest', UploadingXhr);
+    const detail = sessionStreams()[STARTED_ORCHESTRATOR_ID]!.status;
+    const existing = {
+      ...startedHome.session!,
+      status: 'ready',
+      activity: 'idle',
+      driver: 'fake',
+      model: null,
+      effort: null,
+      approvalMode: 'approve_for_me',
+    } satisfies SessionSummary;
+    const { requests } = await renderApp({
+      route: ROUTE,
+      respond: (request) => {
+        if (request.method === 'POST' && request.pathname === HOME_PATH) {
+          return json(200, { ...startedHome, session: existing });
+        }
+        if (request.method === 'GET' && request.pathname === `/api/sessions/${existing.id}`) {
+          return json(200, {
+            ...existing,
+            sandbox: { ...detail.sandbox!, status: 'sleeping', runnerConnected: false },
+          });
+        }
+        return undefined;
+      },
+    });
+
+    await waitFor(() => named('main button', DEFAULT_AGENT_PILL));
+    pickFile(new File(['115200 8N1'], 'capture-uart.txt', { type: 'text/plain' }));
+    typeInto(await waitFor(messageBox), PROMPT);
+    const send = named<HTMLButtonElement>('main button', 'Send')!;
+    await waitFor(() => !send.disabled);
+    click(send);
+    const prompt = await waitFor(() =>
+      requests.find((entry) => entry.path === `/api/sessions/${existing.id}/prompts`),
+    );
+    expect(prompt.body).toEqual({ text: PROMPT, attachmentIds: [uploadedAttachment.id] });
+  });
+
   it('locks the draft while the first prompt is on its way, and gives it back on failure', async () => {
     let answer = (): void => undefined;
     const held = new Promise<void>((resolve) => {

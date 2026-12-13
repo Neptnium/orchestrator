@@ -515,9 +515,11 @@ class CodexSession implements AgentSession {
           : { url: server.url, http_headers: server.headers },
       ]),
     );
+    const threadId = this.ctx.conversation?.id;
     const started = await rpc.request(
-      'thread/start',
+      threadId === undefined ? 'thread/start' : 'thread/resume',
       {
+        ...(threadId === undefined ? {} : { threadId }),
         cwd: this.ctx.workdir,
         ...CODEX_THREAD_SETTINGS,
         ...(servers.length === 0 ? {} : { config: { mcp_servers: mcpServers } }),
@@ -525,7 +527,11 @@ class CodexSession implements AgentSession {
       },
       ThreadStartResult,
     );
+    if (threadId !== undefined && threadId !== started.thread.id) {
+      throw new Error('Codex resumed an unexpected thread');
+    }
     this.threadId = started.thread.id;
+    if (threadId === undefined) await this.ctx.conversation?.saveId(this.threadId);
     this.defaultModel = ModelIdSchema.safeParse(started.model).data ?? null;
     this.currentModel = this.defaultModel;
     this.defaultEffort = started.reasoningEffort ?? null;

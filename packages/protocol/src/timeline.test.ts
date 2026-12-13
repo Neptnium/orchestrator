@@ -381,6 +381,7 @@ describe('the new event types leave the session status alone', () => {
 describe('capabilities', () => {
   it('announce each new feature by name', () => {
     expect(RUNNER_CAPABILITIES).toEqual([
+      'sandbox.sleep',
       'session.configure',
       'session.cancel_prompt',
       'prompt.attachments',

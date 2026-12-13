@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SandboxResumeEventSchema, SandboxSleepingEventSchema } from './sandbox-idle.js';
 import { SessionRestartedPayloadSchema } from './orchestrator-lifecycle.js';
 import { SessionRecoveringPayloadSchema } from './recovery.js';
 import {
@@ -133,6 +134,8 @@ export const EventPayloadSchemas = {
   /** Written by the server before attaching the conversation to a new sandbox. */
   'session.restarted': SessionRestartedPayloadSchema,
   /** Written by the runner once the workspace is prepared and the driver started. */
+  'session.sleeping': SandboxSleepingEventSchema,
+  'session.resume_result': SandboxResumeEventSchema,
   'session.ready': z.object({
     workdir: z.string(),
     driver: AgentDriverIdSchema,

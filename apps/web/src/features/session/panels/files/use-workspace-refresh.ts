@@ -143,7 +143,10 @@ export function useWorkspaceAutoRefresh(sessionId: string): void {
   const queryClient = useQueryClient();
   const { data: session } = useQuery(sessionQuery(sessionId));
   // Null until the snapshot is known: its first value is no reconnection.
-  const connected = session === undefined ? null : (session.sandbox?.runnerConnected ?? false);
+  const connected =
+    session === undefined
+      ? null
+      : session.sandbox?.runnerConnected === true && session.sandbox.status !== 'starting';
 
   // Seq up to which events are history, set once the snapshot is known.
   const [historyEnd, setHistoryEnd] = useState<number | null>(session?.lastSeq ?? null);

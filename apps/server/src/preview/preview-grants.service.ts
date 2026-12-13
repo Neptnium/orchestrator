@@ -21,6 +21,11 @@ export const PREVIEW_COOKIE_SECONDS = 20 * 60;
 export const PREVIEW_COOKIE = '__Host-orch_preview';
 const MAX_GRANTS_PER_LOGIN = 256;
 const VALID_TOKEN = /^[a-zA-Z0-9_-]{43}$/;
+/** Use the shared clock, including when a forwarded request is checked on two replicas. */
+const PREVIEW_ACTIVITY_DUE = sql<boolean>`(
+  idle_activity_at is null or idle_activity_at <= statement_timestamp() - interval '5 seconds'
+  or idle_stream_until is null or idle_stream_until <= statement_timestamp() + interval '5 seconds'
+)`;
 
 /** Access checked against the session, its organization and its active runner. */
 export interface PreviewAccess {
@@ -196,12 +201,13 @@ export class PreviewGrants {
       .where('cookie_hash', '=', hashToken(cookie))
       .where('expires_at', '>', sql<Date>`now()`)
       .executeTakeFirst();
-    return this.access(address, grant);
+    return this.access(address, grant, true);
   }
 
   private async access(
     address: PreviewAddress,
     grant: Selectable<PreviewGrantsTable> | undefined,
+    recordActivity = false,
   ): Promise<PreviewAccess | null> {
     if (
       grant === undefined ||
@@ -232,6 +238,31 @@ export class PreviewGrants {
       !target.preview_ports.includes(address.port)
     )
       return null;
+    if (recordActivity && target.activity_due) {
+      await this.db
+        .updateTable('sandboxes')
+        .set({
+          idle_activity_at: sql<Date>`statement_timestamp()`,
+          idle_stream_until: sql<Date>`greatest(idle_stream_until,
+            statement_timestamp() + interval '15 seconds')`,
+        })
+        .where('id', '=', grant.sandbox_id)
+        .where('runner_connection_id', '=', target.runner_connection_id)
+        .where('status', 'in', ['running', 'idle_stopping'])
+        .where(PREVIEW_ACTIVITY_DUE)
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('sessions')
+              .select('id')
+              .where('sessions.id', '=', address.sessionId)
+              .whereRef('sessions.sandbox_id', '=', 'sandboxes.id')
+              .where('sessions.status', 'in', ['ready', 'running', 'waiting_permission'])
+              .where(sessionMembership(user.id)),
+          ),
+        )
+        .execute();
+    }
     return { grant, connectionId: target.runner_connection_id, user, organizationId };
   }
 
@@ -241,6 +272,7 @@ export class PreviewGrants {
       .innerJoin('sandboxes as b', 'b.id', 'sessions.sandbox_id')
       .innerJoin('server_instances as i', 'i.id', 'b.runner_server_id')
       .select(['b.id as sandbox_id', 'b.preview_ports', 'b.runner_connection_id', 'b.generation'])
+      .select(PREVIEW_ACTIVITY_DUE.as('activity_due'))
       .where('sessions.id', '=', sessionId)
       .where(sessionMembership(userId))
       .where('sessions.status', 'in', ['ready', 'running', 'waiting_permission'])

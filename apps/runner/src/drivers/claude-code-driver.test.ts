@@ -46,6 +46,7 @@ const ADAPTER_EXIT_PLAN_MODES: Record<string, string> = {
  */
 interface AgentOptions {
   failSessionNew?: boolean;
+  allowLoad?: boolean;
   waitForCancel?: boolean;
   /**
    * Mode catalog returned by session/new (default: Auto current, Manual
@@ -72,6 +73,7 @@ interface AgentOptions {
 function scriptedAgent(options: AgentOptions = {}) {
   const seen = {
     initialize: 0,
+    loaded: [] as string[],
     cancels: 0,
     prompts: [] as string[],
     promptBlocks: [] as acp.ContentBlock[][],
@@ -120,6 +122,7 @@ function scriptedAgent(options: AgentOptions = {}) {
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
         agentCapabilities: {
+          loadSession: options.allowLoad === true,
           ...(options.mcp === true ? { mcpCapabilities: { http: true, sse: true } } : {}),
           ...(options.timeline === true ? { auth: { status: {} }, quota: {} } : {}),
           ...(options.systemPrompt === true ? { sessionCapabilities: { systemPrompt: {} } } : {}),
@@ -159,6 +162,12 @@ function scriptedAgent(options: AgentOptions = {}) {
         return { stopped: true };
       },
     )
+    .onRequest(acp.methods.agent.session.load, ({ params }) => {
+      seen.loaded.push(params.sessionId);
+      return {
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Manual' }] },
+      };
+    })
     .onRequest(acp.methods.agent.session.new, ({ params }) => {
       if (options.failSessionNew === true) {
         throw acp.RequestError.authRequired();
@@ -596,6 +605,37 @@ async function inlineSession() {
 }
 
 describe('ClaudeCodeDriver (ACP, scripted agent)', () => {
+  it('stores the native session id and loads it with a new adapter process', async () => {
+    const first = scriptedAgent();
+    const second = scriptedAgent({ allowLoad: true, failSessionNew: true });
+    const adapters = [first, second];
+    const driver = new ClaudeCodeDriver({
+      connect: () => ({ target: adapters.shift()!.app, process: null }),
+    });
+    let id: string | undefined;
+    const context = {
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    };
+    const saveId = (value: string): Promise<void> => {
+      id = value;
+      return Promise.resolve();
+    };
+    const started = await driver.startSession({
+      ...context,
+      conversation: { id, directory: '/state', saveId },
+    });
+    await started.close();
+    expect(id).toBe('acp-1');
+    const resumed = await driver.startSession({
+      ...context,
+      conversation: { id, directory: '/state', saveId },
+    });
+    await resumed.close();
+    expect(second.seen.loaded).toEqual(['acp-1']);
+  });
+
   it('links attachments that exceed the inline file or prompt budgets', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-acp-files-'));
     const kib = 1024;

@@ -395,6 +395,23 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     });
   });
 
+  it('recreates compute on the existing workspace without creating a volume', async () => {
+    route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });
+    route('POST', '/containers/create', { status: 201, json: { Id: 'abc', Warnings: [] } });
+    const handle = await provider.create({ ...spec, existingVolumeRef: VOLUME });
+    expect(handle.volumeRef).toBe(VOLUME);
+    expect(requests.map(({ method, url }) => `${method} ${url.split('?')[0]}`)).toEqual([
+      `GET /volumes/${VOLUME}`,
+      'POST /containers/create',
+    ]);
+  });
+
+  it('refuses to wake when the workspace volume is missing', async () => {
+    route('GET', `/volumes/${VOLUME}`, { status: 404 });
+    await expect(provider.create({ ...spec, existingVolumeRef: VOLUME })).rejects.toThrow();
+    expect(requests.map(({ method }) => method)).toEqual(['GET']);
+  });
+
   it('omits Cmd when no command override is given', async () => {
     route('POST', '/volumes/create', { status: 201, json: { Name: VOLUME } });
     route('GET', `/volumes/${VOLUME}`, { status: 200, json: { Name: VOLUME, Labels: ownLabels } });

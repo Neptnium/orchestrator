@@ -19,6 +19,7 @@ import type { Request } from 'express';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { secrets } from '../common/secrets.js';
 import { parseInput } from '../common/validation.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import { SessionsService } from './sessions.service.js';
@@ -42,6 +43,7 @@ function workspaceError({ code, message }: WorkspaceError): HttpException {
 export class WorkspaceController {
   constructor(
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(RunnerGateway) private readonly runners: RunnerGateway,
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
   ) {}
@@ -129,6 +131,24 @@ export class WorkspaceController {
     }
     if ('path' in request && secrets.redact(request.path) !== request.path) {
       throw workspaceError({ code: 'not_found', message: 'Workspace entry not found' });
+    }
+    // The top-bar Files badge also reads Git while the panel is closed.
+    const state =
+      request.op === 'git_summary'
+        ? session.sandbox?.status
+        : await this.sandboxes.touchForAccess(session.sandboxId, session.id, user.id);
+    if (
+      state === 'idle_stopping' ||
+      state === 'sleeping' ||
+      state === 'waking' ||
+      state === 'starting' ||
+      state === 'wake_failed'
+    ) {
+      throw workspaceError({
+        code: 'runner_unavailable',
+        message:
+          state === 'wake_failed' ? 'Sandbox wake failed. Retrying.' : 'Sandbox is waking up',
+      });
     }
     const forwarded = await this.forwarding.forward(http, session.sandboxId);
     if (forwarded !== null) {

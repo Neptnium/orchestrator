@@ -356,6 +356,10 @@ describe('events and messages of the rich timeline, workspace and usage addition
 });
 
 const ORCHESTRATOR_LIFECYCLE_EVENT_TYPES: readonly SessionEventType[] = ['session.restarted'];
+const SANDBOX_IDLE_EVENT_TYPES: readonly SessionEventType[] = [
+  'session.sleeping',
+  'session.resume_result',
+];
 
 describe("today's events, commands and bodies, before the git, pull request, review and notification additions", () => {
   const logs = [
@@ -379,6 +383,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...EGRESS_EVENT_TYPES,
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
       ...RECOVERY_EVENT_TYPES,
+      ...SANDBOX_IDLE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -614,6 +619,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...EGRESS_EVENT_TYPES,
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
       ...RECOVERY_EVENT_TYPES,
+      ...SANDBOX_IDLE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -932,6 +938,7 @@ describe("today's events, commands and bodies, before the project settings, auto
       ...EGRESS_EVENT_TYPES,
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
       ...RECOVERY_EVENT_TYPES,
+      ...SANDBOX_IDLE_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -1081,7 +1088,8 @@ describe('events, commands and bodies of the project settings, automations and a
 
   it('parse the bodies unchanged, but for the defaults of later fields', () => {
     const project = ProjectSchema.parse(bodies.project);
-    const { sandboxImage, mcpServers, ...settings } = project.settings;
+    const { sandboxImage, sandboxIdleStopMinutes, mcpServers, ...settings } = project.settings;
+    expect(sandboxIdleStopMinutes).toBeNull();
     expect(sandboxImage).toBeNull();
     expect(mcpServers).toEqual([]);
     expect({ ...project, settings }).toEqual(

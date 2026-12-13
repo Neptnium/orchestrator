@@ -35,6 +35,8 @@ export interface FilePreviewProps {
   path: WorkspacePath;
   /** Whether the workspace can be read. */
   readable: boolean;
+  /** Whether to refetch a cached preview when opening a sleeping workspace. */
+  wakeOnMount?: boolean;
   /** Goes back to the tree. */
   onBack: () => void;
 }
@@ -123,13 +125,22 @@ function PreviewBody({ file, name }: { file: WorkspaceFile; name: string }) {
  * @param props - See {@link FilePreviewProps}.
  * @returns The preview.
  */
-export function FilePreview({ sessionId, path, readable, onBack }: FilePreviewProps) {
+export function FilePreview({
+  sessionId,
+  path,
+  readable,
+  wakeOnMount = false,
+  onBack,
+}: FilePreviewProps) {
   const {
     data: lastRead,
     error,
     isPending,
     refetch,
-  } = useQuery(workspaceFileQuery(sessionId, path, readable));
+  } = useQuery({
+    ...workspaceFileQuery(sessionId, path, readable),
+    refetchOnMount: wakeOnMount ? 'always' : true,
+  });
   const backRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     backRef.current?.focus();

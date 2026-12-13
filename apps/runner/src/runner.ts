@@ -87,6 +87,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'orchestrator.prompts',
   'automation.prompts',
   'scripts',
+  'sandbox.sleep',
   'environment',
   'project.mcp',
   'command.receipts',
@@ -515,6 +516,7 @@ export class Runner {
           ? {}
           : { agentHome: this.options.config.agentHome }),
       },
+      wakeAttemptId: this.options.config.wakeAttemptId,
       agentDeadlines: this.options.config,
       log: this.log.child({ sessionId: store.sessionId }),
       onEvent: (sessionId) => {
@@ -730,7 +732,14 @@ export class Runner {
       runtime && state?.attached && !state.detached && !runtime.storageFailed
         ? state.session.workdir
         : null;
-    const result = await workspaceRpc(this.options.config.dataDir, workdir, request);
+    const release = runtime?.beginLiveRequest();
+    const result =
+      release === null
+        ? ({
+            status: 'error',
+            error: { code: 'runner_unavailable', message: 'Sandbox is sleeping' },
+          } as const)
+        : await workspaceRpc(this.options.config.dataDir, workdir, request).finally(release);
     if (epoch !== this.epoch || this.stopping) return;
     if (
       runtime &&
@@ -760,7 +769,14 @@ export class Runner {
    * @param epoch - Connection epoch at receipt.
    */
   private async answerBrowser(message: BrowserRequestMessage, epoch: number): Promise<void> {
-    const result = await this.browsers.handle(message);
+    const release = this.sessions.get(message.sessionId)?.beginLiveRequest();
+    const result =
+      release === null
+        ? ({
+            status: 'error',
+            error: { code: 'runner_unavailable', message: 'Sandbox is sleeping' },
+          } as const)
+        : await this.browsers.handle(message).finally(release);
     if (epoch !== this.epoch || this.stopping) return;
     const { requestId, sessionId } = message;
     this.send({ type: 'browser.response', requestId, sessionId, result });

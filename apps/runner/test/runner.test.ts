@@ -82,6 +82,48 @@ it('F12: settles receipts after both sides restart and applies a pending resend 
   );
 });
 
+it('refuses sleep during permission, then drains and resumes the same fake conversation', async () => {
+  const sessionId = randomUUID();
+  const runner = await h.startRunner();
+  await h.attach(sessionId);
+  h.server.sendCommand(promptCommand(sessionId));
+  const permission = await h.nth(sessionId, 'permission.requested', 1);
+  const refused = { kind: 'sandbox.sleep', sessionId, commandId: randomUUID() } as const;
+  h.server.sendCommand(refused);
+  await waitFor(
+    () => h.storage.commands.get(refused.commandId)?.status === 'rejected',
+    'sleep veto',
+  );
+  expect(h.storage.ofType(sessionId, 'session.sleeping')).toEqual([]);
+
+  h.server.sendCommand(permissionCommand(sessionId, permission.payload.requestId, 'allow'));
+  await h.nth(sessionId, 'turn.completed', 1);
+  h.server.sendCommand(promptCommand(sessionId, '[fake:remember] sandpiper'));
+  await h.nth(sessionId, 'turn.completed', 2);
+  const sleep = { ...refused, commandId: randomUUID() };
+  h.server.sendCommand(sleep);
+  expect((await h.nth(sessionId, 'session.sleeping', 1)).payload.commandId).toBe(sleep.commandId);
+  await waitFor(() => h.storage.commands.get(sleep.commandId)?.status === 'acked', 'sleep ack');
+  await h.stopRunner(runner);
+  const attemptId = randomUUID();
+  await h.startRunner({ config: { wakeAttemptId: attemptId } });
+  expect((await h.nth(sessionId, 'session.resume_result', 1)).payload).toEqual({
+    attemptId,
+    error: null,
+  });
+
+  const recall = promptCommand(sessionId, '[fake:recall]');
+  h.server.sendCommand(recall);
+  await h.nth(sessionId, 'turn.completed', 3);
+  expect(h.storage.ofType(sessionId, 'assistant.delta').at(-1)?.payload.text).toBe('sandpiper');
+  expect(
+    h.storage
+      .ofType(sessionId, 'user.message')
+      .filter((event) => event.payload.commandId === recall.commandId),
+  ).toHaveLength(1);
+  expectCompleteLog(h.storage, sessionId);
+});
+
 describe('attach and turns', () => {
   it('records configuration received during admission before starting the turn', async () => {
     const sessionId = randomUUID();

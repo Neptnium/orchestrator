@@ -159,6 +159,8 @@ export interface SessionRuntimeDeps {
   agentCredentialKey?: KeyObject | null;
   /** The session's browser, when the sandbox has one (see `browser/`). */
   browser?: SessionBrowserHooks;
+  /** Wake attempt whose driver readiness must be reported to the server. */
+  wakeAttemptId?: string;
 }
 
 /** Callbacks a command handler uses to answer the server. */
@@ -228,6 +230,9 @@ export class SessionRuntime {
   private turn: ActiveTurn | null = null;
   private loop: Promise<void> | null = null;
   private halted = false;
+  private quiescing = false;
+  private reportedWake = false;
+  private liveRequests = 0;
   /** Set when an event or the state could not be persisted: the runtime then stops for good. */
   private storageError: string | null = null;
   /** Aborts workspace preparation and driver startup (detach, halt). */
@@ -429,12 +434,75 @@ export class SessionRuntime {
     const preparing = this.prepareSession();
     void preparing
       .catch((error: unknown) => {
-        this.deps.log.error('Session start failed', { error: errorMessage(error) });
+        this.agentFailure = errorMessage(error);
+        this.deps.log.error('Session start failed', { error: this.agentFailure });
       })
-      .finally(() => {
-        this.markReady();
+      .finally(async () => {
+        try {
+          const attemptId = this.deps.wakeAttemptId;
+          if (attemptId !== undefined && !this.halted) {
+            await this.emit({
+              type: 'session.resume_result',
+              payload: {
+                attemptId,
+                error:
+                  this.agent === null || this.agentFailure !== null
+                    ? truncate(this.agentFailure ?? 'The driver did not resume')
+                    : null,
+              },
+            });
+            this.reportedWake = true;
+          }
+        } finally {
+          this.markReady();
+        }
       });
     this.kick();
+  }
+
+  /**
+   * Keeps a workspace or browser request active until its reply is ready.
+   *
+   * @returns A release callback, or null once the driver is quiescing.
+   */
+  beginLiveRequest(): (() => void) | null {
+    if (this.quiescing || this.halted) return null;
+    this.liveRequests++;
+    return () => {
+      this.liveRequests--;
+    };
+  }
+
+  private async sleep(commandId: string): Promise<boolean> {
+    await this.ready;
+    if (
+      this.quiescing ||
+      this.halted ||
+      this.store.state.detached !== null ||
+      this.agent === null ||
+      this.queue.length > 0 ||
+      this.loop !== null ||
+      this.turn !== null ||
+      this.cue !== null ||
+      this.tasks.size > 0 ||
+      this.liveRequests > 0 ||
+      this.pendingPullRequests.size > 0 ||
+      this.deps.browser?.isViewed() === true
+    )
+      return false;
+    this.quiescing = true;
+    this.filesAbort.abort();
+    await this.pushCheck;
+    await this.deps.browser?.sessionClosing();
+    await this.closeAgent();
+    // The final event is appended and synced with the preceding events, in order.
+    // The server can't remove compute until the event has committed there.
+    if (!(await this.emit({ type: 'session.sleeping', payload: { commandId } }))) {
+      throw new Error('Could not persist sandbox sleep confirmation');
+    }
+    this.halted = true;
+    await this.recordCommand(commandId);
+    return true;
   }
 
   /**
@@ -453,6 +521,10 @@ export class SessionRuntime {
     const { state } = this.store;
     if (this.halted) return;
     switch (command.kind) {
+      case 'sandbox.sleep':
+        if (await this.sleep(command.commandId)) reply.ack();
+        else reply.reject('The session still has active work');
+        return;
       case 'session.prompt': {
         if (state.detached) {
           reply.reject('Session is detached');
@@ -782,6 +854,7 @@ export class SessionRuntime {
    * @param event - An observation from the agent.
    */
   private onDriverSessionEvent(event: DriverSessionEvent): void {
+    if (this.quiescing) return;
     if (this.halted) return;
     const body = this.boundedDriverEvent(event, this.turn?.turnId ?? null);
     if (body === null) return;
@@ -1425,7 +1498,8 @@ export class SessionRuntime {
    * @returns True when the driver runs; false after reporting a fatal `agent.error`.
    */
   private async startAgent(workdir: string): Promise<boolean> {
-    const { session } = this.store.state;
+    const { state } = this.store;
+    const { session } = state;
     const shutdown = this.attachAbort.signal;
     const deadline = new AbortController();
     const startupSignal = AbortSignal.any([shutdown, deadline.signal]);
@@ -1446,9 +1520,18 @@ export class SessionRuntime {
           : { api: gateway.api, baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api) };
       const unavailableMcp: string[] = [];
       const projectEnvironment = this.projectEnvironment;
+      const resumed = state.driverConversationId !== undefined;
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
+        conversation: {
+          id: state.driverConversationId,
+          directory: this.store.dir,
+          saveId: async (id) => {
+            state.driverConversationId = id;
+            await this.store.save();
+          },
+        },
         credential,
         ...(modelGateway === undefined ? {} : { modelGateway }),
         ...(projectEnvironment === null || projectEnvironment.mcpServers.length === 0
@@ -1498,6 +1581,7 @@ export class SessionRuntime {
           void this.failAgent(error, this.turn?.turnId ?? null);
         },
       });
+      this.contextDelivered ||= resumed;
       this.agent = agent;
       this.agentUsesGateway = modelGateway !== undefined;
       startupSignal.throwIfAborted();
@@ -2448,6 +2532,15 @@ export class SessionRuntime {
    */
   private emit(body: EventBody): Promise<boolean> {
     this.turn?.redaction.pause();
+    if (
+      this.deps.wakeAttemptId !== undefined &&
+      !this.reportedWake &&
+      body.type === 'agent.error' &&
+      body.payload.fatal
+    ) {
+      this.agentFailure ??= body.payload.message;
+      return this.writeEvent({ ...body, payload: { ...body.payload, fatal: false } });
+    }
     return this.writeEvent(body);
   }
 

@@ -19,6 +19,8 @@ interface TreeViewProps {
   sessionId: string;
   /** Whether the workspace can be read. */
   readable: boolean;
+  /** Whether opening the view should contact a sleeping workspace even with cached data. */
+  wakeOnMount: boolean;
   /** The session's files view. */
   view: FilesViewState;
   /** Its actions. */
@@ -37,9 +39,20 @@ interface TreeViewProps {
  * @param props - See {@link TreeViewProps}.
  * @returns The tree or the message.
  */
-function TreeView({ sessionId, readable, view, actions, focusOnMount, onOpen }: TreeViewProps) {
+function TreeView({
+  sessionId,
+  readable,
+  wakeOnMount,
+  view,
+  actions,
+  focusOnMount,
+  onOpen,
+}: TreeViewProps) {
   const queryClient = useQueryClient();
-  const root = useQuery(workspaceTreeQuery(sessionId, '', readable));
+  const root = useQuery({
+    ...workspaceTreeQuery(sessionId, '', readable),
+    refetchOnMount: wakeOnMount ? 'always' : true,
+  });
   const lookup: DirectoryLookup = (path) => {
     const state = queryClient.getQueryState<WorkspaceListing>(workspaceKeys.tree(sessionId, path));
     if (state === undefined) return undefined;
@@ -130,7 +143,12 @@ function TreeView({ sessionId, readable, view, actions, focusOnMount, onOpen }: 
  * @returns The tab content (fills the panel column).
  */
 export function FilesTab({ sessionId }: SidePanelTabProps) {
-  const { readable, ended } = useWorkspaceSession(sessionId);
+  const { session, readable, ended } = useWorkspaceSession(sessionId);
+  const sandboxStatus = session?.sandbox?.status;
+  const wakeOnMount =
+    sandboxStatus === 'sleeping' ||
+    sandboxStatus === 'idle_stopping' ||
+    sandboxStatus === 'wake_failed';
   const [view, actions] = useFilesView(sessionId);
   const [returning, setReturning] = useState(false);
 
@@ -151,6 +169,7 @@ export function FilesTab({ sessionId }: SidePanelTabProps) {
         <TreeView
           sessionId={sessionId}
           readable={readable}
+          wakeOnMount={wakeOnMount}
           view={view}
           actions={actions}
           focusOnMount={returning}
@@ -165,6 +184,7 @@ export function FilesTab({ sessionId }: SidePanelTabProps) {
           sessionId={sessionId}
           path={view.openFile}
           readable={readable}
+          wakeOnMount={wakeOnMount}
           onBack={() => {
             setReturning(true);
             actions.openFile(null);

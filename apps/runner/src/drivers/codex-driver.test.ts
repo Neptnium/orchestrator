@@ -141,6 +141,7 @@ class FakeAppServer {
       case 'account/login/cancel':
         reply({ status: 'canceled' });
         return;
+      case 'thread/resume':
       case 'thread/start':
         reply({ thread: { id: 'thr-1' }, model: 'test-default', reasoningEffort: 'medium' });
         return;
@@ -629,6 +630,44 @@ describe('CodexDriver (app-server, scripted)', () => {
       input: [{ type: 'text', text: 'create hello.txt containing hello' }],
     });
     await run.session.close();
+  });
+
+  it('stores the native thread id and resumes it on a fresh app server', async () => {
+    const first = new FakeAppServer();
+    const second = new FakeAppServer();
+    const servers = [first, second];
+    const driver = new CodexDriver(dataDir, {
+      connect: () => {
+        const server = servers.shift()!;
+        return { input: server.toClient, output: server.fromClient, process: null };
+      },
+    });
+    let id: string | undefined;
+    const context = {
+      sessionId: 's',
+      workdir: '/w',
+      log: createLogger('silent'),
+    };
+    const saveId = (value: string): Promise<void> => {
+      id = value;
+      return Promise.resolve();
+    };
+    const started = await driver.startSession({
+      ...context,
+      conversation: { id, directory: dataDir, saveId },
+    });
+    await started.close();
+    expect(id).toBe('thr-1');
+    const resumed = await driver.startSession({
+      ...context,
+      conversation: { id, directory: dataDir, saveId },
+    });
+    await resumed.close();
+    expect(second.received.map(({ method }) => method)).not.toContain('thread/start');
+    expect(second.received.find(({ method }) => method === 'thread/resume')?.params).toMatchObject({
+      threadId: 'thr-1',
+      cwd: '/w',
+    });
   });
 
   it('sends browser instructions with thread/start when the tool is available', async () => {

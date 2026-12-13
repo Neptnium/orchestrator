@@ -81,6 +81,13 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     const claim = resources.persistentvolumeclaims.get(handle.volumeRef) as V1PersistentVolumeClaim;
     claim.status = { capacity: { storage: '1Gi' } };
     await expect(provider.create(capped)).rejects.toThrow('above the disk policy limit');
+    await provider.stop(sandboxId, 5);
+    await provider.remove(sandboxId, { removeVolume: false });
+    await expect(
+      provider.create({ ...capped, existingVolumeRef: handle.volumeRef }),
+    ).rejects.toThrow('above the disk policy limit');
+    expect(resources.pods.size).toBe(0);
+    expect(resources.persistentvolumeclaims.get(handle.volumeRef)).toBe(claim);
   });
 
   it('creates one gated Pod with limits, a PVC and a scoped policy, then starts once', async () => {
@@ -231,7 +238,16 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     expect(resources.persistentvolumeclaims.get(volumeRef)).toBe(claim);
     await provider.remove(sandboxId, { removeVolume: false });
     expect(resources.networkpolicies.size).toBe(0);
-    await provider.create({ ...spec, env: { ORCH_RUNNER_TOKEN: 'replacement' } });
+    await provider.create({
+      ...spec,
+      existingVolumeRef: volumeRef,
+      env: { ORCH_RUNNER_TOKEN: 'replacement' },
+    });
+    expect(
+      api.calls.filter(
+        ({ method, kind }) => method === 'POST' && kind === 'persistentvolumeclaims',
+      ),
+    ).toHaveLength(1);
     expect(resources.pods.has(providerRef)).toBe(true);
     expect(resources.persistentvolumeclaims.get(volumeRef)).toBe(claim);
     await provider.remove(sandboxId, { removeVolume: true });
@@ -240,6 +256,14 @@ describe('KubernetesSandboxProvider over HTTP', () => {
       resources.pods.size + resources.persistentvolumeclaims.size + resources.networkpolicies.size,
     ).toBe(0);
     expect((await provider.inspect(sandboxId)).status).toBe('missing');
+  });
+
+  it('refuses to wake when the workspace claim is missing', async () => {
+    const { volumeRef } = await provider.create(spec);
+    await provider.remove(sandboxId, { removeVolume: true });
+    await expect(provider.create({ ...spec, existingVolumeRef: volumeRef })).rejects.toThrow();
+    expect(api.store(namespace).persistentvolumeclaims.size).toBe(0);
+    expect(api.store(namespace).pods.size).toBe(0);
   });
 
   it('keeps the policy until the terminating Pod is gone', async () => {

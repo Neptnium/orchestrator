@@ -29,6 +29,10 @@ export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
 /** Every status a sandbox can be in. */
 export const SANDBOX_STATUSES = [
+  'idle_stopping',
+  'sleeping',
+  'waking',
+  'wake_failed',
   'provisioning',
   'starting',
   'running',

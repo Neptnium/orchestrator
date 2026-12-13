@@ -43,14 +43,24 @@ afterEach(() => {
 });
 
 describe('runnerStarted', () => {
-  it('needs the session past provisioning and its runner connected', () => {
+  it('waits for the initial connection and rejects closed sessions', () => {
     expect(runnerStarted(starting)).toBe(false);
     expect(runnerStarted(up)).toBe(true);
     expect(runnerStarted({ ...up, sandbox: { ...up.sandbox!, runnerConnected: false } })).toBe(
       false,
     );
     expect(runnerStarted({ ...up, sandbox: null })).toBe(false);
+    expect(runnerStarted({ ...up, status: 'stopping' })).toBe(false);
   });
+
+  it.each(['idle_stopping', 'sleeping', 'waking', 'wake_failed', 'starting'] as const)(
+    'allows submission while a ready session has a %s sandbox',
+    (status) => {
+      expect(
+        runnerStarted({ ...up, sandbox: { ...up.sandbox!, status, runnerConnected: false } }),
+      ).toBe(true);
+    },
+  );
 });
 
 describe('waitForRunner', () => {

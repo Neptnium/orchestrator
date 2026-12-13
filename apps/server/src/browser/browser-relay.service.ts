@@ -25,6 +25,7 @@ import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { type FrameDropReason, Metrics } from '../observability/metrics.js';
 import { proxyUpgrade } from '../instances/forwarding.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { RunnerForwarding } from '../instances/runner-forwarding.service.js';
 import { RunnerGateway } from '../runner-gateway/runner-gateway.js';
 import type { RunnerLink } from '../runner-gateway/runner-link.js';
@@ -69,6 +70,7 @@ export type WatchedSession = Pick<SessionDetail, 'id' | 'sandboxId' | 'status'> 
 /** One open viewer stream. */
 interface Viewer {
   socket: WebSocket;
+  userId: string;
   /** Login cookie it was opened with, rechecked while it is open. */
   token: string;
   /** False from a ping until its pong. */
@@ -154,6 +156,7 @@ export class BrowserRelay implements OnModuleDestroy {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(EVENT_BUS) bus: EventBus,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(RunnerForwarding) private readonly forwarding: RunnerForwarding,
@@ -429,13 +432,15 @@ export class BrowserRelay implements OnModuleDestroy {
    * Adds a viewer to a session, starting the stream for the first one.
    *
    * @param socket - The viewer's WebSocket, just accepted.
-   * @param session - The session, which the viewer owns.
+   * @param session - The session the viewer can access.
    * @param token - Login cookie the stream was opened with.
+   * @param userId - Authorized viewer account.
    */
-  private attach(socket: WebSocket, session: WatchedSession, token: string): void {
+  private attach(socket: WebSocket, session: WatchedSession, token: string, userId: string): void {
     const viewer: Viewer = {
       socket,
       token,
+      userId,
       alive: true,
       checkStartedAt: null,
       accessPaused: false,
@@ -640,6 +645,19 @@ export class BrowserRelay implements OnModuleDestroy {
   /** Pings every viewer, and drops the ones that did not answer the previous ping. */
   private pingViewers(): void {
     for (const watch of this.watches.values()) {
+      const activeViewer = [...watch.viewers].find(
+        (viewer) => viewer.alive && !viewer.accessPaused,
+      );
+      if (watch.link !== null && activeViewer !== undefined) {
+        void this.sandboxes
+          .touchForAccess(watch.sandboxId, watch.sessionId, activeViewer.userId, 2 * VIEWER_PING_MS)
+          .catch((error: unknown) => {
+            this.logger.warn('could not renew browser activity', {
+              sessionId: watch.sessionId,
+              error: String(error),
+            });
+          });
+      }
       for (const viewer of watch.viewers) {
         if (!viewer.alive) {
           viewer.socket.terminate();
@@ -770,6 +788,14 @@ export class BrowserRelay implements OnModuleDestroy {
       else throw error;
       return;
     }
+    if (!isTerminalSessionStatus(session.status) && session.sandbox?.status !== 'wake_failed') {
+      await this.sandboxes.touchForAccess(
+        session.sandboxId,
+        session.id,
+        user.id,
+        2 * VIEWER_PING_MS,
+      );
+    }
     // The runner may be connected to another server: that server takes the
     // viewer, and checks it again. Unreachable, the viewer is answered here.
     const target = isTerminalSessionStatus(session.status)
@@ -779,7 +805,7 @@ export class BrowserRelay implements OnModuleDestroy {
     const here = (): void => {
       this.wss.handleUpgrade(request, socket, head, (ws) => {
         socket.off('error', onError);
-        this.attach(ws, session, token);
+        this.attach(ws, session, token, user.id);
       });
     };
     if (target === null) {

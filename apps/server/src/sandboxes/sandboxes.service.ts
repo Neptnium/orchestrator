@@ -1,4 +1,4 @@
-import { AgentDriverIdSchema } from '@app/protocol';
+import { randomUUID } from 'node:crypto';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   agentPolicyViolations,
@@ -15,10 +15,12 @@ import {
   AGENT_CREDENTIAL_KEY_ENV,
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
+  AgentDriverIdSchema,
   isAgentAccountAgent,
   MODEL_GATEWAY_API_OF_DRIVER,
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
+  SANDBOX_WAKE_ATTEMPT_ENV,
   SERVER_EVENT_TYPES,
   TERMINAL_SANDBOX_STATUSES,
   type RunnerAuthErrorCode,
@@ -30,7 +32,7 @@ import {
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
 import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
-import { ANONYMOUS_ACTOR } from '../audit/audit-record.js';
+import { ANONYMOUS_ACTOR, SYSTEM_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { clientAddress, clientAddressBucket } from '../common/client-address.js';
@@ -40,9 +42,11 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
+import { idleCandidates, sleepConfirmed } from './idle-queries.js';
 import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
+import { sessionMembership } from '../organizations/resource-membership.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
@@ -74,7 +78,7 @@ import {
 } from './runner-tokens.js';
 
 /** Sandbox statuses in which a container is expected to be alive. */
-const LIVE_STATUSES = ['starting', 'running'] as const;
+const LIVE_STATUSES = ['starting', 'running', 'idle_stopping'] as const;
 
 /** Sandbox statuses that have no remaining lifecycle work except cleanup. */
 const FAILED_CLEANUP_MESSAGES = {
@@ -140,6 +144,7 @@ export class SandboxesService {
       (data, job) => this.provision(data, job),
       customImages ? Math.min(3, this.config.sandbox.maxActive) : 1,
     );
+    await this.jobs.work('sandbox.sleep', (data, job) => this.sleepSandbox(data, job));
     // Every active sandbox can be waiting for its own cleanup at once.
     await this.jobs.work(
       'sandbox.stop',
@@ -230,19 +235,41 @@ export class SandboxesService {
    *
    * @param data - Job payload.
    * @param job - Claimed pg-boss attempt.
+   * @returns When the attempt has settled.
    * @throws Error to let pg-boss retry, while retries remain.
    */
   async provision(
     data: JobPayloads['sandbox.provision'],
     job: JobWithMetadata<unknown>,
   ): Promise<void> {
-    const { sandboxId } = data;
+    return data.resume === true
+      ? this.resumeOnExistingVolume(data.sandboxId, job)
+      : this.startSandbox(data.sandboxId, false, job);
+  }
+
+  /**
+   * Starts fresh compute on the sandbox's retained volume and rotates its runner token.
+   * The caller must transition the sandbox to waking and enqueue a provisioning job.
+   *
+   * @param sandboxId - Sandbox whose workspace will be reused.
+   * @param job - The active provisioning attempt.
+   */
+  async resumeOnExistingVolume(sandboxId: string, job: JobWithMetadata<unknown>): Promise<void> {
+    await this.startSandbox(sandboxId, true, job);
+  }
+
+  private async startSandbox(
+    sandboxId: string,
+    resume: boolean,
+    job: JobWithMetadata<unknown>,
+  ): Promise<void> {
+    const expected = resume ? 'waking' : 'provisioning';
     const snapshot = await this.db
       .selectFrom('sandboxes')
       .select(['id', 'status', 'image', 'image_source'])
       .where('id', '=', sandboxId)
       .executeTakeFirst();
-    if (snapshot?.status !== 'provisioning') return;
+    if (snapshot?.status !== expected) return;
     const signal = await this.jobs.attemptSignal(this.db, job);
     // Image preparation only touches the shared image cache. A stop can finish
     // while it runs, and the locked lifecycle transaction below decides whether
@@ -269,8 +296,7 @@ export class SandboxesService {
       // No token holds while the sandbox is provisioning (its status refuses
       // every one): the new generation needs no lock on the tokens.
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox?.status !== 'provisioning' || (await this.hasStoppingSession(tx, sandboxId)))
-        return;
+      if (sandbox?.status !== expected || (await this.hasStoppingSession(tx, sandboxId))) return;
       await this.jobs.assertActive(tx, job, signal);
       if (buildLog !== undefined) {
         await tx
@@ -285,7 +311,10 @@ export class SandboxesService {
       const credentialKey = createSandboxCredentialKey();
       // The owner's CLI sign-in, when it is their default account for the
       // session's agent: its credential volume is mounted for the agent.
-      const agentHomeAccountId = await this.agentHomeFor(tx, sandboxId);
+      const wakeAttemptId = resume ? randomUUID() : null;
+      const agentHomeAccountId = resume
+        ? sandbox.agent_home_account_id
+        : await this.agentHomeFor(tx, sandboxId);
       const restrictedEgress = this.config.egress.mode === 'restricted';
       const runnerEnv: Record<string, string> = {
         ...this.config.sandbox.runnerEnv,
@@ -295,6 +324,7 @@ export class SandboxesService {
         ...this.runnerTls.environment(),
         ORCH_SANDBOX_ID: sandboxId,
         ORCH_RUNNER_TOKEN: token,
+        ...(wakeAttemptId === null ? {} : { [SANDBOX_WAKE_ATTEMPT_ENV]: wakeAttemptId }),
         [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey,
         ...(agentHomeAccountId === null ? {} : { [AGENT_HOME_ENV]: AGENT_HOME_DIR }),
       };
@@ -314,12 +344,16 @@ export class SandboxesService {
             'Sandbox resource limits changed during the Dockerfile build. Start a new session.',
           );
         }
+        const volume = sandbox.volume_ref;
+        if (resume && volume === null)
+          throw new SandboxImageError('The workspace volume is missing');
         await this.provider.remove(sandboxId, { removeVolume: false }, signal);
         await this.jobs.assertActive(tx, job, signal);
         handle = await this.provider.create(
           {
             sandboxId,
             image: prepared.image,
+            ...(resume && volume !== null ? { existingVolumeRef: volume } : {}),
             ...(sandbox.image_source === null ? {} : { verifyRunner: true }),
             env: runnerEnv,
             restrictedEgress,
@@ -346,6 +380,11 @@ export class SandboxesService {
           !/no such image/i.test(message)
         )
           throw error;
+        if (resume) {
+          await this.markWakeFailed(tx, sandboxId, message);
+          await this.jobs.complete(tx, job, signal);
+          return { wakeFailed: true };
+        }
         const ended = await this.markFailed(tx, sandboxId, 'provision_failed', message);
         await this.jobs.complete(tx, job, signal);
         return { ended };
@@ -356,6 +395,8 @@ export class SandboxesService {
         .updateTable('sandboxes')
         .set({
           status: 'starting',
+          wake_attempt_id: wakeAttemptId,
+          status_reason: null,
           started_at: sql<Date>`clock_timestamp()`,
           provider_ref: handle.providerRef,
           volume_ref: handle.volumeRef,
@@ -385,6 +426,7 @@ export class SandboxesService {
       return;
     }
     await this.notifySessions(sandboxId);
+    if (outcome.wakeFailed === true) return;
     this.logger.info('sandbox started', { sandboxId, providerRef: outcome.providerRef });
   }
 
@@ -494,13 +536,18 @@ export class SandboxesService {
             !(await this.hasStoppingSession(tx, sandboxId))
           : sandbox.status === 'provisioning' || sandbox.status === 'starting');
       if (!applies) return null;
+      if (sandbox.idle_command_id !== null) {
+        await this.markWakeFailed(tx, sandboxId, message);
+        return [];
+      }
       return this.markFailed(tx, sandboxId, reason, message);
     });
     if (ended === null) {
       this.logger.info('sandbox failure skipped: its state changed', { sandboxId, reason });
       return false;
     }
-    await this.afterFailure(sandboxId, ended);
+    if (ended.length === 0) await this.notifySessions(sandboxId);
+    else await this.afterFailure(sandboxId, ended);
     return true;
   }
 
@@ -643,7 +690,12 @@ export class SandboxesService {
     try {
       await this.db.transaction().execute(async (tx) => {
         const sandbox = await this.lock(tx, sandboxId);
-        if (sandbox?.status !== 'failed' || !sandbox.cleanup_pending) return;
+        if (
+          sandbox === undefined ||
+          !sandbox.cleanup_pending ||
+          (sandbox.status !== 'failed' && sandbox.status !== 'wake_failed')
+        )
+          return;
         await this.provider.remove(sandboxId, { removeVolume: false });
         await tx
           .updateTable('sandboxes')
@@ -740,7 +792,10 @@ export class SandboxesService {
           .where('id', '=', sandboxId)
           .execute();
       }
-      if (!drained) {
+      if (
+        !drained &&
+        (sandbox.idle_command_id === null || !(await sleepConfirmed(tx, sandbox.idle_command_id)))
+      ) {
         await this.recordPossibleLoss(
           tx,
           sessionId,
@@ -811,11 +866,18 @@ export class SandboxesService {
           continue;
         }
         if (state.status === 'exited' || state.status === 'missing') {
-          await this.recordCrash(sandbox.id, state);
+          await this.recordCrash(sandbox.id, sandbox.generation, state);
+        } else if (
+          sandbox.status === 'starting' &&
+          sandbox.wake_attempt_id !== null &&
+          (await this.finishWake(sandbox.id))
+        ) {
+          continue;
         } else if (sandbox.status === 'starting' && this.connectTimedOut(sandbox)) {
           await this.fail(sandbox.id, 'runner_timeout', 'The runner did not connect in time');
         }
       }
+      await this.reconcileIdle();
       await this.reconcileLifecycle();
       await this.reconcileWorkspaceRetirement();
       if (Date.now() - this.releasedAt >= SERVER_HEARTBEAT_MS) {
@@ -827,6 +889,279 @@ export class SandboxesService {
     } finally {
       this.monitorRunning = false;
     }
+  }
+
+  /**
+   * Records access to a scoped session's live workspace or browser.
+   * A request racing a sleep attempt also becomes a persistent wake request.
+   *
+   * @param sandboxId - Current sandbox of the authorized session.
+   * @param sessionId - Session that received the activity.
+   * @param userId - Authenticated account whose session visibility is checked.
+   * @param viewerLeaseMs - Optional lifetime of a live browser viewer lease.
+   * @returns Lifecycle state after recording access, if it still has a sandbox.
+   */
+  async touchForAccess(
+    sandboxId: string | null,
+    sessionId: string,
+    userId: string,
+    viewerLeaseMs?: number,
+  ): Promise<SandboxStatus | undefined> {
+    if (sandboxId === null) return undefined;
+    const updated = await this.db
+      .updateTable('sandboxes')
+      .set({
+        idle_activity_at: sql<Date>`clock_timestamp()`,
+        ...(viewerLeaseMs === undefined
+          ? {}
+          : {
+              idle_stream_until: sql<Date>`greatest(idle_stream_until,
+                clock_timestamp() + ${viewerLeaseMs} * interval '1 millisecond')`,
+            }),
+      })
+      .where('id', '=', sandboxId)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('sessions')
+            .select('id')
+            .where('id', '=', sessionId)
+            .where(sessionMembership(userId))
+            .whereRef('sessions.sandbox_id', '=', 'sandboxes.id')
+            .where('status', 'not in', TERMINAL_STATUSES),
+        ),
+      )
+      .returning('status')
+      .executeTakeFirst();
+    return updated?.status;
+  }
+
+  private async reconcileIdle(): Promise<void> {
+    const minutes = this.config.sandbox.idleStopMinutes;
+    for (const { sandboxId } of await idleCandidates(this.db, minutes)) {
+      const sessionId = await this.db.transaction().execute(async (tx) => {
+        const sandbox = await this.lockForEnd(tx, sandboxId, true);
+        if (sandbox?.status !== 'running') return;
+        const [candidate] = await idleCandidates(tx, minutes, sandboxId);
+        if (candidate === undefined) return;
+        const command = await this.commands.enqueue(tx, sandboxId, {
+          kind: 'sandbox.sleep',
+          sessionId: candidate.sessionId,
+        });
+        await tx
+          .updateTable('sandboxes')
+          .set({ status: 'idle_stopping', idle_command_id: command.commandId })
+          .where('id', '=', sandboxId)
+          .execute();
+        return candidate.sessionId;
+      });
+      if (sessionId !== undefined) {
+        this.commands.notify(sandboxId);
+        this.bus.publish('session.changed', { sessionId });
+      }
+    }
+
+    const transitions = await this.db
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('status', 'in', ['idle_stopping', 'sleeping', 'waking', 'wake_failed'])
+      .execute();
+    for (const { id } of transitions) {
+      const changed = await this.db.transaction().execute(async (tx) => {
+        const sandbox = await this.lock(tx, id, true);
+        if (sandbox === undefined) return false;
+        if (sandbox.status === 'idle_stopping') return this.reconcileSleep(tx, sandbox);
+        if (sandbox.status === 'sleeping' || sandbox.status === 'wake_failed')
+          return this.queueWake(tx, sandbox);
+        if (
+          sandbox.status === 'waking' &&
+          !(await this.jobs.hasPending(tx, 'sandbox.provision', id))
+        ) {
+          await this.markWakeFailed(tx, id, 'Wake job exhausted its attempts');
+          return true;
+        }
+        return false;
+      });
+      if (changed) {
+        this.commands.notify(id);
+        await this.notifySessions(id);
+      }
+    }
+  }
+
+  private async reconcileSleep(tx: Tx, sandbox: SandboxRow): Promise<boolean> {
+    const commandId = sandbox.idle_command_id;
+    if (commandId === null) return false;
+    const command = await tx
+      .selectFrom('runner_commands')
+      .select(['status', 'session_id'])
+      .where('id', '=', commandId)
+      .executeTakeFirst();
+    if (command === undefined || command.status === 'rejected') {
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          status: 'running',
+          idle_command_id: null,
+          idle_activity_at: sql<Date>`clock_timestamp()`,
+        })
+        .where('id', '=', sandbox.id)
+        .execute();
+      return true;
+    }
+    if (await sleepConfirmed(tx, commandId)) {
+      const data = { sandboxId: sandbox.id, sessionId: command.session_id, commandId };
+      if (!(await this.jobs.hasPending(tx, 'sandbox.sleep', commandId))) {
+        await this.jobs.send('sandbox.sleep', data, { db: tx, singletonKey: commandId });
+      }
+    }
+    return false;
+  }
+
+  private async sleepSandbox(
+    data: JobPayloads['sandbox.sleep'],
+    job: JobWithMetadata<unknown>,
+  ): Promise<void> {
+    const { sandboxId, sessionId, commandId } = data;
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    const slept = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId);
+      if (
+        sandbox?.status !== 'idle_stopping' ||
+        sandbox.idle_command_id !== commandId ||
+        !(await sleepConfirmed(tx, commandId))
+      )
+        return false;
+      await this.jobs.assertActive(tx, job, signal);
+      await this.provider.stop(sandboxId, 5, signal);
+      await this.jobs.assertActive(tx, job, signal);
+      await this.provider.remove(sandboxId, { removeVolume: false }, signal);
+      await tx
+        .updateTable('sandboxes')
+        .set({
+          status: 'sleeping',
+          runner_connected: false,
+          runner_server_id: null,
+          provider_ref: null,
+          generation: nextGeneration(),
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .where('id', '=', sandboxId)
+        .execute();
+      await this.commands.settle(sandboxId, commandId, null, tx);
+      await this.audit.recordIn(tx, {
+        action: 'sandbox.idle_stop',
+        actor: SYSTEM_ACTOR,
+        target: { kind: 'sandbox', id: sandboxId },
+        outcome: 'success',
+      });
+      await this.jobs.complete(tx, job, signal);
+      return true;
+    });
+    if (slept) {
+      this.bus.publish('sandbox.ended', { sandboxId });
+      this.bus.publish('session.changed', { sessionId });
+    }
+  }
+
+  private async queueWake(tx: Tx, sandbox: SandboxRow): Promise<boolean> {
+    if (sandbox.cleanup_pending || (await this.hasStoppingSession(tx, sandbox.id))) return false;
+    const failed = sandbox.status === 'wake_failed';
+    const sleep =
+      sandbox.idle_command_id === null
+        ? undefined
+        : await tx
+            .selectFrom('runner_commands')
+            .select('created_at')
+            .where('id', '=', sandbox.idle_command_id)
+            .executeTakeFirst();
+    const since = failed ? sandbox.updated_at : (sleep?.created_at ?? sandbox.updated_at);
+    if (sandbox.idle_activity_at === null || sandbox.idle_activity_at <= since) {
+      const pending = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('sandbox_id', '=', sandbox.id)
+        .where('status', '=', 'pending')
+        .where('kind', '!=', 'sandbox.sleep')
+        .$if(failed, (qb) => qb.where('created_at', '>', since))
+        .executeTakeFirst();
+      if (pending === undefined) return false;
+    }
+    await tx
+      .updateTable('sandboxes')
+      .set({ status: 'waking', status_reason: null, updated_at: sql<Date>`clock_timestamp()` })
+      .where('id', '=', sandbox.id)
+      .execute();
+    await this.jobs.send(
+      'sandbox.provision',
+      { sandboxId: sandbox.id, resume: true },
+      {
+        db: tx,
+        singletonKey: sandbox.id,
+      },
+    );
+    await this.audit.recordIn(tx, {
+      action: 'sandbox.wake',
+      actor: SYSTEM_ACTOR,
+      target: { kind: 'sandbox', id: sandbox.id },
+      outcome: 'success',
+    });
+    return true;
+  }
+
+  private async finishWake(sandboxId: string): Promise<boolean> {
+    const changed = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockForEnd(tx, sandboxId, true);
+      if (sandbox?.status !== 'starting' || sandbox.wake_attempt_id === null) return false;
+      const result = await tx
+        .selectFrom('session_events as event')
+        .innerJoin('sessions as session', 'session.id', 'event.session_id')
+        .select(sql<string | null>`event.payload->>'error'`.as('error'))
+        .where('session.sandbox_id', '=', sandboxId)
+        .where('event.type', '=', 'session.resume_result')
+        .where(sql<string>`event.payload->>'attemptId'`, '=', sandbox.wake_attempt_id)
+        .orderBy('event.seq', 'desc')
+        .executeTakeFirst();
+      if (result === undefined) return false;
+      if (result.error !== null) {
+        await this.markWakeFailed(tx, sandboxId, result.error);
+      } else {
+        await tx
+          .updateTable('sandboxes')
+          .set({
+            status: 'running',
+            wake_attempt_id: null,
+            idle_command_id: null,
+            idle_activity_at: sql<Date>`clock_timestamp()`,
+            updated_at: sql<Date>`clock_timestamp()`,
+          })
+          .where('id', '=', sandboxId)
+          .execute();
+      }
+      return true;
+    });
+    if (changed) {
+      this.commands.notify(sandboxId);
+      await this.notifySessions(sandboxId);
+    }
+    return changed;
+  }
+
+  private async markWakeFailed(tx: Tx, sandboxId: string, message: string): Promise<void> {
+    await tx
+      .updateTable('sandboxes')
+      .set({
+        status: 'wake_failed',
+        wake_attempt_id: null,
+        status_reason: secrets.redact(message),
+        cleanup_pending: true,
+        runner_connected: false,
+        runner_server_id: null,
+        generation: nextGeneration(),
+        updated_at: sql<Date>`clock_timestamp()`,
+      })
+      .where('id', '=', sandboxId)
+      .execute();
   }
 
   private async reconcileLifecycle(): Promise<void> {
@@ -853,7 +1188,7 @@ export class SandboxesService {
       .where((eb) => eb.or([eb('status', '=', 'provisioning'), eb('cleanup_pending', '=', true)]))
       .execute();
     for (const { id, status } of sandboxes) {
-      if (status === 'failed') {
+      if (status === 'failed' || status === 'wake_failed') {
         await this.cleanupFailed(id);
       } else if (
         status === 'provisioning' &&
@@ -1137,7 +1472,9 @@ export class SandboxesService {
           runner_capabilities: capabilities,
           runner_last_seen_at: sql<Date>`now()`,
           updated_at: sql<Date>`now()`,
-          status: sql<SandboxStatus>`case when status = 'starting' then 'running' else status end`,
+          status: sql<SandboxStatus>`case when status = 'starting' and wake_attempt_id is null
+            then 'running' else status end`,
+          idle_activity_at: sql<Date>`clock_timestamp()`,
         })
         .where('id', '=', sandboxId)
         .where('generation', '=', grant.generation)
@@ -1262,7 +1599,11 @@ export class SandboxesService {
       .executeTakeFirst();
   }
 
-  private async recordCrash(sandboxId: string, state: SandboxState): Promise<void> {
+  private async recordCrash(
+    sandboxId: string,
+    generation: number,
+    state: SandboxState,
+  ): Promise<void> {
     const reason = state.oomKilled
       ? 'oom_killed'
       : state.volumeMissing
@@ -1282,10 +1623,18 @@ export class SandboxesService {
       const sandbox = await this.lockForEnd(tx, sandboxId);
       if (
         sandbox === undefined ||
+        sandbox.generation !== generation ||
         !(LIVE_STATUSES as readonly string[]).includes(sandbox.status) ||
+        (sandbox.status === 'idle_stopping' &&
+          sandbox.idle_command_id !== null &&
+          (await sleepConfirmed(tx, sandbox.idle_command_id))) ||
         (await this.hasStoppingSession(tx, sandboxId))
       ) {
-        return [];
+        return null;
+      }
+      if (sandbox.status === 'starting' && sandbox.idle_command_id !== null) {
+        await this.markWakeFailed(tx, sandboxId, message);
+        return 'wake_failed' as const;
       }
       await tx
         .updateTable('sandboxes')
@@ -1314,7 +1663,12 @@ export class SandboxesService {
         });
       });
     });
+    if (ended === null) return;
     this.bus.publish('sandbox.ended', { sandboxId });
+    if (ended === 'wake_failed') {
+      await this.notifySessions(sandboxId);
+      return;
+    }
     ended.forEach((sessionId) => {
       this.eventLog.notifyAppended(sessionId);
     });
@@ -1478,12 +1832,13 @@ export class SandboxesService {
     return Date.now() - started > this.config.sandbox.runnerConnectTimeoutSeconds * 1000;
   }
 
-  private lock(tx: Tx, sandboxId: string): Promise<SandboxRow | undefined> {
+  private lock(tx: Tx, sandboxId: string, skipLocked = false): Promise<SandboxRow | undefined> {
     return tx
       .selectFrom('sandboxes')
       .selectAll()
       .where('id', '=', sandboxId)
       .forNoKeyUpdate()
+      .$if(skipLocked, (query) => query.skipLocked())
       .executeTakeFirst();
   }
 
@@ -1495,10 +1850,15 @@ export class SandboxesService {
    *
    * @param tx - Open transaction.
    * @param sandboxId - Sandbox.
+   * @param skipLocked - Whether a periodic sweep should skip work claimed by another replica.
    * @returns The locked row, or undefined.
    */
-  private async lockForEnd(tx: Tx, sandboxId: string): Promise<SandboxRow | undefined> {
-    const sandbox = await this.lock(tx, sandboxId);
+  private async lockForEnd(
+    tx: Tx,
+    sandboxId: string,
+    skipLocked = false,
+  ): Promise<SandboxRow | undefined> {
+    const sandbox = await this.lock(tx, sandboxId, skipLocked);
     if (sandbox !== undefined) await lockRunnerTokens(tx, sandboxId);
     return sandbox;
   }

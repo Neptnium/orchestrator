@@ -36,10 +36,10 @@ V2MobileSession.html).
   choice, the approval mode as another): the server takes the rest from the
   project's settings when it creates the session, so a change made in
   another tab or on another device is never sent stale. Then it posts the
-  prompt to that session. A prompt with
-  files first waits for the session's runner (`waitForRunner`, cancelled
-  with its check in flight when the home is left or after 3 minutes): the
-  server takes attachments only once the runner announces `prompt.attachments`.
+  prompt to that session. On a new session, a prompt with files waits for
+  the runner to announce `prompt.attachments` (`waitForRunner`, cancelled
+  with its check in flight when the home is left or after 3 minutes).
+  Sleeping sessions retain the capability and the prompt wakes the sandbox.
   The home compares the session's agent, model, effort and approval mode
   with the composer's after opening the session and after waiting for the
   runner. A mismatch keeps the draft and shows the session's settings in the

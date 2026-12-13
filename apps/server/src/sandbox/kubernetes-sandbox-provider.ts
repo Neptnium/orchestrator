@@ -12,6 +12,7 @@ import {
   type V1NetworkPolicy,
   type V1ObjectMeta,
   type V1Pod,
+  type V1PersistentVolumeClaim,
 } from '@kubernetes/client-node';
 import type {
   ListedSandbox,
@@ -168,34 +169,49 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     const existing = await this.readPod('create', sandboxId, signal);
     this.assertAttempt(existing, spec);
 
-    const claim = await this.ensure(
-      sandboxId,
-      'persistent volume claim',
-      (options) =>
-        this.core.createNamespacedPersistentVolumeClaim(
-          {
-            namespace: pvc.namespace,
-            body: {
-              metadata: { name: pvc.name, labels },
-              spec: {
-                accessModes: ['ReadWriteOnce'],
-                storageClassName: this.config.storageClass,
-                resources: {
-                  requests: {
-                    storage:
-                      diskBytes === undefined
-                        ? `${String(this.config.volumeMiB)}Mi`
-                        : String(diskBytes),
+    let claim: V1PersistentVolumeClaim;
+    if (spec.existingVolumeRef === undefined) {
+      claim = await this.ensure(
+        sandboxId,
+        'persistent volume claim',
+        (options) =>
+          this.core.createNamespacedPersistentVolumeClaim(
+            {
+              namespace: pvc.namespace,
+              body: {
+                metadata: { name: pvc.name, labels },
+                spec: {
+                  accessModes: ['ReadWriteOnce'],
+                  storageClassName: this.config.storageClass,
+                  resources: {
+                    requests: {
+                      storage:
+                        diskBytes === undefined
+                          ? `${String(this.config.volumeMiB)}Mi`
+                          : String(diskBytes),
+                    },
                   },
                 },
               },
             },
-          },
-          options,
-        ),
-      (options) => this.core.readNamespacedPersistentVolumeClaim(pvc, options),
-      signal,
-    );
+            options,
+          ),
+        (options) => this.core.readNamespacedPersistentVolumeClaim(pvc, options),
+        signal,
+      );
+    } else {
+      if (spec.existingVolumeRef !== pvc.name) {
+        throw new KubernetesSandboxError('create', sandboxId, 'unexpected workspace claim');
+      }
+      claim = await this.request(
+        'create',
+        sandboxId,
+        (options) => this.core.readNamespacedPersistentVolumeClaim(pvc, options),
+        signal,
+      );
+      this.assertOwned('create', sandboxId, 'persistent volume claim', claim);
+      this.assertActive('create', sandboxId, claim);
+    }
     if (
       diskBytes !== undefined &&
       (storageBytes(claim.spec?.resources?.requests?.['storage']) > diskBytes ||
