@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
@@ -42,16 +42,38 @@ export function configureRunnerTls(certificate: string | undefined): void {
   }
 
   const trusted = [...getCACertificates('default'), certificate];
+  // Shell tools need the image's TLS trust as well as Node's and the runner CA.
+  const childTrusted = new Set(
+    [
+      ...getCACertificates('system'),
+      ...trusted,
+      ...configuredCertificates(process.env.SSL_CERT_FILE),
+    ].map((pem) => pem.trim().replaceAll('\r\n', '\n')),
+  );
   const dir = mkdtempSync(join(tmpdir(), 'runner-ca-'));
   const bundle = join(dir, 'ca.pem');
   process.once('exit', () => {
     rmSync(dir, { force: true, recursive: true });
   });
-  writeFileSync(bundle, trusted.map((pem) => pem.trimEnd()).join('\n') + '\n');
+  writeFileSync(bundle, [...childTrusted].join('\n') + '\n');
 
   // Node's fetch and ws both use Node TLS. The extra CA file is only read
   // on startup, so the current process also needs the TLS API.
   setDefaultCACertificates(trusted);
   process.env.NODE_EXTRA_CA_CERTS = bundle;
   process.env.SSL_CERT_FILE = bundle;
+}
+
+function configuredCertificates(file: string | undefined): string[] {
+  if (!file) return [];
+  try {
+    return (
+      readFileSync(file, 'utf8').match(
+        /-----BEGIN ((?:TRUSTED |X509 )?CERTIFICATE)-----[\s\S]*?-----END \1-----/g,
+      ) ?? []
+    );
+  } catch {
+    // An unreadable override has no certificates to carry into the new bundle.
+    return [];
+  }
 }
