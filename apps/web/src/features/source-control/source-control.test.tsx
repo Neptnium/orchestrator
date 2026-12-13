@@ -346,8 +346,10 @@ describe('the page states', () => {
       statusReason: 'key_unavailable',
     });
     await openPage({ mock: { sourceControlConnections: [unreadable] } });
-    expect(hasText('is not the one that sealed them')).toBe(true);
+    expect(hasText('If the key changed since, use Check now.')).toBe(true);
+    expect(hasText('If the check fails again, they were sealed with another key')).toBe(true);
     expect(hasText('to ORCH_ENVIRONMENT_PREVIOUS_KEYS')).toBe(true);
+    expect(button('Check App 1 now').disabled).toBe(false);
     cleanup();
     await openPage({
       mock: { sourceControlConnections: [unreadable], sourceControlEncryption: false },

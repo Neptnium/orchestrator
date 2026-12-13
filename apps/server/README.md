@@ -309,10 +309,13 @@ stay in the `projects.settings` JSON (docs/protocol.md, "Project settings").
   with a live session are registered again. A malformed JSON body is answered
   with a fixed message (`src/common/json-body.ts`), never quoted or logged.
 - **Rotating the key**: set the new key in `ORCH_ENVIRONMENT_KEY` and the old
-  one in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` (comma-separated), restart (with
-  compose, recreate: `docker compose up -d`; `restart` keeps the old
-  environment): the server seals every value again with the new key at start
-  (it logs how many). Then remove the old key and restart again.
+  one in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` (comma-separated), then restart the
+  server: the server seals every value again with the new key at start (it
+  logs how many). Then remove the old key and restart it again, so the
+  running server no longer holds it. With compose, each restart is a
+  recreation, from the repository root:
+  `docker compose -f deploy/compose/docker-compose.yml up -d`
+  (`docker compose restart` keeps the old environment).
 - **A lost key** cannot be recovered: values sealed with it stay listed as
   set, the runner route answers `internal` for their projects (the runner
   then fails the session with `environment_unavailable`), and the server logs

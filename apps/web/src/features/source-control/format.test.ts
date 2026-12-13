@@ -146,15 +146,21 @@ describe('status reasons', () => {
       status: 'error',
       statusReason: 'key_unavailable',
     });
-    // The server has a key, but not the one that sealed the secrets.
+    // The server has a key now. The status is the last check's: the key may
+    // have been put back since, so check again before rotating anything.
     const wrongKey = statusReasonText(unreadable, true);
-    expect(wrongKey).toContain('is not the one that sealed them');
+    expect(wrongKey).toMatch(
+      /^At the last check, the server could not open the stored secrets with its encryption key \(ORCH_ENVIRONMENT_KEY\)\. If the key changed since, use Check now\. If the check fails again, they were sealed with another key: /,
+    );
     expect(wrongKey).toContain(ENCRYPTION_KEY_ROTATION_TEXT);
     expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain('ORCH_ENVIRONMENT_PREVIOUS_KEYS');
     expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain(RECREATE_SERVER_COMMAND);
     // No key (or not known yet): put the former key back before making a new one.
     for (const available of [false, undefined]) {
-      expect(statusReasonText(unreadable, available)).toContain(ENCRYPTION_KEY_FIX_TEXT);
+      const missing = statusReasonText(unreadable, available);
+      expect(missing).toMatch(/^At the last check, the server could not open the stored secrets/);
+      expect(missing).toContain(ENCRYPTION_KEY_FIX_TEXT);
+      expect(missing).toMatch(/ Then use Check now\.$/);
     }
     expect(ENCRYPTION_KEY_FIX_TEXT).toMatch(
       /^If this server stored values or connections before, put back the key it used/,

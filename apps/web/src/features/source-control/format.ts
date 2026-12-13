@@ -64,9 +64,10 @@ export const STATUS_TONES: Readonly<Record<SourceControlConnectionStatus, Status
  *
  * @param connection - The connection.
  * @param encryptionAvailable - Whether the server has an encryption key
- *   (`SourceControlOptions.encryptionAvailable`), undefined when not known:
- *   secrets it cannot open with a key of its own were sealed with another
- *   key, which rotation recovers; without one, the former key goes back.
+ *   (`SourceControlOptions.encryptionAvailable`), undefined when not known.
+ *   `key_unavailable` is the last check's: with a key now, the key may have
+ *   been put back since, so the text asks for a check first and offers
+ *   rotation only if it fails again; without one, the former key goes back.
  * @returns The sentence for a reason this client knows; else the server's
  *   message; null when the connection is connected.
  */
@@ -91,8 +92,8 @@ export function statusReasonText(
       return `${label} refused to renew the authorization: it was revoked. Authorize again.`;
     case 'key_unavailable':
       return encryptionAvailable === true
-        ? `The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is not the one that sealed them. ${ENCRYPTION_KEY_ROTATION_TEXT}`
-        : `The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT}`;
+        ? `At the last check, the server could not open the stored secrets with its encryption key (ORCH_ENVIRONMENT_KEY). If the key changed since, use Check now. If the check fails again, they were sealed with another key: ${ENCRYPTION_KEY_ROTATION_TEXT}`
+        : `At the last check, the server could not open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT} Then use Check now.`;
     case 'host_unavailable':
       return `${label} did not answer at the last check. The next successful check clears this.`;
     default:

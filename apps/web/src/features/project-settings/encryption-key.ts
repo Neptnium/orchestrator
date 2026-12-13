@@ -28,6 +28,8 @@ export const ENCRYPTION_KEY_FIX_TEXT = `If this server stored values or connecti
 
 /**
  * The fix for secrets sealed with another key while the server has one:
- * rotation, which opens them with the former key and seals them again.
+ * rotation, which opens them with the former key and seals them again. It
+ * follows a colon ("they were sealed with another key: add …"), hence the
+ * lowercase start.
  */
-export const ENCRYPTION_KEY_ROTATION_TEXT = `Add the key that sealed them to ORCH_ENVIRONMENT_PREVIOUS_KEYS in the server’s secrets file, keeping the current key, then recreate the server with ${RECREATE_SERVER_COMMAND}: it seals them again with the current key. See apps/server/README.md, “Encryption key”.`;
+export const ENCRYPTION_KEY_ROTATION_TEXT = `add that key to ORCH_ENVIRONMENT_PREVIOUS_KEYS in the server’s secrets file, keeping the current key, then recreate the server with ${RECREATE_SERVER_COMMAND}: it seals them again with the current key. See apps/server/README.md, “Encryption key”.`;

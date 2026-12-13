@@ -81,13 +81,14 @@ a configuration error naming the missing one.
 Project environment values and source control connections (GitHub, GitLab)
 are stored encrypted with `ORCH_ENVIRONMENT_KEY`. Without it the server
 starts, logs a warning and stores neither. On a new installation, set it
-before connecting GitHub or GitLab, from the repository root (the file is
-made readable by you only first):
+before connecting GitHub or GitLab, from the repository root. The file is
+made readable by you only first, and each step runs only if the one before
+it succeeded:
 
 ```bash
-touch .env.secrets && chmod 600 .env.secrets
-echo "ORCH_ENVIRONMENT_KEY=$(openssl rand -base64 32)" >> .env.secrets
-docker compose -f deploy/compose/docker-compose.yml up -d
+touch .env.secrets && chmod 600 .env.secrets &&
+  echo "ORCH_ENVIRONMENT_KEY=$(openssl rand -base64 32)" >> .env.secrets &&
+  docker compose -f deploy/compose/docker-compose.yml up -d
 ```
 
 - **An installation that already stored values or connections** and lost
