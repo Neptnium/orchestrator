@@ -46,6 +46,14 @@ through the socket proxy.
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                                                                                                         |
 |                          | fake GitHub server (`fake-github.ts`)                                                                                                                                                       |
 
+## Adding a database migration
+
+Add `src/db/migrations/NNNN-<name>.ts` with a unique four-digit prefix and an
+exported `up` function. Export `down` if the migration supports rollback. The
+server discovers numbered files at startup and applies them in filename order.
+Kysely records each filename without its extension. Keep filenames stable once
+applied, and assign new migrations numbers that sort after those already applied.
+
 ## Sandbox jobs and recovery
 
 Provision and stop take a Postgres row lock for the sandbox while performing

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { expect, it } from 'vitest';
-import { createDatabase, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
+import { createDatabase, migrateToLatest } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as migration from '../src/db/migrations/0015-model-catalog-per-user.js';
 import { createTestDatabase } from './harness.js';
 
@@ -10,9 +11,10 @@ it('retains only legacy catalogs attributable to one owner and clears them on ro
   const database = await createTestDatabase();
   const db = createDatabase(database.url);
   try {
-    const name = Object.keys(MIGRATIONS).find((key) => MIGRATIONS[key] === migration) ?? '';
+    const migrations = await migrationProvider.getMigrations();
+    const name = Object.keys(migrations).find((key) => migrations[key] === migration) ?? '';
     expect(name).not.toBe('');
-    const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+    const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
     const before = new Migrator({
       db,
       provider: { getMigrations: () => Promise.resolve(earlier) },

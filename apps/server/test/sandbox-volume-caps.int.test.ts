@@ -6,7 +6,8 @@ import type { EventBody, EventsPage, SessionDetail, SessionEvent } from '@app/pr
 import { Migrator } from 'kysely/migration';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { createDatabase, DATABASE, type Db, MIGRATIONS } from '../src/db/database.js';
+import { createDatabase, DATABASE, type Db } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import { EventLogService } from '../src/events/event-log.service.js';
 import { NotificationsService } from '../src/notifications/notifications.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -607,9 +608,10 @@ describe('SEC-09: what a sandbox can make the server keep', () => {
 });
 
 it('SEC-09: the migration repairs what a sandbox planted and ties receipts to their session', async () => {
-  const name = Object.keys(MIGRATIONS).find((key) => key.endsWith('-sandbox-volume-caps')) ?? '';
+  const migrations = await migrationProvider.getMigrations();
+  const name = Object.keys(migrations).find((key) => key.endsWith('-sandbox-volume-caps')) ?? '';
   expect(name).not.toBe('');
-  const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
   const database = await createTestDatabase();
   const db = createDatabase(database.url, 2);
   try {
@@ -732,7 +734,7 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
 
     const migrated = await new Migrator({
       db,
-      provider: { getMigrations: () => Promise.resolve(MIGRATIONS) },
+      provider: migrationProvider,
     }).migrateToLatest();
     expect(migrated.error).toBeUndefined();
 
@@ -806,8 +808,9 @@ it('SEC-09: the migration repairs what a sandbox planted and ties receipts to th
 });
 
 it('SEC-09: after the migration, the oldest unread alert still stands for a request opened before a newer one', async () => {
-  const name = Object.keys(MIGRATIONS).find((key) => key.endsWith('-sandbox-volume-caps')) ?? '';
-  const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+  const migrations = await migrationProvider.getMigrations();
+  const name = Object.keys(migrations).find((key) => key.endsWith('-sandbox-volume-caps')) ?? '';
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
   const database = await createTestDatabase();
   const db = createDatabase(database.url, 2);
   const config = testConfig(database.url);

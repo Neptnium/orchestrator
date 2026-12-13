@@ -20,13 +20,8 @@ import { PgBoss } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
-import {
-  createDatabase,
-  DATABASE,
-  type Db,
-  MIGRATIONS,
-  migrateToLatest,
-} from '../src/db/database.js';
+import { createDatabase, DATABASE, type Db, migrateToLatest } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as pullRequestsMigration from '../src/db/migrations/0013-pull-requests.js';
 import type { JobPayloads } from '../src/jobs/jobs.service.js';
 import {
@@ -670,12 +665,13 @@ describe('migration 0013-pull-requests', () => {
 
   it('adds the tables to a database that has sessions, follows their deletion, and can be undone', async () => {
     // Every migration that sorts before this one (its number changes at merge time).
+    const migrations = await migrationProvider.getMigrations();
     const name =
-      Object.entries(MIGRATIONS).find(
+      Object.entries(migrations).find(
         ([, migration]) => migration === pullRequestsMigration,
       )?.[0] ?? '';
     expect(name).not.toBe('');
-    const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+    const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
     database = await createTestDatabase();
     db = createDatabase(database.url, 2);
     const before = new Migrator({
@@ -740,9 +736,9 @@ describe('migration 0013-pull-requests', () => {
     // And the migration can be undone.
     const migrator = new Migrator({
       db: pool,
-      provider: { getMigrations: () => Promise.resolve(MIGRATIONS) },
+      provider: migrationProvider,
     });
-    const names = Object.keys(MIGRATIONS).sort();
+    const names = Object.keys(migrations).sort();
     const previous = names[names.indexOf(name) - 1] ?? '';
     const down = await migrator.migrateTo(previous);
     expect(down.error).toBeUndefined();

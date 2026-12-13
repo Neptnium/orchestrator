@@ -1,33 +1,7 @@
 import { CompiledQuery, Kysely, type LogConfig, PostgresDialect, type Transaction } from 'kysely';
-import { type Migration, Migrator } from 'kysely/migration';
+import { Migrator } from 'kysely/migration';
 import pg from 'pg';
-import * as initial from './migrations/0001-initial.js';
-import * as sandboxCleanup from './migrations/0002-sandbox-cleanup.js';
-import * as loginAttempts from './migrations/0003-login-attempts.js';
-import * as composer from './migrations/0004-composer.js';
-import * as projects from './migrations/0005-projects.js';
-import * as blobDeletions from './migrations/0006-blob-deletions.js';
-import * as setup from './migrations/0007-setup.js';
-import * as usage from './migrations/0008-usage.js';
-import * as notifications from './migrations/0009-notifications.js';
-import * as reviews from './migrations/0010-reviews.js';
-import * as git from './migrations/0011-git.js';
-import * as orchestrator from './migrations/0012-orchestrator.js';
-import * as pullRequests from './migrations/0013-pull-requests.js';
-import * as historyBudget from './migrations/0014-history-budget.js';
-import * as modelCatalogPerUser from './migrations/0015-model-catalog-per-user.js';
-import * as sessionProjection from './migrations/0016-f19-session-projection.js';
-import * as settings from './migrations/0017-settings.js';
-import * as attachmentsRetention from './migrations/0018-attachments-retention.js';
-import * as automationsArtifacts from './migrations/0019-automations-artifacts.js';
-import * as sandboxVolumeCaps from './migrations/0020-sandbox-volume-caps.js';
-import * as runnerTokenScopes from './migrations/0021-runner-token-scopes.js';
-import * as sandboxCredentialKey from './migrations/0022-agent-credential-keys.js';
-import * as sourceControlConnections from './migrations/0023-source-control-connections.js';
-import * as gitHubManifests from './migrations/0024-source-control-github-manifests.js';
-import * as gitlab from './migrations/0025-gitlab.js';
-import * as modelGateway from './migrations/0026-model-gateway.js';
-import * as agentAccounts from './migrations/0027-agent-accounts.js';
+import { migrationProvider } from './migration-provider.js';
 import type { Database } from './schema.js';
 
 /** Injection token of the shared Kysely instance. */
@@ -41,43 +15,6 @@ export type Tx = Transaction<Database>;
 
 /** A connection or a transaction: functions that write take either. */
 export type DbOrTx = Db | Tx;
-
-/**
- * Every migration, in order.
- *
- * @remarks
- * A static list rather than a directory scan, so migrations work the same
- * from `src` (tests), from `dist` (production) and inside any bundle.
- */
-export const MIGRATIONS: Readonly<Record<string, Migration>> = {
-  '0001-initial': initial,
-  '0002-sandbox-cleanup': sandboxCleanup,
-  '0003-login-attempts': loginAttempts,
-  '0004-composer': composer,
-  '0005-projects': projects,
-  '0006-blob-deletions': blobDeletions,
-  '0007-setup': setup,
-  '0008-usage': usage,
-  '0009-notifications': notifications,
-  '0010-reviews': reviews,
-  '0011-git': git,
-  '0012-orchestrator': orchestrator,
-  '0013-pull-requests': pullRequests,
-  '0014-history-budget': historyBudget,
-  '0015-model-catalog-per-user': modelCatalogPerUser,
-  '0016-f19-session-projection': sessionProjection,
-  '0017-settings': settings,
-  '0018-attachments-retention': attachmentsRetention,
-  '0019-automations-artifacts': automationsArtifacts,
-  '0020-sandbox-volume-caps': sandboxVolumeCaps,
-  '0021-runner-token-scopes': runnerTokenScopes,
-  '0022-agent-credential-keys': sandboxCredentialKey,
-  '0023-source-control-connections': sourceControlConnections,
-  '0024-source-control-github-manifests': gitHubManifests,
-  '0025-gitlab': gitlab,
-  '0026-model-gateway': modelGateway,
-  '0027-agent-accounts': agentAccounts,
-};
 
 /** Connection counts of a database handle's pool, for the metrics. */
 export interface PoolStats {
@@ -176,7 +113,8 @@ export function poolStats(db: Db): PoolStats | null {
 export async function migrateToLatest(db: Db): Promise<string[]> {
   const migrator = new Migrator({
     db,
-    provider: { getMigrations: () => Promise.resolve(MIGRATIONS) },
+    provider: migrationProvider,
+    allowUnorderedMigrations: false,
   });
   const { error, results } = await migrator.migrateToLatest();
   if (error !== undefined) {
