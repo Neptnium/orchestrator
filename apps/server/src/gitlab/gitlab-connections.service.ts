@@ -49,6 +49,7 @@ import {
   registerSecretForRedaction,
   sealConnectionSecret,
   SourceControlSecrets,
+  unreadableSecretStatus,
 } from '../source-control/source-control-secrets.js';
 import {
   consumeSourceControlState,
@@ -816,11 +817,7 @@ export class GitLabConnections implements SourceControlProviderKit {
       await this.store.get(this.db, connectionId, APPLICATION_SECRET);
     } catch (error) {
       if (!(error instanceof SealedValueError)) throw error;
-      return this.storeCheck(record, {
-        status: 'error',
-        reason: 'key_unavailable',
-        message: error.message,
-      });
+      return this.storeCheck(record, { status: 'error', ...unreadableSecretStatus(error) });
     }
     if (grant === null) {
       return this.storeCheck(record, {

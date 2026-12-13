@@ -65,11 +65,11 @@ export const STATUS_TONES: Readonly<Record<SourceControlConnectionStatus, Status
  * @param connection - The connection.
  * @param encryptionAvailable - Whether the server has an encryption key
  *   (`SourceControlOptions.encryptionAvailable`), undefined when not known.
- *   `key_unavailable` is the last check's: with a key now, the key may have
- *   been put back since, so the text asks for a check first. The status does
- *   not tell a secret sealed with another key from a damaged one, so
- *   rotation is offered to an admin who has the former key, and removing
- *   and connecting again otherwise. Without a key, the former key goes back.
+ *   `key_unavailable` (sealed with a key the server does not have) is the
+ *   last check's: with a key now, the key may have been put back since, so
+ *   the text asks for a check first and offers rotation if it fails again.
+ *   Without a key, the former key goes back. A damaged secret
+ *   (`secret_damaged`) gets the check and connecting again, never rotation.
  * @returns The sentence for a reason this client knows; else the server's
  *   message; null when the connection is connected.
  */
@@ -94,8 +94,10 @@ export function statusReasonText(
       return `${label} refused to renew the authorization: it was revoked. Authorize again.`;
     case 'key_unavailable':
       return encryptionAvailable === true
-        ? `At the last check, the server could not open the stored secrets with its encryption key (ORCH_ENVIRONMENT_KEY). If the key changed since, use Check now. If the check fails again and you have the key that sealed them before, ${ENCRYPTION_KEY_ROTATION_TEXT} Without that key, or if the secrets are damaged, remove this connection and connect it again. See apps/server/README.md, “Encryption key”.`
+        ? `At the last check, the server did not have the key that sealed the stored secrets (ORCH_ENVIRONMENT_KEY). If you put that key back since, use Check now. If the check fails again, ${ENCRYPTION_KEY_ROTATION_TEXT} Without that key, remove this connection and connect it again. See apps/server/README.md, “Encryption key”.`
         : `At the last check, the server could not open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT} Then use Check now.`;
+    case 'secret_damaged':
+      return 'At the last check, a stored secret did not open with the server’s key: it is damaged or does not belong to this connection. Use Check now to try again; if it fails again, remove this connection and connect it again.';
     case 'host_unavailable':
       return `${label} did not answer at the last check. The next successful check clears this.`;
     default:
@@ -119,6 +121,7 @@ export function reasonIsServerMessage(connection: SourceControlConnection): bool
     case 'credentials_rejected':
     case 'authorization_revoked':
     case 'key_unavailable':
+    case 'secret_damaged':
     case 'host_unavailable':
       return false;
     default:

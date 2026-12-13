@@ -26,7 +26,10 @@ import {
 } from '../git-host/git-host-provider.js';
 import type { SourceControlProviderKit } from '../source-control/source-control-kit.js';
 import type { SourceControlConnectionRecord } from '../source-control/source-control-records.js';
-import { SourceControlSecrets } from '../source-control/source-control-secrets.js';
+import {
+  SourceControlSecrets,
+  unreadableSecretStatus,
+} from '../source-control/source-control-secrets.js';
 import { GitHubAppClient, type GitHubAppInstallation } from './github-app-client.js';
 import { parseAppPrivateKey } from './github-app-key.js';
 import { GitHubGitHostProvider } from './github-git-host-provider.js';
@@ -348,10 +351,11 @@ export class GitHubSourceControlKit implements SourceControlProviderKit {
       };
     } catch (error) {
       if (error instanceof SealedValueError) {
+        const unreadable = unreadableSecretStatus(error);
         return {
           status: 'error',
-          statusReason: 'key_unavailable',
-          statusMessage: "The server cannot open the App's private key (ORCH_ENVIRONMENT_KEY)",
+          statusReason: unreadable.reason,
+          statusMessage: unreadable.message,
           details: null,
         };
       }

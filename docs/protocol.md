@@ -2332,7 +2332,8 @@ this is in the schemas yet: it is the naming rule a second VCS follows.
   | `action_required` | `authorization_required` | a registered GitLab application nobody authorized yet: authorize                                                                    |
   | `error`           | `credentials_rejected`   | the provider refuses the stored credentials (App deleted, key revoked; GitLab application deleted or secret renewed): connect again |
   | `error`           | `authorization_revoked`  | GitLab refused the refresh token (the user revoked the authorization): authorize again                                              |
-  | `error`           | `key_unavailable`        | the server cannot open the stored secrets (`ORCH_ENVIRONMENT_KEY` missing or another)                                               |
+  | `error`           | `key_unavailable`        | no key of the server sealed the stored secrets (`ORCH_ENVIRONMENT_KEY` missing or another)                                          |
+  | `error`           | `secret_damaged`         | the key that sealed a stored secret does not open it: damaged or moved; connect again                                               |
   | `error`           | `host_unavailable`       | the provider failed or did not answer at the last check; the next good check clears it                                              |
 
 - `details`: the provider-specific part, whose `provider` is the
@@ -2522,7 +2523,9 @@ and the server seals them again with the current key at start.
 Without a key the server stores no connection. It answers
 `encryption_key_missing`, and checks this before a flow starts, so GitHub is
 never asked to create an App whose key the server could not keep. A lost key
-puts the connections in `error` with `key_unavailable`.
+puts the connections in `error` with `key_unavailable`; a secret the right
+key does not open (damaged, or moved to another row) puts its connection in
+`error` with `secret_damaged`.
 
 Each secret is registered with the redactor when the provider returns it,
 before anything else sees it. It is registered again when the server opens

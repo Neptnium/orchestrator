@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  NO_ENVIRONMENT_KEYS,
   openFor,
   openValue,
   readEnvironmentKeys,
@@ -12,6 +13,7 @@ import {
   openConnectionSecret,
   sealConnectionSecret,
   secretRedactionParts,
+  unreadableSecretStatus,
 } from './source-control-secrets.js';
 
 const keyText = (): string => randomBytes(32).toString('base64');
@@ -79,5 +81,46 @@ describe('source control secrets', () => {
     expect(parts).toContain('MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun');
     expect(parts.slice(2).some((part) => part.startsWith('-----'))).toBe(false);
     expect(secretRedactionParts('one-line-secret')).toEqual(['one-line-secret', 'one-line-secret']);
+  });
+});
+
+describe('a secret that does not open', () => {
+  const keyText = (): string => randomBytes(32).toString('base64');
+  const connectionId = randomUUID();
+
+  it('is key_unavailable when no key of the server sealed it, secret_damaged when the right key does not authenticate it', () => {
+    const sealer = readEnvironmentKeys(keyText(), undefined);
+    if (sealer.current === null) throw new Error('No key');
+    const stored = sealConnectionSecret(sealer.current, connectionId, 'private_key', 'pem-text');
+
+    // Another key (or none): only the key that sealed it opens it.
+    for (const keys of [readEnvironmentKeys(keyText(), undefined), NO_ENVIRONMENT_KEYS]) {
+      let other: unknown;
+      try {
+        openConnectionSecret(keys, connectionId, 'private_key', stored);
+      } catch (error) {
+        other = error;
+      }
+      expect(other).toBeInstanceOf(SealedValueError);
+      expect((other as SealedValueError).reason).toBe('unknown_key');
+      expect(unreadableSecretStatus(other as SealedValueError)).toEqual({
+        reason: 'key_unavailable',
+        message:
+          'The stored secrets were sealed with a key this server does not have (ORCH_ENVIRONMENT_KEY)',
+      });
+    }
+
+    // The right key, but the secret was moved to another name: damaged.
+    let moved: unknown;
+    try {
+      openConnectionSecret(sealer, connectionId, 'application_secret', stored);
+    } catch (error) {
+      moved = error;
+    }
+    expect((moved as SealedValueError).reason).toBe('damaged');
+    expect(unreadableSecretStatus(moved as SealedValueError)).toEqual({
+      reason: 'secret_damaged',
+      message: 'A stored secret is damaged or does not belong to this connection',
+    });
   });
 });
