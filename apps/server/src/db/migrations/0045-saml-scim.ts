@@ -51,6 +51,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create table scim_settings (
       organization_id uuid primary key references organizations(id) on delete cascade,
       credential_hash text,
+      allowed_domains text[] not null default '{}',
       role_mappings jsonb not null default '[]'
     );
     create table scim_users (

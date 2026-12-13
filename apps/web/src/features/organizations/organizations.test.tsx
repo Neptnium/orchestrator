@@ -31,7 +31,7 @@ import {
   team,
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
-import { json } from '../../../test/fixtures/v2/responses';
+import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
 
 const general = '/settings/organization';
@@ -210,12 +210,45 @@ describe('organization switcher and settings', () => {
         return undefined;
       },
     });
+    const domains = await waitFor(() =>
+      field<HTMLInputElement>('Allowed provisioning email domains'),
+    );
+    expect(domains.readOnly).toBe(true);
+    expect(named('button', 'Save domains')).toBeNull();
     click(await waitFor(() => named<HTMLButtonElement>('button', 'Generate credential')));
     click(confirmation('Generate'));
     await waitFor(() => hasText(issued));
     click(button('Hide credential'));
     expect(hasText(issued)).toBe(false);
     await waitFor(() => named('button', 'Rotate credential'));
+  });
+
+  it('saves normalized provisioning domains as an instance administrator', async () => {
+    const settings = scimSettingsPath(team.id);
+    const path = `${settings}/allowed-domains`;
+    const { requests } = await renderApp({
+      route: `${general}/provisioning`,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: ({ pathname, method }) => {
+        if (pathname === settings) {
+          return json(200, {
+            enabled: false,
+            url: 'https://app.example.com/scim',
+            roleMappings: [],
+            allowedDomains: [],
+          });
+        }
+        if (pathname === path && method === 'PUT') return noContent();
+        return undefined;
+      },
+    });
+    const domains = await waitFor(() =>
+      field<HTMLInputElement>('Allowed provisioning email domains'),
+    );
+    typeInto(domains, 'Example.com, example.org');
+    click(button('Save domains'));
+    await waitFor(() => requests.some((request) => request.path === path));
+    expect(requests).toContainEqual({ method: 'PUT', path, body: ['example.com', 'example.org'] });
   });
 
   it('gives viewers read-only organization settings on mobile', async () => {

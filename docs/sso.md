@@ -292,7 +292,8 @@ belong to that organization, and cannot sign in the instance administrator.
 New accounts in an allowed domain join the selected organization as members.
 Instance-wide providers enroll new accounts in the default organization.
 When SCIM should control onboarding and roles, leave the SAML allowed
-domains empty and provision users before they sign in.
+domains empty, have an instance admin approve the organization's SCIM email
+domains, and provision users before they sign in.
 
 ## SCIM 2.0
 
@@ -300,6 +301,12 @@ In **Organization settings → Provisioning**, an organization owner or
 instance admin can copy the SCIM service URL and generate its bearer token.
 Copy the token into the IdP before closing the page. The server stores its
 digest. Rotating or revoking a token takes effect immediately.
+
+An instance administrator sets the allowed email domains on the same
+Provisioning page before the directory syncs users. The list is empty by
+default. User creation or an email change requires an exact match for the
+account email domain. Removing a domain blocks new claims in that domain.
+Existing users can still be deactivated or deleted.
 
 Set the IdP’s matching attribute to `userName` or `externalId`. For each user
 send an email as `userName`, or supply it in `emails`. SCIM creates and

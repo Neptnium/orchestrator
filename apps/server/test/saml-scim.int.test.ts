@@ -237,8 +237,65 @@ it('binds login to its starting browser and accepts each verified assertion ID o
   expect(replay.headers.get('location')).toContain('sso_error=state_used');
 });
 
+it('allows SCIM email claims only in domains set by the instance admin', async () => {
+  const org = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+    name: 'Domain policy',
+  });
+  const settings = scimSettingsPath(org.id);
+  const owner = await test.other.json<Me>('GET', '/api/auth/me');
+  await test.db
+    .insertInto('organization_members')
+    .values({
+      organization_id: org.id,
+      user_id: owner.id,
+      role: 'owner',
+    })
+    .execute();
+  const { token } = await test.other.json<{ token: string }>('POST', `${settings}/credential`);
+  const directory = new ScimClient(org.id, token);
+  const refused = async (response: Response) => {
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ status: '400', scimType: 'invalidValue' });
+  };
+
+  await refused(await directory.request('POST', '/Users', { userName: 'first@example.com' }));
+  expect(
+    (await test.other.request('PUT', `${settings}/allowed-domains`, ['outside.example'])).status,
+  ).toBe(403);
+  expect(
+    (await test.api.request('PUT', `${settings}/allowed-domains`, ['example.com'])).status,
+  ).toBe(204);
+  await refused(
+    await directory.request('POST', '/Users', { userName: 'executive@outside.example' }),
+  );
+
+  const id = await directory.create('/Users', { userName: 'first@example.com' });
+  await refused(
+    await directory.request('PUT', `/Users/${id}`, { userName: 'executive@outside.example' }),
+  );
+  await refused(
+    await directory.patch(`/Users/${id}`, {
+      op: 'replace',
+      path: 'emails',
+      value: [{ value: 'executive@outside.example', primary: true }],
+    }),
+  );
+  expect(await (await directory.request('GET', `/Users/${id}`)).json()).toMatchObject({
+    userName: 'first@example.com',
+    emails: [{ value: 'first@example.com' }],
+  });
+
+  expect((await test.api.request('PUT', `${settings}/allowed-domains`, [])).status).toBe(204);
+  expect(
+    (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: false })).status,
+  ).toBe(200);
+});
+
 it('provisions and deprovisions an organization directory with revocation, role mapping and audit', async () => {
   const settings = scimSettingsPath(organization.id);
+  expect(
+    (await test.api.request('PUT', `${settings}/allowed-domains`, ['example.com'])).status,
+  ).toBe(204);
   expect((await test.other.request('POST', `${settings}/credential`)).status).toBe(404);
   const { token } = await test.api.json<{ token: string }>('POST', `${settings}/credential`);
   const stored = await test.db

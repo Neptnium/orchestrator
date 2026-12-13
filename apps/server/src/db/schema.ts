@@ -593,6 +593,7 @@ export interface SamlAssertionsTable {
 export interface ScimSettingsTable {
   organization_id: string;
   credential_hash: string | null;
+  allowed_domains: Generated<string[]>;
   role_mappings: ColumnType<
     { displayName: string; role: Exclude<OrganizationRole, 'owner'> }[],
     string | undefined,

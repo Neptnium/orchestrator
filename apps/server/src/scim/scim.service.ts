@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { type AuditAction, type Me, type OrganizationRole } from '@app/protocol';
+import { emailDomain, type AuditAction, type Me, type OrganizationRole } from '@app/protocol';
 import { sql, type Selectable } from 'kysely';
 import {
   ANONYMOUS_ACTOR,
@@ -38,7 +38,13 @@ export interface ScimRequestScope {
   origin: AuditOrigin;
   authorization?: string;
 }
-type Directory = { tx: Tx; scope: ScimRequestScope; mappings: Mappings; stops: Stop[] };
+type Directory = {
+  tx: Tx;
+  scope: ScimRequestScope;
+  mappings: Mappings;
+  allowedDomains: string[];
+  stops: Stop[];
+};
 /** HTTP verbs for SCIM writes. */
 export type ScimMutation = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -165,7 +171,7 @@ export class ScimService {
   /**
    * Reads the provisioning settings without access to the bearer credential.
    * @param organizationId - Organization named in the service URL.
-   * @returns Credential status and group role mappings.
+   * @returns Credential status, group role mappings and allowed email domains.
    */
   async settings(organizationId: string) {
     const row = await this.db
@@ -173,7 +179,11 @@ export class ScimService {
       .selectAll()
       .where('organization_id', '=', organizationId)
       .executeTakeFirst();
-    return { enabled: row?.credential_hash != null, roleMappings: row?.role_mappings ?? [] };
+    return {
+      enabled: row?.credential_hash != null,
+      roleMappings: row?.role_mappings ?? [],
+      allowedDomains: row?.allowed_domains ?? [],
+    };
   }
 
   /**
@@ -239,6 +249,35 @@ export class ScimService {
         target: { kind: 'provisioning', id: organizationId },
         outcome: 'success',
         metadata: { mappingCount: mappings.length },
+      });
+    });
+  }
+
+  /**
+   * Sets the email domains the directory may claim, atomically with its audit event.
+   * @param scope - Directory and audit context.
+   * @param user - Authenticated instance administrator.
+   * @param domains - Exact email domains approved for the organization.
+   */
+  async setAllowedDomains(scope: ScimRequestScope, user: Me, domains: string[]) {
+    requireAction({ instanceAdmin: user.admin === true, role: null }, 'instance.sso.manage');
+    const { organizationId } = scope;
+    await this.db.transaction().execute(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      const values = { allowed_domains: domains };
+      await tx
+        .insertInto('scim_settings')
+        .values({ organization_id: organizationId, credential_hash: null, ...values })
+        .onConflict((conflict) => conflict.column('organization_id').doUpdateSet(values))
+        .execute();
+      await this.audit.recordIn(tx, {
+        action: 'scim.domains_update',
+        actor: userActor(user),
+        origin: scope.origin,
+        organizationId,
+        target: { kind: 'provisioning', id: organizationId },
+        outcome: 'success',
+        metadata: { allowedDomains: domains },
       });
     });
   }
@@ -411,7 +450,7 @@ export class ScimService {
         if (!token) throw new ScimError(401, 'Invalid provisioning credential');
         const lookup = tx
           .selectFrom('scim_settings')
-          .select('role_mappings')
+          .select(['role_mappings', 'allowed_domains'])
           .where('organization_id', '=', scope.organizationId)
           .where('credential_hash', '=', hashToken(token));
         // Follow the settings update's organization-before-credential lock order.
@@ -428,7 +467,13 @@ export class ScimService {
         }
         const settings = await (write ? lookup.forUpdate() : lookup.forShare()).executeTakeFirst();
         if (!settings) throw new ScimError(401, 'Invalid provisioning credential');
-        return operation({ tx, scope, mappings: settings.role_mappings, stops });
+        return operation({
+          tx,
+          scope,
+          mappings: settings.role_mappings,
+          allowedDomains: settings.allowed_domains,
+          stops,
+        });
       });
       for (const stop of stops) this.sessions.notifyStopping(stop.sessionId, stop.sandboxId);
       return result;
@@ -473,6 +518,12 @@ export class ScimService {
     );
     if (method === 'PUT' && before?.active === false && !Object.hasOwn(body as object, 'active'))
       input.active = false;
+    if (
+      previous?.email !== input.email &&
+      !directory.allowedDomains.includes(emailDomain(input.email))
+    ) {
+      throw new ScimError(400, 'Email domain is not approved for this directory', 'invalidValue');
+    }
     await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.sso.email.${input.email}`}, 0))`.execute(
       tx,
     );

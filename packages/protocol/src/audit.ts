@@ -131,6 +131,7 @@ export const AUDIT_ACTIONS = [
   'scim.credential_issue',
   'scim.credential_revoke',
   'scim.mappings_update',
+  'scim.domains_update',
   'scim.authentication_refused',
   'scim.user_create',
   'scim.user_update',

@@ -2076,7 +2076,8 @@ when a connection is removed ("Removing a connection").
 `ROUTE_ACCESS` lists SAML settings under `instance.sso.read` and
 `instance.sso.manage`. The provisioning settings resolve the organization
 from the path and check `provisioning.read` or `provisioning.manage`.
-Owners and the instance admin hold both actions. The SAML start and ACS,
+Owners and the instance admin hold both actions. Setting the directory’s
+allowed email domains requires `instance.sso.manage`. The SAML start and ACS,
 and the SCIM directory routes, use the `external_identity` resolver:
 the browser-bound SAML request or the SCIM bearer credential admits
 the request at the endpoint.
@@ -4130,18 +4131,19 @@ first account.
 Browser settings schemas and paths live in `packages/protocol/src/saml-scim.ts`.
 See [sso.md](sso.md) for identity provider setup and deprovisioning semantics.
 
-| Method and path                                         | Request and response                                                 |
-| ------------------------------------------------------- | -------------------------------------------------------------------- |
-| `GET /api/sso/saml`                                     | `SamlProvidersSchema`, including ACS URLs and audiences              |
-| `POST /api/sso/saml`                                    | `SamlProviderInputSchema`; 201 `SamlProviderSchema`                  |
-| `PUT /api/sso/saml/:id/metadata`                        | `SamlMetadataUpdateSchema`; 200 `SamlProviderSchema`                 |
-| `DELETE /api/sso/saml/:id`                              | 204                                                                  |
-| `POST /api/auth/saml/:slug/start`                       | `SsoStartRequest` → `SsoStart` and the SAML binding cookie           |
-| `POST /api/auth/saml/:slug/callback`                    | Form-encoded `SAMLResponse` and `RelayState` → 303 with login result |
-| `GET /api/organizations/:id/provisioning`               | `ScimSettingsSchema` with service URL, status and role mappings      |
-| `POST /api/organizations/:id/provisioning/credential`   | 201 `ScimCredentialSchema` with the credential this once             |
-| `DELETE /api/organizations/:id/provisioning/credential` | 204                                                                  |
-| `PUT /api/organizations/:id/provisioning/role-mappings` | `ScimRoleMappingsSchema`; 204                                        |
+| Method and path                                           | Request and response                                                                   |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `GET /api/sso/saml`                                       | `SamlProvidersSchema`, including ACS URLs and audiences                                |
+| `POST /api/sso/saml`                                      | `SamlProviderInputSchema`; 201 `SamlProviderSchema`                                    |
+| `PUT /api/sso/saml/:id/metadata`                          | `SamlMetadataUpdateSchema`; 200 `SamlProviderSchema`                                   |
+| `DELETE /api/sso/saml/:id`                                | 204                                                                                    |
+| `POST /api/auth/saml/:slug/start`                         | `SsoStartRequest` → `SsoStart` and the SAML binding cookie                             |
+| `POST /api/auth/saml/:slug/callback`                      | Form-encoded `SAMLResponse` and `RelayState` → 303 with login result                   |
+| `GET /api/organizations/:id/provisioning`                 | `ScimSettingsSchema` with service URL, status, role mappings and allowed email domains |
+| `POST /api/organizations/:id/provisioning/credential`     | 201 `ScimCredentialSchema` with the credential this once                               |
+| `DELETE /api/organizations/:id/provisioning/credential`   | 204                                                                                    |
+| `PUT /api/organizations/:id/provisioning/role-mappings`   | `ScimRoleMappingsSchema`; 204                                                          |
+| `PUT /api/organizations/:id/provisioning/allowed-domains` | `SsoAllowedDomainsSchema`; 204                                                         |
 
 `GET /api/auth/sso` includes a `saml: true` flag on SAML login options.
 A SAML provider's ACS URL is also the SP entity ID and assertion audience.
@@ -4161,6 +4163,11 @@ and POST (201 and Location), plus GET, PUT, PATCH and DELETE (204) at
 User `userName` or `emails.value`, or Group `displayName`, and the one-based
 `startIndex` and `count` (maximum 200 per page).
 
+SCIM rejects a new account or a change to an existing account's email with
+400 `invalidValue` unless the resulting email has an exact domain approved
+by the instance admin for this organization. An empty list blocks all new
+email claims.
+
 User writes accept `userName`, `externalId`, `displayName`, basic `name`
 fields, `emails` and boolean `active`. Groups have `displayName`,
 `externalId` and direct User `members`. `PatchOp` applies add, replace and
@@ -4171,7 +4178,7 @@ refused. Bulk operations, nested groups, sorting and ETags are unsupported.
 Security-relevant SAML settings and provisioning mutations are recorded in
 `audit_events`. SAML logins use `auth.login` with the method and outcome.
 SAML provider settings use `saml.provider_*`. Provisioning uses `scim.*`
-for credential, role mapping, user and group changes and credential
+for credential, role mapping, email domain, user and group changes and credential
 refusals. The SCIM credential is never included in the audit log.
 
 ## Git credentials

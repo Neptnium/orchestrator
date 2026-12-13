@@ -1733,6 +1733,13 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'provisioning.manage',
     'new',
   ),
+  route(
+    'PUT',
+    '/api/organizations/:id/provisioning/allowed-domains',
+    'instance',
+    'instance.sso.manage',
+    'new',
+  ),
   route('GET', '/api/scim/v2/:id/ServiceProviderConfig', 'external_identity', null, 'new'),
   route('GET', '/api/scim/v2/:id/:kind', 'external_identity', null, 'new'),
   route('POST', '/api/scim/v2/:id/:kind', 'external_identity', null, 'new'),

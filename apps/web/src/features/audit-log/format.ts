@@ -97,6 +97,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'scim.credential_issue': 'Provisioning credential issued',
   'scim.credential_revoke': 'Provisioning credential revoked',
   'scim.mappings_update': 'Provisioning role mappings updated',
+  'scim.domains_update': 'Provisioning email domains updated',
   'scim.authentication_refused': 'Provisioning credential refused',
   'scim.user_create': 'Directory user created',
   'scim.user_update': 'Directory user updated',

@@ -1,8 +1,10 @@
 import {
+  isAllowed,
   scimSettingsPath,
   ScimCredentialSchema,
   ScimRoleMappingsSchema,
   ScimSettingsSchema,
+  SsoAllowedDomainsSchema,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -27,10 +29,15 @@ type Draft = Mapping & { key: number };
 export function Provisioning({ organization, actor }: OrganizationSettingsProps) {
   const reason = actionReason(actor, 'provisioning.manage');
   if (reason !== null) return <FieldMessage tone="note">{reason}</FieldMessage>;
-  return <ProvisioningControls id={organization.id} />;
+  return (
+    <ProvisioningControls
+      id={organization.id}
+      canSetDomains={isAllowed(actor, 'instance.sso.manage')}
+    />
+  );
 }
 
-function ProvisioningControls({ id }: { id: string }) {
+function ProvisioningControls({ id, canSetDomains }: { id: string; canSetDomains: boolean }) {
   const client = useQueryClient();
   const path = scimSettingsPath(id);
   const credentialPath = `${path}/credential`;
@@ -64,7 +71,7 @@ function ProvisioningControls({ id }: { id: string }) {
   };
   if (settings.isError) return <FieldMessage>{errorMessage(settings.error)}</FieldMessage>;
   if (!settings.data) return <p role="status">Loading provisioning settings…</p>;
-  const { enabled, url, roleMappings } = settings.data;
+  const { enabled, url, roleMappings, allowedDomains } = settings.data;
   const confirm = (kind: 'issue' | 'revoke') => {
     setError(null);
     setOperation(kind);
@@ -122,6 +129,14 @@ function ProvisioningControls({ id }: { id: string }) {
           </Notice>
         )}
       </section>
+      <AllowedDomains
+        domains={allowedDomains}
+        canEdit={canSetDomains}
+        save={async (domains) => {
+          await apiVoid('PUT', `${path}/allowed-domains`, domains);
+          await client.invalidateQueries({ queryKey });
+        }}
+      />
       <RoleMappings
         mappings={roleMappings}
         save={async (mappings) => {
@@ -155,6 +170,71 @@ function ProvisioningControls({ id }: { id: string }) {
         }}
       />
     </>
+  );
+}
+
+function AllowedDomains({
+  domains,
+  canEdit,
+  save,
+}: {
+  domains: string[];
+  canEdit: boolean;
+  save: (domains: string[]) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const change = useMutation({
+    mutationFn: save,
+    onSuccess: () => {
+      setDraft(null);
+    },
+  });
+  return (
+    <form
+      className="flex flex-col items-start gap-3 border-b border-line pb-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!canEdit || draft === null) return;
+        const parsed = SsoAllowedDomainsSchema.safeParse(
+          draft
+            .split(',')
+            .map((domain) => domain.trim())
+            .filter(Boolean),
+        );
+        setInvalid(
+          parsed.success ? null : (parsed.error.issues[0]?.message ?? 'Enter valid email domains.'),
+        );
+        if (parsed.success) change.mutate(parsed.data);
+      }}
+    >
+      <TextField
+        label="Allowed provisioning email domains"
+        className="w-full max-w-[440px]"
+        value={draft ?? domains.join(', ')}
+        placeholder="example.com, example.org"
+        readOnly={!canEdit}
+        disabled={change.isPending}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setInvalid(null);
+        }}
+      />
+      <p className="m-0 text-secondary text-ink-2">
+        An instance administrator approves the exact domains SCIM may use to create accounts or
+        change their email addresses.
+      </p>
+      {domains.length === 0 && (
+        <p className="m-0 text-secondary text-ink-2">No email domains are approved.</p>
+      )}
+      {canEdit && (
+        <Button type="submit" disabled={draft === null || change.isPending}>
+          {change.isPending ? 'Saving…' : 'Save domains'}
+        </Button>
+      )}
+      {invalid !== null && <FieldMessage>{invalid}</FieldMessage>}
+      {change.isError && <FieldMessage>{errorMessage(change.error)}</FieldMessage>}
+    </form>
   );
 }
 

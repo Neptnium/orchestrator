@@ -13,7 +13,13 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
-import { IdSchema, scimPath, ScimRoleMappingsSchema, type Me } from '@app/protocol';
+import {
+  IdSchema,
+  scimPath,
+  ScimRoleMappingsSchema,
+  SsoAllowedDomainsSchema,
+  type Me,
+} from '@app/protocol';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
@@ -145,6 +151,27 @@ export class ScimSettingsController {
       scope(request, resourceId(id), this.config, this.audit),
       user,
       parseInput(ScimRoleMappingsSchema, body),
+    );
+  }
+  /**
+   * Sets the organization's provisioning email domains.
+   * @param id - Organization UUID.
+   * @param user - Authenticated instance administrator.
+   * @param request - HTTP request and audit context.
+   * @param body - List of exact email domains.
+   */
+  @Put('allowed-domains')
+  @HttpCode(204)
+  async domains(
+    @Param('id') id: string,
+    @CurrentUser() user: Me,
+    @Req() request: Request,
+    @Body() body: unknown,
+  ) {
+    await this.scim.setAllowedDomains(
+      scope(request, resourceId(id), this.config, this.audit),
+      user,
+      parseInput(SsoAllowedDomainsSchema, body),
     );
   }
 }

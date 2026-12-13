@@ -61,6 +61,7 @@ export const ScimSettingsSchema = z.object({
   enabled: z.boolean(),
   url: z.url(),
   roleMappings: ScimRoleMappingsSchema,
+  allowedDomains: SsoAllowedDomainsSchema.default([]),
 });
 
 /** A successful issue/rotation response, the sole disclosure of the credential. */
