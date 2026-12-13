@@ -29,6 +29,11 @@ import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
+import { ChatDeliveryService } from './notifications/chat-delivery.service.js';
+import {
+  ChatDestinationsService,
+  SLACK_INTERACTIONS_PATH,
+} from './notifications/chat-destinations.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
 import { httpObservability } from './observability/http-observability.js';
@@ -133,12 +138,13 @@ export async function startServer(
   serveWebApp(app, config.webDist, logger);
   const parseJson = jsonBodyParser();
   app.use((req: Request, res: Response, next: NextFunction) => {
-    // File uploads and the signed GitHub webhook both need the original bytes.
+    // File uploads and signed webhooks need the original bytes.
     if (
       req.method === 'POST' &&
-      /^\/api\/(?:attachments|webhooks\/github(?:\/[^/]+)?|runner\/sessions\/[^/]+\/artifacts)\/?$/i.test(
-        req.path,
-      )
+      (req.path.toLowerCase().replace(/\/$/, '') === SLACK_INTERACTIONS_PATH ||
+        /^\/api\/(?:attachments|webhooks\/github(?:\/[^/]+)?|runner\/sessions\/[^/]+\/artifacts)\/?$/i.test(
+          req.path,
+        ))
     )
       next();
     else parseJson(req, res, next);
@@ -151,11 +157,13 @@ export async function startServer(
   await app.get(SourceControlSecrets).start();
   await app.get(AgentAccountsService).start();
   await app.get(EgressService).start();
+  await app.get(ChatDestinationsService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();
   await app.get(NotificationsService).start();
   await app.get(PushService).start();
+  await app.get(ChatDeliveryService).start();
   await app.get(AttachmentRetentionService).start();
   await app.get(AuditService).start();
   const sandboxTokens = app.get(GitLabTokenRevocations);

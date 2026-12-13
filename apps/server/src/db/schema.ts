@@ -226,6 +226,8 @@ export interface RunnerCommandsTable {
   acked_at: NullableTimestamp;
   /** When the gateway first reserved a pull request automation prompt for delivery. */
   first_dispatched_at: NullableTimestamp;
+  /** Event seq a permission answer addresses. Null on legacy answers and other commands. */
+  permission_request_seq: ColumnType<number | null, number | undefined, never>;
 }
 
 /** Latest model catalog received for each user and driver. */

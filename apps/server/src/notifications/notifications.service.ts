@@ -27,6 +27,7 @@ import type { SessionRow } from '../db/schema.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { WorkerPermissionWait } from '../orchestrator/worker-notifications.js';
+import { ChatDeliveryService } from './chat-delivery.service.js';
 import type { NotificationTables } from './notification-tables.js';
 import { prunePushSubscriptions } from './push-subscriptions.js';
 
@@ -61,6 +62,7 @@ export class NotificationsService {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(ChatDeliveryService) private readonly chat: ChatDeliveryService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(LOGGER) logger: JsonLogger,
@@ -543,6 +545,7 @@ export class NotificationsService {
           .offset(MAX_STORED_NOTIFICATIONS),
       )
       .execute();
+    await this.chat.queue(tx, row);
     if (this.config.push.encryptionKey !== null) {
       // SEC-09: a user still above the cap (an upgrade, a lowered setting).
       await prunePushSubscriptions(tx, userId, this.config.push.maxSubscriptionsPerUser);

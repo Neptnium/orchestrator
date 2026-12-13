@@ -17,6 +17,8 @@ import { withShortLivedClient } from '../db/short-lived-client.js';
 export interface JobPayloads {
   /** Send a notification to one specific version of a browser subscription. */
   'notifications.push': { notificationId: string; subscriptionId: string; revision: string };
+  /** Send a notification to one version of an external chat destination. */
+  'notifications.chat': { notificationId: string; destinationId: string };
   /** Repair notification counts above the retention limit. */
   'notifications.retain': Record<string, never>;
   /** Create and start the container of a sandbox. */
@@ -92,6 +94,7 @@ const QUEUES: Record<
   { retryLimit: number; expireInSeconds: number; retryDelay?: number; retryDelayMax?: number }
 > = {
   'notifications.push': { retryLimit: 4, expireInSeconds: 30 },
+  'notifications.chat': { retryLimit: 4, expireInSeconds: 30 },
   'notifications.retain': { retryLimit: 3, expireInSeconds: 120 },
   'automation.run': { retryLimit: 5, expireInSeconds: 30 },
   'automation.launch': { retryLimit: 5, expireInSeconds: 30 },

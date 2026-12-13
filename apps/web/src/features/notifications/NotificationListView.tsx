@@ -327,6 +327,13 @@ export function NotificationListView({
           </div>
         )}
       </div>
+      <Link
+        to="/settings/notifications"
+        onClick={close}
+        className="hov shrink-0 border-t border-line px-[18px] py-2 text-secondary text-ink-2 no-underline"
+      >
+        Slack and Teams settings
+      </Link>
       <PushSettings />
     </div>
   );

@@ -95,9 +95,15 @@ export class CommandsService {
    * @param db - Connection or transaction.
    * @param sandboxId - Sandbox whose runner receives the command.
    * @param body - Command without id.
+   * @param permissionRequestSeq - Event seq for a permission answer.
    * @returns The stored command, with its new id.
    */
-  async enqueue(db: DbOrTx, sandboxId: string, body: NewRunnerCommand): Promise<RunnerCommand> {
+  async enqueue(
+    db: DbOrTx,
+    sandboxId: string,
+    body: NewRunnerCommand,
+    permissionRequestSeq?: number,
+  ): Promise<RunnerCommand> {
     const command = { ...body, commandId: randomUUID() } as RunnerCommand;
     await db
       .insertInto('runner_commands')
@@ -109,6 +115,7 @@ export class CommandsService {
         command: JSON.stringify(command),
         error: null,
         acked_at: null,
+        permission_request_seq: permissionRequestSeq,
       })
       .execute();
     return command;

@@ -52,6 +52,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { Database, ProjectRow } from '../db/schema.js';
 import { EventLogService } from '../events/event-log.service.js';
+import { openSessionPermissions } from '../events/pending-permissions.js';
 import { BlobCleanupService } from '../jobs/blob-cleanup.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -60,7 +61,7 @@ import { ProjectSettingsService } from '../project-settings/project-settings.ser
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
-import { CommandsService } from './commands.service.js';
+import { CommandsService, type NewRunnerCommand } from './commands.service.js';
 import { driverAvailabilityFor, sandboxImageForDriver } from './drivers.js';
 import { toSessionDetail, toSessionSummary } from './mappers.js';
 import { selectSessions, type SessionSummaryRow } from './session-query.js';
@@ -772,6 +773,7 @@ export class SessionsService {
    * @param sessionId - Session id.
    * @param requestId - Id from the `permission.requested` event.
    * @param answer - Validated answer.
+   * @param external - If called from Slack, the exact request and its authorization check.
    * @returns The command id, and the decision and option it queued (an
    *   answer without an option can fall back to the other decision when the
    *   request offers none for it).
@@ -782,37 +784,66 @@ export class SessionsService {
     sessionId: string,
     requestId: string,
     answer: z.output<typeof PermissionAnswerRequestSchema>,
+    external?: { requestSeq: number; authorize: (tx: Tx) => Promise<void> },
   ): Promise<PermissionAnswerQueued> {
     const session = await this.requireAcceptingInput(actor, sessionId);
-    const events = await this.db
-      .selectFrom('session_events')
-      .select(['type', 'payload'])
-      .where('session_id', '=', sessionId)
-      .where('type', 'in', ['permission.requested', 'permission.resolved'])
-      .where(sql<string>`payload->>'requestId'`, '=', requestId)
-      .execute();
-    const request = events.find((e) => e.type === 'permission.requested')?.payload as
-      EventPayload<'permission.requested'> | undefined;
-    if (request === undefined) throw new NotFoundException('Unknown permission request');
-    if (events.some((e) => e.type === 'permission.resolved')) {
-      throw new ConflictException('Permission request already answered');
-    }
-    // One authoritative choice: an explicit option must exist and agree with
-    // the decision. A contradictory answer is refused, never forwarded.
-    const choice = choosePermissionOption(request.options, answer.decision, answer.optionId);
-    if (choice.mismatch && answer.optionId !== null) {
-      throw new ConflictException(
-        'The option is unknown or contradicts the decision for this permission request',
-      );
-    }
-    const accepted = await this.send(session, {
-      kind: 'session.permission',
-      sessionId,
-      requestId,
-      decision: choice.decision,
-      optionId: choice.optionId,
+    let queued: Omit<PermissionAnswerQueued, 'accepted'> | undefined;
+    const accepted = await this.send(session, async (tx, lastSeq) => {
+      await external?.authorize(tx);
+      let requests = tx
+        .selectFrom('session_events')
+        .select(['seq', 'payload'])
+        .where('session_id', '=', sessionId)
+        .where('type', '=', 'permission.requested')
+        .where(sql<string>`payload->>'requestId'`, '=', requestId);
+      if (external !== undefined) requests = requests.where('seq', '=', external.requestSeq);
+      const event = await requests.orderBy('seq', 'desc').executeTakeFirst();
+      if (event === undefined) throw new NotFoundException('Unknown permission request');
+      const request = event.payload as EventPayload<'permission.requested'>;
+      const open = await openSessionPermissions(tx, sessionId, lastSeq);
+      if (open.get(JSON.stringify([request.turnId, requestId])) !== event.seq) {
+        throw new ConflictException('Permission request is no longer pending');
+      }
+      const previous = await tx
+        .selectFrom('runner_commands')
+        .select('id')
+        .where('session_id', '=', sessionId)
+        .where('kind', '=', 'session.permission')
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('permission_request_seq', '=', event.seq), eb('status', '<>', 'rejected')]),
+            // Answers queued by earlier servers do not have an event anchor.
+            eb.and([
+              eb('permission_request_seq', 'is', null),
+              eb('status', '=', 'pending'),
+              eb(sql<string>`command->>'requestId'`, '=', requestId),
+            ]),
+          ]),
+        )
+        .executeTakeFirst();
+      if (previous !== undefined)
+        throw new ConflictException('Permission request already answered');
+      const choice = choosePermissionOption(request.options, answer.decision, answer.optionId);
+      if (choice.mismatch && answer.optionId !== null) {
+        throw new ConflictException(
+          'The option is unknown or contradicts the decision for this permission request',
+        );
+      }
+      queued = { decision: choice.decision, optionId: choice.optionId };
+      return {
+        body: {
+          kind: 'session.permission',
+          sessionId,
+          requestId,
+          decision: choice.decision,
+          optionId: choice.optionId,
+        },
+        requestSeq: event.seq,
+      };
     });
-    return { accepted, decision: choice.decision, optionId: choice.optionId };
+    // send() ran the callback, which recorded the choice, or threw.
+    if (queued === undefined) throw new Error('Permission answer was not queued');
+    return { accepted, ...queued };
   }
 
   /**
@@ -1090,7 +1121,9 @@ export class SessionsService {
 
   private async send(
     session: SessionSummaryRow,
-    body: Parameters<CommandsService['enqueue']>[2],
+    input:
+      | NewRunnerCommand
+      | ((tx: Tx, lastSeq: number) => Promise<{ body: NewRunnerCommand; requestSeq: number }>),
   ): Promise<CommandAccepted> {
     const sandboxId = session.sandbox_id;
     if (sandboxId === null) throw new ConflictException('Session has no sandbox');
@@ -1104,21 +1137,23 @@ export class SessionsService {
         .executeTakeFirst();
       const current = await tx
         .selectFrom('sessions')
-        .select(['status', 'sandbox_id'])
+        .select(['status', 'sandbox_id', 'last_seq'])
         .where('id', '=', session.id)
         .forUpdate()
         .executeTakeFirst();
       if (current === undefined) throw new NotFoundException('Session not found');
       if (current.sandbox_id !== sandboxId) throw new ConflictException('Session sandbox changed');
       const allowed =
-        body.kind === 'session.cancel'
+        typeof input !== 'function' && input.kind === 'session.cancel'
           ? current.status === 'running' || current.status === 'waiting_permission'
           : (ACCEPTS_INPUT as readonly string[]).includes(current.status);
       if (!allowed) throw new ConflictException(`Session is ${current.status}`);
       if (await this.commands.findDetach(tx, session.id)) {
         throw new ConflictException('Session is stopping');
       }
-      return this.commands.enqueue(tx, sandboxId, body);
+      if (typeof input !== 'function') return this.commands.enqueue(tx, sandboxId, input);
+      const { body, requestSeq } = await input(tx, current.last_seq);
+      return this.commands.enqueue(tx, sandboxId, body, requestSeq);
     });
     this.commands.notify(sandboxId);
     return { commandId: command.commandId, mayBeCancelledOnStop: true };

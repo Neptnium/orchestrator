@@ -9,7 +9,14 @@ import { defaultStringifySearch } from '@tanstack/react-router';
  */
 
 /** Tabs of the modal, in the order of its navigation. */
-export const SETTINGS_TABS = ['general', 'agents', 'scripts', 'environment', 'cues'] as const;
+export const SETTINGS_TABS = [
+  'general',
+  'agents',
+  'scripts',
+  'environment',
+  'cues',
+  'notifications',
+] as const;
 
 /** A tab of the modal. */
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
@@ -21,6 +28,7 @@ export const SETTINGS_TAB_LABELS: Readonly<Record<SettingsTab, string>> = {
   scripts: 'Scripts',
   environment: 'Environment',
   cues: 'Cues',
+  notifications: 'Notifications',
 };
 
 /** Search parameter holding the id of the project whose settings are open. */
