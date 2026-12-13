@@ -33,8 +33,13 @@ const MAX_HOOKS = 10;
 const PURPOSE = 'outgoing_webhooks';
 
 type HookRow = Selectable<ProjectWebhooksTable>;
-type HookCredentials = { url: string; secret: string };
-type SealedConfig = Pick<HookRow, 'id' | 'project_id' | 'sealed_config' | 'key_id'>;
+/** Decrypted receiver URL and signing secret used only for delivery or rotation. */
+export interface WebhookCredentials {
+  /** The full HTTP(S) destination URL. */
+  url: string;
+  /** Shared HMAC signing secret. */
+  secret: string;
+}
 
 function configAad(row: Pick<HookRow, 'id' | 'project_id'>): string {
   return `${row.project_id}\0${row.id}`;
@@ -47,13 +52,16 @@ function configAad(row: Pick<HookRow, 'id' | 'project_id'>): string {
  * @returns Destination and secret for this hook.
  * @throws SealedValueError if the encrypted configuration is unavailable.
  */
-export function openWebhookConfig(keys: EnvironmentKeys, row: SealedConfig): HookCredentials {
+export function openWebhookConfig(
+  keys: EnvironmentKeys,
+  row: Pick<Selectable<ProjectWebhooksTable>, 'id' | 'project_id' | 'sealed_config' | 'key_id'>,
+): WebhookCredentials {
   return JSON.parse(
     openFor(PURPOSE, keys, configAad(row), {
       sealed: row.sealed_config,
       keyId: row.key_id,
     }),
-  ) as HookCredentials;
+  ) as WebhookCredentials;
 }
 
 function present(row: HookRow): ProjectWebhook {
@@ -308,7 +316,7 @@ export class WebhooksService {
 
   private seal(
     row: Pick<HookRow, 'id' | 'project_id'>,
-    credentials: HookCredentials,
+    credentials: WebhookCredentials,
     allowPrivate: boolean,
   ) {
     const key = this.config.environmentKeys.current;
