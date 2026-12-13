@@ -54,6 +54,17 @@ export default [
         hover: 'ol[aria-label="Runs"] li:first-child',
       },
       {
+        name: 'automation-event-editor',
+        route: '/automations',
+        clicks: ['button[aria-label="Edit Fix failing CI"]'],
+      },
+      {
+        name: 'automation-event-history',
+        route: '/automations',
+        clicks: ['button[aria-label="Run history: Fix failing CI"]'],
+        hover: 'ol[aria-label="Runs"] li:first-child',
+      },
+      {
         name: 'automation-run-conflict',
         route: '/automations',
         clicks: ['button[aria-label="Run now: Check pending reviews"]'],

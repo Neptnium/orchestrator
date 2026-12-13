@@ -66,9 +66,11 @@ export default {
         const input = CreateAutomationRequestSchema.parse(body);
         const row = AutomationSchema.parse({
           ...input,
+          schedule: input.schedule ?? null,
+          event: input.event ?? null,
           id: fixtureId(60, 100 + records(options).length),
           projectId: project.id,
-          nextRunAt: input.enabled ? preview.nextRuns[0] : null,
+          nextRunAt: input.enabled && input.schedule !== undefined ? preview.nextRuns[0] : null,
           lastRun: null,
           createdAt: FIXTURE_NOW,
           updatedAt: FIXTURE_NOW,
@@ -82,16 +84,23 @@ export default {
       respond: ({ body }, options, [, id]) => {
         const row = records(options).find((row) => row.id === id);
         if (row === undefined) return error(404, 'Not Found', 'Automation not found');
+        const patch = UpdateAutomationRequestSchema.parse(body);
         const updated = {
           ...row,
-          ...UpdateAutomationRequestSchema.parse(body),
+          ...patch,
+          // A schedule and an event trigger replace each other.
+          ...(patch.event === undefined ? {} : { schedule: null }),
+          ...(patch.schedule === undefined ? {} : { event: null }),
           updatedAt: FIXTURE_NOW,
         };
         return json(
           200,
           AutomationSchema.parse({
             ...updated,
-            nextRunAt: updated.enabled ? (row.nextRunAt ?? preview.nextRuns[0]) : null,
+            nextRunAt:
+              updated.enabled && updated.schedule !== null
+                ? (row.nextRunAt ?? preview.nextRuns[0])
+                : null,
           }),
         );
       },

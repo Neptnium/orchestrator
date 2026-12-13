@@ -280,6 +280,121 @@ describe('Automations', () => {
     expect(hasText('Run stopped', queryByRole('dialog') ?? document.body)).toBe(true);
   });
 
+  it('creates an event automation with its filters, then switches it to a schedule', async () => {
+    let rows: Automation[] = [...automations];
+    const createdId = fixtureId(60, 98);
+    const createdPath = `/api/automations/${createdId}`;
+    const app = await renderApp({
+      route: '/automations',
+      respond: ({ pathname, method, body }) => {
+        if (pathname === '/api/automations' && method === 'GET') return json(200, rows);
+        if (pathname === createPath && method === 'POST') {
+          const input = CreateAutomationRequestSchema.parse(body);
+          const created = AutomationSchema.parse({
+            ...nightly,
+            ...input,
+            schedule: input.schedule ?? null,
+            event: input.event ?? null,
+            id: createdId,
+            nextRunAt: null,
+            lastRun: null,
+          });
+          rows = [...rows, created];
+          return json(201, created);
+        }
+        if (pathname === createdPath && method === 'PATCH') {
+          const patch = UpdateAutomationRequestSchema.parse(body);
+          const updated = AutomationSchema.parse({
+            ...rows.find(({ id }) => id === createdId),
+            ...patch,
+            event: patch.schedule === undefined ? patch.event : null,
+            nextRunAt: preview.nextRuns[0],
+          });
+          rows = rows.map((row) => (row.id === createdId ? updated : row));
+          return json(200, updated);
+        }
+        return undefined;
+      },
+    });
+    const inDialog = (name: string) => {
+      const found = named<HTMLButtonElement>('[role="dialog"] button', name);
+      if (found === null) throw new Error(`No button named "${name}" in the dialog`);
+      return found;
+    };
+    await waitFor(() => button('New automation'));
+    openEditor();
+    click(inDialog('On events'));
+    expect(field('Schedule')).toBeNull();
+    expect(hasText('Choose at least one event.')).toBe(true);
+    typeInto(input('Name'), 'Fix CI');
+    typeInto(input('Prompt'), 'Fix {{pullRequest.url}}');
+    expect(button('Create automation').disabled).toBe(true);
+    click(inDialog('CI failed'));
+    click(inDialog('Pull request merged'));
+    expect(inDialog('CI failed').getAttribute('aria-pressed')).toBe('true');
+    expect(inDialog('CI passed').getAttribute('aria-pressed')).toBe('false');
+    typeInto(input('Branch pattern'), 'a b');
+    expect(hasText('A branch pattern has no spaces')).toBe(true);
+    expect(button('Create automation').disabled).toBe(true);
+    typeInto(input('Branch pattern'), 'orch/**');
+    click(inDialog('GitHub'));
+    typeInto(input('Runs per hour, at most'), '0');
+    expect(hasText('A whole number from 1 to 20')).toBe(true);
+    typeInto(input('Runs per hour, at most'), '6');
+    expect(hasText('{{pullRequest.url}}', queryByRole('dialog') ?? document.body)).toBe(true);
+    click(button('Create automation'));
+    await waitFor(() => button('Edit Fix CI'));
+    const created = app.requests.find(
+      ({ path, method }) => path === createPath && method === 'POST',
+    );
+    expect(created?.body).toMatchObject({
+      name: 'Fix CI',
+      prompt: 'Fix {{pullRequest.url}}',
+      event: {
+        events: ['ci.failed', 'pull_request.merged'],
+        branchPattern: 'orch/**',
+        providers: ['github'],
+        maxRunsPerHour: 6,
+      },
+    });
+    expect(created?.body).not.toHaveProperty('schedule');
+    expect(hasText('On CI failed, Pull request merged')).toBe(true);
+    expect(hasText('Branches orch/** · GitHub · at most 6 runs an hour')).toBe(true);
+    expect(hasText('On the next event')).toBe(true);
+
+    click(button('Edit Fix CI'));
+    expect(inDialog('On events').getAttribute('aria-selected')).toBe('true');
+    expect(inDialog('Pull request merged').getAttribute('aria-pressed')).toBe('true');
+    expect(input('Branch pattern').value).toBe('orch/**');
+    click(inDialog('On a schedule'));
+    expect(input('Schedule').value).toBe('0 6 * * *');
+    click(button('Save changes'));
+    await waitFor(() => queryByRole('dialog') === null);
+    const edit = app.requests.findLast(({ path }) => path === createdPath)?.body;
+    expect(edit).toMatchObject({ schedule: { cron: '0 6 * * *' } });
+    expect(edit).not.toHaveProperty('event');
+    await waitFor(() => hasText('At 06:00 daily'));
+  });
+
+  it('shows the event that started each run, and the runs over the rate limit', async () => {
+    await renderApp({ route: '/automations' });
+    await waitFor(() => button('Edit Fix failing CI'));
+    expect(hasText('On CI failed, Changes requested')).toBe(true);
+    expect(hasText('Branches orch/** · GitHub · at most 4 runs an hour')).toBe(true);
+    click(button('Run history: Fix failing CI'));
+    const dialog = await waitFor(() => queryByRole('dialog') ?? undefined);
+    await waitFor(() => hasText('CI failed · #95', dialog));
+    expect(hasText('CI failed · #94', dialog)).toBe(true);
+    expect(hasText('Hourly run limit reached', dialog)).toBe(true);
+    expect(hasText('Branch orch/speed-trap-95/root', dialog)).toBe(true);
+    press(button('Close'), 'Escape');
+
+    click(button('Run history: Nightly triage'));
+    await waitFor(() => document.querySelector('ol[aria-label="Runs"]'));
+    expect(hasText('Scheduled', queryByRole('dialog') ?? document.body)).toBe(true);
+    expect(hasText('CI failed', queryByRole('dialog') ?? document.body)).toBe(false);
+  });
+
   it('shows the project limit when twenty schedules already exist', async () => {
     await renderApp({
       route: '/automations',

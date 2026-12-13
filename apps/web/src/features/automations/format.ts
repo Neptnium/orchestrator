@@ -1,5 +1,9 @@
 import {
   parseCronExpression,
+  SOURCE_CONTROL_PROVIDER_PROFILES,
+  type AutomationEventKind,
+  type AutomationEventTrigger,
+  type AutomationRun,
   type AutomationRunReason,
   type AutomationRunStatus,
 } from '@app/protocol';
@@ -20,12 +24,85 @@ export const runStatuses: Record<AutomationRunStatus, { label: string; tone: Sta
 export const runReasons: Record<AutomationRunReason, string> = {
   previous_run_active: 'Previous run still active',
   minimum_interval: 'Minimum run interval has not elapsed',
+  rate_limited: 'Hourly run limit reached',
   project_archived: 'Project archived',
   session_not_created: 'Session could not be created',
   session_failed: 'Session failed',
   turn_failed: 'Prompt turn failed',
   stopped: 'Run stopped',
 };
+
+/** Display names of the events an automation can start on. */
+export const eventLabels: Record<AutomationEventKind, string> = {
+  'ci.failed': 'CI failed',
+  'ci.passed': 'CI passed',
+  'pull_request.opened': 'Pull request opened',
+  'pull_request.review_requested': 'Review requested',
+  'pull_request.changes_requested': 'Changes requested',
+  'pull_request.merged': 'Pull request merged',
+  'session.finished': 'Session finished',
+  'session.failed': 'Session failed',
+  'automation.run_failed': 'Automation run failed',
+};
+
+/** The events, grouped as the editor lists them. */
+export const eventGroups: readonly { title: string; kinds: readonly AutomationEventKind[] }[] = [
+  {
+    title: 'Pull and merge requests',
+    kinds: [
+      'pull_request.opened',
+      'pull_request.review_requested',
+      'pull_request.changes_requested',
+      'pull_request.merged',
+      'ci.failed',
+      'ci.passed',
+    ],
+  },
+  { title: 'Sessions', kinds: ['session.finished', 'session.failed'] },
+  { title: 'Automations', kinds: ['automation.run_failed'] },
+];
+
+/**
+ * Describes an event trigger: its events, then its filters.
+ * @param trigger - The automation's event trigger.
+ * @returns The events, comma-separated, and the filters that narrow them.
+ */
+export function describeEventTrigger(trigger: AutomationEventTrigger): {
+  events: string;
+  filters: string;
+} {
+  const filters = [
+    trigger.branchPattern === null ? 'Any branch' : `Branches ${trigger.branchPattern}`,
+    trigger.providers.length === 0
+      ? 'any provider'
+      : trigger.providers
+          .map((provider) => SOURCE_CONTROL_PROVIDER_PROFILES[provider].label)
+          .join(' or '),
+    `at most ${String(trigger.maxRunsPerHour)} ${trigger.maxRunsPerHour === 1 ? 'run' : 'runs'} an hour`,
+  ];
+  return {
+    events: `On ${trigger.events.map((kind) => eventLabels[kind]).join(', ')}`,
+    filters: filters.join(' · '),
+  };
+}
+
+/**
+ * Says what started a run: the schedule, the user, or the event and what it was about.
+ * @param run - The run.
+ * @returns A short label, for example "CI failed · PR #12".
+ */
+export function describeRunTrigger(run: AutomationRun): string {
+  if (run.trigger === 'manual') return 'Manual';
+  if (run.event === null) return 'Scheduled';
+  const { event } = run;
+  const subject =
+    event.failedRun !== null
+      ? event.failedRun.name
+      : event.pullRequest !== null
+        ? `#${String(event.pullRequest.number)}`
+        : (event.session?.title ?? event.branch);
+  return subject === null ? eventLabels[event.kind] : `${eventLabels[event.kind]} · ${subject}`;
+}
 
 const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

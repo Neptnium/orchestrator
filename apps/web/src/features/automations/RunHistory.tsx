@@ -8,7 +8,7 @@ import { Pill } from '../../ui/Pill';
 import { StatusDot } from '../../ui/StatusDot';
 import { LoadError, Loading } from './PageLayout';
 import { fetchRuns } from './api';
-import { runReasons, runStatuses } from './format';
+import { describeRunTrigger, runReasons, runStatuses } from './format';
 
 /**
  * Named outcome with the V2 status dot.
@@ -79,11 +79,14 @@ export function RunHistory({
                 <time dateTime={run.scheduledFor} className="text-ui">
                   {formatDateTime(run.scheduledFor)}
                 </time>
-                <span className="ml-2 text-secondary text-ink-3">
-                  {run.trigger === 'manual' ? 'Manual' : 'Scheduled'}
-                </span>
+                <span className="ml-2 text-secondary text-ink-3">{describeRunTrigger(run)}</span>
               </div>
               <RunStatus status={run.status} />
+              {run.event?.branch != null && (
+                <p className="col-span-2 clip text-meta text-ink-3" title={run.event.branch}>
+                  Branch <code className="mono">{run.event.branch}</code>
+                </p>
+              )}
               {run.reason !== null && (
                 <p className="col-span-2 text-secondary text-ink-3">{runReasons[run.reason]}</p>
               )}
