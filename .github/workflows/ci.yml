@@ -12,22 +12,14 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The integration tests take most of the run, so they get their own job and
+# run in parallel with the other checks. `check` sums both up under the one
+# name a required status check can point at.
 jobs:
-  check:
+  unit:
+    name: Lint, typecheck, unit tests, build, docs
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17.12-alpine3.25
-        env:
-          POSTGRES_USER: orch
-          POSTGRES_PASSWORD: orch
-          POSTGRES_DB: orch_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U orch" --health-interval 2s --health-timeout 5s --health-retries 20
-    env:
-      ORCH_TEST_DATABASE_URL: postgres://orch:orch@localhost:5432/orch_test
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -48,8 +40,54 @@ jobs:
           # real-browser tests warm Chromium up with generous budgets.
           ORCH_TEST_BROWSER_SLOW_START: '1'
       - run: pnpm build
+      - run: pnpm run docs
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:17.12-alpine3.25
+        env:
+          POSTGRES_USER: orch
+          POSTGRES_PASSWORD: orch
+          POSTGRES_DB: orch_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U orch" --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      ORCH_TEST_DATABASE_URL: postgres://orch:orch@localhost:5432/orch_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Some integration tests run the compiled server (apps/server/dist).
+      - run: pnpm build
       - run: pnpm test:integration
         env:
           # Docker-based tests (sandbox provider) are local only, see CONTRIBUTING.md.
           ORCH_SKIP_DOCKER_TESTS: '1'
-      - run: pnpm run docs
+
+  check:
+    needs: [unit, integration]
+    # Run even when a needed job failed or was cancelled, so `check` turns red
+    # instead of being skipped (a skipped job counts as passed for a required
+    # status check).
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null; then
+            echo "::error::A required CI job did not succeed."
+            exit 1
+          fi
