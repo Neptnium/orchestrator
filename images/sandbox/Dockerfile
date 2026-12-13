@@ -45,9 +45,11 @@ RUN pnpm --filter @app/runner bundle \
 # Agent host supervisor and confined fake process. No workspace tools are
 # installed in this image.
 FROM ${NODE_IMAGE} AS agent-host
+RUN install -d -m 0755 /opt/runner
 COPY --from=builder --chown=root:root --chmod=0644 /build/apps/runner/dist/runner.mjs /opt/runner/runner.mjs
 ENV ORCH_AGENT_HOST_ROLE=host NODE_ENV=production
 USER node
+RUN test -r /opt/runner/runner.mjs
 ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
 
 # ---------------------------------------------------------------------------
