@@ -19,26 +19,41 @@ export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandbox
     cross join lateral (
       select coalesce((p.settings->>'sandboxIdleStopMinutes')::double precision, ${defaultMinutes}) minutes
     ) policy
+    cross join lateral (
+      select statement_timestamp() - policy.minutes * interval '1 minute' as deadline
+    ) idle
     where b.status = 'running' and b.runner_connected
       and ${SANDBOX_SLEEP_CAPABILITY} = any(b.runner_capabilities)
       and b.volume_ref is not null and s.status = 'ready'
       and policy.minutes > 0
-      and (b.idle_browser_until is null or b.idle_browser_until <= clock_timestamp())
+      and (b.idle_browser_until is null or b.idle_browser_until <= statement_timestamp())
       and (${sandboxId ?? null}::uuid is null or b.id = ${sandboxId ?? null}::uuid)
-      and greatest(b.idle_activity_at, s.updated_at, (
-        select max(c.created_at) from runner_commands c where c.sandbox_id = b.id
-      )) <= clock_timestamp() - policy.minutes * interval '1 minute'
+      and (b.idle_activity_at is null or b.idle_activity_at <= idle.deadline)
+      and s.updated_at <= idle.deadline
+      and not exists (
+        select 1 from runner_commands c where c.sandbox_id = b.id and c.created_at > idle.deadline
+      )
       and not exists (
         select 1 from sessions other where other.sandbox_id = b.id and other.id <> s.id
           and other.status not in ('stopped', 'crashed', 'failed')
       )
       and not exists (
-        select 1 from runner_commands c where c.sandbox_id = b.id
-          and (c.status = 'pending' or c.kind = 'session.detach')
+        select 1 from runner_commands c where c.sandbox_id = b.id and c.status = 'pending'
+      )
+      and not exists (
+        select 1 from runner_commands c where c.sandbox_id = b.id and c.kind = 'session.detach'
       )
       and not exists (
         select 1 from session_events started
         where started.session_id = s.id and started.type = 'script.started'
+          -- The same boundaries as runningScripts in the protocol.
+          and started.seq > coalesce((
+            select max(boundary.seq) from session_events boundary
+            where boundary.session_id = s.id and boundary.type in (
+              'session.recovering', 'session.detached', 'session.stopped',
+              'session.crashed', 'session.failed'
+            )
+          ), 0)
           and not exists (
             select 1 from session_events finished
             where finished.session_id = s.id and finished.type = 'script.finished'

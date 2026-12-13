@@ -1,7 +1,7 @@
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 
 /**
- * Stores idle activity and the durable identity of sleep and wake attempts.
+ * Stores idle activity, tracks sleep and wake attempts, and indexes the sweep's history checks.
  * @param db - Migration database.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
@@ -12,13 +12,28 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     .addColumn('idle_command_id', 'uuid')
     .addColumn('wake_attempt_id', 'uuid')
     .execute();
+  await sql`
+    create index runner_commands_idle_history_idx on runner_commands (sandbox_id, created_at);
+    create index runner_commands_idle_detach_idx on runner_commands (sandbox_id)
+      where kind = 'session.detach';
+    create index session_events_idle_scripts_idx on session_events (session_id, seq)
+      where type in (
+        'script.started', 'script.finished', 'session.recovering', 'session.detached',
+        'session.stopped', 'session.crashed', 'session.failed'
+      );
+  `.execute(db);
 }
 
 /**
- * Removes idle state columns.
+ * Removes the sweep indexes and idle state columns.
  * @param db - Migration database.
  */
 export async function down(db: Kysely<unknown>): Promise<void> {
+  await sql`
+    drop index session_events_idle_scripts_idx;
+    drop index runner_commands_idle_detach_idx;
+    drop index runner_commands_idle_history_idx;
+  `.execute(db);
   await db.schema
     .alterTable('sandboxes')
     .dropColumn('idle_activity_at')

@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { SANDBOX_WAKE_ATTEMPT_ENV, type SessionDetail } from '@app/protocol';
+import { SANDBOX_WAKE_ATTEMPT_ENV, type EventBody, type SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { DATABASE, type Db } from '../src/db/database.js';
@@ -87,6 +88,75 @@ async function attached(name: string) {
   ]);
   return { id: session.id, sandboxId, runner, oldToken };
 }
+
+it('uses an indexed sandbox and timestamp range to check recent command activity', async () => {
+  await db.transaction().execute(async (tx) => {
+    // A small fixture otherwise makes a sequential scan cheaper even with the index.
+    await sql`set local enable_seqscan = off`.execute(tx);
+    const plan = await sql<{ 'QUERY PLAN': string }>`
+      explain (costs off) select 1 from runner_commands
+      where sandbox_id = ${randomUUID()} and created_at > statement_timestamp() - interval '1 minute'
+      limit 1
+    `.execute(tx);
+    expect(plan.rows.map((row) => row['QUERY PLAN']).join('\n')).toMatch(
+      /runner_commands_idle_history_idx/,
+    );
+  });
+});
+
+it('sleeps after recovery interrupted a script while still waiting for a later script', async () => {
+  const { id, sandboxId, runner } = await attached('idle after interrupted script');
+  const started = {
+    type: 'script.started',
+    payload: {
+      runId: 'old-script',
+      origin: { kind: 'setup', stepIndex: 0, stepCount: 1 },
+      title: 'Setup',
+      command: 'true',
+      timeLimitMinutes: 1,
+    },
+  } satisfies EventBody;
+  await runner.emit(id, 3, [started]);
+  await age(id, sandboxId);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('running');
+  await runner.close();
+
+  const replacement = new FakeRunner(servers[0]!.url, sandboxId, provider.tokenOf(sandboxId));
+  runners.push(replacement);
+  await replacement.connect([], ['sandbox.sleep', 'session.recovery'], [id]);
+  const recovery = await replacement.nextCommand('session.attach');
+  expect(recovery).toMatchObject({ recovery: true, nextSeq: 5 });
+  await replacement.emit(id, recovery.nextSeq, [
+    {
+      type: 'session.ready',
+      payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+    },
+    { ...started, payload: { ...started.payload, runId: 'new-script' } },
+  ]);
+  await age(id, sandboxId);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('running');
+
+  await replacement.emit(id, 7, [
+    {
+      type: 'script.finished',
+      payload: {
+        runId: 'new-script',
+        outcome: 'succeeded',
+        exitCode: 0,
+        durationMs: 1,
+        output: '',
+        truncated: false,
+        blobKey: null,
+      },
+    },
+  ]);
+  await age(id, sandboxId);
+  await tickBoth();
+  expect((await sandbox(sandboxId)).status).toBe('idle_stopping');
+  await replacement.nextCommand('sandbox.sleep');
+});
 
 it('keeps an open turn awake, then sends one sleep command across replicas and queues racing input', async () => {
   const { id, sandboxId, runner, oldToken } = await attached('idle race');
