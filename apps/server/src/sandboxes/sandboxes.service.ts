@@ -25,6 +25,7 @@ import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SandboxRow } from '../db/schema.js';
+import { egressProxyEnvironment } from '../egress/egress-environment.js';
 import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
@@ -148,8 +149,12 @@ export class SandboxesService {
       // The owner's CLI sign-in, when it is their default account for the
       // session's agent: its credential volume is mounted for the agent.
       const agentHomeAccountId = await this.agentHomeFor(tx, sandboxId);
+      const restrictedEgress = this.config.egress.mode === 'restricted';
       const runnerEnv: Record<string, string> = {
         ...this.config.sandbox.runnerEnv,
+        ...(restrictedEgress
+          ? egressProxyEnvironment(this.config.egress.proxyUrl, this.config.sandbox.runnerServerUrl)
+          : {}),
         ORCH_SERVER_URL: this.config.sandbox.runnerServerUrl,
         ORCH_SANDBOX_ID: sandboxId,
         ORCH_RUNNER_TOKEN: token,
@@ -168,6 +173,7 @@ export class SandboxesService {
             sandboxId,
             image: sandbox.image,
             env: runnerEnv,
+            restrictedEgress,
             resources: {
               cpus: this.config.sandbox.cpus,
               memoryBytes: this.config.sandbox.memoryBytes,

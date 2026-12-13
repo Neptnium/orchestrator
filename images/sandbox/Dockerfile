@@ -89,10 +89,12 @@ RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/
  && rm -rf /var/lib/apt/lists/* \
  && /usr/lib/chromium/chromium-headless-shell --version
 
-# uid 1001: the base image already uses 1000 for `node`.
+# uid 1001: the base image already uses 1000 for `node`. sudo keeps the
+# egress proxy variables the server sets in restricted egress mode, so
+# `sudo apt-get install` goes through the proxy like everything else.
 RUN groupadd --gid 1001 agent \
  && useradd --uid 1001 --gid 1001 --create-home --home-dir /home/agent --shell /bin/bash agent \
- && printf 'agent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
+ && printf 'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY NODE_USE_ENV_PROXY"\nagent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/agent \
  && chmod 0440 /etc/sudoers.d/agent \
  && visudo -cf /etc/sudoers.d/agent \
  && mkdir -p /data/workspace /data/runner /opt/runner /agent-home \

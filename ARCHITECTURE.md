@@ -20,16 +20,20 @@ for people and coding agents changing the code. Wire formats are in
                           ├──▶ git host (GitHub App, optional) ──webhook──▶ /api/webhooks/github
                           └──▶ OTLP collector (traces, optional)
  Prometheus (optional) ──▶ /api/metrics (bearer token) or its own metrics port
+
+ sandbox (restricted egress) ──▶ egress proxy ──▶ internet (allowed hosts only)
+                                      └── POST /api/egress/decisions ──▶ server
 ```
 
-| Component     | Path                | Role                                                                                                                  |
-| ------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| protocol      | `packages/protocol` | Types and zod schemas for events, commands, runner messages and REST DTOs. Every package depends on it.               |
-| server        | `apps/server`       | Auth, sessions and sandboxes API, event log, SSE, runner WebSocket, background jobs, sandbox monitor, serves the SPA. |
-| web           | `apps/web`          | React SPA / PWA: login, session list, live session view.                                                              |
-| runner        | `apps/runner`       | Main process of every sandbox container. Drives an AgentDriver, numbers and buffers events, dials out to the server.  |
-| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle, a headless Chromium and a sudo-capable `agent` user.              |
-| compose       | `deploy/compose`    | Server, Postgres, socket proxy, sandbox image build.                                                                  |
+| Component     | Path                | Role                                                                                                                    |
+| ------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| protocol      | `packages/protocol` | Types and zod schemas for events, commands, runner messages and REST DTOs. Every package depends on it.                 |
+| server        | `apps/server`       | Auth, sessions and sandboxes API, event log, SSE, runner WebSocket, background jobs, sandbox monitor, serves the SPA.   |
+| web           | `apps/web`          | React SPA / PWA: login, session list, live session view.                                                                |
+| runner        | `apps/runner`       | Main process of every sandbox container. Drives an AgentDriver, numbers and buffers events, dials out to the server.    |
+| sandbox image | `images/sandbox`    | Minimal Debian + Node image with the runner bundle, a headless Chromium and a sudo-capable `agent` user.                |
+| egress proxy  | `apps/egress-proxy` | Restricted sandboxes' only way out: HTTP CONNECT and plain HTTP to the hosts the server allows (`images/egress-proxy`). |
+| compose       | `deploy/compose`    | Server, Postgres, socket proxy, egress proxy, sandbox image build.                                                      |
 
 ## Domain model
 
@@ -525,6 +529,24 @@ Details, the metric list and a dashboard: docs/observability.md.
   and a non-root `agent` user that has passwordless sudo (owner decision:
   agents must be able to install what they need). Newly created containers
   drop `NET_RAW` from the capability bounding set, including for root.
+- **Network egress** (`ORCH_EGRESS_MODE`): `open` by default (direct, as
+  above). In `restricted` mode (the compose overlay `restricted.yml`, Docker
+  Engine 28 or later) new sandboxes join an internal network
+  (`ORCH_SANDBOX_RESTRICTED_NETWORK`, no route out, isolated gateway so the
+  bridge has no address of the Docker host) shared with the server and the
+  egress proxy only. The proxy (HTTP CONNECT by host name, plain
+  HTTP by URL host, no TLS interception) asks the server for each
+  destination; the server finds the sandbox by its address on that network
+  and allows the installation's list (`ORCH_EGRESS_ALLOWLIST`, a built-in
+  list by default), the configured git hosts, the session's repository host
+  and the project's additions (`ProjectSettings.egress`). The proxy then
+  connects only to public addresses unless the operator allowed a private
+  network. Refusals are logged and shown in the session (`network.denied`).
+  The decision route answers only the proxy: a credential the server writes
+  at each start to a volume the proxy mounts read-only, from the proxy's
+  address. What it does not
+  cover (an allowed service as a way out, domain fronting, sandboxes
+  reaching each other): docs/docker.md, "Network egress".
 - **Outbound requests from the server**: creating a project without a
   default branch makes one HTTPS GET to the repository's `info/refs`, only
   to public addresses (checked when the socket connects, so DNS answers
@@ -670,7 +692,8 @@ Details, the metric list and a dashboard: docs/observability.md.
     browser in its own sandbox, where it already has a shell.
   - **What a page can reach.** Exactly what the sandbox reaches, since the
     browser is a process of the sandbox and uses its network alone: the
-    internet; what the agent serves inside the sandbox (`localhost`); the
+    internet (in restricted egress mode, the allowed hosts through the
+    egress proxy); what the agent serves inside the sandbox (`localhost`); the
     server's port 3000 on the sandbox network (the runner's own way in: a
     page without a login cookie gets the login page and the public API);
     other sandboxes on the same network (the known risk below); and the
@@ -767,10 +790,12 @@ Details, the metric list and a dashboard: docs/observability.md.
   (routing, or a direct relay between instances): future work, and never
   over the EventBus. A viewer whose session is still attaching also gets
   `runner_unavailable` and can retry.
-- The sandbox's browser has the sandbox's reach, no less. Nothing blocks:
-  other sandboxes on the sandbox network; link-local and cloud metadata
-  addresses (`169.254.169.254`) when the Docker host is a cloud machine; and
-  the Docker host's own services. With Docker Desktop the name
+- The sandbox's browser has the sandbox's reach, no less. In open egress
+  mode nothing blocks: other sandboxes on the sandbox network; link-local
+  and cloud metadata addresses (`169.254.169.254`) when the Docker host is a
+  cloud machine; and the Docker host's own services. Restricted egress mode
+  removes the last two (no route out, and the egress proxy connects only to
+  public addresses); other sandboxes stay reachable. With Docker Desktop the name
   `host.docker.internal` reaches them from a sandbox, including a service
   bound to the host's loopback interface only (tested); on a Linux engine
   the host is the network's gateway (not tested). The agent's own tools
@@ -830,13 +855,15 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   the internal Docker network.
 - Git access through short-lived, single-repository tokens issued by the
   server, the repository taken from the session, never from the sandbox.
-- Restricted network egress for sandboxes (the model gateway, built for API
-  keys, is the other prerequisite below).
 - The model gateway and restricted egress are prerequisites before any
   autonomous permission mode on untrusted repositories and before several
   users (owner's SEC-01 decision, 2026-12-12 21:48). The gateway covers API
   keys; subscription logins stay in the sandbox (Anthropic's terms forbid
-  relaying them), so these modes need API keys.
+  relaying them), so these modes need API keys. Restricted egress is built
+  (the compose overlay `restricted.yml`, docs/docker.md, "Network egress"). Still
+  to do for egress: a settings tab for a project's allowed hosts, an admin
+  ceiling on what a project may add, and isolating sandboxes from each other
+  on the restricted network.
 - Model gateway follow-ups: budgets on the recorded usage (E13), refreshing
   the gateway token without restarting the agent (Claude Code's
   `apiKeyHelper`, Codex's provider `auth.command`) so it can be shorter-lived,

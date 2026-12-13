@@ -47,6 +47,17 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     expect(api.calls).toEqual([]);
   });
 
+  it('refuses restricted egress before creating any resources: not supported on Kubernetes yet', async () => {
+    await expect(provider.create({ ...spec, restrictedEgress: true })).rejects.toThrow(
+      'restricted egress requires Docker',
+    );
+    await expect(provider.checkRestrictedEgress()).rejects.toThrow(
+      'restricted egress requires Docker',
+    );
+    await expect(provider.sandboxAt('10.0.0.5')).resolves.toBeNull();
+    expect(api.calls).toEqual([]);
+  });
+
   it('creates one gated Pod with limits, a PVC and a scoped policy, then starts once', async () => {
     const { providerRef, volumeRef } = await provider.create(spec);
     const resources = api.store(namespace);

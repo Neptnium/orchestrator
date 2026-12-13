@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const BASE = mustEnv('E2E_BASE_URL');
 const PROJECT = mustEnv('E2E_PROJECT');
 const COMPOSE_FILE = mustEnv('E2E_COMPOSE_FILE');
+const RESTRICTED_FILE = mustEnv('E2E_RESTRICTED_FILE');
 const EMAIL = 'admin@example.com';
 const PASSWORD = 'e2e-password-123';
 const FIXTURE_PROMPT = 'Please check the project and write the scripted timeline fixture';
@@ -67,6 +68,29 @@ function compose(...args) {
     'docker',
     ['compose', '-p', PROJECT, '--env-file', '/dev/null', '-f', COMPOSE_FILE, ...args],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+}
+
+/**
+ * Runs a compose command on the default file plus the restricted egress
+ * overlay, with extra variables (compose interpolates them).
+ */
+function composeRestricted(set, ...args) {
+  return execFileSync(
+    'docker',
+    [
+      'compose',
+      '-p',
+      PROJECT,
+      '--env-file',
+      '/dev/null',
+      '-f',
+      COMPOSE_FILE,
+      '-f',
+      RESTRICTED_FILE,
+      ...args,
+    ],
+    { encoding: 'utf8', env: { ...process.env, ...set }, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 }
 
@@ -797,6 +821,198 @@ async function agentCredentialFlow(client) {
   log('10. agent credential: fetched at agent start, not in docker inspect, events or logs');
 }
 
+// Restricted network egress (docs/docker.md, "Network egress"): the stack is
+// switched to restricted mode, and a sandbox reaches a local web server under
+// an allowed name through the egress proxy, is refused another name (403, and
+// a network.denied event in its session) and has no direct route. Local test
+// servers only: the allowlist replaces the default one.
+async function restrictedEgressFlow(client) {
+  const web = `${PROJECT}-egress-web`;
+  const hostListener = `${PROJECT}-egress-host`;
+  const egressNetwork = `${PROJECT}_egress`;
+  const restrictedNetwork = `${PROJECT}-sandboxes-restricted`;
+  const restricted = {
+    ORCH_EGRESS_ALLOWLIST: 'allowed.e2e.test:8080',
+    // The test server's address is private, like every Docker network's.
+    ORCH_EGRESS_PRIVATE_NETWORKS: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16',
+  };
+  const up = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never'];
+  // The default stack (open mode) creates nothing of restricted egress.
+  assert(!dockerOk('network', 'inspect', restrictedNetwork), 'no restricted network in open mode');
+  assert(
+    !dockerOk('container', 'inspect', `${PROJECT}-egress-proxy-1`),
+    'no egress proxy in open mode',
+  );
+  composeRestricted(restricted, ...up, 'server', 'egress-proxy');
+  docker(
+    'run',
+    '-d',
+    '--name',
+    web,
+    '--label',
+    'orch.managed=true',
+    '--label',
+    `orch.instance=${PROJECT}`,
+    '--label',
+    'orch.role=e2e-egress-target',
+    '--network',
+    egressNetwork,
+    '--network-alias',
+    'allowed.e2e.test',
+    '--network-alias',
+    'denied.e2e.test',
+    '--entrypoint',
+    'node',
+    `${PROJECT}-sandbox:local`,
+    '-e',
+    "require('node:http').createServer((q, s) => s.end(`egress ok ${q.headers.host} ${q.url}`)).listen(8080)",
+  );
+  try {
+    await waitHealthy();
+    const created = await client.json('POST', '/api/sessions', { name: 'e2e restricted egress' });
+    const container = `orch-sbx-${created.sandboxId}`;
+    await waitFor(
+      async () => (await client.session(created.id)).status === 'ready',
+      'restricted session ready (runner reached the server directly)',
+      180_000,
+    );
+    checkSandbox(container);
+    const networks = Object.keys(
+      JSON.parse(docker('inspect', '-f', '{{json .NetworkSettings.Networks}}', container)),
+    );
+    assert(
+      JSON.stringify(networks) === JSON.stringify([restrictedNetwork]),
+      `restricted sandbox networks ${networks.join(',')}`,
+    );
+    const env = JSON.parse(docker('inspect', '-f', '{{json .Config.Env}}', container));
+    assert(env.includes('HTTPS_PROXY=http://egress-proxy:3128'), 'sandbox has the proxy variables');
+
+    const run = (script) => docker('exec', container, 'node', '-e', script);
+    const fetched = run(
+      "fetch('http://allowed.e2e.test:8080/through-proxy').then(async (r) => console.log(r.status, await r.text()))",
+    );
+    assert(
+      fetched === '200 egress ok allowed.e2e.test:8080 /through-proxy',
+      `allowed host through the proxy: ${fetched}`,
+    );
+    const connect = (target) =>
+      run(
+        `const r = require('node:http').request({ host: 'egress-proxy', port: 3128, method: 'CONNECT', path: '${target}' });
+         r.on('connect', (res, socket) => { console.log(res.statusCode); socket.destroy(); }); r.end();`,
+      );
+    assert(connect('allowed.e2e.test:8080') === '200', 'CONNECT to the allowed host');
+    assert(connect('denied.e2e.test:8080') === '403', 'CONNECT to a denied host is refused');
+    const denied = run(
+      "fetch('http://denied.e2e.test:8080/').then((r) => console.log('status', r.status), (e) => console.log('refused', e.message))",
+    );
+    assert(!denied.startsWith('status 200'), `denied host refused: ${denied}`);
+    const webAddress = docker(
+      'inspect',
+      '-f',
+      `{{(index .NetworkSettings.Networks "${egressNetwork}").IPAddress}}`,
+      web,
+    );
+    const direct = run(
+      `const s = require('node:net').connect(8080, '${webAddress}');
+       s.setTimeout(3000, () => { console.log('no route'); process.exit(0); });
+       s.on('connect', () => { console.log('connected'); process.exit(0); });
+       s.on('error', (e) => { console.log('no route', e.code); process.exit(0); });`,
+    );
+    assert(direct.startsWith('no route'), `no direct route out: ${direct}`);
+    // No address of the Docker host on the restricted bridge: a service in
+    // the host's network namespace, listening on every address, is out of
+    // reach (Linux engines give an internal bridge such an address unless
+    // its gateway mode is isolated).
+    const options = JSON.parse(
+      docker('network', 'inspect', '-f', '{{json .Options}}', restrictedNetwork),
+    );
+    assert(
+      options['com.docker.network.bridge.gateway_mode_ipv4'] === 'isolated',
+      'restricted network has an isolated gateway',
+    );
+    const gateways = JSON.parse(
+      docker('network', 'inspect', '-f', '{{json .IPAM.Config}}', restrictedNetwork),
+    );
+    const subnet = gateways[0]?.Subnet ?? '';
+    const firstHost = subnet.replace(/\.0\/\d+$/, '.1');
+    docker(
+      'run',
+      '-d',
+      '--name',
+      hostListener,
+      '--label',
+      'orch.managed=true',
+      '--label',
+      `orch.instance=${PROJECT}`,
+      '--label',
+      'orch.role=e2e-egress-target',
+      '--network',
+      'host',
+      '--entrypoint',
+      'node',
+      `${PROJECT}-sandbox:local`,
+      '-e',
+      "const s = require('node:http').createServer((q, r) => r.end('host')); s.listen(0, '0.0.0.0', () => console.log(s.address().port));",
+    );
+    const hostPort = await waitFor(() => docker('logs', hostListener).trim(), 'host listener port');
+    const toHost = run(
+      `const s = require('node:net').connect(${hostPort}, '${firstHost}');
+       s.setTimeout(3000, () => { console.log('unreachable timeout'); process.exit(0); });
+       s.on('connect', () => { console.log('reached'); process.exit(0); });
+       s.on('error', (e) => { console.log('unreachable', e.code); process.exit(0); });`,
+    );
+    assert(
+      toHost.startsWith('unreachable'),
+      `host listener out of reach at ${firstHost}: ${toHost}`,
+    );
+    const decisionStatus = run(
+      `fetch('http://server:3000/api/egress/decisions', { method: 'POST', headers: { 'content-type': 'application/json' },
+         body: JSON.stringify({ address: '10.0.0.1', host: 'allowed.e2e.test', port: 8080 }) }).then((r) => console.log(r.status))`,
+    );
+    assert(decisionStatus === '403', `the decision route refuses a sandbox (${decisionStatus})`);
+    const notice = await waitFor(
+      async () =>
+        (await client.allEvents(created.id)).find(
+          (e) =>
+            e.type === 'network.denied' &&
+            e.payload.host === 'denied.e2e.test' &&
+            e.payload.port === 8080,
+        ),
+      'network.denied event',
+      30_000,
+    );
+    assert(
+      (await client.allEvents(created.id)).filter((e) => e.type === 'network.denied').length === 1,
+      'one notice for the host and port within a minute',
+    );
+    assert(
+      compose('logs', '--no-color', 'server').includes('denied.e2e.test'),
+      'the server logged the refusal',
+    );
+    log(
+      `egress: ${container} on ${restrictedNetwork} reached allowed.e2e.test, was refused denied.e2e.test (event seq ${notice.seq}), had no direct route`,
+    );
+    // A live session is stopped before it is deleted (the route answers 409).
+    await client.json('POST', `/api/sessions/${created.id}/stop`);
+    await waitFor(
+      async () => (await client.session(created.id)).status === 'stopped',
+      'restricted session stopped',
+      90_000,
+    );
+    assert(!dockerOk('container', 'inspect', container), 'restricted sandbox container removed');
+    assert(
+      (await client.request('DELETE', `/api/sessions/${created.id}`)).status === 204,
+      'delete the stopped restricted session',
+    );
+  } finally {
+    dockerOk('rm', '-f', web, hostListener);
+    composeRestricted(restricted, 'rm', '-s', '-f', 'egress-proxy');
+    compose(...up, 'server');
+    await waitHealthy();
+  }
+  log('egress: back to open mode');
+}
+
 async function waitHealthy(timeoutMs = 120_000) {
   await waitFor(
     async () => (await fetch(`${BASE}/api/health/ready`)).ok,
@@ -1284,6 +1500,7 @@ async function main() {
   await projectsFlow(client);
   await orchestratorFlow(client);
   await agentCredentialFlow(client);
+  await restrictedEgressFlow(client);
 }
 
 main().catch((error) => {

@@ -886,6 +886,17 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
         detail: event.payload.reason,
       });
       return;
+    case 'network.denied': {
+      const { host, port } = event.payload;
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'network',
+        text: 'Network access blocked',
+        detail: `${host.includes(':') ? `[${host}]` : host}:${String(port)} is not on the sandbox's allowlist`,
+      });
+      return;
+    }
     case 'session.history_incomplete':
       push(state, {
         ...base,

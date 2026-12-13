@@ -15,6 +15,12 @@ import {
 } from './automation.js';
 import { AgentDriverIdSchema, hasDefinedField } from './common.js';
 import {
+  DEFAULT_PROJECT_EGRESS,
+  EgressRuleTextSchema,
+  MAX_PROJECT_EGRESS_HOSTS,
+  ProjectEgressSchema,
+} from './egress.js';
+import {
   CleanupStepListSchema,
   NO_PROJECT_SCRIPTS,
   ProjectScriptsSchema,
@@ -103,7 +109,9 @@ export const DEFAULT_PROJECT_AGENTS: Readonly<ProjectAgents> = {
  * - `workerAutomation`: the toggles a new worker session starts with
  *   (`SessionAutomation`); "Auto review PRs" on the General tab is its
  *   `autoReview`. A session changes its own afterwards;
- * - `scripts`: the Setup and Cleanup steps (`ProjectScriptsSchema`).
+ * - `scripts`: the Setup and Cleanup steps (`ProjectScriptsSchema`);
+ * - `egress`: the hosts the project adds to the installation's egress
+ *   allowlist in `restricted` mode (`ProjectEgressSchema`).
  *
  * Nothing here is secret: settings go to the browser with the project.
  */
@@ -111,6 +119,7 @@ export const ProjectSettingsSchema = z.object({
   agents: ProjectAgentsSchema.prefault({}),
   workerAutomation: SessionAutomationSchema.default(DEFAULT_WORKER_AUTOMATION),
   scripts: ProjectScriptsSchema.prefault({}),
+  egress: ProjectEgressSchema.prefault({}),
 });
 
 /** A project's settings, see {@link ProjectSettingsSchema}. */
@@ -128,6 +137,7 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   agents: DEFAULT_PROJECT_AGENTS,
   workerAutomation: DEFAULT_WORKER_AUTOMATION,
   scripts: NO_PROJECT_SCRIPTS,
+  egress: DEFAULT_PROJECT_EGRESS,
 };
 
 /**
@@ -137,8 +147,9 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
  * @remarks
  * A role in `agents` is replaced whole (the Agents tab sends the role's
  * four choices). `workerAutomation` changes the toggles it names. A phase
- * in `scripts` replaces that phase's whole list. Absent parts keep their
- * value ({@link applyProjectSettingsPatch}).
+ * in `scripts` replaces that phase's whole list. `egress.allowedHosts`
+ * replaces the whole list. Absent parts keep their value
+ * ({@link applyProjectSettingsPatch}).
  */
 export const ProjectSettingsPatchSchema = z
   .object({
@@ -157,6 +168,9 @@ export const ProjectSettingsPatchSchema = z
         cleanup: CleanupStepListSchema.optional(),
       })
       .refine(hasDefinedField, 'Nothing to change')
+      .optional(),
+    egress: z
+      .object({ allowedHosts: z.array(EgressRuleTextSchema).max(MAX_PROJECT_EGRESS_HOSTS) })
       .optional(),
   })
   .refine(hasDefinedField, 'Nothing to change');
@@ -189,6 +203,7 @@ export function applyProjectSettingsPatch(
       setup: patch.scripts?.setup ?? current.scripts.setup,
       cleanup: patch.scripts?.cleanup ?? current.scripts.cleanup,
     },
+    egress: patch.egress ?? current.egress,
   };
 }
 

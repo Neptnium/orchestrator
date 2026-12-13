@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { MAX_ARTIFACT_BYTES, type ModelGatewayApi } from '@app/protocol';
+import {
+  EgressModeSchema,
+  type EgressMode,
+  type EgressRule,
+  MAX_ARTIFACT_BYTES,
+  type ModelGatewayApi,
+} from '@app/protocol';
 import { z } from 'zod';
 import {
   DEFAULT_RELAY_BYTES_PER_SECOND,
@@ -9,6 +15,7 @@ import {
   type FrameRateLimits,
   LARGEST_BROWSER_FRAME_BYTES,
 } from '../browser/frame-rate-limiter.js';
+import { parseEgressAllowlist } from '../egress/egress-allowlist.js';
 import { type EnvironmentKeys, readEnvironmentKeys } from '../environment/environment-cipher.js';
 import { normalizePrivateKeyPem, parseAppPrivateKey } from '../github/github-app-key.js';
 import { loadPushConfig, type PushConfig } from '../notifications/push-config.js';
@@ -153,6 +160,30 @@ const ConfigSchema = z.object({
   ORCH_KUBERNETES_EGRESS_CIDRS: kubernetesCidrs,
   ORCH_DOCKER_HOST: z.string().default('tcp://socket-proxy:2375'),
   ORCH_SANDBOX_NETWORK: z.string().default('orch-sandboxes'),
+  // Inspected through the socket proxy, whose rule allows these names only.
+  ORCH_SANDBOX_RESTRICTED_NETWORK: z
+    .string()
+    .regex(/^[0-9A-Za-z][0-9A-Za-z_.-]*$/)
+    .default('orch-sandboxes-restricted'),
+  ORCH_EGRESS_MODE: optional(EgressModeSchema),
+  // Checked by parseEgressAllowlist, whose error names the invalid entries.
+  ORCH_EGRESS_ALLOWLIST: optional(z.string()),
+  ORCH_EGRESS_TOKEN_FILE: optional(z.string().regex(/^\//, 'Expected an absolute path')),
+  ORCH_EGRESS_PROXY_URL: z
+    .string()
+    .default('http://egress-proxy:3128')
+    .refine((value) => {
+      const url = URL.parse(value);
+      return (
+        url !== null &&
+        url.protocol === 'http:' &&
+        url.username === '' &&
+        url.password === '' &&
+        url.pathname === '/' &&
+        url.search === '' &&
+        url.hash === ''
+      );
+    }, 'Expected http://host:port, without credentials or path'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default(''),
@@ -354,7 +385,13 @@ export interface AppConfig {
     /** Kubernetes API, storage and sandbox network settings. */
     kubernetes: KubernetesSandboxConfig;
     dockerHost: string;
+    /** Network of sandboxes in `open` egress mode, with a route out. */
     network: string;
+    /**
+     * Network of sandboxes in `restricted` egress mode: internal (no route
+     * out), shared with the server and the egress proxy only.
+     */
+    restrictedNetwork: string;
     /** Image for sessions using the fake driver. */
     image: string;
     /** Image with the real agent CLIs, for `claude-code` and `codex` sessions. */
@@ -390,6 +427,32 @@ export interface AppConfig {
     anthropicApiKey: string | null;
     /** OpenAI API key for every user (`OPENAI_API_KEY`): `codex` sessions then use the model gateway. */
     openaiApiKey: string | null;
+  };
+  /**
+   * Network egress of sandboxes (docs/protocol.md, "Network egress").
+   * In `restricted` mode new sandboxes are created on
+   * `sandbox.restrictedNetwork` and reach the internet only through the
+   * egress proxy, which asks the server for each destination.
+   */
+  egress: {
+    /** `ORCH_EGRESS_MODE`; `open` (the default) keeps direct egress. */
+    mode: EgressMode;
+    /** The installation's allowlist (`ORCH_EGRESS_ALLOWLIST`, parsed). */
+    allowlist: readonly EgressRule[];
+    /** URL of the proxy, given to sandboxes as `HTTP_PROXY` and `HTTPS_PROXY`. */
+    proxyUrl: string;
+    /**
+     * Host of `proxyUrl`: only a socket peer at one of its addresses may
+     * call the decision route.
+     */
+    proxyHost: string;
+    /**
+     * File the server writes the proxy's credential to at each start
+     * (`ORCH_EGRESS_TOKEN_FILE`, on a volume the proxy mounts read-only);
+     * the decision route requires it. Null: no credential, the route
+     * refuses everyone, and `restricted` mode is refused.
+     */
+    tokenFile: string | null;
   };
   /** Event bus implementation. */
   eventBus: 'memory';
@@ -541,6 +604,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   } catch (error) {
     throw new Error(`Invalid configuration: ${(error as Error).message}`, { cause: error });
   }
+  let egressAllowlist: EgressRule[];
+  try {
+    egressAllowlist = parseEgressAllowlist(c.ORCH_EGRESS_ALLOWLIST);
+  } catch (error) {
+    throw new Error(`Invalid configuration: ORCH_EGRESS_ALLOWLIST: ${(error as Error).message}`, {
+      cause: error,
+    });
+  }
+  if (c.ORCH_EGRESS_MODE === 'restricted' && c.ORCH_EGRESS_TOKEN_FILE === undefined) {
+    throw new Error(
+      'Invalid configuration: ORCH_EGRESS_TOKEN_FILE: required in restricted egress mode ' +
+        '(the file the egress proxy reads its credential from)',
+    );
+  }
   const runnerEnv: Record<string, string> = { ORCH_LOG_LEVEL: c.ORCH_LOG_LEVEL };
   for (const key of [
     'ORCH_FAKE_SPEED',
@@ -586,6 +663,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       },
       dockerHost: c.ORCH_DOCKER_HOST,
       network: c.ORCH_SANDBOX_NETWORK,
+      restrictedNetwork: c.ORCH_SANDBOX_RESTRICTED_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,
       agentsImage: c.ORCH_SANDBOX_AGENTS_IMAGE,
       orchestratorPromptRunnerImages: new Set(
@@ -607,6 +685,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null,
       anthropicApiKey: c.ANTHROPIC_API_KEY ?? null,
       openaiApiKey: c.OPENAI_API_KEY ?? null,
+    },
+    egress: {
+      mode: c.ORCH_EGRESS_MODE ?? 'open',
+      allowlist: egressAllowlist,
+      proxyUrl: new URL(c.ORCH_EGRESS_PROXY_URL).origin,
+      proxyHost: new URL(c.ORCH_EGRESS_PROXY_URL).hostname.replace(/^\[|\]$/g, ''),
+      tokenFile: c.ORCH_EGRESS_TOKEN_FILE ?? null,
     },
     eventBus: c.ORCH_EVENT_BUS,
     history: {

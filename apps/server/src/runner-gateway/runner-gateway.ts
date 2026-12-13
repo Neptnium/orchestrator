@@ -1028,6 +1028,18 @@ export class RunnerGateway {
           }
           break;
         }
+        case 'session.network_denied':
+          // A notice only: an older runner never sees it, the server's log
+          // line stays the record of the refusal.
+          if (!supports('network.denied')) {
+            await this.commands.settle(
+              connection.sandboxId,
+              command.commandId,
+              'Runner does not report network denials',
+            );
+            continue;
+          }
+          break;
         case 'session.run_script':
         case 'session.stop_script':
           // Stored for a runner that announced `scripts`; another one (an

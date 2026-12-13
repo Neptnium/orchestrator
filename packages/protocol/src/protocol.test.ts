@@ -155,6 +155,7 @@ const EXAMPLES: Record<SessionEventType, unknown> = {
   },
   'browser.agent_browsing': { active: true, turnId: 't1' },
   'browser.closed': { reason: 'idle' },
+  'network.denied': { host: 'registry.example.com', port: 443 },
   'script.started': {
     runId: 'r-1',
     origin: { kind: 'setup', stepIndex: 0, stepCount: 2 },

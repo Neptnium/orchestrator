@@ -67,6 +67,10 @@ const EMPTY_STATE = {
 type Resource = { metadata?: V1ObjectMeta };
 type Operation = 'create' | 'start' | 'stop' | 'inspect' | 'remove' | 'list' | 'remove-agent-home';
 
+/** Why a restricted sandbox is refused on Kubernetes (an egress proxy and network policy are follow-ups). */
+const RESTRICTED_EGRESS_UNSUPPORTED =
+  'restricted egress requires Docker (not built for Kubernetes yet)';
+
 class KubernetesSandboxError extends Error {
   constructor(
     operation: Operation,
@@ -121,10 +125,15 @@ export class KubernetesSandboxProvider implements SandboxProvider {
    * @param spec - Image, runner environment and resource caps.
    * @param signal - Cancellation signal of the owning attempt.
    * @returns The names of the Pod and claim.
-   * @throws Error if the spec requires an agent home or resources cannot be created or reused.
+   * @throws Error if the spec requires an agent home or restricted egress, or
+   *   resources cannot be created or reused.
    */
   async create(spec: SandboxSpec, signal?: AbortSignal): Promise<SandboxHandle> {
     const { sandboxId } = spec;
+    if (spec.restrictedEgress === true) {
+      // Fail closed: no egress proxy or isolated network exists here yet.
+      throw new KubernetesSandboxError('create', sandboxId, RESTRICTED_EGRESS_UNSUPPORTED);
+    }
     const pod = this.address('create', sandboxId);
     if (spec.agentHome !== undefined) {
       throw new KubernetesSandboxError(
@@ -244,6 +253,26 @@ export class KubernetesSandboxProvider implements SandboxProvider {
    */
   async inspect(sandboxId: string): Promise<SandboxState> {
     return podState(await this.readPod('inspect', sandboxId));
+  }
+
+  /**
+   * Restricted egress is not built for Kubernetes yet: always refused.
+   *
+   * @returns A promise that always rejects.
+   * @throws KubernetesSandboxError every time.
+   */
+  checkRestrictedEgress(): Promise<void> {
+    return Promise.reject(new KubernetesSandboxError('create', '-', RESTRICTED_EGRESS_UNSUPPORTED));
+  }
+
+  /**
+   * No Pod is ever on a restricted network: restricted sandboxes are refused.
+   *
+   * @param _address - Ignored.
+   * @returns Null.
+   */
+  sandboxAt(_address: string): Promise<string | null> {
+    return Promise.resolve(null);
   }
 
   /**

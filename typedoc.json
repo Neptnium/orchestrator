@@ -2,7 +2,7 @@
   "$schema": "https://typedoc.org/schema.json",
   "name": "Orchestrator API",
   "entryPointStrategy": "packages",
-  "entryPoints": ["packages/protocol", "apps/server", "apps/runner"],
+  "entryPoints": ["packages/protocol", "apps/server", "apps/runner", "apps/egress-proxy"],
   "out": "docs/api",
   "treatWarningsAsErrors": true,
   "excludePrivate": true,

@@ -82,6 +82,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'command.receipts',
   'agent_credential.fetch',
   'model_gateway',
+  'network.denied',
 ];
 
 /**

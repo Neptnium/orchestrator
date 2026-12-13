@@ -105,6 +105,20 @@ describe('buildTimeline', () => {
     });
   });
 
+  it('shows a connection the egress proxy refused as a note naming the host', () => {
+    const denied = makeEvent(7, 'network.denied', { host: 'pypi.org', port: 443 });
+    expect(buildTimeline([...preamble, denied]).items.at(-1)).toMatchObject({
+      kind: 'note',
+      noteKind: 'network',
+      text: 'Network access blocked',
+      detail: "pypi.org:443 is not on the sandbox's allowlist",
+    });
+    const ipv6 = makeEvent(8, 'network.denied', { host: '2001:db8::1', port: 8080 });
+    expect(buildTimeline([...preamble, ipv6]).items.at(-1)).toMatchObject({
+      detail: "[2001:db8::1]:8080 is not on the sandbox's allowlist",
+    });
+  });
+
   it('concatenates assistant deltas per message and marks the last one streaming', () => {
     const timeline = buildTimeline([
       ...preamble,

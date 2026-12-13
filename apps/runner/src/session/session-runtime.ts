@@ -474,6 +474,19 @@ export class SessionRuntime {
       case 'session.stop_task':
         await this.stopTask(command, reply);
         return;
+      case 'session.network_denied':
+        // A notice: the egress proxy refused a connection of the sandbox.
+        if (state.detached) {
+          reply.reject('Session is detached');
+          return;
+        }
+        await this.recordCommand(command.commandId);
+        reply.ack();
+        await this.emit({
+          type: 'network.denied',
+          payload: { host: command.host, port: command.port },
+        });
+        return;
       case 'session.link_pull_request':
       case 'session.fail_pull_request': {
         if (state.detached) {

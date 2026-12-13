@@ -41,6 +41,7 @@ import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
+import { EgressService } from './egress/egress.service.js';
 import { SourceControlService } from './source-control/source-control.service.js';
 import { GitLabTokenRevocations } from './gitlab/gitlab-token-revocations.service.js';
 
@@ -148,6 +149,7 @@ export async function startServer(
   await app.get(EnvironmentService).start();
   await app.get(SourceControlSecrets).start();
   await app.get(AgentAccountsService).start();
+  await app.get(EgressService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();

@@ -33,6 +33,8 @@ describe('socket proxy allowlist', () => {
     ['DELETE', `/volumes/${SBX}-data`],
     ['GET', `/volumes/${HOME}`],
     ['DELETE', `/v1.47/volumes/${HOME}`],
+    ['GET', '/networks/orchestrator-sandboxes-restricted'],
+    ['GET', '/v1.52/networks/orch-e2e-0a1b_sandboxes-restricted'],
   ])('allows %s %s', (method, path) => {
     expect(allowed(method, path)).toBe(true);
   });
@@ -64,6 +66,10 @@ describe('socket proxy allowlist', () => {
     ['POST', '/build'],
     ['GET', '/events'],
     ['GET', '/networks'],
+    ['POST', '/networks/create'],
+    ['DELETE', '/networks/orchestrator-sandboxes-restricted'],
+    ['POST', '/networks/orchestrator-sandboxes-restricted/connect'],
+    ['GET', '/networks/orchestrator-sandboxes-restricted/../x'],
     ['GET', '/info'],
     ['POST', '/containers/prune'],
     ['GET', '/version/extra'],

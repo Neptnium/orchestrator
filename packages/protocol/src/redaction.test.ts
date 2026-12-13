@@ -303,6 +303,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     },
     'browser.agent_browsing': { active: true, turnId: ID },
     'browser.closed': { reason: 'crashed' },
+    'network.denied': { host: 'h.example', port: 65535 },
     'script.started': {
       runId: ID,
       origin: { kind: 'cue', commandId: UUID, cueId: UUID },

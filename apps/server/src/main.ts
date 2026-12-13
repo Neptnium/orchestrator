@@ -34,6 +34,7 @@ const provider =
     : new DockerSandboxProvider({
         dockerHost: config.sandbox.dockerHost,
         network: config.sandbox.network,
+        restrictedNetwork: config.sandbox.restrictedNetwork,
         instanceId: config.instanceId,
         logger: logger.child('docker'),
       });

@@ -121,6 +121,8 @@ import { WorkspaceRequestMessageSchema, WorkspaceResponseMessageSchema } from '.
  *   credential: it points the agent CLI at the server's model gateway with
  *   the gateway token (docs/protocol.md, "Model gateway"). The server sends
  *   a gateway credential to no other runner.
+ * - `network.denied`: the runner handles the `session.network_denied`
+ *   command and writes `network.denied`.
  *
  * Capabilities are plain strings on the wire, so a newer runner's unknown
  * ones are ignored, not refused.
@@ -153,6 +155,7 @@ export const RUNNER_CAPABILITIES = [
   'command.receipts',
   'agent_credential.fetch',
   'model_gateway',
+  'network.denied',
 ] as const;
 
 /** A capability a runner may announce, see {@link RUNNER_CAPABILITIES}. */
@@ -332,6 +335,19 @@ export const RunnerCommandSchema = z.discriminatedUnion('kind', [
     kind: z.literal('session.stop_script'),
     /** The `session.run_script` command whose run to stop. */
     scriptCommandId: IdSchema,
+  }),
+  /**
+   * Tells the runner that the egress proxy refused a connection of its
+   * sandbox (docs/protocol.md, "Network egress"). The runner writes
+   * `network.denied` in the session. Sent only to runners announcing
+   * `network.denied`, at most once per sandbox, host and port a minute.
+   */
+  z.object({
+    ...commandBase,
+    kind: z.literal('session.network_denied'),
+    /** Destination host, normalized (`normalizeEgressHost`). */
+    host: z.string().min(1).max(255),
+    port: z.int().min(1).max(65_535),
   }),
   z.object({
     ...commandBase,

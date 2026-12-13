@@ -163,6 +163,9 @@ const SETTINGS_ARTIFACTS_EVENT_TYPES: readonly string[] = [
   'artifact.created',
 ];
 
+/** Event types of the restricted network egress addition. */
+const EGRESS_EVENT_TYPES: readonly string[] = ['network.denied'];
+
 describe('stored events written before the projects/board/composer additions', () => {
   const logs = Object.entries(stored.logs);
 
@@ -368,6 +371,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...GIT_REVIEW_EVENT_TYPES,
       ...ORCHESTRATOR_BROWSER_EVENT_TYPES,
       ...SETTINGS_ARTIFACTS_EVENT_TYPES,
+      ...EGRESS_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -597,7 +601,11 @@ describe("today's events, commands and bodies, before the orchestrator agent and
 
   it('cover every event type that existed, and none of the new ones', () => {
     const types = new Set(parsed.flat().map((event) => event.type));
-    const added = [...ORCHESTRATOR_BROWSER_EVENT_TYPES, ...SETTINGS_ARTIFACTS_EVENT_TYPES];
+    const added = [
+      ...ORCHESTRATOR_BROWSER_EVENT_TYPES,
+      ...SETTINGS_ARTIFACTS_EVENT_TYPES,
+      ...EGRESS_EVENT_TYPES,
+    ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
       SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),
@@ -910,9 +918,10 @@ describe("today's events, commands and bodies, before the project settings, auto
 
   it('cover every event type that existed, and none of the new ones', () => {
     const types = new Set(parsed.flat().map((event) => event.type));
-    for (const type of SETTINGS_ARTIFACTS_EVENT_TYPES) expect(types).not.toContain(type);
+    const added = [...SETTINGS_ARTIFACTS_EVENT_TYPES, ...EGRESS_EVENT_TYPES];
+    for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
-      SESSION_EVENT_TYPES.filter((type) => !SETTINGS_ARTIFACTS_EVENT_TYPES.includes(type)).sort(),
+      SESSION_EVENT_TYPES.filter((type) => !added.includes(type)).sort(),
     );
   });
 
@@ -943,6 +952,16 @@ describe("today's events, commands and bodies, before the project settings, auto
     }
   });
 });
+
+/**
+ * A stored project body as it parses since the egress addition.
+ *
+ * @param project - The project body, stored before the addition.
+ * @returns The same body with the default egress settings.
+ */
+function withDefaultEgress(project: { settings: object }): unknown {
+  return { ...project, settings: { ...project.settings, egress: { allowedHosts: [] } } };
+}
 
 describe('events, commands and bodies of the project settings, automations and artifacts additions', () => {
   const log = (name: string): SessionEvent[] =>
@@ -1072,8 +1091,12 @@ describe('events, commands and bodies of the project settings, automations and a
       ['artifactUploadError', ArtifactUploadErrorSchema],
     ];
     expect(same.map(([name]) => name).sort()).toEqual(Object.keys(bodies).sort());
-    for (const [name, schema] of same)
-      expect(schema.parse(bodies[name]), name).toEqual(bodies[name]);
+    for (const [name, schema] of same) {
+      // The egress settings came later: a stored project parses to their default.
+      const expected =
+        name === 'project' ? withDefaultEgress(bodies[name] as { settings: object }) : bodies[name];
+      expect(schema.parse(bodies[name]), name).toEqual(expected);
+    }
   });
 
   it('apply the settings change to the stored settings', () => {
