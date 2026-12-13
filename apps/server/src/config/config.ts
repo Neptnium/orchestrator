@@ -19,6 +19,7 @@ import {
   type TracingConfig,
 } from '../observability/observability-config.js';
 import type { InboundLimits } from '../runner-gateway/inbound-budget.js';
+import type { KubernetesSandboxConfig } from '../sandbox/kubernetes-sandbox-provider.js';
 
 /** Injection token of the validated {@link AppConfig}. */
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -83,6 +84,32 @@ const trustedProxies = z
     return proxies;
   });
 
+const kubernetesNamespace = z
+  .string()
+  .max(63)
+  .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/);
+
+const kubernetesCidrs = z
+  .string()
+  .default('')
+  .transform((value) =>
+    value
+      .split(',')
+      .map((cidr) => cidr.trim())
+      .filter(Boolean),
+  )
+  .refine(
+    (cidrs) =>
+      cidrs.every((cidr) => {
+        const [, address = '', prefix] = /^([^/]+)\/([0-9]{1,3})$/.exec(cidr) ?? [];
+        const family = isIP(address);
+        return (
+          !address.includes('%') && family !== 0 && Number(prefix) <= (family === 4 ? 32 : 128)
+        );
+      }),
+    'Expected a comma-separated list of IP CIDR ranges',
+  );
+
 const ConfigSchema = z.object({
   ORCH_DATABASE_URL: z.string().min(1),
   ORCH_LISTEN_HOST: z.string().default('0.0.0.0'),
@@ -116,7 +143,14 @@ const ConfigSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9_.-]*$/)
     .default('default'),
-  ORCH_SANDBOX_PROVIDER: z.enum(['docker']).default('docker'),
+  ORCH_SANDBOX_PROVIDER: z.enum(['docker', 'kubernetes']).default('docker'),
+  ORCH_KUBERNETES_NAMESPACE: kubernetesNamespace.default('default'),
+  ORCH_KUBERNETES_KUBECONFIG: optional(z.string().trim().min(1)),
+  ORCH_KUBERNETES_SERVER_NAMESPACE: optional(kubernetesNamespace),
+  ORCH_KUBERNETES_SERVER_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  ORCH_KUBERNETES_VOLUME_MIB: z.coerce.number().int().min(1).default(10240),
+  ORCH_KUBERNETES_STORAGE_CLASS: optional(z.string().trim().min(1)),
+  ORCH_KUBERNETES_EGRESS_CIDRS: kubernetesCidrs,
   ORCH_DOCKER_HOST: z.string().default('tcp://socket-proxy:2375'),
   ORCH_SANDBOX_NETWORK: z.string().default('orch-sandboxes'),
   ORCH_SANDBOX_IMAGE: z.string().default('orch-sandbox:local'),
@@ -316,7 +350,9 @@ export interface AppConfig {
   instanceId: string;
   /** Sandbox settings. */
   sandbox: {
-    provider: 'docker';
+    provider: 'docker' | 'kubernetes';
+    /** Kubernetes API, storage and sandbox network settings. */
+    kubernetes: KubernetesSandboxConfig;
     dockerHost: string;
     network: string;
     /** Image for sessions using the fake driver. */
@@ -466,6 +502,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
+  if (c.ORCH_SANDBOX_PROVIDER === 'kubernetes') {
+    if (!/^[a-z0-9](?:[a-z0-9_.-]{0,61}[a-z0-9])?$/.test(c.ORCH_INSTANCE_ID)) {
+      throw new Error('Invalid configuration: ORCH_INSTANCE_ID must be a Kubernetes label value');
+    }
+    if (c.ORCH_SANDBOX_CPUS < 0.001) {
+      throw new Error('Invalid configuration: ORCH_SANDBOX_CPUS must be at least one millicpu');
+    }
+  }
   if ((c.ORCH_ADMIN_EMAIL === undefined) !== (c.ORCH_ADMIN_PASSWORD === undefined)) {
     const missing = c.ORCH_ADMIN_EMAIL === undefined ? 'ORCH_ADMIN_EMAIL' : 'ORCH_ADMIN_PASSWORD';
     throw new Error(
@@ -530,6 +574,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     instanceId: c.ORCH_INSTANCE_ID,
     sandbox: {
       provider: c.ORCH_SANDBOX_PROVIDER,
+      kubernetes: {
+        namespace: c.ORCH_KUBERNETES_NAMESPACE,
+        kubeconfigPath: c.ORCH_KUBERNETES_KUBECONFIG,
+        instanceId: c.ORCH_INSTANCE_ID,
+        serverNamespace: c.ORCH_KUBERNETES_SERVER_NAMESPACE ?? c.ORCH_KUBERNETES_NAMESPACE,
+        serverPort: c.ORCH_KUBERNETES_SERVER_PORT,
+        volumeMiB: c.ORCH_KUBERNETES_VOLUME_MIB,
+        storageClass: c.ORCH_KUBERNETES_STORAGE_CLASS,
+        egressCidrs: c.ORCH_KUBERNETES_EGRESS_CIDRS,
+      },
       dockerHost: c.ORCH_DOCKER_HOST,
       network: c.ORCH_SANDBOX_NETWORK,
       image: c.ORCH_SANDBOX_IMAGE,

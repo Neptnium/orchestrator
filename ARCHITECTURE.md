@@ -16,7 +16,7 @@ for people and coding agents changing the code. Wire formats are in
                           │  WebSocket /api/runner  ◀──────────── runner (in each sandbox)
                           │
                           ├──▶ Postgres (only source of truth, pg-boss jobs)
-                          ├──▶ socket proxy ──▶ Docker Engine ──▶ sandbox containers
+                          ├──▶ Docker Engine (via socket proxy) or Kubernetes API ──▶ sandboxes
                           ├──▶ git host (GitHub App, optional) ──webhook──▶ /api/webhooks/github
                           └──▶ OTLP collector (traces, optional)
  Prometheus (optional) ──▶ /api/metrics (bearer token) or its own metrics port
@@ -49,8 +49,8 @@ for people and coding agents changing the code. Wire formats are in
   (project-less chats). The project board (`GET /api/projects/:id/board`)
   places the project's workers in four stages with the protocol's
   `buildBoard`.
-- **Sandbox**: an isolated execution environment (one container plus one named
-  volume tonight). Has its own id, status and lifecycle, and one runner
+- **Sandbox**: an isolated execution environment (one Docker container and
+  named volume, or one Kubernetes Pod and PersistentVolumeClaim). Has its own id, status and lifecycle, and one runner
   process. Status: `provisioning → starting → running → stopping → stopped`,
   or `crashed` / `failed`.
 - **Session**: a conversation with an agent, owned by a user, attached to a
@@ -97,7 +97,7 @@ belongs to the sandbox.
    job. All in one transaction.
 2. **Provision.** The job generates a random runner token (only its SHA-256 is
    stored, in `runner_tokens`, with its scopes and the sandbox's new
-   generation), asks the `SandboxProvider` to create the volume and the container
+   generation), asks the `SandboxProvider` to create the volume and the compute unit
    (`orch-sbx-<id>`) with `ORCH_SERVER_URL`, `ORCH_SANDBOX_ID` and
    `ORCH_RUNNER_TOKEN` in its environment, and starts it. Sandbox → `starting`.
 3. **Connect.** The runner dials `ws://server:3000/api/runner` with
@@ -124,7 +124,7 @@ belongs to the sandbox.
 8. **Stop.** `POST /api/sessions/:id/stop` stores a `detach` command and
    enqueues `sandbox.stop`. The command fences new input. The runner cancels
    any turn and emits its final `session.detached` event, which projects
-   `stopping`. The job waits for it (bounded), removes the container (the
+   `stopping`. The job waits for it (bounded), removes the compute unit (the
    volume is kept until Delete), and writes `session.stopped`. A fatal driver
    error uses the same drain and cleanup path and ends with `session.failed`.
 9. **Crash.** The sandbox monitor inspects running sandboxes every few seconds.
@@ -190,7 +190,7 @@ add tests that run the shared contract tests if they exist.
 | Interface         | Package | Tonight                                                                                   | Selected by                  | Later                             |
 | ----------------- | ------- | ----------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------- |
 | `AgentDriver`     | runner  | `FakeAgentDriver` (default), `ClaudeCodeDriver` (ACP), `CodexDriver` (`codex app-server`) | per session (`driver` field) | more agents                       |
-| `SandboxProvider` | server  | `DockerSandboxProvider`                                                                   | `ORCH_SANDBOX_PROVIDER`      | Kubernetes                        |
+| `SandboxProvider` | server  | `DockerSandboxProvider` (default), `KubernetesSandboxProvider`                            | `ORCH_SANDBOX_PROVIDER`      |                                   |
 | `EventBus`        | server  | `InMemoryEventBus`                                                                        | `ORCH_EVENT_BUS`             | Redis (or Postgres LISTEN/NOTIFY) |
 | `BlobStore`       | server  | `LocalDiskBlobStore`                                                                      | `ORCH_BLOB_STORE`            | S3                                |
 | `GitHostProvider` | server  | `GitHubGitHostProvider` per GitHub App connection, wrapped as a `SourceControlProvider`   | the connection's provider    | GitLab                            |
@@ -202,6 +202,12 @@ add tests that run the shared contract tests if they exist.
   ACP's client `requestPermission` and Codex app-server approval requests.
 - **SandboxProvider** creates, starts, stops, inspects, lists and removes
   sandboxes. The server never talks to agents through it: no exec, no attach.
+  Kubernetes stages the Pod behind a scheduling gate after creating the PVC
+  and policy. Starting removes the gate. The Pod runs once, and its status and
+  Pod IPs supply crash detection and runner address verification. Stop drains
+  and deletes the Pod and policy, and the final sandbox Delete removes the
+  claim. Postgres tracks the sandbox lifecycle for both providers.
+  See [Kubernetes sandboxes](docs/kubernetes.md) for deployment and kind testing.
 - **EventBus** carries small signals, never data: "events appended for session
   X", "session X changed", "the pull request of session X changed", "project
   scope X changed", "commands pending for sandbox Y". Receivers re-read
@@ -838,4 +844,4 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
   `apiKeyFor`).
 - Event-triggered automations, session handoff, dev-server preview, team
   features (audit log, budgets, policies), Redis EventBus for several server
-  instances, S3 BlobStore, Kubernetes SandboxProvider.
+  instances and S3 BlobStore.

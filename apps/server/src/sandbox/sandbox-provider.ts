@@ -38,9 +38,9 @@ export interface SandboxSpec {
 export interface SandboxResources {
   /** CPU limit, in CPUs (fractions allowed). */
   cpus: number;
-  /** Memory limit, in bytes. Swap is disabled (memory + swap = memory). */
+  /** Memory limit, in bytes. Docker disables swap; Kubernetes uses the kubelet swap policy. */
   memoryBytes: number;
-  /** Maximum number of processes. */
+  /** Maximum number of processes (Kubernetes: configured at the kubelet). */
   pidsLimit: number;
 }
 
@@ -50,7 +50,7 @@ export interface SandboxHandle {
   sandboxId: string;
   /** Provider reference of the compute unit (Docker: container name `orch-sbx-…`). */
   providerRef: string;
-  /** Provider reference of the persistent storage (Docker: volume name). */
+  /** Provider reference of the persistent storage (Docker volume or Kubernetes PVC name). */
   volumeRef: string;
 }
 
@@ -95,7 +95,7 @@ export interface ListedSandbox {
  * must honor the optional attempt signal. Every resource carries
  * labels that identify the managing installation (`orch.instance`), so
  * `list` and cleanup never touch resources of another installation.
- * Implementations: `DockerSandboxProvider` (tonight), Kubernetes later.
+ * Implementations: `DockerSandboxProvider` and `KubernetesSandboxProvider`.
  */
 export interface SandboxProvider {
   /** Provider name stored in `sandboxes.provider`, for example `docker`. */

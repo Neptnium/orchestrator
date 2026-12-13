@@ -767,6 +767,12 @@ codes of every runner route's errors:
 None is worth retrying with the same token. The checks run in this order:
 token, generation, sandbox status, address, scope.
 
+The address is the direct socket peer. The sandbox provider checks the token
+against the live Docker container or Kubernetes Pod and supplies its assigned
+network addresses. Kubernetes runners connect through an internal Service
+that preserves the source Pod IP. Both providers use the same runner token
+and WebSocket protocol. See [Kubernetes sandboxes](kubernetes.md).
+
 ## Runner ↔ server WebSocket
 
 The runner connects to `ws(s)://<server>/api/runner` with

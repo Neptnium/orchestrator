@@ -18,6 +18,7 @@ describe('config', () => {
   it('applies defaults and normalises the admin email', () => {
     const config = loadConfig(base);
     expect(config.listenPort).toBe(3000);
+    expect(config.sandbox.provider).toBe('docker');
     expect(config.admin?.email).toBe('admin@example.com');
     expect(config.sandbox.memoryBytes).toBe(2048 * 1024 * 1024);
     expect(config.sandbox.runnerEnv).toEqual({
@@ -25,6 +26,39 @@ describe('config', () => {
       ORCH_RUNNER_CHUNK_MAX_BYTES: String(32 * 1024 ** 2),
       ORCH_RUNNER_EVENT_LOG_MAX_BYTES: String(256 * 1024 ** 2),
     });
+  });
+
+  it('configures Kubernetes separately from the Docker network', () => {
+    const { sandbox } = loadConfig({
+      ...base,
+      ORCH_SANDBOX_PROVIDER: 'kubernetes',
+      ORCH_KUBERNETES_NAMESPACE: 'sandbox-jobs',
+      ORCH_KUBERNETES_KUBECONFIG: '/etc/kube/config',
+      ORCH_KUBERNETES_EGRESS_CIDRS: '192.0.2.0/24, 2001:db8::/32',
+      ORCH_KUBERNETES_STORAGE_CLASS: 'sandbox-storage',
+      ORCH_KUBERNETES_VOLUME_MIB: '4096',
+    });
+    expect(sandbox.provider).toBe('kubernetes');
+    expect(sandbox.kubernetes).toMatchObject({
+      namespace: 'sandbox-jobs',
+      serverNamespace: 'sandbox-jobs',
+      kubeconfigPath: '/etc/kube/config',
+      egressCidrs: ['192.0.2.0/24', '2001:db8::/32'],
+      storageClass: 'sandbox-storage',
+      volumeMiB: 4096,
+    });
+  });
+
+  it.each([
+    ['ORCH_KUBERNETES_NAMESPACE', 'invalid_namespace'],
+    ['ORCH_KUBERNETES_EGRESS_CIDRS', '192.0.2.0/36'],
+    ['ORCH_KUBERNETES_SERVER_PORT', '0'],
+    ['ORCH_INSTANCE_ID', 'invalid-label-'],
+    ['ORCH_SANDBOX_CPUS', '0.0001'],
+  ])('rejects invalid Kubernetes configuration for %s', (key, value) => {
+    expect(() =>
+      loadConfig({ ...base, ORCH_SANDBOX_PROVIDER: 'kubernetes', [key]: value }),
+    ).toThrow(new RegExp(key));
   });
 
   it('passes the fake speed to runners', () => {
