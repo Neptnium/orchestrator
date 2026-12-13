@@ -8,7 +8,8 @@ import { Migrator } from 'kysely/migration';
 import { afterAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
-import { createDatabase, type Db, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
+import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as projectsMigration from '../src/db/migrations/0005-projects.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -51,9 +52,10 @@ const turn = (stopReason: string): OldEvent[] => [
 
 it('backfills the activity and repairs old stop and permission projections', async () => {
   // Every migration that sorts before this one (its number changes at merge time).
-  const name = Object.entries(MIGRATIONS).find(([, m]) => m === projectsMigration)?.[0] ?? '';
+  const migrations = await migrationProvider.getMigrations();
+  const name = Object.entries(migrations).find(([, m]) => m === projectsMigration)?.[0] ?? '';
   expect(name).not.toBe('');
-  const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
   database = await createTestDatabase();
   db = createDatabase(database.url, 2);
   const before = new Migrator({
@@ -162,7 +164,7 @@ it('backfills the activity and repairs old stop and permission projections', asy
     expect(row).toMatchObject({ role: 'worker', project_id: null });
   }
 
-  const remaining = Object.keys(MIGRATIONS)
+  const remaining = Object.keys(migrations)
     .filter((key) => key > name)
     .sort();
   expect(await migrateToLatest(db)).toEqual(remaining);

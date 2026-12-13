@@ -10,7 +10,8 @@ import { Migrator } from 'kysely/migration';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { JsonLogger } from '../src/common/logger.js';
-import { createDatabase, DATABASE, type Db, MIGRATIONS } from '../src/db/database.js';
+import { createDatabase, DATABASE, type Db } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import { EventLogService } from '../src/events/event-log.service.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -297,9 +298,10 @@ describe('GET /api/usage and the runner projection', () => {
 });
 
 it('backfills historical usage by owner, driver, account, event time and seq', async () => {
-  const name = Object.keys(MIGRATIONS).find((key) => key.endsWith('-usage')) ?? '';
+  const migrations = await migrationProvider.getMigrations();
+  const name = Object.keys(migrations).find((key) => key.endsWith('-usage')) ?? '';
   expect(name).not.toBe('');
-  const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
   const database = await createTestDatabase();
   const db = createDatabase(database.url, 2);
   const config = testConfig(database.url);

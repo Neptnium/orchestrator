@@ -2,7 +2,7 @@ import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/co
 import type pg from 'pg';
 import { Public } from '../auth/auth.guard.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { MIGRATIONS } from '../db/database.js';
+import { migrationProvider } from '../db/migration-provider.js';
 import { withShortLivedClient } from '../db/short-lived-client.js';
 
 /** Longest the readiness check waits for Postgres before answering 503. */
@@ -35,7 +35,6 @@ export interface HealthStatus {
  */
 @Controller('api/health')
 export class HealthController {
-  private readonly migrations = Object.keys(MIGRATIONS);
   /** The database check in progress, which every probe arriving meanwhile waits for. */
   private checking: Promise<string[]> | null = null;
 
@@ -119,12 +118,13 @@ export class HealthController {
    * @returns The names of the migrations not applied.
    */
   private async readPending(client: pg.ClientBase): Promise<string[]> {
+    const migrations = Object.keys(await migrationProvider.getMigrations());
     const table = await client.query<{ name: string | null }>(
       "select to_regclass('kysely_migration')::text as name",
     );
-    if (table.rows[0]?.name === null || table.rows[0]?.name === undefined) return this.migrations;
+    if (table.rows[0]?.name === null || table.rows[0]?.name === undefined) return migrations;
     const applied = await client.query<{ name: string }>('select name from kysely_migration');
     const names = new Set(applied.rows.map(({ name }) => name));
-    return this.migrations.filter((name) => !names.has(name));
+    return migrations.filter((name) => !names.has(name));
   }
 }

@@ -8,7 +8,8 @@ import { Migrator } from 'kysely/migration';
 import { afterAll, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import type { AppConfig } from '../src/config/config.js';
-import { createDatabase, type Db, MIGRATIONS, migrateToLatest } from '../src/db/database.js';
+import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as orchestratorMigration from '../src/db/migrations/0012-orchestrator.js';
 import { ORCHESTRATOR_SESSION_INDEX } from '../src/orchestrator/orchestrator-session.js';
 import type { RunningServer } from '../src/server.js';
@@ -36,9 +37,10 @@ afterAll(async () => {
 
 it('keeps the newest live orchestrator session of a project and archives the others', async () => {
   // Every migration that sorts before this one (its number changes at merge time).
-  const name = Object.entries(MIGRATIONS).find(([, m]) => m === orchestratorMigration)?.[0] ?? '';
+  const migrations = await migrationProvider.getMigrations();
+  const name = Object.entries(migrations).find(([, m]) => m === orchestratorMigration)?.[0] ?? '';
   expect(name).not.toBe('');
-  const earlier = Object.fromEntries(Object.entries(MIGRATIONS).filter(([key]) => key < name));
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < name));
   database = await createTestDatabase();
   const db = createDatabase(database.url, 2);
   pool = db;
@@ -90,7 +92,7 @@ it('keeps the newest live orchestrator session of a project and archives the oth
   // Sessions outside a project are never "the orchestrator of a project".
   const loose = [await session(owner, null), await session(owner, null)];
 
-  const remaining = Object.keys(MIGRATIONS)
+  const remaining = Object.keys(migrations)
     .filter((key) => key >= name)
     .sort();
   expect(await migrateToLatest(db)).toEqual(remaining);
