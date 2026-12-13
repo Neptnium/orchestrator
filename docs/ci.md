@@ -12,11 +12,12 @@ GitHub assigns each job to a runner that matches all three labels.
   account and host or VM for CI. Install Docker Engine and its CLI, and verify
   that the runner account can run `docker info` without `sudo`. Keep Docker's
   published loopback ports local to the runner.
-- Install Git, Bash, curl, tar and standard Linux utilities, including
+- Install Git 2.39 or newer, Bash, curl, tar and standard Linux utilities, including
   `sha256sum` and `unzip`. Allow outbound access to GitHub Actions and its cache,
   the package registry, Node.js downloads, the Helm download and the Docker
   registries used by the integration fixtures. The pinned setup actions install
   the Node 24 and pnpm 11 versions from `.node-version` and `package.json`.
+  Verify Git with `git patch-id --verbatim </dev/null` as the runner account.
 - Preinstall Chromium or Chrome for the unit job. On Debian, an administrator can
   run `apt-get update && apt-get install -y chromium-headless-shell` as root
   when provisioning the runner image. On Ubuntu x64, an administrator can

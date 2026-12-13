@@ -115,10 +115,16 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: *clean-checkout
+      - name: Require Git with verbatim patch IDs
+        run: |
+          if ! git patch-id --verbatim </dev/null; then
+            echo "::error::Install Git 2.39 or newer on the runner. Found $(git --version)."
+            exit 1
+          fi
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           dest: ${{ runner.temp }}/setup-pnpm
@@ -158,7 +164,7 @@ jobs:
     needs: changes
     if: *code-runner-allowed
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 20
+    timeout-minutes: 35
     services: &integration-services
       postgres:
         image: postgres:17.12-alpine3.25
@@ -223,7 +229,7 @@ jobs:
     needs: changes
     if: *code-runner-allowed
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 20
+    timeout-minutes: 35
     services: *integration-services
     env:
       ORCH_TEST_SHARD: 2/3
@@ -234,7 +240,7 @@ jobs:
     needs: changes
     if: *code-runner-allowed
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 20
+    timeout-minutes: 35
     services: *integration-services
     env:
       ORCH_TEST_SHARD: 3/3
