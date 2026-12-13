@@ -636,7 +636,10 @@ describe('tokens', () => {
         }),
       ),
     );
-    issued.push(...issuedTogether);
+    // The session is live: every issuance succeeds, each revoking the one before.
+    expect(issuedTogether.every((token) => token !== null)).toBe(true);
+    const together = issuedTogether.filter((token): token is string => token !== null);
+    issued.push(...together);
     const live = await test.db
       .selectFrom('model_gateway_tokens')
       .select('token_hash')
@@ -645,11 +648,94 @@ describe('tokens', () => {
       .execute();
     expect(live).toHaveLength(1);
     const accepted = await Promise.all(
-      issuedTogether.map(
+      together.map(
         async (token) => (await gateway('/anthropic/v1/messages', token, { model: 'json' })).status,
       ),
     );
     expect(accepted.filter((status) => status === 200)).toHaveLength(1);
+  });
+
+  it('issues in the lifecycle lock order, and not for a session that ended meanwhile', async () => {
+    const { session } = await gatewaySession('claude-code');
+    const sandbox = await test.db
+      .selectFrom('sandboxes')
+      .select(['id', 'generation'])
+      .where('id', '=', session.sandboxId ?? '')
+      .executeTakeFirstOrThrow();
+    const tokens = test.server.app.get(ModelGatewayTokensService);
+    let locked!: () => void;
+    const sandboxLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    // Like deleting the last session: the sandbox FOR UPDATE, then the session.
+    const ending = test.db.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom('sandboxes')
+        .select('id')
+        .where('id', '=', sandbox.id)
+        .forUpdate()
+        .execute();
+      locked();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await tx
+        .updateTable('sessions')
+        .set({ status: 'stopped' })
+        .where('id', '=', session.id)
+        .execute();
+    });
+    await sandboxLocked;
+    const issuing = tokens
+      .issue({
+        sessionId: session.id,
+        api: 'anthropic',
+        sandboxId: sandbox.id,
+        generation: sandbox.generation,
+        peerAddress: '127.0.0.1',
+      })
+      .then(
+        (token) => ({ token }),
+        (error: unknown) => ({ error: String(error) }),
+      );
+    // No deadlock: the lifecycle transaction commits, and no token is issued
+    // for the session it ended.
+    await ending;
+    expect(await issuing).toEqual({ token: null });
+  });
+
+  it('refuses a token revoked while its renewal waited', async () => {
+    const { session, token } = await gatewaySession('claude-code');
+    const tokens = test.server.app.get(ModelGatewayTokensService);
+    const { token_hash: hash } = await test.db
+      .selectFrom('model_gateway_tokens')
+      .select('token_hash')
+      .where('session_id', '=', session.id)
+      .where('revoked_at', 'is', null)
+      .executeTakeFirstOrThrow();
+    let revoked!: () => void;
+    let release!: () => void;
+    const revokedNotCommitted = new Promise<void>((resolve) => {
+      revoked = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A rotation that has revoked the token and not committed yet.
+    const rotation = test.db.transaction().execute(async (tx) => {
+      await tx
+        .updateTable('model_gateway_tokens')
+        .set({ revoked_at: sql<Date>`now()` })
+        .where('token_hash', '=', hash)
+        .execute();
+      revoked();
+      await held;
+    });
+    await revokedNotCommitted;
+    // Its check still sees the token unrevoked; its renewal waits for the rotation.
+    const authorizing = tokens.authorize(token, 'anthropic', '127.0.0.1');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    await rotation;
+    expect(await authorizing).toBeNull();
   });
 
   it('stops answering once the key is removed', async () => {

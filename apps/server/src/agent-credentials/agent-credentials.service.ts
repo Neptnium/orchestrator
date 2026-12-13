@@ -155,6 +155,12 @@ export class AgentCredentialsService {
           generation: runner.generation,
           peerAddress: runner.peerAddress,
         });
+        if (token === null) {
+          throw this.refuse(new AgentCredentialRefusal('session_closed'), {
+            ...fields,
+            driver: driver.data,
+          });
+        }
         variables = [{ name: MODEL_GATEWAY_TOKEN_ENV[api], value: token }];
         modelGateway = { api };
       } else {

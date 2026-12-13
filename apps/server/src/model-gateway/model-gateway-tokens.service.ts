@@ -6,6 +6,7 @@ import {
   MODEL_GATEWAY_TOKEN_PREFIX,
   type ModelGatewayApi,
   ModelGatewayTokenSchema,
+  type SandboxStatus,
   TERMINAL_SESSION_STATUSES,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -78,10 +79,12 @@ export class ModelGatewayTokensService {
    * one stored, so overlapping issuances leave one live token.
    *
    * @param subject - Session, API, sandbox, generation and runner address.
-   * @returns The token, to hand to the agent process only.
+   * @returns The token, to hand to the agent process only; null when the
+   *   session ended, is stopping or left the sandbox, or the sandbox moved to
+   *   another generation, since the caller checked.
    * @throws Error when the database fails.
    */
-  async issue(subject: ModelGatewayTokenSubject): Promise<string> {
+  async issue(subject: ModelGatewayTokenSubject): Promise<string | null> {
     const token = `${MODEL_GATEWAY_TOKEN_PREFIX}${randomToken()}`;
     // Bounded: a long-running server issues one per agent start. Past it, the
     // `mgw_` format still catches the token.
@@ -90,17 +93,34 @@ export class ModelGatewayTokensService {
       new Date(Date.now() + this.config.modelGateway.tokenIdleSeconds * 1000),
     );
     const tokenHash = hashToken(token);
-    await this.db.transaction().execute(async (tx) => {
+    const stored = await this.db.transaction().execute(async (tx) => {
+      // The lifecycle's lock order: the sandbox, then its sessions (the end
+      // or deletion of a sandbox locks it, possibly FOR UPDATE, before its
+      // sessions). `KEY SHARE` is what the insert's foreign key takes anyway.
+      const sandbox = await tx
+        .selectFrom('sandboxes')
+        .select(['generation', 'status'])
+        .where('id', '=', subject.sandboxId)
+        .forKeyShare()
+        .executeTakeFirst();
       // Serializes the issuances of one session: each one then sees, and
-      // revokes, the token of the one before. Lifecycle transactions lock the
-      // sandbox (`FOR NO KEY UPDATE`) before its sessions; the inserts below
-      // only take `KEY SHARE` on the sandbox, which never waits for them.
-      await tx
+      // revokes, the token of the one before.
+      const session = await tx
         .selectFrom('sessions')
-        .select('id')
+        .select(['sandbox_id', 'status'])
         .where('id', '=', subject.sessionId)
         .forNoKeyUpdate()
-        .execute();
+        .executeTakeFirst();
+      // The session may have ended, or its sandbox moved on, since the route checked.
+      if (
+        sandbox?.generation !== subject.generation ||
+        !(RUNNER_STATUSES as readonly SandboxStatus[]).includes(sandbox.status) ||
+        session?.sandbox_id !== subject.sandboxId ||
+        session.status === 'stopping' ||
+        TERMINAL_SESSION_STATUSES.includes(session.status)
+      ) {
+        return false;
+      }
       await tx
         .updateTable('model_gateway_tokens')
         .set({ revoked_at: sql<Date>`now()` })
@@ -119,8 +139,9 @@ export class ModelGatewayTokensService {
           expires_at: sql<Date>`now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds})`,
         })
         .execute();
+      return true;
     });
-    return token;
+    return stored ? token : null;
   }
 
   /**
@@ -149,14 +170,20 @@ export class ModelGatewayTokensService {
     const driver = AgentDriverIdSchema.safeParse(row.driver);
     if (!driver.success) return null;
     // At every request: the token expires the idle time after its last use.
-    await this.db
+    const renewed = await this.db
       .updateTable('model_gateway_tokens')
       .set({
         last_used_at: sql<Date>`now()`,
         expires_at: sql<Date>`now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds})`,
       })
       .where('token_hash', '=', tokenHash)
-      .execute();
+      // Rechecked on the row as it is now: a rotation that revoked the token
+      // after the check above (and committed while this waited) wins.
+      .where('revoked_at', 'is', null)
+      .where(sql<boolean>`expires_at > now()`)
+      .returning('token_hash')
+      .executeTakeFirst();
+    if (renewed === undefined) return null;
     return {
       tokenHash,
       sessionId: row.session_id,
