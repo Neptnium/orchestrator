@@ -142,13 +142,13 @@ export class CommandsService {
     sandboxId: string,
     body: Extract<NewRunnerCommand, { kind: 'session.prompt' }>,
   ): Promise<RunnerCommand | BudgetRefusal> {
-    // Serialize all prompt producers with a handoff, including automation
-    // and the orchestrator's tools. A successor's first prompt is unaffected.
+    // Handoff takes FOR UPDATE. Prompt producers can share the row lock,
+    // including orchestrator tool calls that already hold a share lock.
     await tx
       .selectFrom('sessions')
       .select('id')
       .where('id', '=', body.sessionId)
-      .forUpdate()
+      .forShare()
       .executeTakeFirst();
     const continuation = await tx
       .selectFrom('session_continuations')

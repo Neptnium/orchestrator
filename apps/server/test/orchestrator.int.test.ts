@@ -53,6 +53,7 @@ import { EventLogService } from '../src/events/event-log.service.js';
 import { OrchestratorToolsService } from '../src/orchestrator/orchestrator-tools.service.js';
 import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { CommandsService } from '../src/sessions/commands.service.js';
 import { SessionsService } from '../src/sessions/sessions.service.js';
 import type { RunningServer } from '../src/server.js';
 import { exhaustProjectBudget } from './budget-fixtures.js';
@@ -1123,6 +1124,46 @@ describe('orchestrator tools', () => {
       expect(await notices(lead.sessionId)).toHaveLength(1);
     },
   );
+
+  it('queues concurrent orchestrator prompts for the same worker', async () => {
+    const { lead } = await startOrchestrator();
+    const worker = await spawn(lead);
+    const attached = await startWorker(worker);
+    await attached.nextPrompt();
+
+    const commands = server.app.get(CommandsService);
+    const enqueue = commands.enqueue.bind(commands);
+    let release = (): void => undefined;
+    const bothAtEnqueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    const spy = vi
+      .spyOn(commands, 'enqueue')
+      .mockImplementation(async (tx, sandboxId, body, seq) => {
+        if (body.kind === 'session.prompt' && body.sessionId === worker.sessionId) {
+          // Both message_worker transactions already hold a share lock on the worker.
+          requests += 1;
+          if (requests === 2) release();
+          await bothAtEnqueue;
+        }
+        return enqueue(tx, sandboxId, body, seq);
+      });
+    try {
+      const prompts = ['Check the branch.', 'Run the tests.'];
+      const results = await Promise.all(
+        prompts.map((text) =>
+          lead.ask({ op: 'message_worker', workerSessionId: worker.sessionId, text }),
+        ),
+      );
+      expect(results.map(codeOf)).toEqual(['ok', 'ok']);
+      const queued = [(await attached.nextPrompt()).text, (await attached.nextPrompt()).text];
+      expect(queued.sort()).toEqual(prompts);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
 
   it('sends a worker a prompt marked as the orchestrator’s', async () => {
     const { lead } = await startOrchestrator();
