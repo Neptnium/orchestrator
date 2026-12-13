@@ -11,6 +11,7 @@ import {
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { type DbOrTx, type Tx, pgBossAdapter } from '../db/database.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { withShortLivedClient } from '../db/short-lived-client.js';
 
 /** Payloads of every background job, by queue name. */
 export interface JobPayloads {
@@ -332,20 +333,29 @@ export class JobsService {
   }
 
   /**
-   * Reads the job counts of the server's queues.
+   * Reads the job counts of the server's queues, as pg-boss's monitor last
+   * stored them in its `queue` table.
    *
-   * @returns One entry per queue, or none before {@link start}.
+   * @remarks
+   * On a short-lived connection of its own (`withShortLivedClient`), not
+   * through pg-boss, whose API has no deadline and whose four connections
+   * run the workers. The columns are those `getQueues()` reads, in the
+   * schema of the exact pg-boss version pinned.
+   *
+   * @param timeoutMs - Limit of connecting and of the query.
+   * @returns One entry per queue.
+   * @throws Error when the database does not answer in time.
    */
-  async queueCounts(): Promise<QueueCounts[]> {
-    if (this.boss === null) return [];
-    const queues = await this.boss.getQueues(Object.keys(QUEUES));
-    return queues.map((queue) => ({
-      name: queue.name,
-      queued: queue.queuedCount,
-      deferred: queue.deferredCount,
-      active: queue.activeCount,
-      failed: queue.failedCount,
-    }));
+  queueCounts(timeoutMs: number): Promise<QueueCounts[]> {
+    return withShortLivedClient(this.config.databaseUrl, timeoutMs, async (client) => {
+      const { rows } = await client.query<QueueCounts>(
+        `select name, queued_count as queued, deferred_count as deferred,
+           active_count as active, failed_count as failed
+         from pgboss.queue where name = any($1::text[]) order by name`,
+        [Object.keys(QUEUES)],
+      );
+      return rows;
+    });
   }
 
   /** Stops workers gracefully (waits for running jobs, bounded) and closes the pool. */

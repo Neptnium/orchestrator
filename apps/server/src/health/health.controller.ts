@@ -1,18 +1,12 @@
 import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
-import pg from 'pg';
+import type pg from 'pg';
 import { Public } from '../auth/auth.guard.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { MIGRATIONS } from '../db/database.js';
+import { withShortLivedClient } from '../db/short-lived-client.js';
 
 /** Longest the readiness check waits for Postgres before answering 503. */
 export const READINESS_TIMEOUT_MS = 2_000;
-
-/**
- * Longest one database check may last, whatever stalls (connecting, the
- * handshake, a query): past it the check fails and the next probe starts a
- * new one.
- */
-const CHECK_DEADLINE_MS = 2 * READINESS_TIMEOUT_MS;
 
 /** Body of a successful probe. */
 export interface HealthStatus {
@@ -34,9 +28,9 @@ export interface HealthStatus {
  *   the pool the application's requests use, and every step is bounded:
  *   connecting (the handshake included) and each query take at most
  *   {@link READINESS_TIMEOUT_MS} (Postgres cancels a query waiting on a lock
- *   by then), and the whole check {@link CHECK_DEADLINE_MS}. So probes never
- *   pile up, and a database that stalled and answers again is seen as
- *   ready at the next probe.
+ *   by then), and the whole check twice that (`withShortLivedClient`). So
+ *   probes never pile up, and a database that stalled and answers again is
+ *   seen as ready at the next probe.
  * - `GET /api/health`: the readiness check, kept for existing clients.
  */
 @Controller('api/health')
@@ -112,41 +106,19 @@ export class HealthController {
    * @returns Their names; empty when the schema is up to date.
    * @throws Error when the database cannot be queried.
    */
-  private async pendingMigrations(): Promise<string[]> {
-    const client = new pg.Client({
-      connectionString: this.databaseUrl,
-      connectionTimeoutMillis: READINESS_TIMEOUT_MS,
-      query_timeout: READINESS_TIMEOUT_MS,
-      statement_timeout: READINESS_TIMEOUT_MS,
-    });
-    // A connection that dies fails the check; it must not be an uncaught error.
-    client.on('error', () => undefined);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        this.readPending(client),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error('Readiness check timed out'));
-          }, CHECK_DEADLINE_MS);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      // Not awaited: closing a connection that stopped answering must not
-      // keep the check, which every probe waits for, from settling.
-      client.end().catch(() => undefined);
-    }
+  private pendingMigrations(): Promise<string[]> {
+    return withShortLivedClient(this.databaseUrl, READINESS_TIMEOUT_MS, (client) =>
+      this.readPending(client),
+    );
   }
 
   /**
-   * Connects and compares the applied migrations with this build's.
+   * Compares the applied migrations with this build's.
    *
-   * @param client - A new client.
+   * @param client - A connected client.
    * @returns The names of the migrations not applied.
    */
-  private async readPending(client: pg.Client): Promise<string[]> {
-    await client.connect();
+  private async readPending(client: pg.ClientBase): Promise<string[]> {
     const table = await client.query<{ name: string | null }>(
       "select to_regclass('kysely_migration')::text as name",
     );

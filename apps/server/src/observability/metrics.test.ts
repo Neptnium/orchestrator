@@ -1,10 +1,11 @@
+import { createServer, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JsonLogger } from '../common/logger.js';
 import type { AppConfig } from '../config/config.js';
 import { createDatabase, type Db } from '../db/database.js';
 import type { JobsService, QueueCounts } from '../jobs/jobs.service.js';
 import { httpMethodLabel, Metrics, statusClassLabel } from './metrics.js';
-import { MetricsEndpoint } from './metrics-endpoint.js';
+import { COLLECT_TIMEOUT_MS, MetricsEndpoint } from './metrics-endpoint.js';
 
 const TOKEN = 'scrape-token-0123456789abcdef';
 
@@ -76,23 +77,24 @@ describe('MetricsEndpoint', () => {
   function endpoint(
     metrics: AppConfig['metrics'],
     queues: QueueCounts[] | (() => Promise<QueueCounts[]>) = [],
+    databaseUrl = 'postgres://orch:unused@127.0.0.1:1/none',
   ) {
-    const db: Db = createDatabase('postgres://orch:unused@127.0.0.1:1/none', 2);
+    const db: Db = createDatabase(databaseUrl, 2);
     const queueCounts = typeof queues === 'function' ? queues : () => Promise.resolve(queues);
-    const jobs = { queueCounts } as unknown as JobsService;
+    const jobs = { queueCounts: vi.fn(queueCounts) };
     const instruments = new Metrics();
     const served = new MetricsEndpoint(
       instruments,
       db,
-      jobs,
-      { metrics } as AppConfig,
+      jobs as unknown as JobsService,
+      { metrics, databaseUrl } as AppConfig,
       new JsonLogger('error'),
     );
     stops.push(async () => {
       await served.stop();
       await db.destroy();
     });
-    return { served, instruments };
+    return { served, instruments, jobs };
   }
 
   it('asks for the bearer token on its own listener, in any letter case of the scheme', async () => {
@@ -160,26 +162,78 @@ describe('MetricsEndpoint', () => {
     expect(lines).toContain('orch_db_pool_waiting_requests 0');
   });
 
-  it('keeps the readings of each scrape its own when scrapes overlap', async () => {
-    const pending: ((counts: QueueCounts[]) => void)[] = [];
-    const { served } = endpoint(
-      { token: TOKEN, listener: null },
-      () =>
-        new Promise((resolve) => {
-          pending.push(resolve);
-        }),
-    );
-    const first = served.render();
-    const second = served.render();
-    await vi.waitFor(() => {
-      expect(pending).toHaveLength(2);
-    });
-    const counts = (queued: number): QueueCounts[] => [
-      { name: 'sandbox.stop', queued, deferred: 0, active: 0, failed: 0 },
-    ];
-    pending[1]?.(counts(2));
-    pending[0]?.(counts(1));
-    expect((await first).body).toContain('orch_jobs{queue="sandbox.stop",state="queued"} 1');
-    expect((await second).body).toContain('orch_jobs{queue="sandbox.stop",state="queued"} 2');
+  it('shares a source read between overlapping scrapes, and starts none while one runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending: ((counts: QueueCounts[]) => void)[] = [];
+      const { served, jobs } = endpoint(
+        { token: TOKEN, listener: null },
+        () =>
+          new Promise((resolve) => {
+            pending.push(resolve);
+          }),
+      );
+      // Two scrapes while one read is in progress: one read, the same values.
+      const first = served.render();
+      const second = served.render();
+      expect(jobs.queueCounts).toHaveBeenCalledTimes(1);
+      const counts = (queued: number): QueueCounts[] => [
+        { name: 'sandbox.stop', queued, deferred: 0, active: 0, failed: 0 },
+      ];
+      pending[0]?.(counts(1));
+      expect((await first).body).toContain('orch_jobs{queue="sandbox.stop",state="queued"} 1');
+      expect((await second).body).toContain('orch_jobs{queue="sandbox.stop",state="queued"} 1');
+      // A read past its deadline: the scrape goes on without it, and the
+      // next scrape starts no other read while it is still running.
+      const late = served.render();
+      await vi.advanceTimersByTimeAsync(COLLECT_TIMEOUT_MS);
+      expect((await late).body).not.toContain('orch_jobs{');
+      const meanwhile = served.render();
+      await vi.advanceTimersByTimeAsync(COLLECT_TIMEOUT_MS);
+      expect((await meanwhile).body).not.toContain('orch_jobs{');
+      expect(jobs.queueCounts).toHaveBeenCalledTimes(2);
+      pending[1]?.(counts(7));
+      await vi.advanceTimersByTimeAsync(0);
+      const after = served.render();
+      expect(jobs.queueCounts).toHaveBeenCalledTimes(3);
+      pending[2]?.(counts(3));
+      expect((await after).body).toContain('orch_jobs{queue="sandbox.stop",state="queued"} 3');
+    } finally {
+      vi.useRealTimers();
+    }
   });
+
+  it('reads Postgres on one bounded connection at a time, outside the pool', async () => {
+    const sockets = new Set<Socket>();
+    let open = 0;
+    const silent = createServer((socket) => {
+      sockets.add(socket);
+      open += 1;
+      socket.on('close', () => {
+        open -= 1;
+      });
+      socket.on('error', () => undefined);
+      socket.resume();
+    });
+    await new Promise<void>((resolve) => {
+      silent.listen(0, '127.0.0.1', resolve);
+    });
+    const url = `postgres://orch:unused@127.0.0.1:${(silent.address() as { port: number }).port.toString()}/none`;
+    const { served } = endpoint({ token: TOKEN, listener: null }, [], url);
+    try {
+      const scrapes = await Promise.all([served.render(), served.render(), served.render()]);
+      for (const { body } of scrapes) expect(body).not.toContain('orch_sessions{');
+      expect(sockets.size).toBe(1);
+      // The connection that never answered is closed, not left to wait.
+      await vi.waitFor(
+        () => {
+          expect(open).toBe(0);
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => silent.close(resolve));
+    }
+  }, 15_000);
 });

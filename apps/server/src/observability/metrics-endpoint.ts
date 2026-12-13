@@ -3,16 +3,22 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import { SANDBOX_STATUSES, SESSION_STATUSES } from '@app/protocol';
-import { sql } from 'kysely';
 import { Gauge, Registry } from 'prom-client';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, poolStats } from '../db/database.js';
+import { withShortLivedClient } from '../db/short-lived-client.js';
 import { JobsService, type QueueCounts } from '../jobs/jobs.service.js';
 import { Metrics } from './metrics.js';
 
 /** Longest a scrape waits for one source (Postgres, pg-boss) before leaving it out. */
 export const COLLECT_TIMEOUT_MS = 5_000;
+
+/** Limit of connecting and of each query of a source's read (twice that in all). */
+const READ_TIMEOUT_MS = 2_000;
+
+/** A source read at scrape time. */
+type Source = 'database' | 'jobs';
 
 /** What one scrape read from Postgres. */
 interface DatabaseReadings {
@@ -48,6 +54,8 @@ export interface MetricsPayload {
 @Injectable()
 export class MetricsEndpoint {
   private server: Server | null = null;
+  /** The read of each source in progress, which every scrape arriving meanwhile shares. */
+  private readonly reading = new Map<Source, Promise<unknown>>();
   private readonly tokenDigest: Buffer | null;
   private readonly logger: JsonLogger;
 
@@ -99,7 +107,7 @@ export class MetricsEndpoint {
   async render(): Promise<MetricsPayload> {
     const [database, queues] = await Promise.all([
       this.read('database', () => this.readDatabase()),
-      this.read('jobs', () => this.jobs.queueCounts()),
+      this.read('jobs', () => this.jobs.queueCounts(READ_TIMEOUT_MS)),
     ]);
     const scrape = new Registry();
     if (database !== null) addDatabaseGauges(scrape, database);
@@ -190,15 +198,28 @@ export class MetricsEndpoint {
    * Reads one source within {@link COLLECT_TIMEOUT_MS}; on failure or timeout
    * the failure is counted and the source is left out of this scrape.
    *
+   * @remarks
+   * At most one read per source is in progress: a scrape that arrives while
+   * one runs, even one past its deadline, shares it instead of starting
+   * another, so slow sources never pile up reads (and connections).
+   *
    * @param source - Name of the source, the label of the error counter.
    * @param read - Reads the source.
    * @returns What it read, or null.
    */
-  private async read<T>(source: 'database' | 'jobs', read: () => Promise<T>): Promise<T | null> {
+  private async read<T>(source: Source, read: () => Promise<T>): Promise<T | null> {
+    let current = this.reading.get(source) as Promise<T> | undefined;
+    if (current === undefined) {
+      const started = read().finally(() => {
+        if (this.reading.get(source) === started) this.reading.delete(source);
+      });
+      this.reading.set(source, started);
+      current = started;
+    }
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        read(),
+        current,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             reject(new Error(`timed out after ${COLLECT_TIMEOUT_MS.toString()} ms`));
@@ -216,23 +237,23 @@ export class MetricsEndpoint {
 
   /**
    * Counts sandboxes and sessions by status, and reads the command outbox,
-   * in one transaction bounded by a statement timeout.
+   * on a short-lived connection of its own: never one of the pool the
+   * application's requests use (`withShortLivedClient`).
    *
    * @returns The readings.
    */
   private readDatabase(): Promise<DatabaseReadings> {
-    return this.db.transaction().execute(async (tx) => {
-      await sql`set local statement_timeout = ${sql.lit(COLLECT_TIMEOUT_MS)}`.execute(tx);
-      const counts = await sql<{ kind: 'sandbox' | 'session'; status: string; n: number }>`
-        select 'sandbox' as kind, status, count(*)::int as n from sandboxes group by status
-        union all
-        select 'session' as kind, status, count(*)::int as n from sessions group by status
-      `.execute(tx);
-      const outbox = await sql<{ pending: number; oldest: number | null }>`
-        select count(*)::int as pending,
-          extract(epoch from (clock_timestamp() - min(created_at)))::float8 as oldest
-        from runner_commands where status = 'pending'
-      `.execute(tx);
+    return withShortLivedClient(this.config.databaseUrl, READ_TIMEOUT_MS, async (client) => {
+      const counts = await client.query<{ kind: 'sandbox' | 'session'; status: string; n: number }>(
+        `select 'sandbox' as kind, status, count(*)::int as n from sandboxes group by status
+         union all
+         select 'session' as kind, status, count(*)::int as n from sessions group by status`,
+      );
+      const outbox = await client.query<{ pending: number; oldest: number | null }>(
+        `select count(*)::int as pending,
+           extract(epoch from (clock_timestamp() - min(created_at)))::float8 as oldest
+         from runner_commands where status = 'pending'`,
+      );
       // Every known status, at zero when no row has it: a series that comes
       // and goes is hard to graph and to alert on.
       const sandboxes = new Map<string, number>(SANDBOX_STATUSES.map((status) => [status, 0]));
