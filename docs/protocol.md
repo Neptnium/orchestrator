@@ -6078,7 +6078,7 @@ agent.
 | `not_found`          | server | the named worker is outside the project or the creator lost project access      |
 | `session_closed`     | server | the asking session ended, or is stopping and the request would change something |
 | `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
-| `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |
+| `limit_reached`      | server | a live-worker limit, sandbox limit, usage budget or quota was reached           |
 | `driver_unavailable` | server | the server cannot start a session with the driver asked for                     |
 | `unsupported`        | server | worker runner capabilities are unknown or lack `orchestrator.prompts`           |
 | `invalid_request`    | server | the request cannot be served as asked                                           |
@@ -6089,6 +6089,11 @@ agent.
 
 A runner treats a response whose `op` differs from the request's as
 `internal`, and ignores one it no longer waits for.
+
+On `limit_reached`, the message identifies the limit that blocked the request.
+Both `create_worker` and `message_worker` report the applicable monthly budget
+when it prevents a prompt from being queued. `create_worker` also reports
+organization or member quotas when they prevent provisioning.
 
 ### In the timelines
 

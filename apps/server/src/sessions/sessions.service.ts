@@ -17,7 +17,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  HttpException,
   HttpStatus,
   Inject,
   Injectable,
@@ -69,6 +68,7 @@ import {
 } from '../automations/automation-schedules.service.js';
 import { BLOB_STORE, type BlobStore } from '../blob/blob-store.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { Database, ProjectRow, SessionRow } from '../db/schema.js';
@@ -587,9 +587,10 @@ export class SessionsService {
     await this.requireActiveOwner(tx, ownerId);
     const sandboxId = randomUUID();
     if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
-      throw new HttpException(
-        `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
+      throw apiError(
         HttpStatus.TOO_MANY_REQUESTS,
+        `At most ${this.config.sandbox.maxActive.toString()} active sandboxes; stop a session first`,
+        { code: 'sandbox_limit_reached' },
       );
     }
     await checkQuotas(tx, organizationId, ownerId);

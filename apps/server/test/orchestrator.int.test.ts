@@ -6,9 +6,11 @@ import { addOwner } from '../src/organizations/organization-store.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  budgetUsagePath,
   type CommandAccepted,
   type CreateProjectRequest,
   type CreateSessionRequest,
+  DEFAULT_BUDGET_SOFT_PERCENT,
   DEFAULT_ORCHESTRATOR_SUGGESTIONS,
   type EnsureOrchestratorRequest,
   type EventBody,
@@ -971,6 +973,63 @@ describe('orchestrator tools', () => {
     const result = await lead.ask(creation({ driver: 'claude-code' }));
     expect(result).toMatchObject({ status: 'error', error: { code: 'driver_unavailable' } });
     expect(await sessionIds(project.id, 'worker')).toEqual([]);
+  });
+
+  it('explains an exhausted monthly budget when creating or messaging a worker', async () => {
+    const { project, lead } = await startOrchestrator();
+    const worker = await spawn(lead);
+    const clear = await exhaustProjectBudget(api, db, project.id);
+    try {
+      const create = await lead.ask(creation());
+      const message = await lead.ask({
+        op: 'message_worker',
+        workerSessionId: worker.sessionId,
+        text: 'Follow up on the task.',
+      });
+      const refusal = {
+        status: 'error',
+        error: {
+          code: 'limit_reached',
+          message: 'The project monthly usage budget has been reached',
+        },
+      };
+      expect({ create, message }).toEqual({ create: refusal, message: refusal });
+      expect(await sessionIds(project.id, 'worker')).toEqual([worker.sessionId]);
+      expect(await promptCommands(worker.sessionId)).toHaveLength(1);
+    } finally {
+      await clear();
+    }
+  });
+
+  it('explains an organization sandbox quota when creating a worker', async () => {
+    const { project, lead } = await startOrchestrator();
+    const { organization_id: organizationId } = await db
+      .selectFrom('projects')
+      .select('organization_id')
+      .where('id', '=', project.id)
+      .executeTakeFirstOrThrow();
+    const path = `${budgetUsagePath(organizationId)}/limits/organization/${organizationId}`;
+    const limits = {
+      monthlyTokens: null,
+      monthlyUsd: null,
+      softPercent: DEFAULT_BUDGET_SOFT_PERCENT,
+      concurrentSessions: null,
+      concurrentSandboxes: null,
+    };
+    await api.json('PUT', path, { ...limits, concurrentSandboxes: 1 }, [204]);
+    try {
+      expect(await lead.ask(creation())).toEqual({
+        status: 'error',
+        error: {
+          code: 'limit_reached',
+          message:
+            'The organization concurrent sandbox quota is full. Stop a session to free capacity.',
+        },
+      });
+      expect(await sessionIds(project.id, 'worker')).toEqual([]);
+    } finally {
+      await api.json('PUT', path, limits, [204]);
+    }
   });
 
   it('refuses to create a worker when its selected runner image lacks configured support', async () => {

@@ -394,8 +394,8 @@ export type OrchestratorToolResponse = z.infer<typeof OrchestratorToolResponseSc
  * - `session_closed`: the asking session ended, or it is stopping and the
  *   request would change something.
  * - `worker_closed`: the worker is stopping or ended; it takes no message.
- * - `limit_reached`: the orchestrator already has
- *   {@link MAX_ORCHESTRATOR_LIVE_WORKERS} workers alive.
+ * - `limit_reached`: a live-worker limit, server sandbox limit, usage budget
+ *   or session or sandbox quota was reached. The message identifies the limit.
  * - `driver_unavailable`: the server cannot start a session with the driver
  *   asked for.
  * - `unsupported`: the server cannot confirm that the selected worker
