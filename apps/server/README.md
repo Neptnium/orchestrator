@@ -838,7 +838,9 @@ adds:
   `runnerRefusals` refuse a connection whose id is no longer recorded
   (`replaced`): the gateway closes it with `4000`, without an error message.
   `runnerDisconnected` clears only its own record (its connection id, or its
-  server before the hello).
+  server before the hello), and only the liveness: the connection id stays,
+  so a connection it replaced stays refused after it leaves (and after
+  `releaseGoneRunners`); only the next hello replaces it.
 - `blob_objects`, `blob_reservations` (`S3BlobStore`): a write reserves its
   bytes under the advisory lock `orch.blob.usage`, after summing what is
   stored and reserved for its session and for the store; the reservation

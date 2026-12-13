@@ -139,7 +139,8 @@ export class SandboxesService {
    *
    * @remarks
    * Public for tests. Runs at start and with the crash monitor, at most
-   * every heartbeat.
+   * every heartbeat. The connection id stays: it is the fence that refuses
+   * the connections this one replaced (`checkRunnerGrant`).
    *
    * @returns When the rows are cleared and their sessions told.
    */
@@ -149,7 +150,6 @@ export class SandboxesService {
       .set({
         runner_connected: false,
         runner_server_id: null,
-        runner_connection_id: null,
         updated_at: sql<Date>`now()`,
       })
       .where('runner_connected', '=', true)
@@ -1090,7 +1090,8 @@ export class SandboxesService {
 
   /**
    * Records again the connections this server still holds whose record was
-   * cleared while it was taken for gone (`releaseGoneRunners`).
+   * released while it was taken for gone (`releaseGoneRunners`), when each
+   * is still the latest connection of its sandbox.
    *
    * @param grants - Grants of this server's current connections, each with
    *   its connection id.
@@ -1104,12 +1105,12 @@ export class SandboxesService {
         .set({
           runner_connected: true,
           runner_server_id: this.servers.id,
-          runner_connection_id: grant.connectionId,
         })
         .where('id', '=', grant.sandboxId)
         .where('generation', '=', grant.generation)
         .where('status', 'in', RUNNER_STATUSES)
-        .where('runner_connection_id', 'is', null)
+        .where('runner_connection_id', '=', grant.connectionId)
+        .where('runner_connected', '=', false)
         .executeTakeFirst();
       if (restored.numUpdatedRows > 0n) await this.notifySessions(grant.sandboxId);
     }
@@ -1137,7 +1138,8 @@ export class SandboxesService {
    *   earlier generation closing says nothing about the current runner. With
    *   a connection id (its hello was recorded), only that connection's record
    *   is cleared; without one, only a record of this server: a newer
-   *   connection, maybe on another server, keeps its own.
+   *   connection, maybe on another server, keeps its own. The connection id
+   *   stays, as the fence that keeps refusing the connections it replaced.
    */
   async runnerDisconnected(
     grant: Pick<RunnerGrant, 'sandboxId' | 'generation' | 'connectionId'>,
@@ -1148,11 +1150,11 @@ export class SandboxesService {
       .set({
         runner_connected: false,
         runner_server_id: null,
-        runner_connection_id: null,
         updated_at: sql<Date>`now()`,
       })
       .where('id', '=', sandboxId)
       .where('generation', '=', grant.generation)
+      .where('runner_connected', '=', true)
       .where((eb) =>
         grant.connectionId === undefined
           ? eb('runner_server_id', '=', this.servers.id)

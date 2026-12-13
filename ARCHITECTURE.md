@@ -535,8 +535,10 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   records that server and the connection on the sandbox row
   (`runner_server_id`, `runner_connection_id`); only that connection, or its
   server before the hello, clears the record, and the runners of a gone
-  server are released by the others. A server that was taken for gone but
-  still holds connections records them again.
+  server are released by the others. Clearing keeps the connection id, so
+  the connections it replaced stay refused until the next hello. A server
+  that was taken for gone but still holds the latest connection records it
+  again.
 - **What needs the runner.** Commands go through the outbox and the
   `sandbox.commands` signal, so the server holding the runner sends them.
   Workspace previews, browser commands and the browser's viewer stream are

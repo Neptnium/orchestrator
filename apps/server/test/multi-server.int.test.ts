@@ -571,6 +571,30 @@ describe('two servers', () => {
     expect(Buffer.from(await content.arrayBuffer()).equals(body)).toBe(true);
   });
 
+  it('keeps a replaced connection refused after its replacement disconnects', async () => {
+    const { session } = await attached(a, apiB, []);
+    const sandboxId = session.sandboxId ?? '';
+    const before = await sandboxRow(sandboxId);
+    const replacement = new FakeRunner(b.url, sandboxId, provider.tokenOf(sandboxId));
+    cleanups.push(() => replacement.close());
+    await replacement.connect([{ sessionId: session.id, lastSeq: 2 }], []);
+    // The replacement leaves before A heard of it (a lost signal).
+    await replacement.close();
+    await waitFor(
+      async () => ((await sandboxRow(sandboxId)).runner_connected ? undefined : true),
+      'replacement disconnected',
+    );
+    const older = {
+      sandboxId,
+      generation: before.generation,
+      scopes: ['events' as const],
+      connectionId: before.runner_connection_id ?? '',
+    };
+    const sandboxes = a.app.get(SandboxesService);
+    expect(await sandboxes.runnerGrantRefusal(older)).toBe('replaced');
+    expect((await sandboxes.runnerRefusals([older])).get(sandboxId)).toBe('replaced');
+  });
+
   it('keeps the runners of the other servers when a server starts, and releases those of a gone one', async () => {
     const { session } = await attached(a, apiB, []);
     const sandboxId = session.sandboxId ?? '';

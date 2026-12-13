@@ -108,6 +108,11 @@ export function grantRefusal(
 /**
  * Tells whether a connection's grant was replaced by a newer connection.
  *
+ * @remarks
+ * The recorded id is the latest hello's, kept when that connection
+ * disconnects or its server is released: only the next hello replaces it.
+ * Null only before the first hello since the upgrade that added it.
+ *
  * @param sandbox - The row's recorded connection.
  * @param grant - The grant to check.
  * @returns `replaced` when the grant names a connection and another one is
