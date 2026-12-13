@@ -74,6 +74,11 @@ import { AuditController } from './audit/audit.controller.js';
 import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
+import { ChatDeliveryService } from './notifications/chat-delivery.service.js';
+import { ChatDestinationsService } from './notifications/chat-destinations.service.js';
+import { ChatNotificationsController } from './notifications/chat-notifications.controller.js';
+import { ChatTransport } from './notifications/chat-transport.js';
+import { SlackInteractionsController } from './notifications/slack-interactions.controller.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { NotificationStream } from './notifications/notification-stream.js';
@@ -170,6 +175,8 @@ export class AppModule {
         MetricsController,
         UsageController,
         NotificationsController,
+        ChatNotificationsController,
+        SlackInteractionsController,
         PushController,
         ReviewsController,
         PullRequestsController,
@@ -240,6 +247,9 @@ export class AppModule {
         AttachmentRetentionService,
         AuditService,
         NotificationsService,
+        ChatDeliveryService,
+        ChatDestinationsService,
+        ChatTransport,
         NotificationStream,
         PushService,
         PushTransport,

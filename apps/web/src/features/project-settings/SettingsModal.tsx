@@ -12,6 +12,8 @@ import { LAYER_ATTRIBUTE, Portal } from '../../ui/Portal';
 import { Spinner } from '../../ui/Spinner';
 import { useDismiss } from '../../ui/use-dismiss';
 import { useFocusReturn } from '../../ui/use-focus-return';
+import { ChatSettings } from '../notifications/ChatSettings';
+import { TabScroll } from './layout';
 import { projectQuery } from '../projects/queries';
 import { SettingsIcon } from './SettingsIcon';
 import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from './settings-url';
@@ -28,6 +30,7 @@ const TAB_ICONS: Readonly<Record<SettingsTab, ReactNode>> = {
   scripts: <Icon name="wrench" />,
   environment: <Icon name="key" />,
   cues: <Icon name="cue" />,
+  notifications: <Icon name="bell" />,
 };
 
 /** Props of {@link SettingsModal}. */
@@ -274,6 +277,12 @@ function TabContent({ tab, project }: TabContentProps) {
       return <EnvironmentTab project={project} />;
     case 'cues':
       return <CuesTab project={project} />;
+    case 'notifications':
+      return (
+        <TabScroll>
+          <ChatSettings projectId={project.id} />
+        </TabScroll>
+      );
   }
 }
 

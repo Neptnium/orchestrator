@@ -1,9 +1,19 @@
-import type { NotificationType } from '@app/protocol';
+import type { ChatProvider, NotificationType, SetChatDestination } from '@app/protocol';
 import type { ColumnType, Generated } from 'kysely';
 import type { GeneratedTimestamp, NullableTimestamp } from '../db/schema.js';
 
 /** Database tables owned by the notifications feature. */
 export interface NotificationTables {
+  chat_notification_destinations: {
+    id: string;
+    user_id: string;
+    project_id: string | null;
+    provider: ChatProvider;
+    kind: SetChatDestination['kind'];
+    approvals: boolean;
+    ciphertext: Buffer | null;
+    key_id: string | null;
+  };
   notification_receipts: {
     user_id: string;
     type: NotificationType;

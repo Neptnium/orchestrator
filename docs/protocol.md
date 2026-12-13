@@ -5159,6 +5159,54 @@ opens the app on the session (on the notifications when `sessionId` is
 null). A push service that answers 404 or 410 means the subscription is
 gone: the server deletes it.
 
+### Slack and Microsoft Teams
+
+Configure account defaults at `/api/notifications/chat` and per-project
+overrides at `/api/projects/:id/notifications/chat`. Both require
+the current user's login. Project routes return 404 for another user's project.
+The DTOs live in `packages/protocol/src/chat-notifications.ts`.
+
+| Relative route         | Effect                                                                                                                                               |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                | Reads `ChatNotificationSettings`.                                                                                                                    |
+| `PUT /:provider`       | Replaces the destination or records an explicit project opt-out. Returns 204.                                                                        |
+| `DELETE /:provider`    | Disconnects an account destination or restores project inheritance. Returns 204.                                                                     |
+| `POST /:provider/test` | Sends a sample through the current effective destination. Returns 204 on provider acceptance, 404 without a destination, or 502 on delivery failure. |
+
+`provider` is `slack` or `teams`. The settings response includes
+`available` (whether settings encryption is configured),
+`interactionUrl` (the Slack callback at the public HTTPS origin, or null),
+and a status for each provider. A status is `"unconfigured"`,
+`"inherited"`, `"disabled"`, or `{ kind, approvals }`. Credentials are
+write-only.
+
+- Slack webhook: `{ kind: "slack_webhook", webhookUrl }`.
+- Slack app: `{ kind: "slack_bot", botToken, channelId }`.
+- Either Slack form can include `approvals: { signingSecret, workspaceId, userId }`.
+- Teams: `{ kind: "teams_webhook", webhookUrl }`.
+- Project opt-out: `{ kind: "disabled" }`.
+
+Each new centre notification enqueues one job per effective provider in the
+notification transaction. An explicit project destination or opt-out takes
+precedence over that provider's account default. The job carries the notice
+ID and the selected destination ID. Before sending, the worker checks that
+the notice and destination still apply. The webhook requests use HTTPS
+without redirects and with a checked and pinned public DNS address. A
+transient provider failure is retried and a response lost after provider
+acceptance can result in a duplicate message.
+
+Slack posts to `POST /api/webhooks/slack/interactions` with
+`application/x-www-form-urlencoded`. The server verifies the
+`X-Slack-Signature` v0 HMAC over the raw body and
+`X-Slack-Request-Timestamp` within five minutes, then matches the workspace
+and authorized Slack user (also the channel for bot delivery). The button
+identifies the destination version and a notification owned by that
+destination's user. The session command transaction rechecks the route, the
+exact pending permission event and whether another answer has been accepted.
+Only explicit one-time options are offered in Slack. A stale permission or
+a repeat click has no further effect. Teams cards link to the session for
+approvals in the web app. See [setting up chat notifications](chat-notifications.md).
+
 ## Orchestrator agent
 
 A project has one orchestrator: a session with the `orchestrator` role, whose

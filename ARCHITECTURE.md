@@ -150,6 +150,29 @@ belongs to the sandbox.
     (`session_pull_request_links`) and a `session.link_pull_request` or
     `session.fail_pull_request` command; the runner writes the event.
 
+## Chat notifications and Slack approvals
+
+The notification centre projects alerts from session events and other server
+features. When a new alert is written, the same Postgres transaction queues
+Slack and Teams delivery with pg-boss. Routing is by owner and provider, with
+an account default and an optional project override or opt-out. Jobs carry
+only the alert and destination IDs. The worker re-reads both and checks the
+current route before sending. The EventBus continues to signal notification
+centre changes.
+
+Chat credentials are encrypted with the settings key using a dedicated
+HKDF purpose and authenticated data bound to the destination ID, owner,
+project and provider. Recipient URLs are write-only. Delivery permits
+provider HTTPS endpoints, pins public DNS results and follows no redirects.
+
+Slack interactive approvals verify the signed raw request, timestamp and
+configured Slack identity. The button points to the exact approval event
+that raised the notification. Under the session lock, the permission
+answer path used by the web and Slack checks the request is still open and
+allows one non-rejected outbox answer per event. Teams uses a webhook or
+workflow to deliver notifications with session links. See
+[chat notification setup](docs/chat-notifications.md).
+
 ## Pull requests
 
 Optional: everything here is off without a git host (`ORCH_GIT_HOST`).

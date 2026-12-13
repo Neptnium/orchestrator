@@ -56,8 +56,9 @@ const AGENT_ACCOUNT_SECRETS_INFO = 'agent-account-secrets-v1';
  * of source control connections (a GitHub App's private key, a GitLab
  * application secret and tokens). `agent_account`: the pasted keys and
  * tokens of agent accounts, and the sign-in codes on their way to a CLI.
+ * `chat_notifications`: chat destinations.
  */
-export type SealPurpose = 'environment' | 'source_control' | 'agent_account';
+export type SealPurpose = 'environment' | 'source_control' | 'agent_account' | 'chat_notifications';
 
 /** A key that seals or opens environment values and source control secrets. */
 export interface EnvironmentKey {
@@ -69,6 +70,8 @@ export interface EnvironmentKey {
   readonly sourceControlKey: Buffer;
   /** The AES-256 key of agent account secrets, derived from the configured one. */
   readonly agentAccountKey: Buffer;
+  /** The AES-256 key of chat destinations, derived from the configured one. */
+  readonly chatNotificationsKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -111,8 +114,9 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
   const aesKey = derive(ENVIRONMENT_VALUES_INFO);
   const sourceControlKey = derive(SOURCE_CONTROL_SECRETS_INFO);
   const agentAccountKey = derive(AGENT_ACCOUNT_SECRETS_INFO);
+  const chatNotificationsKey = derive('chat-notifications-v1');
   raw.fill(0);
-  return { id, aesKey, sourceControlKey, agentAccountKey };
+  return { id, aesKey, sourceControlKey, agentAccountKey, chatNotificationsKey };
 }
 
 /**
@@ -186,6 +190,8 @@ function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
       return key.sourceControlKey;
     case 'agent_account':
       return key.agentAccountKey;
+    case 'chat_notifications':
+      return key.chatNotificationsKey;
   }
 }
 

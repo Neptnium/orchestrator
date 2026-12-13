@@ -26,6 +26,7 @@ export * from './audit.js';
 export * from './automation.js';
 export * from './board.js';
 export * from './browser.js';
+export * from './chat-notifications.js';
 export * from './common.js';
 export * from './cues.js';
 export * from './egress.js';
