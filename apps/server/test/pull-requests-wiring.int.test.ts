@@ -706,36 +706,19 @@ describe('migration 0013-pull-requests', () => {
         state: null,
       },
     ]);
-    await db.destroy();
-    db = undefined;
-
-    config = testConfig(database.url);
-    server = await startTestServer(config, new StubSandboxProvider());
-    const api = new ApiClient(server.url);
-    await api.login();
-    const existing = SessionDetailSchema.parse(await api.json('GET', `/api/sessions/${old}`));
-    expect(existing.pullRequest).toBeNull();
-    // The toggles the sync reads are there, all off for a session that existed.
-    const toggles = await sql<{ automation: unknown }>`
-      select automation from sessions where id = ${old}
-    `.execute(server.app.get<Db>(DATABASE));
-    expect(toggles.rows[0]?.automation).toEqual(SESSION_AUTOMATION_OFF);
-
-    // Deleting a session takes its pull request rows with it.
-    const pool = server.app.get<Db>(DATABASE);
-    await pool
+    await db
       .insertInto('pull_request_actions')
       .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })
       .execute();
     await expect(
-      pool
+      db
         .insertInto('pull_request_actions')
         .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })
         .execute(),
     ).rejects.toThrow(/pull_request_actions_once_idx/);
-    // And the migration can be undone.
+    // Keep the server's background queries off this database during the schema changes.
     const migrator = new Migrator({
-      db: pool,
+      db,
       provider: migrationProvider,
     });
     const names = Object.keys(migrations).sort();
@@ -750,16 +733,33 @@ describe('migration 0013-pull-requests', () => {
     const tables = await sql<{ table_name: string }>`
       select table_name from information_schema.tables
       where table_schema = current_schema() and table_name like 'pull_request%'
-    `.execute(pool);
+    `.execute(db);
     expect(tables.rows).toEqual([]);
     const restored = await sql<{ number: number; origin: string }>`
       select number, origin from session_pull_request_links where session_id = ${old}
-    `.execute(pool);
+    `.execute(db);
     expect(restored.rows).toEqual([{ number: 12, origin: 'user' }]);
-    expect(await pool.selectFrom('sessions').select('automation').execute()).toEqual([
+    expect(await db.selectFrom('sessions').select('automation').execute()).toEqual([
       { automation: SESSION_AUTOMATION_OFF },
     ]);
     expect((await migrator.migrateToLatest()).error).toBeUndefined();
+    await db.destroy();
+    db = undefined;
+
+    config = testConfig(database.url);
+    server = await startTestServer(config, new StubSandboxProvider());
+    const api = new ApiClient(server.url);
+    await api.login();
+    const existing = SessionDetailSchema.parse(await api.json('GET', `/api/sessions/${old}`));
+    expect(existing.pullRequest).toBeNull();
+    const pool = server.app.get<Db>(DATABASE);
+    // The toggles the sync reads are there, all off for a session that existed.
+    const toggles = await sql<{ automation: unknown }>`
+      select automation from sessions where id = ${old}
+    `.execute(pool);
+    expect(toggles.rows[0]?.automation).toEqual(SESSION_AUTOMATION_OFF);
+
+    // Deleting a session takes its pull request rows with it.
     await pool
       .insertInto('pull_request_actions')
       .values({ id: randomUUID(), session_id: old, kind: 'link', key: '1', command_id: null })
