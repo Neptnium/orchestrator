@@ -102,6 +102,29 @@ export function startGitHubApp(request: StartGitHubAppRequest): Promise<GitHubMa
 }
 
 /**
+ * Path of the server's page that posts a started App's manifest to GitHub
+ * (G1, decided 2026-12-13 after G0): the browser cannot post it from the
+ * app, whose Content Security Policy keeps `form-action` to its own origin;
+ * that page has its own policy, limited to the connection's GitHub.
+ *
+ * @remarks
+ * Not in `@app/protocol` yet (this change is web only): move it there with
+ * the route.
+ */
+export const GITHUB_APP_MANIFEST_FORM_PATH = `${GITHUB_APP_MANIFEST_PATH}/form`;
+
+/**
+ * Address of the server's page that posts a started App's manifest to
+ * GitHub (`GET`, a top-level navigation).
+ *
+ * @param state - The flow's state, from `GitHubManifestStart`.
+ * @returns `/api/source-control/github/manifest/form?state=…`.
+ */
+export function gitHubManifestFormUrl(state: string): string {
+  return `${GITHUB_APP_MANIFEST_FORM_PATH}?${new URLSearchParams({ state }).toString()}`;
+}
+
+/**
  * `POST /api/source-control/gitlab/applications`: registers a GitLab OAuth
  * application. The secret is write-only: the caller sends it with this plain
  * call (never as mutation variables, which the query client keeps) and
@@ -201,58 +224,16 @@ export function sourceControlErrorText(error: unknown): string {
 
 /**
  * How the page leaves for a provider. An object, so tests replace its
- * methods (jsdom navigates nowhere).
+ * method (jsdom navigates nowhere).
  */
 export const browserNavigation = {
   /**
-   * Sends the browser to a provider's page (GitLab's authorization).
+   * Sends the browser to a page: the server's manifest form (GitHub), or
+   * GitLab's authorization.
    *
    * @param url - The page.
    */
   assign(url: string): void {
     window.location.assign(url);
-  },
-
-  /**
-   * Posts a form to a provider's page, as a top-level navigation (GitHub's
-   * App Manifest flow: the manifest goes in a form field, never in the URL).
-   *
-   * @remarks
-   * A page whose Content Security Policy does not allow the target in
-   * `form-action` does not send the form: the browser reports a
-   * `securitypolicyviolation` instead, and `onBlocked` runs.
-   *
-   * @param action - The form's action.
-   * @param fields - Its fields, by name.
-   * @param onBlocked - Called when the browser refuses to send the form.
-   * @returns Removes the form and the listener (the page is leaving, or the
-   *   caller gave up).
-   */
-  postForm(action: string, fields: Readonly<Record<string, string>>, onBlocked: () => void) {
-    const form = document.createElement('form');
-    form.method = 'post';
-    form.action = action;
-    form.acceptCharset = 'utf-8';
-    form.hidden = true;
-    for (const [name, value] of Object.entries(fields)) {
-      const input = document.createElement('input');
-      input.type = 'hidden';
-      input.name = name;
-      input.value = value;
-      form.append(input);
-    }
-    const cleanup = (): void => {
-      document.removeEventListener('securitypolicyviolation', onViolation);
-      form.remove();
-    };
-    const onViolation = (event: Event): void => {
-      if (!('effectiveDirective' in event) || event.effectiveDirective !== 'form-action') return;
-      cleanup();
-      onBlocked();
-    };
-    document.addEventListener('securitypolicyviolation', onViolation);
-    document.body.append(form);
-    form.submit();
-    return cleanup;
   },
 };

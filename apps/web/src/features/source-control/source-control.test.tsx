@@ -2,10 +2,10 @@
 import {
   buildGitHubAppManifest,
   defaultGitHubAppName,
-  gitHubAppManifestPostUrl,
   GITHUB_APP_MANIFEST_PATH,
   GITLAB_APPLICATIONS_PATH,
   gitLabAuthorizePath,
+  SOURCE_CONTROL_CALLBACK_ERROR_CODES,
   SOURCE_CONTROL_CONNECTIONS_PATH,
   SOURCE_CONTROL_OPTIONS_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
@@ -45,8 +45,13 @@ import {
   NEW_SOURCE_CONTROL_ID,
   sourceControlError,
 } from '../../../test/fixtures/v2/source-control/fixtures.ts';
-import { ADMIN_REQUIRED_TEXT, browserNavigation, MISSING_ROUTES_TEXT } from './api';
-import { MANIFEST_BLOCKED_TEXT } from './GitHubConnectForm';
+import {
+  ADMIN_REQUIRED_TEXT,
+  browserNavigation,
+  gitHubManifestFormUrl,
+  MISSING_ROUTES_TEXT,
+} from './api';
+import { callbackErrorText } from './format';
 import { validateSourceControlSearch } from './routes';
 
 afterEach(() => {
@@ -117,21 +122,6 @@ function sent(app: RenderedApp, method: string, path: string): unknown[] {
   return app.requests
     .filter((request) => request.method === method && request.path === path)
     .map((request) => request.body);
-}
-
-/**
- * Captures the forms the page submits (jsdom navigates nowhere).
- *
- * @returns The submitted forms.
- */
-function captureSubmits(): HTMLFormElement[] {
-  const forms: HTMLFormElement[] = [];
-  vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (
-    this: HTMLFormElement,
-  ) {
-    forms.push(this);
-  });
-  return forms;
 }
 
 /**
@@ -541,8 +531,9 @@ describe('the connections', () => {
 });
 
 describe('connecting GitHub', () => {
-  it('creates an App for an organization by posting the manifest form to GitHub', async () => {
-    const forms = captureSubmits();
+  it('starts an App for an organization, then sends the browser to the server’s manifest form', async () => {
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
+    const submit = vi.spyOn(HTMLFormElement.prototype, 'submit');
     const app = await openPage();
     const opener = button('Connect GitHub');
     opener.focus();
@@ -560,71 +551,48 @@ describe('connecting GitHub', () => {
 
     typeInto(input('Organization login'), 'cctf-team');
     click(button('Continue to GitHub'));
-    await waitFor(() => forms.length === 1);
+    await waitFor(() => assign.mock.calls.length === 1);
     expect(sent(app, 'POST', GITHUB_APP_MANIFEST_PATH)).toEqual([
       { baseUrl: 'https://github.com', organization: 'cctf-team', appName: null },
     ]);
-    const posted = forms[0];
-    if (posted === undefined) throw new Error('Not posted');
-    expect(posted.method).toBe('post');
-    expect(posted.action).toBe(
-      gitHubAppManifestPostUrl('https://github.com', 'cctf-team', SOURCE_CONTROL_STATE),
+    // The server's page posts the manifest under its own policy: the app posts nothing.
+    expect(assign).toHaveBeenCalledWith(
+      `/api/source-control/github/manifest/form?state=${SOURCE_CONTROL_STATE}`,
     );
-    const manifest = posted.querySelector<HTMLInputElement>('input[name="manifest"]');
-    expect(JSON.parse(manifest?.value ?? '')).toEqual(
-      buildGitHubAppManifest({
-        name: defaultGitHubAppName('m4n1f3st'),
-        publicOrigin: SOURCE_CONTROL_ORIGIN,
-        connectionId: NEW_SOURCE_CONTROL_ID,
-      }),
-    );
+    expect(gitHubManifestFormUrl(SOURCE_CONTROL_STATE)).toBe(assign.mock.calls[0]?.[0]);
+    expect(submit).not.toHaveBeenCalled();
+    expect(document.querySelector('form[method="post"]')).toBeNull();
     expect(button('Opening GitHub…').disabled).toBe(true);
   });
 
   it('sends the name and the Enterprise Server the admin chose', async () => {
-    const forms = captureSubmits();
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
     const app = await openPage();
     click(button('Connect GitHub'));
     typeInto(input('GitHub address'), 'https://GHE.example.com/');
     typeInto(input('App name (optional)'), ' cctf-ci ');
     click(button('Continue to GitHub'));
-    await waitFor(() => forms.length === 1);
+    await waitFor(() => assign.mock.calls.length === 1);
     expect(sent(app, 'POST', GITHUB_APP_MANIFEST_PATH)).toEqual([
       { baseUrl: 'https://ghe.example.com', organization: null, appName: 'cctf-ci' },
     ]);
-    expect(forms[0]?.action).toBe(
-      gitHubAppManifestPostUrl('https://ghe.example.com', null, SOURCE_CONTROL_STATE),
-    );
-  });
-
-  it('says so when the browser refuses to post the manifest (CSP form-action)', async () => {
-    const forms = captureSubmits();
-    await openPage();
-    click(button('Connect GitHub'));
-    click(button('Continue to GitHub'));
-    await waitFor(() => forms.length === 1);
-    document.dispatchEvent(
-      Object.assign(new Event('securitypolicyviolation'), { effectiveDirective: 'form-action' }),
-    );
-    await waitFor(() => hasText(MANIFEST_BLOCKED_TEXT));
-    expect(button('Continue to GitHub').disabled).toBe(false);
-    expect(document.querySelector('form[method="post"]')).toBeNull();
+    expect(assign).toHaveBeenCalledWith(gitHubManifestFormUrl(SOURCE_CONTROL_STATE));
   });
 
   it('gets ready again when the page comes back from the back-forward cache', async () => {
-    const forms = captureSubmits();
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
     await openPage();
     click(button('Connect GitHub'));
     click(button('Continue to GitHub'));
-    await waitFor(() => forms.length === 1);
+    await waitFor(() => assign.mock.calls.length === 1);
     expect(button('Opening GitHub…').disabled).toBe(true);
     window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
     await waitFor(() => named('button', 'Continue to GitHub'));
     expect(button('Continue to GitHub').disabled).toBe(false);
   });
 
-  it('posts nothing to an address off the chosen GitHub, and shows the server’s refusal', async () => {
-    const forms = captureSubmits();
+  it('leaves for no flow whose GitHub is not the chosen one, and shows the server’s refusal', async () => {
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
     let answer: 'elsewhere' | 'no key' = 'elsewhere';
     await openPage({
       respond: (request: MockRequest) => {
@@ -652,7 +620,8 @@ describe('connecting GitHub', () => {
         'The server answered an address that is not on https://github.com: nothing was sent.',
       ),
     );
-    expect(forms).toHaveLength(0);
+    expect(assign).not.toHaveBeenCalled();
+    expect(button('Continue to GitHub').disabled).toBe(false);
     answer = 'no key';
     click(button('Continue to GitHub'));
     await waitFor(() =>
@@ -660,7 +629,7 @@ describe('connecting GitHub', () => {
         'The server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a connection.',
       ),
     );
-    expect(forms).toHaveLength(0);
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('tells when the server will not get GitHub’s events (plain http)', async () => {
@@ -856,11 +825,22 @@ describe('back from a provider', () => {
     expect(document.getElementById('source-control-flow-message')?.textContent).toContain(text);
   });
 
-  it('explains a failed callback as an alert', async () => {
+  it.each(SOURCE_CONTROL_CALLBACK_ERROR_CODES)(
+    'explains a failed return (%s) as an alert',
+    async (code) => {
+      await openPage({ route: sourceControlSettingsUrl({ error: code }) });
+      const message = document.getElementById('source-control-flow-message');
+      expect(message?.getAttribute('role')).toBe('alert');
+      expect(message?.textContent).toBe(callbackErrorText(code));
+      expect(focused()).toBe(message);
+    },
+  );
+
+  it('explains an expired flow in words', async () => {
     await openPage({ route: sourceControlSettingsUrl({ error: 'state_expired' }) });
-    const message = document.getElementById('source-control-flow-message');
-    expect(message?.getAttribute('role')).toBe('alert');
-    expect(message?.textContent).toBe('The connection took too long and expired. Start it again.');
+    expect(document.getElementById('source-control-flow-message')?.textContent).toBe(
+      'The connection took too long and expired. Start it again.',
+    );
   });
 
   it('ignores a query it does not know', async () => {

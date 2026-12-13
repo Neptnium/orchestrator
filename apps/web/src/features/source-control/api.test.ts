@@ -9,6 +9,8 @@ import { ApiRequestError } from '../../lib/http';
 import {
   ADMIN_REQUIRED_TEXT,
   browserNavigation,
+  GITHUB_APP_MANIFEST_FORM_PATH,
+  gitHubManifestFormUrl,
   isAdminRequired,
   isMissingRoute,
   MISSING_ROUTES_TEXT,
@@ -18,7 +20,6 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  document.body.innerHTML = '';
 });
 
 /**
@@ -80,53 +81,15 @@ describe('errors', () => {
   });
 });
 
-describe('browserNavigation.postForm', () => {
-  const action = 'https://github.com/organizations/cctf-team/settings/apps/new?state=abc';
-  const manifest = JSON.stringify({ name: 'cctf-ci', url: 'https://app.example.com' });
-
-  it('posts a hidden form with the fields, as a top-level navigation', () => {
-    const submitted: HTMLFormElement[] = [];
-    vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (
-      this: HTMLFormElement,
-    ) {
-      submitted.push(this);
-    });
-    const onBlocked = vi.fn();
-    const cleanup = browserNavigation.postForm(action, { manifest }, onBlocked);
-
-    expect(submitted).toHaveLength(1);
-    const form = submitted[0];
-    if (form === undefined) throw new Error('Not submitted');
-    expect(form.isConnected).toBe(true);
-    expect(form.method).toBe('post');
-    expect(form.action).toBe(action);
-    expect(form.target).toBe('');
-    expect(form.hidden).toBe(true);
-    const fields = Array.from(form.querySelectorAll('input'));
-    expect(fields.map((input) => [input.type, input.name, input.value])).toEqual([
-      ['hidden', 'manifest', manifest],
-    ]);
-
-    cleanup();
-    expect(form.isConnected).toBe(false);
-    expect(onBlocked).not.toHaveBeenCalled();
-  });
-
-  it('reports a form-action CSP violation once, and ignores other directives', () => {
-    vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
-    const onBlocked = vi.fn();
-    browserNavigation.postForm(action, { manifest }, onBlocked);
-    const violation = (directive: string): Event =>
-      Object.assign(new Event('securitypolicyviolation'), { effectiveDirective: directive });
-
-    document.dispatchEvent(violation('img-src'));
-    expect(onBlocked).not.toHaveBeenCalled();
-    expect(document.querySelector('form')).not.toBeNull();
-
-    document.dispatchEvent(violation('form-action'));
-    document.dispatchEvent(violation('form-action'));
-    expect(onBlocked).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('form')).toBeNull();
+describe('leaving for a provider', () => {
+  it('builds the address of the server’s manifest form page', () => {
+    expect(GITHUB_APP_MANIFEST_FORM_PATH).toBe('/api/source-control/github/manifest/form');
+    expect(gitHubManifestFormUrl('Q2hhbmdlIG1lOiAzMiByYW5kb20gYnl0ZXMgaGVyZSE')).toBe(
+      '/api/source-control/github/manifest/form?state=Q2hhbmdlIG1lOiAzMiByYW5kb20gYnl0ZXMgaGVyZSE',
+    );
+    expect(gitHubManifestFormUrl('a&b=c')).toBe(
+      '/api/source-control/github/manifest/form?state=a%26b%3Dc',
+    );
   });
 
   it('sends the browser to a page with assign', () => {

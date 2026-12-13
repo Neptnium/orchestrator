@@ -1,10 +1,15 @@
 import type { SourceControlOptions, SourceControlProviderInfo } from '@app/protocol';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { TextField } from '../../ui/TextField';
 import { FieldMessage } from '../project-settings/layout';
-import { browserNavigation, sourceControlErrorText, startGitHubApp } from './api';
+import {
+  browserNavigation,
+  gitHubManifestFormUrl,
+  sourceControlErrorText,
+  startGitHubApp,
+} from './api';
 import {
   checkGitHubDraft,
   isOnService,
@@ -12,10 +17,6 @@ import {
   type GitHubOwner,
 } from './format';
 import { useBackForwardReset } from './use-back-forward-reset';
-
-/** What the page says when the browser refuses to post the manifest (CSP `form-action`). */
-export const MANIFEST_BLOCKED_TEXT =
-  'The browser did not send the form to GitHub: this server’s security policy (form-action) does not allow it yet. Nothing was created on GitHub.';
 
 /** Choices of the account that owns the App. */
 const OWNERS: readonly { value: GitHubOwner; label: string; description: string }[] = [
@@ -45,10 +46,11 @@ export interface GitHubConnectFormProps {
  * "Connect GitHub": the one-click App of docs/protocol.md ("GitHub:
  * one-click App"). The admin picks the account that will own the App (theirs,
  * or an organization by its login), the GitHub (github.com or an Enterprise
- * Server) and optionally the App's name. Continue asks the server for the
- * manifest, then posts it to GitHub as a form, as the contract says: GitHub
- * creates the App, then asks where to install it, and the browser comes back
- * to this page with the result.
+ * Server) and optionally the App's name. Continue asks the server to start
+ * the flow, then sends the browser to the server's manifest form page, which
+ * posts the manifest to GitHub (the app's own Content Security Policy keeps
+ * forms to its origin): GitHub creates the App, then asks where to install
+ * it, and the browser comes back to this page with the result or the error.
  *
  * @param props - Options, provider and close handler.
  * @returns The form.
@@ -61,18 +63,11 @@ export function GitHubConnectForm({ options, provider, onCancel }: GitHubConnect
   const [problems, setProblems] = useState<GitHubDraftProblems>({});
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'leaving'>('idle');
-  const cleanup = useRef<(() => void) | null>(null);
   const busy = phase !== 'idle';
 
   useBackForwardReset(() => {
     setPhase('idle');
   });
-  useEffect(
-    () => () => {
-      cleanup.current?.();
-    },
-    [],
-  );
 
   const submit = async (): Promise<void> => {
     if (busy) return;
@@ -87,21 +82,14 @@ export function GitHubConnectForm({ options, provider, onCancel }: GitHubConnect
     setPhase('starting');
     try {
       const start = await startGitHubApp(checked.request);
+      // The server's page posts the manifest there: only to the GitHub chosen.
       if (!isOnService(start.postUrl, target)) {
         setError(`The server answered an address that is not on ${target}: nothing was sent.`);
         setPhase('idle');
         return;
       }
       setPhase('leaving');
-      cleanup.current = browserNavigation.postForm(
-        start.postUrl,
-        { manifest: JSON.stringify(start.manifest) },
-        () => {
-          cleanup.current = null;
-          setError(MANIFEST_BLOCKED_TEXT);
-          setPhase('idle');
-        },
-      );
+      browserNavigation.assign(gitHubManifestFormUrl(start.state));
     } catch (caught) {
       setError(sourceControlErrorText(caught));
       setPhase('idle');

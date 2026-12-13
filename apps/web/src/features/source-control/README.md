@@ -36,11 +36,13 @@ variables manage).
 - **GitHub** (`GitHubConnectForm`): owner (personal account or an
   organization by login), GitHub address (github.com or an Enterprise
   Server), optional App name. Continue posts `StartGitHubAppRequest`, checks
-  that `postUrl` is on the chosen GitHub, then builds
-  `<form method="post" action="{postUrl}">` with the `manifest` field and
-  submits it (`browserNavigation.postForm`). The browser refuses it under a
-  Content Security Policy whose `form-action` does not allow GitHub: the page
-  listens for that `securitypolicyviolation` and says so.
+  that `postUrl` is on the chosen GitHub, then sends the browser to the
+  server's manifest form page,
+  `GET /api/source-control/github/manifest/form?state=…`
+  (`gitHubManifestFormUrl`, added by G1), which posts the manifest to
+  GitHub under its own Content Security Policy: the app's own policy keeps
+  `form-action` to its origin, so the app cannot post it itself. A failed
+  start shows the server's refusal; a failed return comes back with `?error=`.
 - **GitLab** (`GitLabConnectForm`): GitLab address, the redirect URI and
   scopes to copy into a new OAuth application, application ID, secret,
   optional name, and on a self-managed GitLab the push through External bots
