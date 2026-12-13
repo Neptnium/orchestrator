@@ -30,6 +30,8 @@ const toolKinds = {
   list: 'read',
   read: 'read',
   write: 'edit',
+  edit: 'edit',
+  shell: 'execute',
   search: 'search',
   exec: 'execute',
 } as const satisfies Record<HostedTool['kind'], ToolKind>;
@@ -45,7 +47,7 @@ async function execute(
   switch (tool.kind) {
     case 'list':
     case 'read': {
-      const path = tool.kind === 'list' ? '' : tool.path;
+      const path = tool.kind === 'list' ? (tool.path ?? '') : tool.path;
       if (!isWorkspacePath(path)) throw new Error('Invalid workspace path');
       const result = await workspaceRpc(
         dataDir,
@@ -63,12 +65,18 @@ async function execute(
     case 'write':
       await writeWorkspaceText(dataDir, workdir, tool.path, tool.text, signal);
       return 'File written';
+    case 'edit':
+      await writeWorkspaceText(dataDir, workdir, tool.path, tool.newText, signal, tool.oldText);
+      return 'File edited';
     case 'search':
+    case 'shell':
     case 'exec': {
       const [file, ...args] =
         tool.kind === 'search'
           ? ['git', 'grep', '--no-index', '-n', '-F', '-e', tool.text, '--', '.']
-          : tool.argv;
+          : tool.kind === 'shell'
+            ? ['/bin/sh', '-c', tool.command]
+            : tool.argv;
       if (file === undefined || file.length === 0) throw new Error('Missing executable');
       try {
         return (
@@ -96,7 +104,12 @@ async function runTool(
   signal: AbortSignal,
 ): Promise<HostedToolAnswer> {
   const kind = toolKinds[tool.kind];
-  const title = tool.kind === 'exec' ? tool.argv.join(' ') : `Workspace ${tool.kind}`;
+  const title =
+    tool.kind === 'exec'
+      ? tool.argv.join(' ')
+      : tool.kind === 'shell'
+        ? tool.command
+        : `Workspace ${tool.kind}`;
   turn.emit({
     type: 'tool.call',
     payload: { turnId: turn.turnId, toolCallId: callId, name: tool.kind, title, kind, input: tool },
@@ -139,11 +152,10 @@ async function runTool(
   return { callId, ok, output };
 }
 
-/** The workspace half of the fake driver in agent host mode. */
+/** The workspace half of an agent-host driver. */
 export class HostedSandboxDriver implements AgentDriver {
-  readonly id = 'fake' as const;
-
   constructor(
+    readonly id: 'fake' | 'claude-code',
     private readonly dataDir: string,
     private readonly channel: HostedSandboxChannel,
   ) {}
@@ -163,25 +175,24 @@ export class HostedSandboxDriver implements AgentDriver {
     }
     // Reuse the fake catalog and settings validation. Its local turn runner is
     // never exposed by the facade.
-    const local = await new FakeAgentDriver(0).startSession(ctx);
+    const local = this.id === 'fake' ? await new FakeAgentDriver(0).startSession(ctx) : null;
     const { sessionId } = ctx;
     const checkpointPath =
       ctx.conversation === undefined
         ? null
         : join(ctx.conversation.directory, 'hosted-fake-checkpoint.txt');
     return {
-      modelCatalog: () => local.modelCatalog?.() ?? null,
+      modelCatalog: () => local?.modelCatalog?.() ?? null,
       configure: async (settings) => {
-        await local.configure?.(settings);
+        await local?.configure?.(settings);
       },
       close: async () => {
-        await local.close();
+        await local?.close();
       },
       runTurn: async (turn) => {
-        if (turn.attachments?.length)
-          throw new Error('Hosted fake turns do not accept attachments');
+        if (turn.attachments?.length) throw new Error('Hosted turns do not accept attachments');
         if (turn.source?.kind === 'review_request')
-          throw new Error('Hosted fake turns do not run scripted reviews');
+          throw new Error('Hosted turns do not run scripted reviews');
         const turnId = randomUUID();
         const channel = this.channel;
         const remote = new AbortController();
@@ -208,7 +219,8 @@ export class HostedSandboxDriver implements AgentDriver {
           );
           let tool: { started: number; answer?: HostedToolAnswer } | null = null;
           for (;;) {
-            if (step?.kind === 'failed') throw new Error('Agent host disconnected or unavailable');
+            if (step?.kind === 'failed')
+              throw new Error(step.reason ?? 'Agent host disconnected or unavailable');
             if (step?.kind === 'done') {
               if (checkpointPath !== null && step.checkpoint !== undefined) {
                 const temporary = checkpointPath + '.tmp';

@@ -1096,11 +1096,13 @@ Details, the metric list and a dashboard: docs/observability.md.
   with a device code inside its sandbox and keeps its credentials on the
   sandbox volume; the device code is shown in the session history on purpose.
   The optional [agent host mode](docs/agent-host.md) currently accepts the
-  scripted fake driver. Its process has a private temporary home in the agent
+  scripted fake driver and experimental Claude Code with a confined,
+  sandbox-only MCP tool set. Each process has a private temporary home in the agent
   host service, while its tools execute in the session sandbox. The sandbox
   receives neither an agent credential grant nor a CLI account mount. The fake
-  needs no model credential. Real drivers require a verified tool execution
-  boundary before this mode can accept their credentials.
+  needs no model credential. Experimental Claude uses a credential bound
+  to the active host lease at the model gateway. Its real CLI remains
+  unverified in hosted mode.
   See docs/real-agents.md and docs/protocol.md, "Agent credential", "Model
   gateway" and "Agent accounts".
 - **Git host credentials**: the GitHub App private key and webhook secret

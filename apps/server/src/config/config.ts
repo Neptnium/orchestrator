@@ -267,6 +267,7 @@ const ConfigSchema = z.object({
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
   ORCH_AGENT_EXECUTION_MODE: AgentExecutionModeSchema.default('in_sandbox'),
   ORCH_AGENT_HOST_TOKEN: optional(z.string().min(32)),
+  ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: bool.default(false),
   ORCH_RUNNER_TLS_MODE: z.enum(['required', 'compatibility', 'off']).default('required'),
   ORCH_RUNNER_TLS_PORT: z.coerce.number().int().min(0).max(65535).default(3443),
   ORCH_RUNNER_CA_CERT: optional(z.string()),
@@ -528,7 +529,7 @@ export interface AppConfig {
    */
   internalUrl: string | null;
   /** Default agent location and the deployment-only host service bearer. */
-  agentHost: { defaultMode: AgentExecutionMode; token: string | null };
+  agentHost: { defaultMode: AgentExecutionMode; token: string | null; claude: boolean };
   /** Sandbox settings. */
   sandbox: {
     idleStopMinutes: number;
@@ -877,6 +878,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     agentHost: {
       defaultMode: c.ORCH_AGENT_EXECUTION_MODE,
       token: c.ORCH_AGENT_HOST_TOKEN ?? null,
+      claude: c.ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE,
     },
     sandbox: {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,

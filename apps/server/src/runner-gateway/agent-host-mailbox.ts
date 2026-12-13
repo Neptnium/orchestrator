@@ -4,6 +4,7 @@ import {
   type ServerMessage,
 } from '@app/protocol';
 import { sql } from 'kysely';
+import type { AgentCredentialsService } from '../agent-credentials/agent-credentials.service.js';
 import type { Db } from '../db/database.js';
 import { checkRunnerGrant, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 
@@ -26,7 +27,10 @@ const inactive: HostReply = {
  * cannot be reassigned: tool side effects may already have taken place.
  */
 export class AgentHostMailbox {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly credentials: AgentCredentialsService,
+  ) {}
 
   /**
    * Exchanges a sandbox runner frame for the next step from its session's host.
@@ -54,7 +58,7 @@ export class AgentHostMailbox {
         .select('id')
         .where('id', '=', sessionId)
         .where('sandbox_id', '=', grant.sandboxId)
-        .where('driver', '=', 'fake')
+        .where('driver', 'in', ['fake', 'claude-code'])
         .where('agent_execution_mode', '=', 'agent_host')
         .forKeyShare()
         .executeTakeFirst();
@@ -119,74 +123,123 @@ export class AgentHostMailbox {
    *
    * @param hostId - Id of the authenticated WebSocket, assigned by this gateway.
    * @param request - The host's bounded frame.
+   * @param claudePeer - TLS peer address when experimental Claude is enabled on both ends.
    * @returns The assigned turn or its current tool result.
    */
-  host(hostId: string, request: HostedHostMessage): Promise<HostReply> {
-    return this.db.transaction().execute(async (tx) => {
-      const current = tx
-        .selectFrom('agent_host_turns as turn')
-        .innerJoin('sandboxes as sandbox', 'sandbox.id', 'turn.sandbox_id')
-        .innerJoin('sessions as session', 'session.id', 'turn.session_id')
-        .selectAll('turn')
-        .whereRef('turn.generation', '=', 'sandbox.generation')
-        .whereRef('turn.runner_connection_id', '=', 'sandbox.runner_connection_id')
-        .whereRef('turn.sandbox_id', '=', 'session.sandbox_id')
-        .where('sandbox.status', '=', 'running')
-        .where('sandbox.runner_connected', '=', true)
-        .where('turn.expires_at', '>', now)
-        .forUpdate('turn');
-      if (request.action === 'claim') {
-        const owned = await tx
-          .selectFrom('agent_host_turns')
-          .select('session_id')
-          .where('host_id', '=', hostId)
-          .where('expires_at', '>', now)
-          .executeTakeFirst();
-        if (owned !== undefined) return inactive;
+  async host(hostId: string, request: HostedHostMessage, claudePeer?: string): Promise<HostReply> {
+    const claimed = await this.db.transaction().execute(
+      async (
+        tx,
+      ): Promise<{
+        reply: HostReply;
+        generation?: number;
+      }> => {
+        const current = tx
+          .selectFrom('agent_host_turns as turn')
+          .innerJoin('sandboxes as sandbox', 'sandbox.id', 'turn.sandbox_id')
+          .innerJoin('sessions as session', 'session.id', 'turn.session_id')
+          .selectAll('turn')
+          .select(['session.driver as driver', 'session.model as model'])
+          .whereRef('turn.generation', '=', 'sandbox.generation')
+          .whereRef('turn.runner_connection_id', '=', 'sandbox.runner_connection_id')
+          .whereRef('turn.sandbox_id', '=', 'session.sandbox_id')
+          .where('sandbox.status', '=', 'running')
+          .where('sandbox.runner_connected', '=', true)
+          .where('turn.expires_at', '>', now)
+          .forUpdate('turn');
+        if (request.action === 'claim') {
+          const owned = await tx
+            .selectFrom('agent_host_turns')
+            .select('session_id')
+            .where('host_id', '=', hostId)
+            .where('expires_at', '>', now)
+            .executeTakeFirst();
+          if (owned !== undefined) return { reply: inactive };
+          const turn = await current
+            .where('turn.host_id', 'is', null)
+            .where(
+              'session.driver',
+              'in',
+              request.claude && claudePeer ? ['fake', 'claude-code'] : ['fake'],
+            )
+            .orderBy('turn.expires_at')
+            .limit(1)
+            .skipLocked()
+            .executeTakeFirst();
+          if (turn === undefined) return { reply: inactive };
+          await tx
+            .updateTable('agent_host_turns')
+            .set({ host_id: hostId, expires_at: leaseDeadline, prompt: '', checkpoint: null })
+            .where('session_id', '=', turn.session_id)
+            .execute();
+          return {
+            generation: turn.generation,
+            reply: {
+              ...inactive,
+              active: true,
+              turn: {
+                sessionId: turn.session_id,
+                turnId: turn.turn_id,
+                sandboxId: turn.sandbox_id,
+                text: turn.prompt,
+                checkpoint: turn.checkpoint,
+                driver: turn.driver === 'claude-code' ? 'claude-code' : 'fake',
+                model: turn.model,
+              },
+            },
+          };
+        }
         const turn = await current
-          .where('turn.host_id', 'is', null)
-          .orderBy('turn.expires_at')
-          .limit(1)
-          .skipLocked()
+          .where('turn.host_id', '=', hostId)
+          .where('turn.session_id', '=', request.sessionId)
+          .where('turn.turn_id', '=', request.turnId)
           .executeTakeFirst();
-        if (turn === undefined) return inactive;
+        if (turn === undefined) return { reply: inactive };
+
+        if (request.action === 'step' && turn.step !== null) {
+          return { reply: inactive };
+        }
         await tx
           .updateTable('agent_host_turns')
-          .set({ host_id: hostId, expires_at: leaseDeadline, prompt: '', checkpoint: null })
+          .set({
+            expires_at: leaseDeadline,
+            ...(request.action === 'step' && { step: JSON.stringify(request.step), answer: null }),
+          })
           .where('session_id', '=', turn.session_id)
           .execute();
         return {
-          ...inactive,
-          active: true,
-          turn: {
-            sessionId: turn.session_id,
-            turnId: turn.turn_id,
-            sandboxId: turn.sandbox_id,
-            text: turn.prompt,
-            checkpoint: turn.checkpoint,
+          reply: {
+            ...inactive,
+            active: true,
+            answer: request.action === 'poll' ? turn.answer : null,
           },
         };
-      }
-      const turn = await current
-        .where('turn.host_id', '=', hostId)
-        .where('turn.session_id', '=', request.sessionId)
-        .where('turn.turn_id', '=', request.turnId)
-        .executeTakeFirst();
-      if (turn === undefined) return inactive;
-
-      if (request.action === 'step' && turn.step !== null) {
-        return inactive;
-      }
-      await tx
-        .updateTable('agent_host_turns')
-        .set({
-          expires_at: leaseDeadline,
-          ...(request.action === 'step' && { step: JSON.stringify(request.step), answer: null }),
-        })
-        .where('session_id', '=', turn.session_id)
-        .execute();
-      return { ...inactive, active: true, answer: request.action === 'poll' ? turn.answer : null };
+      },
+    );
+    const turn = claimed.reply.turn;
+    if (turn?.driver !== 'claude-code') return claimed.reply;
+    if (claudePeer === undefined || claimed.generation === undefined) return inactive;
+    const credential = await this.credentials.forHostedClaude({
+      api: 'anthropic',
+      sessionId: turn.sessionId,
+      sandboxId: turn.sandboxId,
+      generation: claimed.generation,
+      peerAddress: claudePeer,
+      hostLease: { hostId, turnId: turn.turnId },
     });
+    if (credential === null) {
+      await this.host(hostId, {
+        action: 'step',
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+        step: {
+          kind: 'failed',
+          reason: 'Hosted Claude requires an available Anthropic model gateway route.',
+        },
+      });
+      return inactive;
+    }
+    return { ...claimed.reply, credential };
   }
 
   /** Drops expired mailboxes without ever replaying a claimed tool. */

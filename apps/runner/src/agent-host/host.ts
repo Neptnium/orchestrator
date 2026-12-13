@@ -1,18 +1,22 @@
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import {
   AGENT_HOST_WS_PATH,
   HostedStepSchema,
+  modelGatewayBaseUrl,
   type HostedHostMessage,
   type ServerMessage,
 } from '@app/protocol';
 import { configureRunnerTls } from '../connection/runner-tls.js';
 import { DEFAULT_CONNECTION_TIMINGS, ServerConnection } from '../connection/server-connection.js';
 import { createLogger, LOG_LEVELS, type Logger } from '../log.js';
+
+import { HOST_CONFINEMENT } from './claude-process.js';
 
 type Reply = Extract<ServerMessage, { type: 'agent_host.host_reply' }>;
 type Turn = NonNullable<Reply['turn']>;
@@ -24,10 +28,11 @@ class AgentHost {
   private receive: ((reply: Reply | null) => void) | null = null;
 
   constructor(
-    url: string,
+    private readonly url: string,
     token: string,
     private readonly entry: string,
     private readonly log: Logger,
+    private readonly claude: boolean,
   ) {
     this.connection = new ServerConnection({
       url,
@@ -81,9 +86,12 @@ class AgentHost {
       while (!signal.aborted) {
         try {
           if (this.online) {
-            const reply = await this.exchange({ action: 'claim' }, signal);
+            const reply = await this.exchange(
+              { action: 'claim', ...(this.claude && { claude: true as const }) },
+              signal,
+            );
             if (reply.turn !== null) {
-              await this.runTurn(reply.turn, signal);
+              await this.runTurn(reply.turn, reply.credential, signal);
               continue;
             }
           }
@@ -97,21 +105,55 @@ class AgentHost {
     }
   }
 
-  private async runTurn(turn: Turn, signal: AbortSignal): Promise<void> {
-    const home = await mkdtemp(join(tmpdir(), 'orch-agent-host-'));
+  private async runTurn(
+    turn: Turn,
+    credential: string | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const claude = turn.driver === 'claude-code';
+    const home = await mkdtemp(join(claude ? '/tmp' : tmpdir(), 'orch-agent-host-'));
+    try {
+      await this.runProcess(turn, credential, home, signal);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+
+  private async runProcess(
+    turn: Turn,
+    credential: string | undefined,
+    home: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const claude = turn.driver === 'claude-code';
+    if (claude && (!this.claude || credential === undefined))
+      throw new Error('Hosted Claude lease is incomplete');
     const processSignal = AbortSignal.any([signal, AbortSignal.timeout(30 * 60 * 1000)]);
+    const env: NodeJS.ProcessEnv = {
+      HOME: home,
+      ORCH_AGENT_HOST_ROLE: claude ? 'claude-child' : 'child',
+    };
+    if (claude && process.env.NODE_EXTRA_CA_CERTS !== undefined) {
+      const ca = join(home, 'gateway-ca.pem');
+      await copyFile(process.env.NODE_EXTRA_CA_CERTS, ca);
+      env.NODE_EXTRA_CA_CERTS = ca;
+      env.SSL_CERT_FILE = ca;
+    }
     const child = spawn(
-      process.execPath,
-      [
-        '--permission',
-        `--allow-fs-read=${this.entry}`,
-        `--allow-fs-read=${home}`,
-        `--allow-fs-write=${home}`,
-        this.entry,
-      ],
+      claude ? HOST_CONFINEMENT : process.execPath,
+      claude
+        ? []
+        : [
+            '--permission',
+            `--allow-fs-read=${this.entry}`,
+            `--allow-fs-read=${home}`,
+            `--allow-fs-write=${home}`,
+            this.entry,
+          ],
       {
         cwd: home,
-        env: { HOME: home, ORCH_AGENT_HOST_ROLE: 'child' },
+        env,
+        detached: claude,
         stdio: ['pipe', 'pipe', 'ignore'],
         signal: processSignal,
       },
@@ -128,9 +170,36 @@ class AgentHost {
     const { sessionId, turnId } = turn;
     const ids = { sessionId, turnId };
     try {
-      child.stdin.write(JSON.stringify({ text: turn.text, checkpoint: turn.checkpoint }) + '\n');
-      for await (const line of output) {
-        const step = HostedStepSchema.parse(JSON.parse(line));
+      const gateway = new URL(this.url);
+      gateway.protocol = 'https:';
+      child.stdin.write(
+        JSON.stringify({
+          text: turn.text,
+          checkpoint: turn.checkpoint,
+          ...(claude && {
+            credential,
+            model: turn.model ?? null,
+            gatewayUrl: modelGatewayBaseUrl(gateway.origin, 'anthropic'),
+          }),
+        }) + '\n',
+      );
+      const lines = output[Symbol.asyncIterator]();
+      let nextLine = lines.next();
+      for (;;) {
+        const timer = new AbortController();
+        const line = await Promise.race([
+          nextLine,
+          delay(500, null, { signal: AbortSignal.any([processSignal, timer.signal]) }),
+        ]).finally(() => {
+          timer.abort();
+        });
+        if (line === null) {
+          if (!(await this.exchange({ action: 'poll', ...ids }, processSignal)).active) return;
+          continue;
+        }
+        if (line.done) break;
+        nextLine = lines.next();
+        const step = HostedStepSchema.parse(JSON.parse(line.value));
         const startedAt = performance.now();
         const sent = await this.exchange({ action: 'step', ...ids, step }, processSignal);
         if (!sent.active || step.kind !== 'tool') return;
@@ -156,9 +225,19 @@ class AgentHost {
       }
     } finally {
       output.close();
-      child.kill('SIGKILL');
+      if (claude && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+            this.log.warn('Could not signal the confined process group');
+            child.kill('SIGKILL');
+          }
+        }
+      } else {
+        child.kill('SIGKILL');
+      }
       await closed;
-      await rm(home, { recursive: true, force: true });
     }
   }
 }
@@ -180,6 +259,17 @@ export async function runAgentHost(entry: string): Promise<void> {
   if (ORCH_AGENT_HOST_CA_FILE) {
     configureRunnerTls((await readFile(ORCH_AGENT_HOST_CA_FILE, 'utf8')).trim() || undefined);
   }
+  const claude = ['true', '1'].includes(process.env.ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE ?? '');
+  if (claude) {
+    if (url.protocol !== 'wss:' || process.platform !== 'linux') {
+      throw new Error('Experimental Claude hosting requires Linux and runner TLS');
+    }
+    await promisify(execFile)(HOST_CONFINEMENT, ['--probe'], { timeout: 3000 }).catch(() => {
+      throw new Error(
+        'Experimental Claude hosting requires a working Linux Landlock ABI 3 launcher',
+      );
+    });
+  }
   const parallel = Number(process.env.ORCH_AGENT_HOST_CONCURRENCY ?? '2');
   if (!Number.isInteger(parallel) || parallel < 1 || parallel > 8) {
     throw new Error('ORCH_AGENT_HOST_CONCURRENCY must be an integer from 1 to 8');
@@ -197,7 +287,7 @@ export async function runAgentHost(entry: string): Promise<void> {
   try {
     await Promise.all(
       Array.from({ length: parallel }, () =>
-        new AgentHost(url.href, ORCH_AGENT_HOST_TOKEN, entry, log).run(controller.signal),
+        new AgentHost(url.href, ORCH_AGENT_HOST_TOKEN, entry, log, claude).run(controller.signal),
       ),
     );
   } finally {

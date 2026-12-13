@@ -28,6 +28,8 @@ export interface ModelGatewayTokenSubject {
   generation: number;
   /** Address of the runner that asked (checked against its sandbox's). */
   peerAddress: string;
+  /** Present for a model token issued to an authenticated host's active turn. */
+  hostLease?: { turnId: string; hostId: string };
 }
 
 /** What a valid gateway token allows: one session's requests to one API, on its owner's key. */
@@ -111,7 +113,7 @@ export class ModelGatewayTokensService {
       // revokes, the token of the one before.
       const session = await tx
         .selectFrom('sessions')
-        .select(['sandbox_id', 'status'])
+        .select(['sandbox_id', 'status', 'agent_execution_mode'])
         .where('id', '=', subject.sessionId)
         .forNoKeyUpdate()
         .executeTakeFirst();
@@ -123,6 +125,21 @@ export class ModelGatewayTokensService {
         session.status === 'stopping' ||
         TERMINAL_SESSION_STATUSES.includes(session.status)
       ) {
+        return false;
+      }
+      if (subject.hostLease !== undefined) {
+        const lease = await tx
+          .selectFrom('agent_host_turns')
+          .select('turn_id')
+          .where('session_id', '=', subject.sessionId)
+          .where('turn_id', '=', subject.hostLease.turnId)
+          .where('host_id', '=', subject.hostLease.hostId)
+          .where('sandbox_id', '=', subject.sandboxId)
+          .where('generation', '=', subject.generation)
+          .where('expires_at', '>', sql<Date>`clock_timestamp()`)
+          .executeTakeFirst();
+        if (lease === undefined || session.agent_execution_mode !== 'agent_host') return false;
+      } else if (session.agent_execution_mode === 'agent_host') {
         return false;
       }
       await tx
@@ -140,6 +157,8 @@ export class ModelGatewayTokensService {
           sandbox_id: subject.sandboxId,
           generation: subject.generation,
           peer_address: subject.peerAddress,
+          host_turn_id: subject.hostLease?.turnId ?? null,
+          host_connection_id: subject.hostLease?.hostId ?? null,
           expires_at: sql<Date>`now() + make_interval(secs => ${this.config.modelGateway.tokenIdleSeconds})`,
         })
         .execute();
@@ -298,6 +317,23 @@ function validTokens(db: DbOrTx, tokenHashes: readonly string[], inFlight = fals
     .where(inFlight ? sql<boolean>`true` : sql<boolean>`t.expires_at > now()`)
     .where('s.status', 'not in', [...TERMINAL_SESSION_STATUSES, 'stopping'])
     .where('b.status', 'in', RUNNER_STATUSES)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('t.host_turn_id', 'is', null), eb('s.agent_execution_mode', '=', 'in_sandbox')]),
+        eb.exists(
+          eb
+            .selectFrom('agent_host_turns as h')
+            .select('h.turn_id')
+            .whereRef('h.session_id', '=', 't.session_id')
+            .whereRef('h.turn_id', '=', 't.host_turn_id')
+            .whereRef('h.host_id', '=', 't.host_connection_id')
+            .whereRef('h.runner_connection_id', '=', 'b.runner_connection_id')
+            .whereRef('h.generation', '=', 'b.generation')
+            .where('h.expires_at', '>', sql<Date>`clock_timestamp()`)
+            .where('b.runner_connected', '=', true),
+        ),
+      ]),
+    )
     .where((eb) =>
       eb.not(
         eb.exists(

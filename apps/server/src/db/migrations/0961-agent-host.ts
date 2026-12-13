@@ -10,6 +10,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     alter table sessions add column agent_execution_mode text not null default 'in_sandbox'
       check (agent_execution_mode in ('in_sandbox', 'agent_host'));
 
+    alter table model_gateway_tokens add column host_turn_id uuid;
+    alter table model_gateway_tokens add column host_connection_id uuid;
+    alter table model_gateway_tokens add constraint hosted_model_token_complete
+      check ((host_turn_id is null) = (host_connection_id is null));
+
     create table agent_host_turns (
       session_id uuid primary key references sessions(id) on delete cascade,
       turn_id uuid not null,
@@ -38,5 +43,9 @@ export async function up(db: Kysely<unknown>): Promise<void> {
  */
 export async function down(db: Kysely<unknown>): Promise<void> {
   await db.schema.dropTable('agent_host_turns').execute();
+  await sql`
+    alter table model_gateway_tokens drop constraint hosted_model_token_complete,
+      drop column host_turn_id, drop column host_connection_id;
+  `.execute(db);
   await db.schema.alterTable('sessions').dropColumn('agent_execution_mode').execute();
 }

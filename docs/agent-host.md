@@ -15,19 +15,19 @@ execution modes**. An explicit project or instance selection outside either
 policy fails at session creation. The server records the selection when it
 attaches the sandbox, and idle wake reuses it.
 
-The available hosted driver is **Fake**. Create a fake session to try the
-mode. Selecting another driver returns a conflict with its name and the
-reason. The release evidence below was inspected without starting the
-real CLIs.
+**Experimental, not verified against the real agent.** The **Fake** driver
+exercises the complete tool path automatically. **Claude Code** is available
+only when the experimental Claude flag is enabled and a compatible Linux
+host is deployed. The remaining real drivers are refused at session creation.
 
-| Driver                                   | Feasibility in this release | Evidence                                                                                                                                                                                                                                                                                                 |
-| ---------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fake                                     | Supported                   | A scripted host process has an explicit workspace-tool client. List, fixed-string search, read, write and commands go through that client.                                                                                                                                                               |
-| Claude Code, ACP 0.117.0 and SDK 0.3.341 | Partly                      | The adapter accepts `_meta.claudeCode.options.tools: []` and MCP replacements. Its v1 connection defines file and terminal client methods, but the normal tool path still runs through the SDK. There is no complete ACP replacement for the shipped local filesystem, terminal and search tool surface. |
-| Codex, app-server 0.176.0                | Partly                      | `thread/start.dynamicTools` adds client-defined calls. Built-in workspace tools and sandbox policy still execute through app-server, and approval callbacks authorize execution. The shipped thread interface exposes no blanket replacement of that tool set.                                           |
-| Gemini CLI, ACP 0.73.0                   | Partly                      | `AcpFileSystemService` delegates text I/O inside its workspace, with local fallbacks for other paths and its settings directory. The shell and search paths remain local. Tool exclusions can remove named tools.                                                                                        |
-| OpenCode, ACP 1.19.6                     | Unsupported                 | Its ACP service forwards requests into the OpenCode runtime. ACP permissions and client file capabilities do not replace the runtime shell, search and filesystem toolset.                                                                                                                               |
-| Aider 0.86.2                             | Unsupported                 | The driver wraps the CLI. Its edit handlers write locally and its command runner spawns locally. Interactive confirmations do not provide a client tool transport.                                                                                                                                       |
+| Driver                                           | Hosted capability | Release evidence                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fake                                             | Supported         | A scripted process forwards its workspace tools to the sandbox.                                                                                                                                                                                                                                                                    |
+| Claude Code 2.1.341, ACP 0.117.0 and SDK 0.3.341 | Experimental      | The adapter forwards `_meta.claudeCode.options.tools: []` to the SDK, which disables the native built-ins. One ACP-declared MCP server handles the six sandbox tools. No local filesystem or terminal ACP capabilities are advertised.                                                                                             |
+| Codex, app-server 0.176.0                        | Refused           | `thread/start.dynamicTools` adds client tools and `features.shell_tool=false` removes the shell tool. The release's `core/src/tools/spec_plan.rs` registers local `apply_patch` independently from the model's `apply_patch_tool_type`. The app-server thread API provides no blanket built-in tool disable for the model catalog. |
+| Gemini CLI, ACP 0.73.0                           | Refused           | Its ACP text file adapter falls back to local paths outside the workspace or inside the settings directory. Shell and search remain local.                                                                                                                                                                                         |
+| OpenCode, ACP 1.19.6                             | Refused           | The ACP service forwards requests into the OpenCode runtime. Its permissions and client file capabilities do not replace the runtime shell, search and filesystem toolset.                                                                                                                                                         |
+| Aider 0.86.2                                     | Refused           | Its edit handlers write locally and its command runner spawns locally. Interactive confirmations provide no client tool transport.                                                                                                                                                                                                 |
 
 ## Deploy the host
 
@@ -55,6 +55,50 @@ image and temporary storage. It can handle two active sessions per
 service by default. Change `ORCH_AGENT_HOST_CONCURRENCY` to an integer
 from 1 through 8 in the host service environment.
 
+### Enable experimental Claude
+
+The `agent-host-claude` image uses the pinned Claude ACP adapter and its
+bundled native executable. Set `ORCH_AGENT_HOST_TARGET=agent-host-claude` and
+`ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE=true` before building the Compose profile.
+For Helm, use the `agent-host-claude` image and set
+`agentHost.experimentalClaude=true`. The flag must reach both the server and
+the host service. Configure an Anthropic API account or an Anthropic model
+gateway upstream and keep runner TLS enabled. The service refuses to start
+with Claude enabled unless the Linux kernel and the container security policy
+permit Landlock ABI 3 or newer. The local Docker Desktop Linux VM used for
+verification did not provide the required ABI.
+
+The Claude adapter runs in a private turn home. The launcher grants access
+only to that home and the immutable runtime files. A second Landlock ruleset
+applies to the native Claude process, narrowing executable access to the
+pinned binary and its loader. A syscall filter blocks the cross-process
+memory inspection interfaces. The child cannot start a host shell. CLAUDE.md,
+project configuration, plugins, and hooks are excluded from the launched
+session. The prompt is passed as text with a fixed prefix, and the CLI's slash
+commands are disabled. The host-provided MCP server offers `shell`, `read`,
+`write`, `edit`, `search`, and `list`. Every call goes to the sandbox.
+Sandbox permissions still govern shell and file edits.
+
+The server issues Claude one model gateway token per live host lease. It
+binds the token to the authenticated TLS peer, session, sandbox generation,
+and host connection. The supervisor passes it to the confined process.
+The lease is checked at the model gateway on requests and while they run.
+The Anthropic API key stays at the server. Subscription credentials are
+unavailable in hosted mode.
+
+### Manual verification for the owner
+
+On a compatible Linux host with runner TLS and an Anthropic model gateway
+configured, enable experimental Claude and start a Claude Code session in
+a test project. Ask it to list and search the checkout, read a fixture,
+create and edit a scratch file, then run `pwd`. Approve the write, edit and
+shell prompts individually. Confirm each operation appears as a workspace
+MCP tool and `pwd` reports the sandbox checkout. Try a read with an absolute
+host path and verify that the workspace tool rejects it. Deny a second write
+and confirm the scratch file does not change. Check that the normal model
+gateway meters the turn. Stop or sleep the sandbox, then verify that another
+turn uses a fresh host process and uses the saved conversation context.
+
 ## Tool latency
 
 In the two-replica Postgres integration test on one machine, a hosted
@@ -65,18 +109,17 @@ gateway checks and both polling intervals. A preceding run measured a
 125.3 ms hosted round trip. Human approval and command runtime are separate
 from that list measurement.
 
-## Isolation and lifecycle
+## Shared lifecycle and fake isolation
 
-One confined fake process serves an active turn of a session. The
+One confined agent process serves an active turn of a session. The
 supervisor owns the gateway bearer and creates a private temporary home
 for each child. It passes a minimal environment, no gateway bearer, and
 only the prompt and bounded tool results through standard I/O. Node's
 permission mode restricts the child to its immutable bundle and private
 home, with subprocess creation disabled. The scripted child never
 interprets prompt text as source code. This confinement is designed for
-the trusted fake implementation. A real driver would need its own enforced
-tool boundary and a credential delivery grant scoped to its session. The
-fake uses no agent credential or model gateway grant.
+the trusted fake implementation. The experimental Claude isolation and gateway requirements are described
+above. The fake uses no agent credential or model gateway grant.
 
 Postgres leases each turn to one host connection. The workspace runner
 checks the same sandbox generation and connection before accepting a step.

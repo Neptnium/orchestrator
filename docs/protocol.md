@@ -818,7 +818,10 @@ The sandbox runner uses `agent_host.sandbox` on its ordinary runner WebSocket
 to start a mailbox, poll for a step, answer a tool or close the mailbox.
 Replies echo the session and turn IDs. A tool call has its own ID, checked on
 its answer. The current runner generation and socket ID fence every exchange.
-Only a fake session configured for hosted execution can start a mailbox.
+Only a session configured for hosted execution with an eligible driver can start a mailbox.
+Experimental Claude claims require an enabled host capability and the TLS listener.
+The claim reply can carry a model gateway token bound to the host peer and lease.
+The token stays off the sandbox channel.
 
 Mailboxes hold at most one tool step and its bounded result per session.
 Postgres makes them visible across server instances, and the gateway clears

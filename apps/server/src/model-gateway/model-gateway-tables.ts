@@ -1,4 +1,5 @@
 import type { ModelGatewayApi } from '@app/protocol';
+import type { Generated } from 'kysely';
 import type { GeneratedTimestamp, NullableTimestamp, Timestamp } from '../db/schema.js';
 
 /**
@@ -18,6 +19,8 @@ export interface ModelGatewayTokensTable {
   generation: number;
   /** Address of the runner that asked for it, the only one it is accepted from. */
   peer_address: string;
+  host_turn_id: Generated<string | null>;
+  host_connection_id: Generated<string | null>;
   created_at: GeneratedTimestamp;
   /** Pushed back by each request; past it, the token is refused. */
   expires_at: Timestamp;

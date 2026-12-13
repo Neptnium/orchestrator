@@ -8,6 +8,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "experimentalClaude": { "type": "boolean" },
         "image": { "type": "string" },
         "existingSecret": { "$ref": "#/definitions/optionalName" },
         "defaultMode": { "enum": ["in_sandbox", "agent_host"] }

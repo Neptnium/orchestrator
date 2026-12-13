@@ -42,6 +42,22 @@ RUN pnpm --filter @app/runner bundle \
  && test -s apps/runner/dist/orch-browser.cjs \
  && test -s apps/runner/dist/orch-resources.cjs
 
+# The experimental Claude worker needs a fail-closed Linux execution boundary.
+FROM ${NODE_IMAGE} AS agent-host-confinement
+RUN --mount=type=bind,source=images/sandbox/debian-snapshot.sources,target=/etc/apt/sources.list.d/debian.sources \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && apt-get install -y --no-install-recommends gcc=4:12.2.0-3 libc6-dev=2.36-9+deb12u15
+COPY images/sandbox/agent-host-confine.c /build/agent-host-confine.c
+RUN cc -std=c17 -O2 -Wall -Wextra -Werror -o /build/orch-agent-confine /build/agent-host-confine.c
+
+FROM ${NODE_IMAGE} AS agent-host-claude-tools
+COPY images/sandbox/package.json images/sandbox/package-lock.json /opt/agent-cli/
+RUN npm ci --prefix /opt/agent-cli --ignore-scripts --no-fund --no-audit \
+ && arch="$(dpkg --print-architecture | sed 's/^amd64$/x64/')" \
+ && mv "/opt/agent-cli/node_modules/@anthropic-ai/claude-agent-sdk-linux-${arch}/claude" /opt/agent-cli/native-claude \
+ && rm -rf /opt/agent-cli/node_modules/@google/gemini-cli \
+           /opt/agent-cli/node_modules/@openai/codex* /opt/agent-cli/node_modules/opencode-*
+
 # Agent host supervisor and confined fake process. No workspace tools are
 # installed in this image.
 FROM ${NODE_IMAGE} AS agent-host
@@ -51,6 +67,12 @@ ENV ORCH_AGENT_HOST_ROLE=host NODE_ENV=production
 USER node
 RUN test -r /opt/runner/runner.mjs
 ENTRYPOINT ["node", "/opt/runner/runner.mjs"]
+
+FROM agent-host AS agent-host-claude
+COPY --from=agent-host-claude-tools /opt/agent-cli/node_modules /opt/agent-cli/node_modules
+COPY --from=agent-host-claude-tools --chmod=0755 /opt/agent-cli/native-claude /opt/runner/claude
+COPY --from=agent-host-confinement --chmod=0755 /build/orch-agent-confine /opt/runner/orch-agent-confine
+
 
 # ---------------------------------------------------------------------------
 # runtime: Node, git, sudo and the bundle. No build tools, no agent CLIs.

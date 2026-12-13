@@ -20,6 +20,7 @@ export class AgentHostGateway {
   constructor(
     token: string | null,
     private readonly mailbox: AgentHostMailbox,
+    private readonly claude: boolean,
   ) {
     this.token = token === null ? null : digest(token);
   }
@@ -31,6 +32,7 @@ export class AgentHostGateway {
    * @param socket - The raw socket with the gateway's error listener installed.
    * @param head - Bytes already read from the upgraded stream.
    * @param secure - Whether the listener meets the configured TLS policy.
+   * @param tls - Whether this is the TLS listener, required for credential delivery.
    * @param onUpgrade - Releases the raw socket listener after WebSocket takes over.
    */
   upgrade(
@@ -38,6 +40,7 @@ export class AgentHostGateway {
     socket: Duplex,
     head: Buffer,
     secure: boolean,
+    tls: boolean,
     onUpgrade: () => void,
   ): void {
     const candidate = bearerToken(request.headers.authorization);
@@ -54,6 +57,7 @@ export class AgentHostGateway {
     this.sockets.handleUpgrade(request, socket, head, (ws) => {
       onUpgrade();
       const hostId = randomUUID();
+      const peer = this.claude && tls ? request.socket.remoteAddress : undefined;
       let handling = false;
       ws.on('error', () => {
         ws.terminate();
@@ -76,7 +80,7 @@ export class AgentHostGateway {
           return;
         }
         handling = true;
-        void this.mailbox.host(hostId, frame.data.request).then(
+        void this.mailbox.host(hostId, frame.data.request, peer).then(
           (reply) => {
             handling = false;
             if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(reply));

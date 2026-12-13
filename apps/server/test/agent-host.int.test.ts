@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 import { type EventsPage, type SessionDetail, type SessionEvent } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { AgentCredentialsService } from '../src/agent-credentials/agent-credentials.service.js';
+import { ModelGatewayTokensService } from '../src/model-gateway/model-gateway-tokens.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -42,6 +44,8 @@ beforeAll(async () => {
   for (let replica = 0; replica < 2; replica++) {
     const config = testConfig(database.url, {
       ORCH_AGENT_HOST_TOKEN: token,
+      ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: 'true',
+      ANTHROPIC_API_KEY: `test-${randomBytes(24).toString('hex')}`,
       ORCH_AGENT_EXECUTION_MODE: 'agent_host',
       ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
       ORCH_MONITOR_INTERVAL_MS: '60000',
@@ -134,8 +138,8 @@ function sandbox(sandboxId: string) {
     .executeTakeFirstOrThrow();
 }
 
-async function attached(name: string) {
-  const result = await api.json<SessionDetail>('POST', '/api/sessions', { name, driver: 'fake' });
+async function attached(name: string, driver: 'fake' | 'claude-code' = 'fake') {
+  const result = await api.json<SessionDetail>('POST', '/api/sessions', { name, driver });
   const sandboxId = result.sandboxId!;
   await waitForSandboxStart(api, result.id);
   const dir = await mkdtemp(join(scratch, 'sandbox-'));
@@ -268,8 +272,48 @@ it('fences the host lease when its sandbox disappears', async () => {
   await closeHost();
 });
 
-it('refuses real drivers in agent host mode', async () => {
+it('refuses unsupported real drivers in agent host mode', async () => {
   const response = await api.request('POST', '/api/sessions', { name: 'Unsafe', driver: 'codex' });
   expect(response.status).toBe(409);
   expect(await response.text()).toContain('cannot run in agent_host mode');
+});
+
+it('issues a Claude model credential only for a live hosted turn lease', async () => {
+  const { id, sandboxId } = await attached('Experimental Claude credential', 'claude-code');
+  const current = await sandbox(sandboxId);
+  await prompt(id, 'Use the hosted credential');
+  const turn = await waitFor(
+    async () =>
+      db.selectFrom('agent_host_turns').selectAll().where('session_id', '=', id).executeTakeFirst(),
+    'Claude mailbox',
+  );
+  const hostId = randomUUID();
+  const credentials = servers[1]!.app.get(AgentCredentialsService);
+  const tokens = servers[1]!.app.get(ModelGatewayTokensService);
+  const subject = {
+    sessionId: id,
+    api: 'anthropic' as const,
+    sandboxId,
+    generation: current.generation,
+    peerAddress: '127.0.0.1',
+    hostLease: { turnId: turn.turn_id, hostId },
+  };
+  expect(await credentials.forHostedClaude(subject)).toBeNull();
+
+  // Bind the synthetic host lease without launching either real CLI.
+  await db
+    .updateTable('agent_host_turns')
+    .set({ host_id: hostId })
+    .where('session_id', '=', id)
+    .executeTakeFirst();
+  const credential = await credentials.forHostedClaude(subject);
+  expect(credential).toBeTypeOf('string');
+  expect(await tokens.authorize(credential!, 'anthropic', '127.0.0.2')).toBeNull();
+  expect(await tokens.authorize(credential!, 'anthropic', '127.0.0.1')).toMatchObject({
+    driver: 'claude-code',
+    sessionId: id,
+  });
+
+  await db.deleteFrom('agent_host_turns').where('session_id', '=', id).execute();
+  expect(await tokens.authorize(credential!, 'anthropic', '127.0.0.1')).toBeNull();
 });

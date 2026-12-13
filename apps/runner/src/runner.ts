@@ -549,13 +549,13 @@ export class Runner {
         store.state.session.agentExecutionMode !== 'agent_host'
           ? this.driverFactory
           : (id) => {
-              if (id !== 'fake') {
+              if (id !== 'fake' && id !== 'claude-code') {
                 throw new FatalDriverError(
                   `Agent ${id} is unsupported in agent_host mode`,
                   'driver_unavailable',
                 );
               }
-              return new HostedSandboxDriver(this.options.config.dataDir, this.hosted);
+              return new HostedSandboxDriver(id, this.options.config.dataDir, this.hosted);
             },
       driverOptions: {
         fakeSpeed: this.options.config.fakeSpeed,

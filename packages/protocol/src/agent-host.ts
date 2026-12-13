@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ModelGatewayTokenSchema } from './model-gateway.js';
 import { IdSchema, MAX_PROMPT_LENGTH } from './common.js';
 
 /** Where the session's agent process runs. */
@@ -18,13 +19,20 @@ export const AGENT_HOST_TOOL_BYTES = 16_384;
 
 /** Tool invocations understood by a workspace runner. All paths are workspace-relative. */
 export const HostedToolSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('list') }),
+  z.object({ kind: z.literal('list'), path: z.string().max(1024).optional() }),
   z.object({ kind: z.literal('read'), path: z.string().min(1).max(1024) }),
   z.object({
     kind: z.literal('write'),
     path: z.string().min(1).max(1024),
     text: z.string().max(4096),
   }),
+  z.object({
+    kind: z.literal('edit'),
+    path: z.string().min(1).max(1024),
+    oldText: z.string().min(1).max(4096),
+    newText: z.string().max(4096),
+  }),
+  z.object({ kind: z.literal('shell'), command: z.string().min(1).max(4096) }),
   z.object({ kind: z.literal('search'), text: z.string().min(1).max(512) }),
   z.object({ kind: z.literal('exec'), argv: z.array(z.string().max(1024)).min(1).max(16) }),
 ]);
@@ -40,7 +48,7 @@ export const HostedStepSchema = z.discriminatedUnion('kind', [
     text: z.string().max(4096),
     checkpoint: z.string().max(4096).optional(),
   }),
-  z.object({ kind: z.literal('failed') }),
+  z.object({ kind: z.literal('failed'), reason: z.string().max(256).optional() }),
 ]);
 
 /** A tool call or terminal reply from the host. */
@@ -91,7 +99,7 @@ export const HostedSandboxReplySchema = z.object({
 
 /** Message from the authenticated agent host process supervisor. */
 export const HostedHostMessageSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('claim') }),
+  z.object({ action: z.literal('claim'), claude: z.literal(true).optional() }),
   z.object({ action: z.literal('poll'), ...turn }),
   z.object({ action: z.literal('step'), ...turn, step: HostedStepSchema }),
 ]);
@@ -108,7 +116,15 @@ export type HostedHostMessage = z.infer<typeof HostedHostMessageSchema>;
 /** Reply to a host request. The sandbox identity is assigned by the gateway. */
 export const HostedHostReplySchema = z.object({
   type: z.literal('agent_host.host_reply'),
-  turn: z.object({ ...begin, sandboxId: IdSchema }).nullable(),
+  turn: z
+    .object({
+      ...begin,
+      sandboxId: IdSchema,
+      driver: z.enum(['fake', 'claude-code']).default('fake'),
+      model: z.string().nullable().optional(),
+    })
+    .nullable(),
+  credential: ModelGatewayTokenSchema.optional(),
   answer: HostedToolAnswerSchema.nullable(),
   active: z.boolean(),
 });

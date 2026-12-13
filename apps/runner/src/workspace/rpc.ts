@@ -375,6 +375,7 @@ export async function workspaceRpc(
  * @param path - Relative file path.
  * @param text - Bounded text to write.
  * @param signal - Aborted when the turn ends.
+ * @param replace - When specified, replace exactly one occurrence of this text.
  */
 export async function writeWorkspaceText(
   dataDir: string,
@@ -382,6 +383,7 @@ export async function writeWorkspaceText(
   path: string,
   text: string,
   signal: AbortSignal,
+  replace?: string,
 ): Promise<void> {
   const subdirectory = relative(workspaceRoot(dataDir), workdir);
   if (!isWorkspacePath(subdirectory) || path === '' || !isWorkspacePath(path)) {
@@ -394,7 +396,9 @@ export async function writeWorkspaceText(
     signal.throwIfAborted();
     const file = await open(
       join(descriptorPath(parent, join(dataRoot, parentPath)), basename(path)),
-      constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      (replace === undefined ? constants.O_WRONLY | constants.O_CREAT : constants.O_RDWR) |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK,
       0o600,
     );
     try {
@@ -402,8 +406,30 @@ export async function writeWorkspaceText(
       if (!stat.isFile() || stat.nlink !== 1)
         throw new Error('Workspace entry is not a regular file');
       signal.throwIfAborted();
-      await file.writeFile(text, { encoding: 'utf8', signal });
-      await file.truncate(Buffer.byteLength(text));
+      let content = text;
+      if (replace !== undefined) {
+        const maximum = 65_536;
+        if (stat.size > maximum) throw new Error('Workspace file is too large to edit');
+        const bytes = Buffer.alloc(maximum + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+          signal.throwIfAborted();
+          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        if (offset > maximum) throw new Error('Workspace file is too large to edit');
+        const previous = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+          bytes.subarray(0, offset),
+        );
+        const first = previous.indexOf(replace);
+        if (first < 0 || first !== previous.lastIndexOf(replace)) {
+          throw new Error('Edit text must occur exactly once in the workspace file');
+        }
+        content = previous.slice(0, first) + text + previous.slice(first + replace.length);
+      }
+      await file.writeFile(content, { encoding: 'utf8', signal });
+      await file.truncate(Buffer.byteLength(content));
     } finally {
       await file.close();
     }

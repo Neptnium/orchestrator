@@ -34,6 +34,7 @@ import {
   type WorkspaceRpcResult,
 } from '@app/protocol';
 import { type WebSocket, WebSocketServer } from 'ws';
+import { AgentCredentialsService } from '../agent-credentials/agent-credentials.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -203,14 +204,19 @@ export class RunnerGateway {
     @Inject(Metrics) private readonly metrics: Metrics,
     @Inject(ServerInstances) servers: ServerInstances,
     @Inject(AllowedHosts) private readonly hosts: AllowedHosts,
+    @Inject(AgentCredentialsService) credentials: AgentCredentialsService,
   ) {
     this.logger = logger.child('runner-gateway');
     servers.onRejoin(() => {
       void this.reassert();
     });
     this.inbound = new InboundBudget(config.runnerInbound);
-    this.agentHostMailbox = new AgentHostMailbox(db);
-    this.agentHostGateway = new AgentHostGateway(config.agentHost.token, this.agentHostMailbox);
+    this.agentHostMailbox = new AgentHostMailbox(db, credentials);
+    this.agentHostGateway = new AgentHostGateway(
+      config.agentHost.token,
+      this.agentHostMailbox,
+      config.agentHost.claude,
+    );
   }
 
   /**
@@ -361,6 +367,7 @@ export class RunnerGateway {
         socket,
         head,
         secure || this.config.sandbox.runnerTls === null,
+        secure,
         () => {
           socket.off('error', onError);
         },

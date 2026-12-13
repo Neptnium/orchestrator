@@ -72,6 +72,7 @@ preview:
 
 agentHost:
   enabled: false
+  experimentalClaude: false
   # The agent-host target of images/sandbox/Dockerfile.
   image: ''
   # Secret with the token and public runner CA certificate.

@@ -92,6 +92,8 @@ spec:
             {{- if .Values.agentHost.enabled }}
             - name: ORCH_AGENT_EXECUTION_MODE
               value: {{ .Values.agentHost.defaultMode | quote }}
+            - name: ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE
+              value: {{ .Values.agentHost.experimentalClaude | toString | quote }}
             - name: ORCH_AGENT_HOST_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -113,6 +113,9 @@ describe('General tab', () => {
     change('agent_host');
     await waitFor(() => patches(requests).length === 1 && !select.disabled);
     expect(patches(requests)[0]).toEqual({ settings: { agentExecutionMode: 'agent_host' } });
+    expect(hasText('Experimental, not verified against the real agent.', settingsDialog()!)).toBe(
+      true,
+    );
     change('');
     await waitFor(() => patches(requests).length === 2 && !select.disabled);
     expect(patches(requests)[1]).toEqual({ settings: { agentExecutionMode: null } });

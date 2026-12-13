@@ -298,6 +298,7 @@ services:
       # network, which the second server of the multi profile shares).
       ORCH_AGENT_EXECUTION_MODE: ${ORCH_AGENT_EXECUTION_MODE:-in_sandbox}
       ORCH_AGENT_HOST_TOKEN: ${ORCH_AGENT_HOST_TOKEN:-}
+      ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: ${ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE:-false}
       ORCH_RUNNER_TLS_MODE: ${ORCH_RUNNER_TLS_MODE:-required}
       ORCH_RUNNER_TLS_PORT: ${ORCH_RUNNER_TLS_PORT:-3443}
       ORCH_RUNNER_SERVER_URL: ${ORCH_RUNNER_SERVER_URL:-}
@@ -327,7 +328,7 @@ services:
     build:
       context: ../..
       dockerfile: images/sandbox/Dockerfile
-      target: agent-host
+      target: ${ORCH_AGENT_HOST_TARGET:-agent-host}
       labels: *orch-labels
     image: ${ORCH_APP_SLUG:-orchestrator}-agent-host:local
     labels: *orch-labels
@@ -338,6 +339,7 @@ services:
     environment:
       ORCH_AGENT_HOST_URL: ${ORCH_AGENT_HOST_URL:-wss://server:3443}
       ORCH_AGENT_HOST_TOKEN: ${ORCH_AGENT_HOST_TOKEN:-}
+      ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE: ${ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE:-false}
       ORCH_AGENT_HOST_CA_FILE: /run/configs/agent-host-ca.pem
     configs:
       - source: agent-host-ca

@@ -706,7 +706,10 @@ export class SessionsService {
     requirePolicy(projectPolicyViolations(layers, settings, this.config, mode));
     requirePolicy(agentPolicyViolations(layers, agent));
     if (mode === 'agent_host') {
-      if (agent.driver !== 'fake') {
+      if (agent.driver === 'claude-code' && !this.config.agentHost.claude) {
+        throw new ConflictException('Hosted Claude Code requires the experimental Claude setting.');
+      }
+      if (agent.driver !== 'fake' && agent.driver !== 'claude-code') {
         throw new ConflictException(
           `Agent ${agent.driver} cannot run in agent_host mode because it can execute local tools.`,
         );

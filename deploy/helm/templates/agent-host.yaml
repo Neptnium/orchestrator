@@ -49,6 +49,8 @@ spec:
           env:
             - name: ORCH_AGENT_HOST_URL
               value: {{ printf "wss://%s.%s.svc:3443" $server .Release.Namespace | quote }}
+            - name: ORCH_AGENT_HOST_EXPERIMENTAL_CLAUDE
+              value: {{ .Values.agentHost.experimentalClaude | toString | quote }}
             - name: ORCH_AGENT_HOST_TOKEN
               valueFrom:
                 secretKeyRef:

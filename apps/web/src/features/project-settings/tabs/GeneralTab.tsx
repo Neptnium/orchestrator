@@ -588,8 +588,13 @@ function AgentExecutionRow({ project }: RowProps) {
         >
           <option value="">Instance default</option>
           <option value="in_sandbox">In sandbox</option>
-          <option value="agent_host">Agent host</option>
+          <option value="agent_host">Agent host (experimental)</option>
         </select>
+        {project.settings.agentExecutionMode === 'agent_host' && (
+          <span className="text-secondary text-ink-2">
+            Experimental, not verified against the real agent.
+          </span>
+        )}
         {patch.isError && <FieldMessage>{errorMessage(patch.error)}</FieldMessage>}
       </div>
     </SettingRow>
