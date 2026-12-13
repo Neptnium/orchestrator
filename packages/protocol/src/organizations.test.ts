@@ -12,6 +12,14 @@ import {
   CreateInvitationRequestSchema,
   CreateOrganizationRequestSchema,
   CreateProjectRequestSchema,
+  CreateRepositoryGrantRequestSchema,
+  grantedSourceControlMatches,
+  instanceRepositoryGrantPath,
+  organizationRepositoryGrantsPath,
+  rankSourceControlConnections,
+  repositoryGrantCovers,
+  RepositoryGrantPatternSchema,
+  type SourceControlCandidate,
   DEFAULT_INVITATION_TTL_HOURS,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
@@ -529,5 +537,106 @@ describe('members and invitations', () => {
         code: 'last_owner',
       }).requiredRole,
     ).toBeUndefined();
+  });
+});
+
+describe('repository grants', () => {
+  const GITHUB = 'https://github.com';
+  const candidate = (id: string, createdAt: string): SourceControlCandidate => ({
+    id,
+    provider: 'github',
+    source: 'settings',
+    repositoryHost: 'github.com',
+    createdAt,
+    reach: null,
+  });
+  const connections = [candidate(ID, TS), candidate(OTHER_ID, '2026-12-13T11:00:00.000Z')];
+  const ranked = rankSourceControlConnections(`${GITHUB}/Acme/API.git`, connections);
+
+  it.each([
+    ['*', true],
+    ['acme/*', true],
+    ['acme/api', true],
+    [' Acme/API ', true],
+    ['acme/tools/cli', true],
+    ['acme/tools/*', true],
+    ['', false],
+    ['acme', false],
+    ['*/api', false],
+    ['acme/*/x', false],
+    ['/acme/api', false],
+    ['acme//api', false],
+    ['acme/..', false],
+    ['-acme/api', false],
+    ['acme/api?x', false],
+  ])('pattern %j valid: %s', (pattern, valid) => {
+    expect(RepositoryGrantPatternSchema.safeParse(pattern).success).toBe(valid);
+  });
+
+  it('lower-cases patterns', () => {
+    expect(RepositoryGrantPatternSchema.parse(' Acme/API ')).toBe('acme/api');
+    expect(
+      CreateRepositoryGrantRequestSchema.parse({
+        organizationId: ID,
+        connectionId: OTHER_ID,
+        pattern: 'Acme/*',
+      }).pattern,
+    ).toBe('acme/*');
+  });
+
+  it('covers a repository by pattern, ignoring case', () => {
+    const api = { owner: 'Acme', name: 'API' };
+    expect(repositoryGrantCovers('*', api)).toBe(true);
+    expect(repositoryGrantCovers('acme/*', api)).toBe(true);
+    expect(repositoryGrantCovers('acme/api', api)).toBe(true);
+    expect(repositoryGrantCovers('acme/web', api)).toBe(false);
+    expect(repositoryGrantCovers('acme-labs/*', api)).toBe(false);
+    expect(repositoryGrantCovers('acm/*', api)).toBe(false);
+    // GitLab subgroups: a group's wildcard covers them, a subgroup's does not cover its parent.
+    const cli = { owner: 'acme/tools', name: 'cli' };
+    expect(repositoryGrantCovers('acme/*', cli)).toBe(true);
+    expect(repositoryGrantCovers('acme/tools/*', cli)).toBe(true);
+    expect(repositoryGrantCovers('acme/tools/cli', cli)).toBe(true);
+    expect(repositoryGrantCovers('acme/tools/*', api)).toBe(false);
+  });
+
+  it('keeps only the connections a grant of the organization covers', () => {
+    expect(ranked.map((match) => match.connection.id)).toEqual([ID, OTHER_ID]);
+    // No grant (a session without a project, or an organization without one): no connection.
+    expect(grantedSourceControlMatches(ranked, [])).toEqual([]);
+    // A grant on the second connection only: the first one never serves the repository.
+    expect(
+      grantedSourceControlMatches(ranked, [{ connectionId: OTHER_ID, pattern: 'acme/*' }]).map(
+        (match) => match.connection.id,
+      ),
+    ).toEqual([OTHER_ID]);
+    // A grant for another repository, or the right repository on another connection: nothing.
+    expect(
+      grantedSourceControlMatches(ranked, [{ connectionId: ID, pattern: 'acme/web' }]),
+    ).toEqual([]);
+    expect(
+      grantedSourceControlMatches(ranked, [
+        { connectionId: '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61', pattern: '*' },
+      ]),
+    ).toEqual([]);
+    // Order is kept.
+    expect(
+      grantedSourceControlMatches(ranked, [
+        { connectionId: OTHER_ID, pattern: '*' },
+        { connectionId: ID, pattern: 'acme/api' },
+      ]).map((match) => match.connection.id),
+    ).toEqual([ID, OTHER_ID]);
+  });
+
+  it('lets only the instance admin grant repositories, and organization admins read them', () => {
+    for (const role of ORGANIZATION_ROLES) {
+      expect(accessDenial(actor(role), 'repository_grants.manage')).toBe('instance_admin_required');
+    }
+    expect(isAllowed(actor(null, true), 'repository_grants.manage')).toBe(true);
+    expect(isAllowed(actor('admin'), 'repository_grants.read')).toBe(true);
+    expect(isAllowed(actor('member'), 'repository_grants.read')).toBe(false);
+    expect(isAllowed(actor(null, true), 'repository_grants.read')).toBe(true);
+    expect(organizationRepositoryGrantsPath(ID)).toBe(`/api/organizations/${ID}/repository-grants`);
+    expect(instanceRepositoryGrantPath(ID)).toBe(`/api/instance/repository-grants/${ID}`);
   });
 });

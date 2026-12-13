@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { hasDefinedField, IdSchema, TimestampSchema } from './common.js';
 import { APP_DISPLAY_NAME, APP_SLUG } from './naming.js';
+import type {
+  SourceControlCandidate,
+  SourceControlMatch,
+  SourceControlRepository,
+} from './source-control.js';
 
 /*
  * Organizations and access: organizations, memberships and their roles, the
@@ -477,6 +482,164 @@ export const RegisterWithInvitationRequestSchema = z.object({
 export type RegisterWithInvitationRequest = z.infer<typeof RegisterWithInvitationRequestSchema>;
 
 /*
+ * Repository grants.
+ */
+
+/** Repository grants an organization may hold (`limit_reached` beyond). */
+export const MAX_REPOSITORY_GRANTS = 200;
+
+/** Longest repository grant pattern, in characters. */
+export const MAX_REPOSITORY_GRANT_PATTERN_LENGTH = 600;
+
+/** A segment of a repository path in a grant pattern (lower-cased). */
+const GRANT_SEGMENT = /^[a-z0-9_][a-z0-9_.-]*$/;
+
+/**
+ * Tells whether a lower-cased pattern has the grammar of
+ * {@link RepositoryGrantPatternSchema}.
+ *
+ * @param pattern - Lower-cased pattern.
+ * @returns True for `*`, `<namespace>/*` or `<namespace>/<name>`.
+ */
+function isGrantPattern(pattern: string): boolean {
+  if (pattern === '*') return true;
+  const segments = pattern.split('/');
+  const wildcard = segments.at(-1) === '*';
+  const path = wildcard ? segments.slice(0, -1) : segments;
+  return (
+    path.length >= (wildcard ? 1 : 2) &&
+    path.every((segment) => GRANT_SEGMENT.test(segment) && !/^\.+$/.test(segment))
+  );
+}
+
+/**
+ * Schema of the repositories a grant covers on its connection, lower-cased.
+ *
+ * @remarks
+ * - `*`: every repository the connection reaches.
+ * - `<namespace>/*`: every repository of a GitHub account or a GitLab group
+ *   path, its subgroups included (`acme/*` covers `acme/api` and
+ *   `acme/tools/cli`, not `acme-labs/api`).
+ * - `<namespace>/<name>`: one repository (`acme/api`, or
+ *   `acme/tools/cli` on GitLab).
+ *
+ * Segments use letters, digits, `_`, `.` and `-`, start with a letter, a
+ * digit or `_`, and are never only dots. Matching ignores case, as the
+ * providers do ({@link repositoryGrantCovers}).
+ */
+export const RepositoryGrantPatternSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(
+    z
+      .string()
+      .min(1)
+      .max(MAX_REPOSITORY_GRANT_PATTERN_LENGTH)
+      .refine(isGrantPattern, 'Use *, <namespace>/* or <namespace>/<name>'),
+  );
+
+/**
+ * Schema of a repository grant: the instance admin lets an organization's
+ * projects use a source control connection for some repositories.
+ *
+ * @remarks
+ * Source control connections belong to the instance and reach every
+ * repository their App or application was given, whoever asks. A grant
+ * says which of those an organization may use: a connection serves a
+ * project's repository (credentials, pull requests, merge requests) only
+ * when the project's organization holds a grant on that connection that
+ * covers the repository ({@link grantedSourceControlMatches}). A session
+ * without a project never uses a connection.
+ */
+export const RepositoryGrantSchema = z.object({
+  id: IdSchema,
+  organizationId: IdSchema,
+  connectionId: IdSchema,
+  pattern: z.string(),
+  /** Email of the instance admin who created it, null once that account is gone. */
+  createdBy: z.string().nullable(),
+  createdAt: TimestampSchema,
+});
+
+/** A repository grant. */
+export type RepositoryGrant = z.infer<typeof RepositoryGrantSchema>;
+
+/** Schema of `GET /api/organizations/:id/repository-grants`: oldest first. */
+export const RepositoryGrantListSchema = z.array(RepositoryGrantSchema);
+
+/** Response of `GET /api/organizations/:id/repository-grants`. */
+export type RepositoryGrantList = z.infer<typeof RepositoryGrantListSchema>;
+
+/**
+ * Schema of `POST /api/instance/repository-grants` (instance admins only),
+ * answered with the new {@link RepositoryGrantSchema} (201).
+ *
+ * @remarks
+ * An unknown organization or connection is 404 `not_found`; the same
+ * pattern on the same connection for the same organization is 409
+ * `grant_exists`; {@link MAX_REPOSITORY_GRANTS} grants, 409
+ * `limit_reached`. Deleting a connection or an organization deletes its
+ * grants.
+ */
+export const CreateRepositoryGrantRequestSchema = z.object({
+  organizationId: IdSchema,
+  connectionId: IdSchema,
+  pattern: RepositoryGrantPatternSchema,
+});
+
+/** Body of `POST /api/instance/repository-grants`. */
+export type CreateRepositoryGrantRequest = z.input<typeof CreateRepositoryGrantRequestSchema>;
+
+/**
+ * Tells whether a grant pattern covers a repository.
+ *
+ * @param pattern - A {@link RepositoryGrantPatternSchema} pattern.
+ * @param repository - The repository, as `sourceControlRepositoryOf` names it.
+ * @returns True when the pattern covers it, ignoring case.
+ */
+export function repositoryGrantCovers(
+  pattern: string,
+  repository: SourceControlRepository,
+): boolean {
+  const wanted = pattern.toLowerCase();
+  if (wanted === '*') return true;
+  const owner = repository.owner.toLowerCase();
+  if (wanted.endsWith('/*')) {
+    const namespace = wanted.slice(0, -2);
+    return owner === namespace || owner.startsWith(`${namespace}/`);
+  }
+  return wanted === `${owner}/${repository.name.toLowerCase()}`;
+}
+
+/**
+ * Keeps the connections an organization may use for a repository.
+ *
+ * @remarks
+ * The server ranks every connection with `rankSourceControlConnections`,
+ * then keeps only the matches a grant of the project's organization covers,
+ * on the same connection; the first one left serves the project. A session
+ * without a project passes no grant and so gets none: it clones without a
+ * credential (public repositories only) and has no pull request.
+ *
+ * @param matches - Ranked matches, best first.
+ * @param grants - The organization's grants (connection and pattern).
+ * @returns The matches some grant covers, in the same order.
+ */
+export function grantedSourceControlMatches<T extends SourceControlCandidate>(
+  matches: readonly SourceControlMatch<T>[],
+  grants: readonly Pick<RepositoryGrant, 'connectionId' | 'pattern'>[],
+): SourceControlMatch<T>[] {
+  return matches.filter((match) =>
+    grants.some(
+      (grant) =>
+        grant.connectionId === match.connection.id &&
+        repositoryGrantCovers(grant.pattern, match.repository),
+    ),
+  );
+}
+
+/*
  * Errors.
  */
 
@@ -504,7 +667,10 @@ export type RegisterWithInvitationRequest = z.infer<typeof RegisterWithInvitatio
  *   invitation is no longer pending.
  * - `invitation_email_mismatch`: the signed-in account's email is not the
  *   invited one.
- * - `limit_reached`: {@link MAX_PENDING_INVITATIONS} pending invitations.
+ * - `grant_exists`: the organization already holds that repository grant
+ *   on that connection.
+ * - `limit_reached`: {@link MAX_PENDING_INVITATIONS} pending invitations,
+ *   or {@link MAX_REPOSITORY_GRANTS} repository grants.
  */
 export const ORGANIZATION_ERROR_CODES = [
   'not_found',
@@ -520,6 +686,7 @@ export const ORGANIZATION_ERROR_CODES = [
   'invitation_revoked',
   'invitation_used',
   'invitation_email_mismatch',
+  'grant_exists',
   'limit_reached',
 ] as const;
 
@@ -544,6 +711,7 @@ export const ORGANIZATION_ERROR_HTTP_STATUS: Readonly<Record<OrganizationErrorCo
   invitation_revoked: 410,
   invitation_used: 410,
   invitation_email_mismatch: 403,
+  grant_exists: 409,
   limit_reached: 409,
 };
 
@@ -593,11 +761,13 @@ export const AUTHORIZATION_ACTIONS = [
   'members.manage',
   'invitations.read',
   'invitations.manage',
+  'repository_grants.read',
   'audit_log.read',
   'organization.create',
   'organization.list_all',
   'source_control.read',
   'source_control.manage',
+  'repository_grants.manage',
 ] as const;
 
 /** Schema of an authorization action. */
@@ -647,10 +817,11 @@ export interface ActionRule {
  * - The instance admin governs every organization (reads it and its
  *   members, renames, deletes an empty one, manages members and
  *   invitations, including the `owner` role, reads the audit log), creates
- *   organizations and manages source control connections, but reads or
- *   works in a project only as a member of its organization. To step in,
- *   they invite their own account and accept: the membership is visible to
- *   the organization.
+ *   organizations, manages source control connections and grants
+ *   organizations the repositories they may use through them
+ *   ({@link RepositoryGrantSchema}), but reads or works in a project only
+ *   as a member of its organization. To step in, they invite their own
+ *   account and accept: the membership is visible to the organization.
  */
 export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRule>> = {
   'project.read': {
@@ -805,6 +976,14 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     writes: true,
     summary: 'Create and revoke invitations (see mayChangeRole)',
   },
+  'repository_grants.read': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: true,
+    writes: false,
+    summary:
+      'List the repositories the instance admin lets the organization use (repository grants)',
+  },
   'audit_log.read': {
     scope: 'organization',
     minimumRole: 'admin',
@@ -840,6 +1019,14 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     writes: true,
     summary:
       'Create, check and remove source control connections (GitHub Apps, GitLab applications)',
+  },
+  'repository_grants.manage': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: true,
+    summary:
+      "Grant or revoke an organization's use of a source control connection for some repositories",
   },
 };
 
@@ -972,12 +1159,15 @@ export function wouldLeaveNoOwner(
  *   or the current one.
  * - `session`: the path's `:id` (or `:sessionId`) is a session id; its
  *   project's organization. A project-less session belongs to the account
- *   that created it and no one else (no role, no instance admin).
+ *   that created it and no one else (no role, no instance admin), and it
+ *   never uses a source control connection: no credential, no pull request
+ *   (see {@link RepositoryGrantSchema}).
  * - `sandbox`: the path's `:id` is a sandbox id; as its session.
  * - `cue`, `automation`, `review`, `artifact`: the path's `:id`; its
  *   project's organization (a review's or artifact's through its session).
  * - `body_project`: the body's `projectId` (`POST /api/sessions`); its
- *   organization, or the caller alone when null.
+ *   organization, or the caller alone when null (a `repoUrl` without a
+ *   project is then cloned without a credential).
  * - `organization`: the path's `:id` is an organization id.
  * - `organization_body`: the body's `organizationId`, or the current
  *   organization (`POST /api/projects`).
@@ -1208,6 +1398,22 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/invitations/preview', 'invitation_token', null, 'new'),
   route('POST', '/api/invitations/accept', 'invitation_token', null, 'new'),
   route('POST', '/api/invitations/register', 'invitation_token', null, 'new'),
+  // Repository grants.
+  route(
+    'GET',
+    '/api/organizations/:id/repository-grants',
+    'organization',
+    'repository_grants.read',
+    'new',
+  ),
+  route('POST', '/api/instance/repository-grants', 'instance', 'repository_grants.manage', 'new'),
+  route(
+    'DELETE',
+    '/api/instance/repository-grants/:id',
+    'instance',
+    'repository_grants.manage',
+    'new',
+  ),
 ];
 
 /*
@@ -1222,6 +1428,33 @@ export const INSTANCE_ORGANIZATIONS_PATH = '/api/instance/organizations';
 
 /** Path that chooses the current organization (`PUT`, {@link SetCurrentOrganizationRequestSchema}). */
 export const CURRENT_ORGANIZATION_PATH = '/api/auth/me/organization';
+
+/** Path of the repository grants (`POST`, instance admins only, {@link CreateRepositoryGrantRequestSchema}). */
+export const INSTANCE_REPOSITORY_GRANTS_PATH = '/api/instance/repository-grants';
+
+/**
+ * Path of one repository grant: `DELETE` revokes it (204, instance admins
+ * only).
+ *
+ * @param grantId - Grant id.
+ * @returns The path, for example `/api/instance/repository-grants/<id>`.
+ * @throws ZodError when the id is not a UUID.
+ */
+export function instanceRepositoryGrantPath(grantId: string): string {
+  return `${INSTANCE_REPOSITORY_GRANTS_PATH}/${IdSchema.parse(grantId)}`;
+}
+
+/**
+ * Path of an organization's repository grants (`GET`,
+ * {@link RepositoryGrantListSchema}).
+ *
+ * @param organizationId - Organization id.
+ * @returns The path, for example `/api/organizations/<id>/repository-grants`.
+ * @throws ZodError when the id is not a UUID.
+ */
+export function organizationRepositoryGrantsPath(organizationId: string): string {
+  return `${organizationPath(organizationId)}/repository-grants`;
+}
 
 /** Path of `POST /api/invitations/preview` ({@link InvitationPreviewSchema}). */
 export const INVITATION_PREVIEW_PATH = '/api/invitations/preview';

@@ -1591,7 +1591,10 @@ as described in the rest of this document.
   organizations through the API (a later addition if needed).
 - **Project-less session** (a chat without a project): belongs to the
   account that created it and to no organization. Only that account reads
-  or acts on it; no role and no instance admin reaches it.
+  or acts on it; no role and no instance admin reaches it. It never uses a
+  source control connection: a `repoUrl` without a project is cloned
+  without a credential (public repositories only) and gets no pull request
+  (see "Repository grants").
 - **Instance admin**: the instance-level flag `Me.admin`, not a role. The
   first account (first-run setup or `ORCH_ADMIN_EMAIL`) has it. It is
   distinct from every organization role: an instance admin who is a
@@ -1639,11 +1642,13 @@ Both read the same table.
 | `members.manage`             | organization | `admin`             | yes            | yes    | Change a member's role or remove a member (see mayChangeRole)                                                                                |
 | `invitations.read`           | organization | `admin`             | yes            | no     | List the organization's invitations (their emails, roles and states)                                                                         |
 | `invitations.manage`         | organization | `admin`             | yes            | yes    | Create and revoke invitations (see mayChangeRole)                                                                                            |
+| `repository_grants.read`     | organization | `admin`             | yes            | no     | List the repositories the instance admin lets the organization use (repository grants)                                                       |
 | `audit_log.read`             | organization | `admin`             | yes            | no     | Read the organization's audit log                                                                                                            |
 | `organization.create`        | instance     | instance admin only | yes            | yes    | Create an organization (its creator becomes its owner)                                                                                       |
 | `organization.list_all`      | instance     | instance admin only | yes            | no     | List every organization of the instance                                                                                                      |
 | `source_control.read`        | instance     | instance admin only | yes            | no     | Read the source control connections and the options of their settings page                                                                   |
 | `source_control.manage`      | instance     | instance admin only | yes            | yes    | Create, check and remove source control connections (GitHub Apps, GitLab applications)                                                       |
+| `repository_grants.manage`   | instance     | instance admin only | yes            | yes    | Grant or revoke an organization's use of a source control connection for some repositories                                                   |
 
 - A **viewer** reads what the server stores and redacts (the board, the
   timelines, pull requests, reviews, artifacts) and never writes. Raw
@@ -1655,7 +1660,9 @@ Both read the same table.
   creation) and manages members and invitations below `owner`.
 - An **owner** owns the organization (rename, delete) and deletes projects.
 - The **instance admin** creates organizations, lists all of them, manages
-  the source control connections, and governs every organization (reads it
+  the source control connections and the repository grants (which
+  organization may use which repositories through them), and governs
+  every organization (reads it
   and its members, renames it, deletes it once empty, manages members and
   invitations including the `owner` role, reads the audit log), member or
   not. It never reads or works in a project of an organization it is not a
@@ -1731,6 +1738,7 @@ Errors are `OrganizationApiError` bodies (the API error, `code`, and
 | `invitation_revoked`        | 410    |
 | `invitation_used`           | 410    |
 | `invitation_email_mismatch` | 403    |
+| `grant_exists`              | 409    |
 | `limit_reached`             | 409    |
 
 ### Invitations
@@ -1789,6 +1797,48 @@ later addition: the server answers a link once, and the admin shares it.
   quotas of the caller's address (`consumeAuthAttempt`), unknown tokens
   included, and answer 429 like login.
 - Deleting an organization deletes its invitations.
+
+### Repository grants
+
+Source control connections belong to the instance: a GitHub App or a
+GitLab application reaches every repository it was given, whoever asks.
+Without a further rule, any account (a viewer just invited, or one in no
+organization) could get a credential for a private repository in its own
+sandbox, by naming that repository in a session or a project. A
+**repository grant** (`RepositoryGrantSchema`) closes that: the instance
+admin lets one organization use one connection for some repositories.
+
+- **Pattern** (`RepositoryGrantPatternSchema`, lower-cased): `*` (every
+  repository the connection reaches), `<namespace>/*` (a GitHub account's
+  or a GitLab group's repositories, subgroups included: `acme/*` covers
+  `acme/api` and `acme/tools/cli`, not `acme-labs/api`), or
+  `<namespace>/<name>` (one repository). `repositoryGrantCovers` matches
+  without case, against the repository `sourceControlRepositoryOf` names.
+- **Rule**: a connection serves a project's repository (repository
+  credentials, pull requests, merge requests, `Project.sourceControl`) only
+  when the project's organization holds a grant on that connection that
+  covers the repository. The server ranks the connections as before
+  (`rankSourceControlConnections`), keeps the matches a grant covers
+  (`grantedSourceControlMatches`) and uses the first one left. None left:
+  the repository is served as when no connection is on its host
+  (`not_configured`, `Project.sourceControl` null), and sessions clone it
+  without a credential.
+- **Sessions without a project** never use a connection: they pass no
+  grant. They clone public repositories only, and have no pull request.
+- An organization admin can create a project for any repository URL; until
+  a grant covers it, no connection serves it.
+
+| Method and path                                | Body                           | Response                                                                                                 |
+| ---------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `GET /api/organizations/:id/repository-grants` |                                | `RepositoryGrantList`, oldest first; organization admins and the instance admin                          |
+| `POST /api/instance/repository-grants`         | `CreateRepositoryGrantRequest` | 201 `RepositoryGrant`; 404 `not_found` (organization or connection), 409 `grant_exists`, `limit_reached` |
+| `DELETE /api/instance/repository-grants/:id`   |                                | 204; the connection stops serving the organization's matching projects at their next use                 |
+
+At most 200 grants per organization (`MAX_REPOSITORY_GRANTS`). Deleting a
+connection or an organization deletes its grants. A grant revoked while a
+session runs stops new credentials at once; a sandbox token already
+issued is revoked as when a connection is removed ("Removing a
+connection").
 
 ### Which organization a route acts in
 
@@ -1909,25 +1959,28 @@ webhooks are not in it: their own credential decides. The existing routes:
 
 The new routes:
 
-| Method and path                                           | Resolver           | Action                    |
-| --------------------------------------------------------- | ------------------ | ------------------------- |
-| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token) |
-| `GET /api/organizations`                                  | `personal`         | (own membership or token) |
-| `POST /api/organizations`                                 | `instance`         | `organization.create`     |
-| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`   |
-| `GET /api/organizations/:id`                              | `organization`     | `organization.read`       |
-| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`     |
-| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`     |
-| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`       |
-| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`          |
-| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`          |
-| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token) |
-| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`        |
-| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`      |
-| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`      |
-| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token) |
-| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token) |
-| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token) |
+| Method and path                                           | Resolver           | Action                     |
+| --------------------------------------------------------- | ------------------ | -------------------------- |
+| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token)  |
+| `GET /api/organizations`                                  | `personal`         | (own membership or token)  |
+| `POST /api/organizations`                                 | `instance`         | `organization.create`      |
+| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`    |
+| `GET /api/organizations/:id`                              | `organization`     | `organization.read`        |
+| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`      |
+| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`      |
+| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`        |
+| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`           |
+| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`           |
+| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token)  |
+| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`         |
+| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`       |
+| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`       |
+| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)  |
+| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)  |
+| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)  |
+| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`   |
+| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage` |
+| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage` |
 
 `(callback)` marks a `GET` a provider redirects the browser to and that
 changes state (`RouteAccess.callback`): it is checked as a write.
@@ -1962,6 +2015,15 @@ organizations starts:
    created the project or session (`owner_id` on a project-less session
    still decides who may reach it). No access check reads a project's
    `owner_id` any more.
+7. Create `repository_grants` (`id`, `organization_id`, `connection_id`,
+   `pattern`, `created_by` nullable, `created_at`; unique on organization,
+   connection and pattern; deleted with their organization or connection).
+   For every existing project whose repository a connection serves today
+   (the head of `rankSourceControlConnections`), give the default
+   organization an exact grant (`<namespace>/<name>`) on that connection,
+   so existing projects keep their credentials and pull requests and
+   nothing wider is granted. Behaviour change: sessions without a project
+   no longer get a repository credential (public clones only).
 
 A new instance has no account when the migration runs, so step 4 creates
 nothing. The first-run setup and the `ORCH_ADMIN_EMAIL` seed then create
@@ -3177,7 +3239,10 @@ that may serve a project's repository URL, best first, and
 `selectSourceControlConnection` takes the head of that list. It replaces the
 `ORCH_GITHUB_HOST`-only rule and is the same security boundary: a VCS client
 sends a credential to the host of the URL it asked about, so a connection
-only ever serves URLs on its own `repositoryHost`.
+only ever serves URLs on its own `repositoryHost`. With organizations, only
+the connections a repository grant of the project's organization covers
+stay in the list, and a session without a project gets none (see
+"Organizations and access", "Repository grants").
 
 1. **Same host, or nothing.** `sourceControlRepositoryOf(provider,
 repositoryHost, url)` names the repository. The URL must be `https`, on
