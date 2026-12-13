@@ -1,0 +1,125 @@
+import { TrackerIssueSummarySchema } from '@app/protocol';
+import { z } from 'zod';
+import { GitHostError, type RepositoryRef } from '../git-host/git-host-provider.js';
+import {
+  issueSummary,
+  type IssueTrackerProvider,
+  type TrackerIssue,
+} from '../issue-trackers/issue-tracker-provider.js';
+import type { GitHubRequest } from './github-http.js';
+import type { GitHubPermissions } from './github-installation-tokens.js';
+
+const IssueReference = /^([1-9]\d{0,14}):([1-9]\d{0,15})$/;
+
+const GitHubIssue = z.object({
+  id: z.number().int().positive(),
+  number: z.number().int().positive(),
+  title: z.string(),
+  html_url: z.string(),
+  state: z.enum(['open', 'closed']),
+  body: z.string().nullish(),
+  pull_request: z.unknown().optional(),
+});
+
+/**
+ * Builds issue operations on the GitHub App client's authenticated transport.
+ *
+ * @param repository - Repository the installation token is scoped to.
+ * @param request - The transport, with a specific Issues permission per call.
+ * @returns Operations for that repository's issues.
+ */
+export function githubIssues(
+  repository: RepositoryRef,
+  request: (
+    permissions: GitHubPermissions,
+    args: Omit<GitHubRequest, 'auth'> & { search?: boolean },
+  ) => Promise<unknown>,
+): IssueTrackerProvider {
+  const normalize = (raw: z.infer<typeof GitHubIssue>): TrackerIssue | null => {
+    if (raw.pull_request !== undefined) return null;
+    const url = new URL(raw.html_url);
+    const path = `/${repository.owner}/${repository.name}/issues/${String(raw.number)}`;
+    if (url.pathname.toLowerCase() !== path.toLowerCase()) return null;
+    return {
+      ...TrackerIssueSummarySchema.parse({
+        id: `${String(raw.number)}:${String(raw.id)}`,
+        key: `#${String(raw.number)}`,
+        title: raw.title.slice(0, 1024),
+        url: raw.html_url,
+        status: raw.state,
+      }),
+      body: raw.body ?? '',
+    };
+  };
+
+  const getByNumber: IssueTrackerProvider['get'] = async (number, signal) => {
+    try {
+      const result = await request(
+        { issues: 'read' },
+        { method: 'GET', path: `/issues/${number}`, signal },
+      );
+      return normalize(GitHubIssue.parse(result));
+    } catch (error) {
+      if (error instanceof GitHostError && error.kind === 'not_found' && !error.notInstalled)
+        return null;
+      throw error;
+    }
+  };
+
+  return {
+    async get(id, signal) {
+      const match = IssueReference.exec(id);
+      if (match?.[1] === undefined) return null;
+      const issue = await getByNumber(match[1], signal);
+      return issue?.id === id ? issue : null;
+    },
+    async search(query, signal) {
+      if (/^#?[1-9]\d{0,14}$/.test(query)) {
+        const issue = await getByNumber(query.replace(/^#/, ''), signal);
+        return issue === null ? [] : [issueSummary(issue)];
+      }
+      const words = query.match(/[\p{L}\p{N}_-]+/gu) ?? [];
+      if (query !== '' && words.length === 0) return [];
+      const match = query === '' ? 'state:open' : words.map((word) => `"${word}"`).join(' ');
+      const response = await request(
+        { issues: 'read' },
+        {
+          method: 'GET',
+          path: '/search/issues',
+          search: true,
+          query: {
+            q: `repo:${repository.owner}/${repository.name} is:issue ${match}`,
+            sort: 'updated',
+            per_page: 20,
+          },
+          signal,
+        },
+      );
+      return z
+        .object({ items: z.array(GitHubIssue) })
+        .parse(response)
+        .items.map(normalize)
+        .filter((issue) => issue !== null)
+        .slice(0, 20)
+        .map(issueSummary);
+    },
+    async writeComment(issueId, commentId, text, signal) {
+      const number = IssueReference.exec(issueId)?.[1];
+      if (number === undefined)
+        throw new GitHostError('validation', 'Invalid GitHub issue reference');
+      const result = await request(
+        { issues: 'write' },
+        {
+          method: commentId === null ? 'POST' : 'PATCH',
+          path:
+            commentId === null
+              ? `/issues/${number}/comments`
+              : `/issues/comments/${encodeURIComponent(commentId)}`,
+          body: { body: text },
+          signal,
+        },
+      );
+      return String(z.object({ id: z.number().int().positive() }).parse(result).id);
+    },
+  };
+}

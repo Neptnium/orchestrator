@@ -2714,6 +2714,43 @@ and stores a `session.network_denied` command for each session of the
 sandbox that has not ended, at most once a minute per sandbox, host and
 port; the runner writes `network.denied` (capability `network.denied`).
 
+## Issue tracker intake
+
+The project owner links one tracker under `/api/projects/:id/issue-tracker`.
+`GET` returns `IssueTrackerSettings` with `tracker: null` for an unlinked
+project. `PUT` takes `PutIssueTrackerRequest` and returns the same
+credentials-free settings. `DELETE` disconnects the tracker and returns 204.
+A project owned by someone else returns 404.
+
+The configuration selects `github` (the project's repository through an
+existing GitHub App), `jira` (Cloud site, project key, optional Cloud ID,
+Atlassian email and API token), or `linear` (team UUID and personal API key).
+The server seals Jira and Linear credentials with the `issue_tracker` purpose,
+derived from `ORCH_ENVIRONMENT_KEY` with HKDF info
+`issue-tracker-secrets-v1`. The tracker link UUID is the additional
+authenticated data. Credentials stay on the server.
+
+`GET /api/projects/:id/issues?q=` reads up to 20 live
+`TrackerIssueSummary` values from the linked scope, or returns 404 when no
+tracker is linked. The query accepts up to 120 characters. Empty search shows
+recent issues. The result carries `trackerId` and `issues`. The summaries
+include the issue's id, display key, title, external URL and status.
+
+`POST /api/sessions` accepts optional
+`issue: { trackerId, issueId }` on a project worker. The server fetches the
+current issue from the linked scope and queues the first `session.prompt`
+with its title, URL and body in the same transaction as the session. The
+server defaults the session title from the issue when the caller omits it.
+A stale link returns 409 and an unavailable issue in the current scope
+returns 404. The prompt keeps the title and URL when truncating a body to the
+prompt size limit.
+
+Pull request delivery reads the stored PR projection and writes its URL,
+state and check status to a comment on the originating issue. The server
+stores the provider comment id and the last delivered value in Postgres.
+Repeated observations of the same state produce no write. See
+[Issue trackers](issue-trackers.md) for setup.
+
 ## Source control
 
 **Source control** is the services that hold projects' repositories

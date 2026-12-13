@@ -1,4 +1,8 @@
 import type { AuditEventsTable } from '../audit/audit-tables.js';
+import type {
+  ProjectIssueTrackersTable,
+  SessionIssuesTable,
+} from '../issue-trackers/issue-tracker-tables.js';
 import type { NotificationTables } from '../notifications/notification-tables.js';
 import type { ColumnType, Generated, Selectable } from 'kysely';
 import type {
@@ -629,6 +633,8 @@ export interface Database extends NotificationTables {
   orchestrator_requests: OrchestratorRequestsTable;
   orchestrator_worker_cursors: OrchestratorWorkerCursorsTable;
   pull_requests: PullRequestsTable;
+  project_issue_trackers: ProjectIssueTrackersTable;
+  session_issues: SessionIssuesTable;
   pull_request_actions: PullRequestActionsTable;
   project_environment: ProjectEnvironmentTable;
   cues: CuesTable;

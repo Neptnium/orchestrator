@@ -175,12 +175,14 @@ export class SourceControlRegistry {
    * with their providers.
    *
    * @param repoUrl - Repository URL of a project or session.
+   * @param providerKind - Restricts lookup to one provider when supplied.
    * @returns The connections of the URL's host; empty when none is
    *   (`not_configured`).
    */
-  async forRepository(repoUrl: string): Promise<SourceControlServing[]> {
+  async forRepository(repoUrl: string, providerKind?: string): Promise<SourceControlServing[]> {
     const servings: SourceControlServing[] = [];
     for (const match of rankRecords(repoUrl, await this.connections())) {
+      if (providerKind !== undefined && match.record.provider !== providerKind) continue;
       servings.push({
         provider: await this.provider(match.record),
         repository: match.repository,
@@ -203,6 +205,7 @@ export class SourceControlRegistry {
    *
    * @param repoUrl - Repository URL of a project or session.
    * @param use - The operation, given the serving connection.
+   * @param providerKind - Restricts lookup to one provider when supplied.
    * @returns What `use` returned.
    * @throws GitHostError `not_configured` when no connection is on the URL's
    *   host, and whatever `use` threw.
@@ -210,8 +213,9 @@ export class SourceControlRegistry {
   async useRepository<T>(
     repoUrl: string,
     use: (serving: SourceControlServing) => Promise<T>,
+    providerKind?: string,
   ): Promise<T> {
-    const servings = await this.forRepository(repoUrl);
+    const servings = await this.forRepository(repoUrl, providerKind);
     if (servings.length === 0) throw new GitHostError('not_configured', NOT_CONFIGURED_MESSAGE);
     let first: GitHostError | null = null;
     for (const serving of servings) {

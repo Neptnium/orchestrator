@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { cleanup, click, focused } from '../../../test/dom';
 import { CREATED_SESSION_ID, project } from '../../../test/fixtures/v2';
+import { json } from '../../../test/fixtures/v2/responses';
 import { shellRoutes } from '../../app/registry';
 import { shellRoute } from '../../app/shell-route';
 import { PROJECT_BOARD_PATH, PROJECT_ORCHESTRATOR_PATH } from './paths';
@@ -114,6 +115,52 @@ describe('project pages of other features', () => {
       projectId: project.id,
       role: 'worker',
       title: 'Web easy : la hotte du père Noël',
+    });
+  });
+
+  it('starts a new task from an issue found in the composer', async () => {
+    const trackerId = '407693af-3ed4-48b3-a0b5-5382ecc18fec';
+    const issue = {
+      id: '42',
+      key: '#42',
+      title: 'Add keyboard shortcuts',
+      url: 'https://github.example/org/repo/issues/42',
+      status: 'open',
+    };
+    const { router, requests } = await renderApp({
+      route: `/projects/${project.id}/board`,
+      respond(request) {
+        if (request.pathname === `/api/projects/${project.id}/issue-tracker`) {
+          return json(200, {
+            encryptionAvailable: true,
+            tracker: { id: trackerId, provider: 'github' },
+          });
+        }
+        if (request.pathname === `/api/projects/${project.id}/issues`) {
+          return json(200, {
+            trackerId,
+            issues: request.searchParams.get('q') === 'keyboard' ? [issue] : [],
+          });
+        }
+        return undefined;
+      },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('main button', 'Add a task here')));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Start from issue')));
+    typeInto(await waitFor(() => field('Search issues')), 'keyboard');
+    click(
+      await waitFor(() => named<HTMLButtonElement>('li button', '#42 Add keyboard shortcuts open')),
+    );
+    expect(field('Task')?.value).toBe(issue.title);
+    click(named<HTMLButtonElement>('[role="dialog"] button', 'Start task')!);
+    await waitFor(() => router.state.location.pathname === `/sessions/${CREATED_SESSION_ID}`);
+    expect(
+      requests.find((request) => request.method === 'POST' && request.path === '/api/sessions')
+        ?.body,
+    ).toMatchObject({
+      projectId: project.id,
+      title: issue.title,
+      issue: { trackerId, issueId: issue.id },
     });
   });
 

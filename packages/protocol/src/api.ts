@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SessionIssueSelectionSchema } from './issue-trackers.js';
 import { AgentCredentialErrorCodeSchema } from './agent-credential.js';
 import {
   AgentEffortSchema,
@@ -131,6 +132,7 @@ export const CreateSessionRequestSchema = z.object({
   /** Effort; null: the default. */
   effort: AgentEffortSchema.nullish().transform(orNull),
   approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
+  issue: SessionIssueSelectionSchema.optional(),
 });
 
 /** Body of `POST /api/sessions`. */

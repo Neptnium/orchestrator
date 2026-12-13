@@ -142,6 +142,16 @@ export interface FakeStatus {
   updatedAt: string;
 }
 
+/** An issue and the comments written through the fake's issue endpoints. */
+export interface FakeIssue {
+  id: number;
+  number: number;
+  title: string;
+  body: string;
+  state: 'open' | 'closed';
+  comments: { id: number; body: string }[];
+}
+
 export interface FakeRepository {
   id: number;
   owner: string;
@@ -152,6 +162,7 @@ export interface FakeRepository {
   /** Branch name to head commit. */
   branches: Map<string, string>;
   pulls: FakePullRequest[];
+  issues: FakeIssue[];
   checkRuns: FakeCheckRun[];
   statuses: FakeStatus[];
 }
@@ -510,6 +521,7 @@ export class FakeGitHub {
       defaultBranch: input.defaultBranch ?? 'main',
       branches: new Map(),
       pulls: [],
+      issues: [],
       checkRuns: [],
       statuses: [],
     };
@@ -973,6 +985,24 @@ export class FakeGitHub {
         ),
       );
     }
+    if (path === '/search/issues' && method === 'GET') {
+      const query = call.request.query.q ?? '';
+      const repo = /(?:^| )repo:([^ /]+)\/([^ ]+)/.exec(query);
+      if (repo === null || !query.includes('is:issue')) return { status: 422, body: {} };
+      const terms = [...query.matchAll(/"([^"]+)"/g)].map((term) => segment(term, 1).toLowerCase());
+      return this.inRepository(call, segment(repo, 1), segment(repo, 2), (repository, token) => {
+        if (!covers(token.permissions.issues, 'read')) return notFound();
+        const matches = repository.issues.filter(
+          (issue) =>
+            (!query.includes('state:open') || issue.state === 'open') &&
+            terms.every((term) => `${issue.title} ${issue.body}`.toLowerCase().includes(term)),
+        );
+        return {
+          status: 200,
+          body: { items: matches.map((issue) => this.issueJson(repository, issue)) },
+        };
+      });
+    }
     if (path === '/installation/repositories' && method === 'GET') {
       return this.installationRepositories(call);
     }
@@ -1005,6 +1035,34 @@ export class FakeGitHub {
 
     if (rest === '' && method === 'GET') {
       return { status: 200, body: this.repositoryJson(repository) };
+    }
+    if ((match = /^\/issues\/(\d+)(\/comments)?$/.exec(rest)) !== null) {
+      const issue = repository.issues.find((candidate) => candidate.number === Number(match?.[1]));
+      if (issue === undefined) return notFound();
+      if (method === 'GET' && match[2] === undefined) {
+        return allowed('issues', 'read')
+          ? { status: 200, body: this.issueJson(repository, issue) }
+          : forbidden;
+      }
+      if (method === 'POST' && match[2] === '/comments') {
+        if (!allowed('issues', 'write')) return forbidden;
+        const body = asRecord(call.request.body)?.body;
+        if (typeof body !== 'string') return { status: 422, body: {} };
+        const comment = { id: this.id(), body };
+        issue.comments.push(comment);
+        return { status: 201, body: comment };
+      }
+    }
+    if ((match = /^\/issues\/comments\/(\d+)$/.exec(rest)) !== null && method === 'PATCH') {
+      if (!allowed('issues', 'write')) return forbidden;
+      const comment = repository.issues
+        .flatMap((issue) => issue.comments)
+        .find((candidate) => candidate.id === Number(match?.[1]));
+      if (comment === undefined) return notFound();
+      const body = asRecord(call.request.body)?.body;
+      if (typeof body !== 'string') return { status: 422, body: {} };
+      comment.body = body;
+      return { status: 200, body: comment };
     }
     if (rest === '/pulls' && method === 'GET') {
       if (!allowed('pull_requests', 'read')) return forbidden;
@@ -1069,6 +1127,17 @@ export class FakeGitHub {
         : this.checkRuns(call, repository, sha);
     }
     return notFound();
+  }
+
+  private issueJson(repository: FakeRepository, issue: FakeIssue) {
+    return {
+      id: issue.id,
+      number: issue.number,
+      title: issue.title,
+      body: issue.body,
+      state: issue.state,
+      html_url: `${this.web}/${repository.owner}/${repository.name}/issues/${String(issue.number)}`,
+    };
   }
 
   /** Runs an App endpoint: only an App JWT opens it. */

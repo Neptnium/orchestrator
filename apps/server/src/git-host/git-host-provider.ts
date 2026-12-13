@@ -1,3 +1,4 @@
+import type { IssueTrackerProvider } from '../issue-trackers/issue-tracker-provider.js';
 import type { PullRequestChecksSource, SandboxTokenLookup } from '@app/protocol';
 
 /** Injection token of the configured {@link GitHostProvider}. */
@@ -566,6 +567,8 @@ export class UnsettledTokenError extends GitHostError {
  * caches; state that matters belongs in Postgres, written by the caller.
  */
 export interface GitHostProvider {
+  /** Issue operations when the host exposes a repository issue tracker. */
+  issueTracker?(repository: RepositoryRef): IssueTrackerProvider;
   /** Host name, for example `github`; `none` when no host is configured. */
   readonly name: string;
 

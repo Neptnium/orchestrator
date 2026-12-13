@@ -57,3 +57,4 @@ export * from './status.js';
 export * from './timeline.js';
 export * from './usage.js';
 export * from './workspace.js';
+export * from './issue-trackers.js';

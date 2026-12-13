@@ -11,7 +11,14 @@ import {
 
 /** A repository permission of a GitHub App, as the REST API spells it. */
 export type GitHubPermissionName =
-  'metadata' | 'contents' | 'pull_requests' | 'checks' | 'statuses' | 'actions' | 'workflows';
+  | 'metadata'
+  | 'contents'
+  | 'issues'
+  | 'pull_requests'
+  | 'checks'
+  | 'statuses'
+  | 'actions'
+  | 'workflows';
 
 /** Permissions of an installation access token. */
 export type GitHubPermissions = Readonly<Partial<Record<GitHubPermissionName, 'read' | 'write'>>>;

@@ -36,6 +36,7 @@ import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { IssueTrackersService } from '../issue-trackers/issue-trackers.service.js';
 import { SessionStreamService } from './session-stream.service.js';
 import { SessionsService } from './sessions.service.js';
 
@@ -55,6 +56,7 @@ export class SessionsController {
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(SessionStreamService) private readonly stream: SessionStreamService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(IssueTrackersService) private readonly trackers: IssueTrackersService,
   ) {}
 
   /**
@@ -74,14 +76,17 @@ export class SessionsController {
    *
    * @param user - Authenticated user.
    * @param body - `CreateSessionRequest`: name, and optional repoUrl, driver, projectId,
-   *   role, title, parentSessionId, model, effort, approvalMode.
+   *   role, title, parentSessionId, model, effort, approvalMode or issue selection.
    * @returns The new session (201).
    */
   @Post()
-  create(@CurrentUser() user: Me, @Body() body: unknown): Promise<SessionDetail> {
+  async create(@CurrentUser() user: Me, @Body() body: unknown): Promise<SessionDetail> {
     const request = parseInput(CreateSessionRequestSchema, body);
     // The schema fills absent fields: only the raw body tells what was chosen.
-    return this.sessions.create(user, request, chosenAgentFields(body, request));
+    const choice = chosenAgentFields(body, request);
+    if (request.issue === undefined) return this.sessions.create(user, request, choice);
+    const prepared = await this.trackers.prepareSession(user, request);
+    return this.sessions.create(user, prepared.request, choice, prepared.hooks);
   }
 
   /**
