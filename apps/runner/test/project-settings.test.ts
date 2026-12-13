@@ -85,6 +85,7 @@ it('inherits the sandbox environment for Setup, Cleanup and command cues without
       'test -n "$HOME" && test "${PATH%%:*}" = "$HOME/bin"',
       'test "$USER" = sandbox-agent && test "$LC_ALL" = C && test "$PROJECT_MODE" = local',
       'test -z "${ORCH_RUNNER_TOKEN+x}${OPENAI_API_KEY+x}${ORCH_DATA_DIR+x}"',
+      `test "$ORCH_SESSION_ID" = "${sessionId}" && test -S "$ORCH_RUNNER_SOCKET"`,
     ].join(' && ');
     await h.startRunner();
     h.server.sendCommand(settings([step('Setup', inspect)], [step('Cleanup', inspect)]));

@@ -798,19 +798,20 @@ export class SessionRuntime {
     return {
       workdir,
       branch,
-      environment: { ...this.projectEnvironment.variables, ...this.toolEnvironment() },
+      environment: { ...this.projectEnvironment.variables, ...this.toolEnvironment('after') },
     };
   }
 
-  private toolEnvironment(): Record<string, string> {
+  private toolEnvironment(placement: 'before' | 'after' = 'before'): Record<string, string> {
     return this.deps.git === undefined
       ? GIT_NO_PROMPT_ENV
       : agentToolEnvironment(
           this.deps.git.tools,
           this.sessionId,
-          undefined,
+          placement === 'after' ? this.projectEnvironment?.variables.PATH : undefined,
           this.deps.git.orchestratorTools === true &&
             this.store.state.session.role === 'orchestrator',
+          placement,
         );
   }
 

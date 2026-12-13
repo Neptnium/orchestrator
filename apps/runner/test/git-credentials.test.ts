@@ -236,9 +236,11 @@ describe('git credentials', () => {
     expect(issued.length).toBeGreaterThan(0);
     // The volume: workspace (.git included), session buffers, tool files.
     expect(await filesContaining(h.dataDir, issued)).toEqual([]);
-    const config = await readFile(join(workdir, '.git', 'config'), 'utf8');
-    expect(config).toContain('git-credential');
-    expect(config).not.toMatch(/x-access-token|password/);
+    const [config, worktreeConfig] = await Promise.all(
+      ['config', 'config.worktree'].map((name) => readFile(join(workdir, '.git', name), 'utf8')),
+    );
+    expect(worktreeConfig).toContain('git-credential');
+    expect([config, worktreeConfig].join('\n')).not.toMatch(/x-access-token|password/);
     expect((await agentGit(workdir, 'remote', 'get-url', 'origin')).stdout.trim()).toBe(
       host.url(repo),
     );

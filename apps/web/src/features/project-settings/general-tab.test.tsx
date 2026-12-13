@@ -81,6 +81,21 @@ function submitEditor(value: string): void {
   click(buttonNamed('Save'));
 }
 
+/** Finds a switch by the visible label it references.
+ * @param label - Visible switch name.
+ * @returns The switch.
+ */
+function settingSwitch(label: string): HTMLButtonElement {
+  const toggles = settingsDialog()!.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+  const found = [...toggles].find(
+    (candidate) =>
+      document.getElementById(candidate.getAttribute('aria-labelledby') ?? '')?.textContent ===
+      label,
+  );
+  if (found === undefined) throw new Error(`No switch named "${label}"`);
+  return found;
+}
+
 describe('General tab', () => {
   it('shows the rows the protocol maps, and leaves out the unmodelled ones', async () => {
     await openGeneral();
@@ -148,7 +163,7 @@ describe('General tab', () => {
     await waitFor(() => patches(requests).length === 1 && sidebarName() === 'cctf-3');
 
     const second = server.hold();
-    const toggle = settingsDialog()!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const toggle = settingSwitch('Auto review PRs');
     click(toggle);
     await settle();
     first.release();
@@ -211,7 +226,7 @@ describe('General tab', () => {
   it('saves "Auto review PRs" for new workers', async () => {
     const server = settingsServer();
     const { requests } = await openGeneral(server);
-    const toggle = settingsDialog()!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const toggle = settingSwitch('Auto review PRs');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     const held = server.hold();
     click(toggle);
@@ -223,12 +238,23 @@ describe('General tab', () => {
     expect(patches(requests)).toEqual([{ settings: { workerAutomation: { autoReview: true } } }]);
   });
 
+  it('saves the project setting for shared worker sandboxes', async () => {
+    const server = settingsServer();
+    const { requests } = await openGeneral(server);
+    const toggle = settingSwitch('Share the orchestrator sandbox');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    click(toggle);
+    await waitFor(() => server.project().settings.shareOrchestratorSandbox);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(patches(requests)).toEqual([{ settings: { shareOrchestratorSandbox: true } }]);
+  });
+
   it('reports a refused settings write and rolls back the optimistic change', async () => {
     const server = settingsServer();
     await openGeneral(server);
     const message = 'Updating settings or defaultBranchAuto is not supported yet';
     server.refuseNext(error(400, 'Bad Request', message));
-    const toggle = settingsDialog()!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const toggle = settingSwitch('Auto review PRs');
     click(toggle);
     await waitFor(() => hasText(message));
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -238,7 +264,7 @@ describe('General tab', () => {
     const server = settingsServer();
     await openGeneral(server);
     server.refuseNext(json(200, settingsProject));
-    const toggle = settingsDialog()!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const toggle = settingSwitch('Auto review PRs');
     click(toggle);
     await waitFor(() => hasText('This server does not save this setting yet.'));
     expect(toggle.getAttribute('aria-checked')).toBe('false');

@@ -235,19 +235,26 @@ describe('V2 fixtures', () => {
   );
 
   it('never contain a real address or home folder', () => {
-    const text = JSON.stringify({
-      account,
-      project,
-      workers,
-      archivedWorkers,
-      streams: sessionStreams(),
-      projectStreams: projectStreams(),
-    });
+    const strings: string[] = [];
+    const text = JSON.stringify(
+      {
+        account,
+        project,
+        workers,
+        archivedWorkers,
+        streams: sessionStreams(),
+        projectStreams: projectStreams(),
+      },
+      (_key, value: unknown) => {
+        if (typeof value === 'string') strings.push(value);
+        return value;
+      },
+    );
     const emails = text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? [];
     expect(new Set(emails)).toEqual(new Set(['you@example.com']));
     expect(text).not.toMatch(/\/Users\/|\/home\/|C:\\\\/);
     expect(text).toContain('~/code/cctf-2');
-    expect(text).not.toContain(APP_DISPLAY_NAME);
+    expect(strings.filter((value) => value.includes(APP_DISPLAY_NAME))).toEqual([]);
   });
 });
 
