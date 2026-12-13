@@ -15,6 +15,13 @@ On a fresh checkout the installer writes a random PostgreSQL password to
 and keeps existing files. The key encrypts project environment values and
 source control credentials. Back it up alongside your database.
 
+For a fresh Linux Docker Engine install, the installer sets `ORCH_DOCKER_GID`
+to the group that owns `/var/run/docker.sock` so the socket proxy can open it.
+Docker Desktop defaults to group `0`. Set `ORCH_DOCKER_GID` in the environment
+to override detection on a fresh install. For an existing Linux Engine
+installation, set it in `deploy/compose/.env` using the output of
+`stat -Lc '%g' /var/run/docker.sock`, then rerun the installer.
+
 The installer builds the images, waits for the server to become ready and
 prints the app URL (normally `http://localhost:8080`). You can set
 `ORCH_HTTP_PORT` and `ORCH_PUBLIC_ORIGIN` in `deploy/compose/.env` and rerun
