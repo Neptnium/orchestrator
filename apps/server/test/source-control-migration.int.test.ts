@@ -57,6 +57,9 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
   // Back to the schema before connections, with the row that release wrote.
   const db: Db = createDatabase(database.url, 2);
   try {
+    // Let Kysely roll back later dependencies and update its migration history.
+    const migrator = new Migrator({ db, provider: migrationProvider });
+    expect((await migrator.migrateTo('0039-organizations')).error).toBeUndefined();
     const raw = db as unknown as Kysely<unknown>;
     const migrator = new Migrator({ db, provider: migrationProvider });
     expect((await migrator.migrateTo('0039-organizations')).error).toBeUndefined();
