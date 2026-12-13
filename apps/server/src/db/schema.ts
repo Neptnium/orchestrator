@@ -826,6 +826,8 @@ export interface SandboxEnvironmentRedactionsTable {
   fingerprint: string;
   value_encrypted: Buffer;
   key_id: string;
+  /** Scope authenticated by inherited ciphertext. Null uses the project id. */
+  seal_scope: Generated<string | null>;
 }
 
 /** Organization-wide variables inherited by its projects. */

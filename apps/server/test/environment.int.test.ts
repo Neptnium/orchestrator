@@ -1036,6 +1036,16 @@ describe('organization and external variables', () => {
       variables: expected,
       mcpServers,
     });
+    const snapshots = await test.db
+      .selectFrom('sandbox_environment_redactions')
+      .select(['name', 'seal_scope'])
+      .where('sandbox_id', '=', session.sandboxId ?? '')
+      .orderBy('name')
+      .execute();
+    expect(snapshots).toEqual([
+      { name: 'OVERRIDE', seal_scope: null },
+      { name: 'SHARED', seal_scope: `organization:${organizationId}` },
+    ]);
     expect(vault.mock.calls.map(([url]) => url)).toEqual([
       'https://vault.example.test/v1/auth/approle/login',
       `https://vault.example.test/v1/kv/data/${organizationId}/apps/build`,
@@ -1291,6 +1301,7 @@ describe('organization and external variables', () => {
     const project = await createProject(test.api);
     const session = await createSession(test.api, { projectId: project.id });
     await waitForSandboxStart(test.api, session.id);
+    const variables = await runnerVariables(test, session);
     const options = { database: test.database, provider: test.provider, secretsProviders: {} };
     const rotated = await startSettingsServer(
       {
@@ -1307,15 +1318,23 @@ describe('organization and external variables', () => {
         .where('name', '=', 'SHARED')
         .executeTakeFirstOrThrow();
       expect(row.key_id).toBe(parseEnvironmentKey(KEY2).id);
+      const snapshots = await rotated.db
+        .selectFrom('sandbox_environment_redactions')
+        .select('key_id')
+        .where('sandbox_id', '=', session.sandboxId ?? '')
+        .execute();
+      expect(snapshots).toHaveLength(variables.length);
+      expect(new Set(snapshots.map(({ key_id }) => key_id))).toEqual(new Set([row.key_id]));
     } finally {
       await stopSettingsServer(rotated, true);
     }
     const current = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: KEY2 }, options);
     try {
-      expect(await runnerVariables(current, session)).toEqual([
+      expect(variables).toEqual([
         { name: 'MASK', value: LONG },
         { name: 'SHARED', value: LONG },
       ]);
+      expect(await runnerVariables(current, session)).toEqual(variables);
     } finally {
       await stopSettingsServer(current, true);
     }

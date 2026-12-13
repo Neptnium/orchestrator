@@ -605,10 +605,11 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   live issuer's token. Restricted egress uses a shared proxy credential
   file and reserves each denial notice window in Postgres alongside the
   command that reports it.
-- **Redaction.** Configuration secrets are each server's own; issued git
-  tokens are recognised by their format everywhere; serving a project's
-  environment values records their encrypted versions for the sandbox in
-  Postgres before returning them. Ingestion reads them even if the
+- **Redaction.** Configuration secrets are each server's own. Each replica
+  recognizes issued git tokens by their format. Before returning sealed
+  project or inherited organization values, the server snapshots their
+  ciphertext and sealing scope for the sandbox in Postgres. External
+  provider values stay in memory. Ingestion reads the snapshots even if the
   `project.environment` signal was missed or a variable has since been
   replaced. The snapshots are resealed at key rotation and removed with
   the sandbox. If a snapshot cannot be opened, the server logs the count

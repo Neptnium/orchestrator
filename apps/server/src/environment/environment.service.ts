@@ -335,7 +335,7 @@ export class EnvironmentService implements OnModuleDestroy {
         throw new RunnerEnvironmentRefusal('environment_limit');
       }
       const snapshots = rows.flatMap((row) => {
-        if (row.inherited || row.value_encrypted === null || row.key_id === null) return [];
+        if (row.value_encrypted === null || row.key_id === null) return [];
         return [
           {
             sandbox_id: sandboxId,
@@ -344,6 +344,7 @@ export class EnvironmentService implements OnModuleDestroy {
             fingerprint: createHash('sha256').update(row.value_encrypted).digest('hex'),
             value_encrypted: row.value_encrypted,
             key_id: row.key_id,
+            seal_scope: row.inherited ? row.scope : null,
           },
         ];
       });
@@ -415,7 +416,7 @@ export class EnvironmentService implements OnModuleDestroy {
   }
 
   /**
-   * Registers the project environment versions the sandbox actually received, before its events are stored.
+   * Registers the sealed environment versions the sandbox received before its events are stored.
    * Continues with the values this replica can open when a snapshot is unreadable.
    * @param sandboxId - Sandbox that sent the events.
    * @throws Error if the database read fails.
@@ -423,13 +424,13 @@ export class EnvironmentService implements OnModuleDestroy {
   async registerSandboxValues(sandboxId: string): Promise<void> {
     const rows = await this.db
       .selectFrom('sandbox_environment_redactions')
-      .select(['project_id', 'name', 'value_encrypted', 'key_id'])
+      .select(['project_id', 'name', 'value_encrypted', 'key_id', 'seal_scope'])
       .where('sandbox_id', '=', sandboxId)
       .execute();
     let unreadable = 0;
     for (const row of rows) {
       try {
-        secrets.add(this.sealed.get({ ...row, scope: row.project_id }));
+        secrets.add(this.sealed.get({ ...row, scope: row.seal_scope ?? row.project_id }));
       } catch (error) {
         if (!(error instanceof SealedValueError)) throw error;
         unreadable++;
@@ -454,8 +455,9 @@ export class EnvironmentService implements OnModuleDestroy {
     let unreadable = 0;
     for (const row of rows) {
       try {
-        const value = this.sealed.get({ ...row, scope: row.project_id });
-        const sealed = sealValue(current, row.project_id, row.name, value);
+        const scope = row.seal_scope ?? row.project_id;
+        const value = this.sealed.get({ ...row, scope });
+        const sealed = sealValue(current, scope, row.name, value);
         await this.db
           .updateTable('sandbox_environment_redactions')
           .set({ value_encrypted: sealed.sealed, key_id: sealed.keyId })
