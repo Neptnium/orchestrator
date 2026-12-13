@@ -149,11 +149,16 @@ jobs:
       matrix:
         image: [server, sandbox, sandbox-agents, egress-proxy]
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Download amd64 digest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: digest-${{ matrix.image }}-*
+          name: digest-${{ matrix.image }}-amd64
           path: ${{ runner.temp }}/digests
-          merge-multiple: true
+      - name: Download arm64 digest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: digest-${{ matrix.image }}-arm64
+          path: ${{ runner.temp }}/digests
       - name: Sign in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
