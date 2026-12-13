@@ -5574,7 +5574,8 @@ WebSocket, answered by one `orchestrator.response` with the same
   (`assistant`), per tool call (`tool`: its latest title, followed by
   ` (failed)` when it failed), per permission request that still waits
   (`permission`) and per error (`error`). Reasoning, tool inputs and tool
-  outputs are left out. The newest entries are kept within `maxChars`; an
+  outputs are left out. A `session.recovering` event clears permission
+  requests left by the interrupted turn. The newest entries fit within `maxChars`; an
   entry longer than 8,000 characters keeps its end (`truncated: true` on the
   entry).
 - **Partial output.** `truncated` is true when the entries are not all of
@@ -5803,10 +5804,9 @@ its row.
 
 **Spawned agents.** `spawnGroups(events)` groups the `worker.spawned` events
 of an orchestrator's log: a block is a run of them in one turn. The agent's
-text or reasoning, a prompt, an error, the turn's boundaries and the end of
-the session end a run; tool calls, permission requests and every other
-event do not, so five workers created by five approved tool calls are one
-block.
+text or reasoning, a prompt, an error, the turn's boundaries, runner
+recovery and the end of the session end a run. Several approved tool calls
+that create workers in the same turn can share one block.
 
 **The state of a row is not in the event**, since it changes afterwards.
 The web app resolves it live without a new stream: it looks each

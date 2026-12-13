@@ -2140,10 +2140,34 @@ describe('a worker waits', () => {
   it('tells the parent when a recovered worker lost its turn', async () => {
     const { lead } = await startOrchestrator();
     const worker = await spawn(lead, { title: 'recovering worker' });
-    const capabilities = [...CAPABILITIES, SESSION_RECOVERY_CAPABILITY];
+    const capabilities = [...CAPABILITIES, SESSION_RECOVERY_CAPABILITY, 'redaction.stream'];
     const started = await startWorker(worker, capabilities);
     const prompt = await started.nextPrompt();
-    await started.emit(userMessage(prompt), turnStarted('interrupted', prompt.commandId));
+    const readOutput = async () =>
+      okOf(
+        await lead.ask({
+          op: 'read_worker_output',
+          workerSessionId: worker.sessionId,
+          maxChars: 1000,
+        }),
+        'read_worker_output',
+      );
+    await started.emit(
+      userMessage(prompt),
+      turnStarted('interrupted', prompt.commandId),
+      assistant('interrupted', 'saved', 'Saved output.'),
+      permissionRequested('interrupted', 'abandoned', 'Run the lost turn?'),
+    );
+    const needsInput = await lead.nextPrompt();
+    expect(needsInput.source).toMatchObject({ kind: 'worker_waiting', reason: 'needs_input' });
+    expect((await readOutput()).entries).toContainEqual(
+      expect.objectContaining({ kind: 'permission', text: 'Run the lost turn?' }),
+    );
+    await lead.emit(
+      userMessage(needsInput),
+      turnStarted('notice', needsInput.commandId),
+      turnCompleted('notice'),
+    );
 
     const { sandboxId } = started.runner;
     const replacement = new FakeRunner(server.url, sandboxId, provider.tokenOf(sandboxId));
@@ -2161,7 +2185,7 @@ describe('a worker waits', () => {
         .executeTakeFirst();
       return cursor?.checked_seq === command.nextSeq - 1 ? true : undefined;
     }, 'saved cursor at the recovery marker');
-    expect(await notices(lead.sessionId)).toEqual([]);
+    expect(await notices(lead.sessionId)).toEqual([needsInput.source]);
 
     const resumed = new Attached(replacement, worker.sessionId, command);
     await resumed.emit(...ready);
@@ -2172,9 +2196,14 @@ describe('a worker waits', () => {
       reason: 'failed',
     });
     expect(notice.text).toContain('recovered after losing its runner buffer');
+    const { entries } = await readOutput();
+    expect(entries).toContainEqual(
+      expect.objectContaining({ kind: 'assistant', text: 'Saved output.' }),
+    );
+    expect(entries.filter((entry) => entry.kind === 'permission')).toEqual([]);
     await waiting.sweep();
     await settled();
-    expect(await notices(lead.sessionId)).toEqual([notice.source]);
+    expect(await notices(lead.sessionId)).toEqual([needsInput.source, notice.source]);
   });
 
   it('tells about a worker the user gave the orchestrator as its parent', async () => {
