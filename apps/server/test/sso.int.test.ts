@@ -760,6 +760,76 @@ describe('password login with a provider', () => {
   });
 });
 
+describe('email authority', () => {
+  it('under Google’s rules, links and creates accounts only for addresses Google is authoritative for', async () => {
+    const google = await FakeOidcProvider.start();
+    try {
+      const created = await addProvider(google, 'google-rules', { allowedDomains: ['acme.test'] });
+      // The fake's issuer is not Google's: apply the rule its discovery would have set.
+      await db
+        .updateTable('sso_providers')
+        .set({ email_authority: 'google' })
+        .where('id', '=', created.id)
+        .execute();
+      const ownerId = await createUser('owner@thirdparty.test', 'owner-password');
+
+      // A third-party address Google verified once: its mailbox may have changed hands.
+      google.signIn({ sub: 'g-third', email: 'owner@thirdparty.test', emailVerified: true });
+      expect(await new Browser().signIn(google, 'google-rules')).toBe(
+        '/login?sso_error=email_not_authoritative',
+      );
+      // Nor does it create an account on an allowed domain.
+      google.signIn({ sub: 'g-new', email: 'new.google@acme.test', emailVerified: true });
+      expect(await new Browser().signIn(google, 'google-rules')).toBe(
+        '/login?sso_error=email_not_authoritative',
+      );
+      expect(
+        await db
+          .selectFrom('sso_identities')
+          .select('subject')
+          .where('provider_id', '=', created.id)
+          .execute(),
+      ).toEqual([]);
+      expect(
+        await db
+          .selectFrom('users')
+          .select('id')
+          .where('email', '=', 'new.google@acme.test')
+          .execute(),
+      ).toEqual([]);
+
+      // A Google Workspace account (hd) is authoritative.
+      google.signIn({
+        sub: 'g-workspace',
+        email: 'ws@acme.test',
+        emailVerified: true,
+        extraClaims: { hd: 'acme.test' },
+      });
+      const workspace = new Browser();
+      expect(await workspace.signIn(google, 'google-rules')).toBe('/');
+      const workspaceId = (await workspace.me())?.id;
+      expect(workspaceId).toBeDefined();
+
+      // A Gmail address is authoritative: it links the existing account.
+      const gmailId = await createUser('someone@gmail.com', 'gmail-password');
+      google.signIn({ sub: 'g-gmail', email: 'someone@gmail.com', emailVerified: true });
+      const gmail = new Browser();
+      expect(await gmail.signIn(google, 'google-rules')).toBe('/');
+      expect((await gmail.me())?.id).toBe(gmailId);
+
+      // An identity already linked keeps its account, whatever its address is now.
+      google.signIn({ sub: 'g-workspace', email: 'moved@thirdparty.test', emailVerified: true });
+      const moved = new Browser();
+      expect(await moved.signIn(google, 'google-rules')).toBe('/');
+      expect((await moved.me())?.id).toBe(workspaceId);
+      expect((await new Browser().me())?.id).not.toBe(ownerId);
+      await admin.json('DELETE', `/api/sso/providers/${created.id}`, undefined, [204]);
+    } finally {
+      await google.stop();
+    }
+  });
+});
+
 describe('server restarts', () => {
   it('seals the client secrets again with a new key, and refuses providers without a key', async () => {
     const config = testConfig(database.url, {

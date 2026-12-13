@@ -390,6 +390,12 @@ export interface SsoProvidersTable {
   allowed_domains: ColumnType<string[], string[] | undefined, string[]>;
   /** False: the provider's accounts cannot log in with a password. */
   password_login: Generated<boolean>;
+  /** Which verified emails may link or create an account (`EmailAuthority`). */
+  email_authority: ColumnType<
+    'provider' | 'google',
+    'provider' | 'google' | undefined,
+    'provider' | 'google'
+  >;
   created_by: string | null;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;

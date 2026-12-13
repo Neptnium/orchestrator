@@ -3889,7 +3889,8 @@ or another browser), `state_expired`, `state_used`, `denied` (the provider
 answered `access_denied`), `provider_error` (another error from the
 provider), `provider_unavailable`, `token_invalid` (code refused, ID token
 invalid, or a callback `iss` that differs or is missing when announced),
-`email_missing`, `email_unverified`, `domain_not_allowed`,
+`email_missing`, `email_unverified`, `email_not_authoritative` (the provider
+is not authoritative for the address, see "Accounts"), `domain_not_allowed`,
 `identity_conflict`, `provider_removed`, `internal`. Clients read an unknown
 code as `internal` (`SsoLoginErrorCodeSchema`). The URL never carries the
 email or a detail; the server logs the detail.
@@ -3900,7 +3901,9 @@ In one transaction, under an advisory lock on the email:
 
 1. the account linked to (provider, `sub`) in `sso_identities`, whatever its
    email is now (the link keeps the last verified email for the record);
-2. else the account with that email, linked now; refused with
+2. else, only when the provider is authoritative for the address
+   (`isAuthoritativeEmail`; refused with `email_not_authoritative`
+   otherwise), the account with that email, linked now; refused with
    `identity_conflict` when it is already linked to another subject of this
    provider (one identity per account and provider);
 3. else, when the email's domain (`emailDomain`) is one of the provider's
@@ -3908,6 +3911,12 @@ In one transaction, under an advisory lock on the email:
    null) and its link, then `SsoUserProvisioning.userCreated` in the same
    transaction: the hook of organizations (E1), a no-op today;
 4. else `domain_not_allowed`.
+
+A provider's rule (`sso_providers.email_authority`) is set from its issuer
+when it is added: `google` for `https://accounts.google.com`, under which
+only a `gmail.com` address or an ID token with `hd` (Google Workspace) is
+authoritative (Google's "Verify the Google ID token" rules); `provider` for
+the others, which are authoritative for every address they mark verified.
 
 `Me.admin` stays the first account's. Password login treats an account
 without a password as an unknown email. A provider whose `passwordLogin` is

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { emailOf, OidcClient } from './oidc-client.js';
+import {
+  emailAuthorityOf,
+  emailOf,
+  GOOGLE_ISSUER,
+  isAuthoritativeEmail,
+  OidcClient,
+} from './oidc-client.js';
 
 describe('emailOf', () => {
   it('reads a verified email, lower-cased', () => {
@@ -23,6 +29,27 @@ describe('emailOf', () => {
       verified: false,
     });
     expect(emailOf({ email_verified: true })).toEqual({ email: null, verified: false });
+  });
+});
+
+describe('email authority', () => {
+  it('applies Google’s rules to Google’s issuer only', () => {
+    expect(emailAuthorityOf(GOOGLE_ISSUER)).toBe('google');
+    expect(emailAuthorityOf(`${GOOGLE_ISSUER}/`)).toBe('google');
+    expect(emailAuthorityOf('https://example.okta.com')).toBe('provider');
+    expect(emailAuthorityOf('https://accounts.google.com.example.com')).toBe('provider');
+  });
+
+  it('trusts Google for Gmail addresses and Workspace accounts only', () => {
+    expect(isAuthoritativeEmail('google', 'you@gmail.com', {})).toBe(true);
+    expect(isAuthoritativeEmail('google', 'you@acme.test', { hd: 'acme.test' })).toBe(true);
+    expect(isAuthoritativeEmail('google', 'you@acme.test', {})).toBe(false);
+    expect(isAuthoritativeEmail('google', 'you@acme.test', { hd: '' })).toBe(false);
+    expect(isAuthoritativeEmail('google', 'you@gmail.com.evil.test', {})).toBe(false);
+  });
+
+  it('trusts other providers for every verified address', () => {
+    expect(isAuthoritativeEmail('provider', 'you@acme.test', {})).toBe(true);
   });
 });
 

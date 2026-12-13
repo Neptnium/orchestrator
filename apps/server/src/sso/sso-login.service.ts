@@ -27,7 +27,14 @@ import {
   type OpenedLoginSession,
   pruneLoginSessions,
 } from '../auth/auth.service.js';
-import { emailOf, OidcClient, OidcError, type OidcMetadata, sha256 } from './oidc-client.js';
+import {
+  emailOf,
+  isAuthoritativeEmail,
+  OidcClient,
+  OidcError,
+  type OidcMetadata,
+  sha256,
+} from './oidc-client.js';
 import {
   pruneSsoFlows,
   type SsoProviderRow,
@@ -349,9 +356,10 @@ export class SsoLoginService {
       throw new SsoLoginRefusal('email_unverified', 'the provider does not vouch for the email');
     }
     const email = identity.email;
+    const authoritative = isAuthoritativeEmail(provider.email_authority, email, claims);
     const signedIn = await this.db
       .transaction()
-      .execute((tx) => this.signIn(tx, provider, subject, email));
+      .execute((tx) => this.signIn(tx, provider, subject, email, authoritative));
     await pruneLoginSessions(this.db);
     const admin = await this.auth.isAdmin(signedIn.user.id);
     this.logger.info('sso sign-in', {
@@ -475,20 +483,26 @@ export class SsoLoginService {
    * link (whatever its email is now); else the account with this email,
    * linked now unless it is already linked to another identity of this
    * provider; else a new account without a password, when the email's
-   * domain is one of the provider's allowed domains.
+   * domain is one of the provider's allowed domains. Only the first step
+   * works for an address the provider is not authoritative for
+   * (`isAuthoritativeEmail`: Google and a third-party address): such an
+   * address never finds nor creates an account.
    *
    * @param tx - Transaction.
    * @param provider - The provider.
    * @param subject - The ID token's `sub`.
    * @param email - The verified email, lower-cased.
+   * @param authoritative - Whether the provider is authoritative for it.
    * @returns The account, how it was found, and its session.
-   * @throws SsoLoginRefusal `identity_conflict` or `domain_not_allowed`.
+   * @throws SsoLoginRefusal `email_not_authoritative`, `identity_conflict` or
+   *   `domain_not_allowed`.
    */
   private async signIn(
     tx: Tx,
     provider: SsoProviderRow,
     subject: string,
     email: string,
+    authoritative: boolean,
   ): Promise<{
     user: { id: string; email: string };
     how: 'linked' | 'link_created' | 'created';
@@ -513,6 +527,12 @@ export class SsoLoginService {
         .where('subject', '=', subject)
         .execute();
       return { user: linked, how: 'linked', session: await insertLoginSession(tx, linked.id, ttl) };
+    }
+    if (!authoritative) {
+      throw new SsoLoginRefusal(
+        'email_not_authoritative',
+        'the provider is not authoritative for this address (Google: neither Gmail nor Workspace)',
+      );
     }
     const existing = await tx
       .selectFrom('users')

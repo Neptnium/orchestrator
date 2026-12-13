@@ -69,6 +69,16 @@ A sign-in ends on an account, found in this order:
    for your email address, and this provider cannot create one for its
    domain."
 
+Steps 2 and 3 trust the provider's word about the address, so they need a
+provider that is **authoritative** for it. Organization directories (Entra ID
+with `xms_edov`, Okta, Keycloak) are, for every address they mark verified.
+Google is only for Gmail addresses and for Google Workspace accounts (their
+ID token carries `hd`): a consumer Google account with a third-party address
+was verified once, when the address was added, and that mailbox may belong
+to someone else today. With Google, such an address neither links an account
+nor creates one (`email_not_authoritative`); an identity linked before keeps
+signing in (step 1 does not depend on the address).
+
 The first account (created by the first-run setup or `ORCH_ADMIN_EMAIL`) stays
 the admin, also when it signs in with a provider.
 
@@ -114,9 +124,14 @@ authenticates with the client secret (`client_secret_basic`, or
    secret, and your Workspace domain (for example `example.com`) as allowed
    domain.
 
-Google sends `email` and `email_verified` in the ID token. With an
-_External_ audience anyone with a Google account can reach the sign-in; the
-allowed domains still decide who gets a new account.
+Google sends `email` and `email_verified` in the ID token, and `hd` for a
+Google Workspace account. The server recognizes Google's issuer and applies
+Google's rules ("Accounts" above): only Gmail addresses and Workspace
+accounts link or create an account. With an _External_ audience anyone with a
+Google account can reach the sign-in; the allowed domains still decide who
+gets a new account. Allow your Workspace domain, not a domain whose mail is
+hosted elsewhere: its people's Google accounts would be consumer accounts
+with a third-party address, which Google does not vouch for.
 
 ### Microsoft Entra ID
 
@@ -191,20 +206,21 @@ and `?sso_error=<code>`. The server's log has the detail (a warning
 `sso sign-in refused`, with the provider's slug, the code and why), never a
 token or a secret.
 
-| Code                   | What happened                                                                               | What to check                                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `domain_not_allowed`   | No account has the email, and its domain is not allowed.                                    | Add the domain to the provider, or create the account first.                                                        |
-| `email_unverified`     | The provider does not vouch for the email.                                                  | Google, Okta: the user's address. Entra ID: the `xms_edov` optional claim. Keycloak: the _Email verified_ flag.     |
-| `email_missing`        | No email in the ID token or from userinfo.                                                  | The `email` scope or claim at the provider; Entra ID: the `email` optional claim and the user's `mail` attribute.   |
-| `token_invalid`        | The provider refused the code (wrong secret, redirect URI), or the ID token failed a check. | The log's detail: a renewed client secret, another audience, an issuer that differs, a clock off by more than 60 s. |
-| `provider_unavailable` | The provider's discovery document, token endpoint or keys did not answer.                   | That the server reaches the issuer URL (DNS, firewall, proxy).                                                      |
-| `state_invalid`        | The callback does not match a sign-in started in this browser.                              | Cookies blocked, or a callback link opened in another browser.                                                      |
-| `state_expired`        | More than ten minutes between the button and the callback.                                  | Try again.                                                                                                          |
-| `state_used`           | The callback was already used (a reload).                                                   | Try again.                                                                                                          |
-| `denied`               | The user cancelled at the provider, or is not assigned to the application.                  | Assignments at the provider (Okta, Entra ID).                                                                       |
-| `provider_error`       | The provider answered with another error.                                                   | The provider's own logs.                                                                                            |
-| `identity_conflict`    | The account with that email is linked to another identity of this provider.                 | An identity deleted and recreated at the provider; see "Not covered".                                               |
-| `provider_removed`     | The provider was removed while the sign-in was in progress.                                 | Choose another provider.                                                                                            |
+| Code                      | What happened                                                                               | What to check                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `domain_not_allowed`      | No account has the email, and its domain is not allowed.                                    | Add the domain to the provider, or create the account first.                                                        |
+| `email_unverified`        | The provider does not vouch for the email.                                                  | Google, Okta: the user's address. Entra ID: the `xms_edov` optional claim. Keycloak: the _Email verified_ flag.     |
+| `email_not_authoritative` | Google verified the address once, but it is neither Gmail nor a Google Workspace account.   | Sign in with a Workspace or Gmail account, or log in another way.                                                   |
+| `email_missing`           | No email in the ID token or from userinfo.                                                  | The `email` scope or claim at the provider; Entra ID: the `email` optional claim and the user's `mail` attribute.   |
+| `token_invalid`           | The provider refused the code (wrong secret, redirect URI), or the ID token failed a check. | The log's detail: a renewed client secret, another audience, an issuer that differs, a clock off by more than 60 s. |
+| `provider_unavailable`    | The provider's discovery document, token endpoint or keys did not answer.                   | That the server reaches the issuer URL (DNS, firewall, proxy).                                                      |
+| `state_invalid`           | The callback does not match a sign-in started in this browser.                              | Cookies blocked, or a callback link opened in another browser.                                                      |
+| `state_expired`           | More than ten minutes between the button and the callback.                                  | Try again.                                                                                                          |
+| `state_used`              | The callback was already used (a reload).                                                   | Try again.                                                                                                          |
+| `denied`                  | The user cancelled at the provider, or is not assigned to the application.                  | Assignments at the provider (Okta, Entra ID).                                                                       |
+| `provider_error`          | The provider answered with another error.                                                   | The provider's own logs.                                                                                            |
+| `identity_conflict`       | The account with that email is linked to another identity of this provider.                 | An identity deleted and recreated at the provider; see "Not covered".                                               |
+| `provider_removed`        | The provider was removed while the sign-in was in progress.                                 | Choose another provider.                                                                                            |
 
 A provider the server cannot add answers `discovery_failed` with the reason:
 the issuer URL differs from the one its document announces (enter that one),

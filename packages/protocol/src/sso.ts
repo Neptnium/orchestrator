@@ -450,6 +450,10 @@ export type SsoStart = z.infer<typeof SsoStartSchema>;
  *   validation (signature, issuer, audience, expiry, nonce).
  * - `email_missing`: the provider gave no email address.
  * - `email_unverified`: the provider does not vouch for the email address.
+ * - `email_not_authoritative`: the provider verified the address once but is
+ *   not authoritative for it (Google: neither a Gmail address nor a Google
+ *   Workspace account), so it may not find nor create an account; only an
+ *   identity already linked signs in with such an address.
  * - `domain_not_allowed`: no account has this email, and the provider may
  *   not create accounts for its domain.
  * - `identity_conflict`: the account with this email is already linked to
@@ -467,6 +471,7 @@ export const SSO_LOGIN_ERROR_CODES = [
   'token_invalid',
   'email_missing',
   'email_unverified',
+  'email_not_authoritative',
   'domain_not_allowed',
   'identity_conflict',
   'provider_removed',

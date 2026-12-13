@@ -17,6 +17,11 @@ import { type Kysely, sql } from 'kysely';
  *   `allowed_domains`: email domains whose new users are created on their
  *   first sign-in. `password_login` false: the provider's accounts may no
  *   longer log in with a password (the first account always may).
+ *   `email_authority`: when the provider's verified email may link an
+ *   existing account or create one, set from the issuer when the provider
+ *   is added (`emailAuthorityOf`): `provider`, whenever it is verified;
+ *   `google`, only for the addresses Google is authoritative for (Gmail,
+ *   and Google Workspace accounts, which carry `hd`).
  * - `sso_identities`: the link from a provider's subject (`sub`) to an
  *   account, so an email changed at the provider does not break it; at most
  *   one identity per account and provider. `email` is the last verified
@@ -44,6 +49,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       client_secret_key_id text not null,
       allowed_domains text[] not null default '{}',
       password_login boolean not null default true,
+      email_authority text not null default 'provider'
+        check (email_authority in ('provider', 'google')),
       created_by uuid references users (id) on delete set null,
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now(),

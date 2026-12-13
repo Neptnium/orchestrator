@@ -611,7 +611,11 @@ Details, the metric list and a dashboard: docs/observability.md.
   `sso_identities` first, so a changed email keeps working; else the account
   with that verified email, linked now (one identity per account and
   provider); else a new account without a password when the email's domain
-  is allowed; else refused. One transaction, under an advisory lock on the
+  is allowed; else refused. The last two steps need a provider that is
+  authoritative for the address: with Google (recognized by its issuer) only
+  a Gmail address or a Workspace account (`hd`), since a third-party address
+  on a consumer Google account was verified once and its mailbox may have
+  changed hands (`email_not_authoritative`). One transaction, under an advisory lock on the
   email, does that and opens the login session; a new account goes through
   `SsoUserProvisioning` in it (the organizations' hook, a no-op until E1).
   `users.password_hash` is nullable: such accounts are unknown to password

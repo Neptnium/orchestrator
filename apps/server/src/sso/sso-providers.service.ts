@@ -25,7 +25,7 @@ import {
   sealFor,
 } from '../environment/environment-cipher.js';
 import { registerSecretForRedaction } from '../source-control/source-control-secrets.js';
-import { OidcClient, OidcError } from './oidc-client.js';
+import { emailAuthorityOf, OidcClient, OidcError } from './oidc-client.js';
 
 /** A stored provider row. */
 export type SsoProviderRow = Selectable<SsoProvidersTable>;
@@ -206,6 +206,7 @@ export class SsoProvidersService {
             client_secret_key_id: sealed.keyId,
             allowed_domains: input.allowedDomains,
             password_login: input.passwordLogin,
+            email_authority: emailAuthorityOf(issuer),
             created_by: userId,
           })
           .returningAll()

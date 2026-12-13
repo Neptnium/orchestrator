@@ -220,6 +220,54 @@ export function emailOf(claims: Record<string, unknown>): {
   };
 }
 
+/** Google's issuer. */
+export const GOOGLE_ISSUER = 'https://accounts.google.com';
+
+/**
+ * Which verified email addresses a provider may vouch for, to link an
+ * existing account or create one.
+ *
+ * @remarks
+ * `provider`: every address it says is verified (an organization's own
+ * directory: Entra ID with `xms_edov`, Okta, Keycloak). `google`: only the
+ * addresses Google is authoritative for, by Google's own rules (Google
+ * Identity, "Verify the Google ID token"): a `gmail.com` address, or any
+ * address of a Google Workspace account, which carries the `hd` claim. A
+ * third-party address on a consumer Google account is verified once, when
+ * it is added, and its mailbox may have changed hands since.
+ */
+export type EmailAuthority = 'provider' | 'google';
+
+/**
+ * Picks the email rule of a provider from its issuer.
+ *
+ * @param issuer - The issuer its discovery document announces.
+ * @returns `google` for Google's issuer, `provider` otherwise.
+ */
+export function emailAuthorityOf(issuer: string): EmailAuthority {
+  return issuer.replace(/\/+$/, '') === GOOGLE_ISSUER ? 'google' : 'provider';
+}
+
+/**
+ * Tells whether a provider is authoritative for a verified address, so it
+ * may link an existing account or create one.
+ *
+ * @param rule - The provider's rule.
+ * @param email - The verified address, lower-cased.
+ * @param claims - The validated ID token's claims (`hd` is read from there
+ *   only, never from userinfo).
+ * @returns True when the address may be trusted to find or create an account.
+ */
+export function isAuthoritativeEmail(
+  rule: EmailAuthority,
+  email: string,
+  claims: Record<string, unknown>,
+): boolean {
+  if (rule === 'provider') return true;
+  if (email.endsWith('@gmail.com')) return true;
+  return typeof claims.hd === 'string' && claims.hd.length > 0;
+}
+
 /**
  * Checks that an address of a discovery document may be called.
  *

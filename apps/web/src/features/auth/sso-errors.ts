@@ -20,6 +20,8 @@ export const SSO_ERROR_TEXT: Readonly<Record<SsoLoginErrorCode, string>> = {
     'The identity provider did not share your email address. Ask an admin to check its settings.',
   email_unverified:
     'Your email address is not verified at the identity provider. Verify it there, then try again.',
+  email_not_authoritative:
+    'Your identity provider cannot vouch for this email address (with Google: only Gmail addresses and Google Workspace accounts). Sign in with such an account, or log in another way.',
   domain_not_allowed:
     'No account exists for your email address, and this provider cannot create one for its domain. Ask an admin to create your account or to allow your domain.',
   identity_conflict:
