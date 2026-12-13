@@ -1,4 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { createRoute } from '@tanstack/react-router';
+import { meQuery } from '../features/auth/queries';
 import { requireLogin } from '../features/auth/require-login';
 import { rootRoute } from '../routes/root';
 import { AppShell } from '../shell/AppShell';
@@ -13,6 +15,10 @@ import { useShellExtensions } from '../shell/extensions';
  */
 function SignedInLayout() {
   const { dialogs } = useShellExtensions();
+  useQuery({
+    ...meQuery(),
+    refetchInterval: (query) => (query.state.data?.currentOrganization == null ? false : 30_000),
+  });
   return (
     <>
       <AppShell />

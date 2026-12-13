@@ -15,7 +15,7 @@ import { Wordmark } from '../../ui/Wordmark';
 import { login, logout } from '../auth/api';
 import { authKeys, meQuery } from '../auth/queries';
 import { FieldMessage } from '../project-settings/layout';
-import { organizationKeys, roleLabels } from './access';
+import { roleLabels } from './access';
 import { organizationError, organizationErrorText, organizationsApi } from './api';
 
 /**
@@ -116,7 +116,6 @@ function InvitationForm({
     me !== undefined && me.email.trim().toLowerCase() !== preview.email.trim().toLowerCase();
   const join = async (account: Me) => {
     client.setQueryData(authKeys.me, account);
-    void client.invalidateQueries({ queryKey: organizationKeys.list });
     await navigate({ to: '/', replace: true });
   };
   const mutation = useMutation({

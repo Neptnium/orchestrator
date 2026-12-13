@@ -10,7 +10,6 @@ import {
   type AuthorizationScope,
   CreatedInvitationSchema,
   CreateInvitationRequestSchema,
-  CreateOrganizationRequestSchema,
   CreateProjectRequestSchema,
   CreateRepositoryGrantRequestSchema,
   grantedSourceControlMatches,
@@ -46,7 +45,6 @@ import {
   ORGANIZATION_ROLES,
   OrganizationApiErrorSchema,
   organizationInvitationsPath,
-  organizationLeavePath,
   organizationMembersPath,
   organizationPath,
   type OrganizationResolver,
@@ -167,7 +165,7 @@ describe('authorization matrix', () => {
     expect(minimum('invitations.manage')).toBe('admin');
     expect(minimum('audit_log.read')).toBe('admin');
     expect(minimum('project.delete')).toBe('owner');
-    expect(minimum('organization.delete')).toBe('owner');
+    expect(minimum('organization.update')).toBe('owner');
     expect(minimum('source_control.manage')).toBeNull();
   });
 
@@ -219,8 +217,7 @@ describe('authorization matrix', () => {
     const admin = actor(null, true);
     expect(isAllowed(admin, 'organization.read')).toBe(true);
     expect(isAllowed(admin, 'members.manage')).toBe(true);
-    expect(isAllowed(admin, 'organization.delete')).toBe(true);
-    expect(isAllowed(admin, 'organization.create')).toBe(true);
+    expect(isAllowed(admin, 'organization.update')).toBe(true);
     expect(isAllowed(admin, 'source_control.manage')).toBe(true);
     for (const action of AUTHORIZATION_ACTIONS) {
       if (AUTHORIZATION_MATRIX[action].scope === 'project') {
@@ -292,7 +289,6 @@ describe('route access', () => {
     organization: 'organization',
     organization_body: 'organization',
     instance: 'instance',
-    own_membership: null,
     personal: null,
     invitation_token: null,
     external_identity: null,
@@ -405,15 +401,13 @@ describe('organization schemas', () => {
     expect(OrganizationSlugSchema.safeParse(value).success).toBe(valid);
   });
 
-  it('validates create and update requests', () => {
-    expect(CreateOrganizationRequestSchema.parse({ name: ' Acme ' })).toEqual({ name: 'Acme' });
-    expect(CreateOrganizationRequestSchema.safeParse({ name: '' }).success).toBe(false);
-    expect(CreateOrganizationRequestSchema.safeParse({ name: 'A', slug: 'Bad' }).success).toBe(
-      false,
-    );
+  it('validates a display name edit and rejects slug changes', () => {
+    expect(UpdateOrganizationRequestSchema.parse({ name: ' Acme ' })).toEqual({ name: 'Acme' });
+    expect(UpdateOrganizationRequestSchema.safeParse({ name: '' }).success).toBe(false);
     expect(UpdateOrganizationRequestSchema.safeParse({}).success).toBe(false);
-    expect(UpdateOrganizationRequestSchema.safeParse({ name: undefined }).success).toBe(false);
-    expect(UpdateOrganizationRequestSchema.parse({ slug: 'acme-2' })).toEqual({ slug: 'acme-2' });
+    expect(
+      UpdateOrganizationRequestSchema.safeParse({ name: 'Acme', slug: 'acme-2' }).success,
+    ).toBe(false);
   });
 
   it('parses an organization summary, with a null role for an instance admin', () => {
@@ -470,7 +464,6 @@ describe('organization schemas', () => {
     expect(organizationMembersPath(ID, OTHER_ID)).toBe(
       `/api/organizations/${ID}/members/${OTHER_ID}`,
     );
-    expect(organizationLeavePath(ID)).toBe(`/api/organizations/${ID}/leave`);
     expect(organizationInvitationsPath(ID, OTHER_ID)).toBe(
       `/api/organizations/${ID}/invitations/${OTHER_ID}`,
     );

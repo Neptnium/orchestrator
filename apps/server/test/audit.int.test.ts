@@ -225,11 +225,11 @@ describe('recorded actions', () => {
     expect(await latest('project.update')).toMatchObject({
       metadata: { fields: ['branchPrefix'], branchPrefix: 'audit' },
     });
-    // Another user's project is not found, and the attempt is recorded.
-    expect((await test.other.request('PATCH', path, { name: 'stolen' })).status).toBe(404);
-    expect(await latest('project.rename', { outcome: ['failure'] })).toMatchObject({
+    // A member cannot edit project settings, and the refusal is recorded.
+    expect((await test.other.request('PATCH', path, { name: 'stolen' })).status).toBe(403);
+    expect(await latest('project.rename', { outcome: ['denied'] })).toMatchObject({
       actor: { kind: 'user', userId: otherId },
-      metadata: { name: 'stolen', status: 404 },
+      metadata: { name: 'stolen', status: 403 },
     });
   });
 

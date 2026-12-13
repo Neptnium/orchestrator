@@ -8,6 +8,7 @@ import {
   RegisterWithInvitationRequestSchema,
   mayChangeRole,
   mayRevokeInvitation,
+  roleAtLeast,
   type CreateInvitationRequest,
   type CreatedInvitation,
   type Invitation,
@@ -97,7 +98,7 @@ export class InvitationsService {
         .select('id')
         .where('email', '=', email)
         .executeTakeFirst();
-      if (account !== undefined) await ensureNotMember(tx, id, account.id);
+      if (account !== undefined) throw organizationError('already_member');
       const pending = await tx
         .selectFrom('organization_invitations')
         .select(['id', 'email', 'role'])
@@ -201,15 +202,20 @@ export class InvitationsService {
    *
    * @param user - Authenticated invitee.
    * @param token - Opaque invitation token.
-   * @returns The account with its new current membership.
+   * @returns The account with its effective organization role.
    * @throws HttpException when acceptance is refused.
    */
   async accept(user: Me, token: string): Promise<Me> {
     return this.db.transaction().execute(async (tx) => {
       const row = await this.lockToken(tx, token);
       if (row.email !== user.email) throw organizationError('invitation_email_mismatch');
-      await ensureNotMember(tx, row.organization_id, user.id);
-      await join(tx, row, user.id);
+      const { role } = await tx
+        .selectFrom('organization_members')
+        .select('role')
+        .where('organization_id', '=', row.organization_id)
+        .where('user_id', '=', user.id)
+        .executeTakeFirstOrThrow();
+      await acceptInvitation(tx, row, user.id, roleAtLeast(role, row.role) ? role : row.role);
       const updated = await readMe(tx, { userId: user.id });
       if (updated === null) throw organizationError('not_found');
       return updated;
@@ -246,7 +252,7 @@ export class InvitationsService {
         .returning('id')
         .executeTakeFirst();
       if (inserted === undefined) throw organizationError('account_exists');
-      await join(tx, row, userId);
+      await acceptInvitation(tx, row, userId, row.role);
       return this.auth.openSession(tx, userId);
     });
   }
@@ -312,29 +318,17 @@ function toInvitation(row: InvitationRow): Invitation {
   };
 }
 
-async function ensureNotMember(tx: Tx, organizationId: string, userId: string): Promise<void> {
-  const member = await tx
-    .selectFrom('organization_members')
-    .select('role')
-    .where('organization_id', '=', organizationId)
+async function acceptInvitation(
+  tx: Tx,
+  row: InvitationRow,
+  userId: string,
+  role: InvitationRow['role'],
+): Promise<void> {
+  await tx
+    .updateTable('organization_members')
+    .set({ role })
+    .where('organization_id', '=', row.organization_id)
     .where('user_id', '=', userId)
-    .executeTakeFirst();
-  if (member !== undefined) throw organizationError('already_member');
-}
-
-async function join(tx: Tx, row: InvitationRow, userId: string): Promise<void> {
-  await tx
-    .insertInto('organization_members')
-    .values({
-      organization_id: row.organization_id,
-      user_id: userId,
-      role: row.role,
-    })
-    .execute();
-  await tx
-    .updateTable('users')
-    .set({ current_organization_id: row.organization_id })
-    .where('id', '=', userId)
     .execute();
   await tx
     .updateTable('organization_invitations')

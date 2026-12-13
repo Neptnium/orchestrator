@@ -535,7 +535,6 @@ export class ScimService {
           email: input.email,
           password_hash: null,
           disabled_at: input.active ? null : new Date(),
-          current_organization_id: input.active ? organizationId : null,
         })
         .execute();
       await tx
@@ -550,9 +549,6 @@ export class ScimService {
         .set({
           email: input.email,
           ...(input.active ? { disabled_at: null } : {}),
-          ...(input.active && previous.disabled_at !== null
-            ? { current_organization_id: organizationId }
-            : {}),
         })
         .where('id', '=', id)
         .execute();
@@ -568,7 +564,7 @@ export class ScimService {
   }
 
   private async deactivate(directory: Directory, id: string) {
-    const { tx, stops, scope } = directory;
+    const { tx, stops } = directory;
     await this.sessions.lockCreation(tx);
     const user = await tx
       .selectFrom('users')
@@ -587,19 +583,11 @@ export class ScimService {
       throw new ScimError(409, 'Transfer ownership before deprovisioning this account');
     await tx
       .updateTable('users')
-      .set({
-        disabled_at: sql<Date>`coalesce(disabled_at, now())`,
-        current_organization_id: null,
-      })
+      .set({ disabled_at: sql<Date>`coalesce(disabled_at, now())` })
       .where('id', '=', id)
       .execute();
     await tx.deleteFrom('auth_sessions').where('user_id', '=', id).execute();
     await tx.deleteFrom('personal_access_tokens').where('user_id', '=', id).execute();
-    await tx
-      .deleteFrom('organization_members')
-      .where('organization_id', '=', scope.organizationId)
-      .where('user_id', '=', id)
-      .execute();
     const sessions = await tx
       .selectFrom('sessions')
       .select('id')

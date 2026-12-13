@@ -62,26 +62,23 @@ export class DataRetentionWorker {
 
   /** Handles a bounded batch of due deletion, retention and export expiry work. */
   async sweep(): Promise<void> {
-    for (const scope of ['organization', 'account'] as const) {
-      const table = scope === 'organization' ? 'organizations' : 'users';
-      const due = await this.db
-        .selectFrom(table)
-        .select('id')
-        .where('delete_at', '<=', sql<Date>`now()`)
-        .orderBy('delete_at')
-        .limit(BATCH)
-        .execute();
-      for (const { id } of due) {
-        try {
-          const removed = await this.db.transaction().execute((tx) => this.erase(tx, scope, id));
-          if (removed !== null) this.signal(removed);
-        } catch (error) {
-          this.logger.warn('deletion will be retried', {
-            scope,
-            id,
-            reason: error instanceof ConflictException ? 'governance' : 'cleanup',
-          });
-        }
+    const due = await this.db
+      .selectFrom('users')
+      .select('id')
+      .where('delete_at', '<=', sql<Date>`now()`)
+      .orderBy('delete_at')
+      .limit(BATCH)
+      .execute();
+    for (const { id } of due) {
+      try {
+        const removed = await this.db.transaction().execute((tx) => this.erase(tx, id));
+        if (removed !== null) this.signal(removed);
+      } catch (error) {
+        this.logger.warn('deletion will be retried', {
+          scope: 'account',
+          id,
+          reason: error instanceof ConflictException ? 'governance' : 'cleanup',
+        });
       }
     }
 
@@ -136,43 +133,30 @@ export class DataRetentionWorker {
     }
   }
 
-  private async erase(
-    tx: Tx,
-    scope: 'account' | 'organization',
-    id: string,
-  ): Promise<Removed | null> {
+  private async erase(tx: Tx, id: string): Promise<Removed | null> {
     await lockLifecycle(tx);
-    if (scope === 'account') await lockAccountOrganizations(tx, id);
-    const table = scope === 'account' ? 'users' : 'organizations';
+    await lockAccountOrganizations(tx, id);
     const due = await tx
-      .selectFrom(table)
+      .selectFrom('users')
       .select('id')
       .where('id', '=', id)
       .where('delete_at', '<=', sql<Date>`now()`)
       .forUpdate()
       .executeTakeFirst();
     if (due === undefined) return null;
-    if (scope === 'account') await checkAccountDeletion(tx, id);
+    await checkAccountDeletion(tx, id);
 
     const sessions = await tx
       .selectFrom('sessions as s')
-      .leftJoin('projects as p', 'p.id', 's.project_id')
       .select(['s.id', 's.project_id', 's.sandbox_id'])
-      .where(scope === 'account' ? 's.owner_id' : 'p.organization_id', '=', id)
+      .where('s.owner_id', '=', id)
       .execute();
-    const removed = await this.removeSessions(
-      tx,
-      sessions,
-      false,
-      scope === 'account' ? id : undefined,
-    );
-
-    if (scope === 'account') await this.eraseAccount(tx, id, removed);
-    else await this.eraseOrganization(tx, id, removed);
+    const removed = await this.removeSessions(tx, sessions, false, id);
+    await this.eraseAccount(tx, id, removed);
 
     const issuances = await sql<{ id: string }>`
       update git_credential_issuances set deletion_requested_at = now()
-      where ${sql.ref(scope === 'account' ? 'owner_id' : 'organization_id')} = ${id}
+      where owner_id = ${id}
         and deletion_requested_at is null
       returning id
     `.execute(tx);
@@ -181,8 +165,8 @@ export class DataRetentionWorker {
     await this.audit.recordIn(tx, {
       action: 'data.deletion.complete',
       actor: SYSTEM_ACTOR,
-      target: { kind: scope === 'account' ? 'user' : 'organization', id: null },
-      organizationId: scope === 'account' ? null : id,
+      target: { kind: 'user', id: null },
+      organizationId: null,
       outcome: 'success',
     });
     return removed;
@@ -291,7 +275,7 @@ export class DataRetentionWorker {
         update projects p set owner_id = (
           select m.user_id from organization_members m join users u on u.id = m.user_id
           where m.organization_id = p.organization_id and m.role = 'owner'
-            and m.user_id <> ${id} and u.delete_at is null
+            and m.user_id <> ${id} and u.delete_at is null and u.disabled_at is null
           order by m.created_at, m.user_id limit 1
         ) where p.owner_id = ${id}
         returning id, organization_id, owner_id
@@ -327,75 +311,6 @@ export class DataRetentionWorker {
     // uploader relationship is cleared by FK; the regular sweep deletes it
     // after the last reference disappears.
     await tx.deleteFrom('users').where('id', '=', id).execute();
-  }
-
-  private async eraseOrganization(tx: Tx, id: string, removed: Removed): Promise<void> {
-    const automations = await tx
-      .selectFrom('automations as a')
-      .innerJoin('projects as p', 'p.id', 'a.project_id')
-      .select('a.id')
-      .where('p.organization_id', '=', id)
-      .forUpdate('a')
-      .execute();
-    for (const automation of automations) await this.jobs.unscheduleAutomation(tx, automation.id);
-
-    await sql`
-      delete from attachments a using attachment_organization_usage used
-      where a.id = used.attachment_id and used.organization_id = ${id}
-        and not exists (select 1 from session_attachments ref where ref.attachment_id = a.id)
-        and not exists (select 1 from attachment_organization_usage other
-          where other.attachment_id = a.id and other.organization_id <> ${id})
-    `.execute(tx);
-    await tx.deleteFrom('usage_reports').where('organization_id', '=', id).execute();
-    await tx.deleteFrom('usage_model_requests').where('organization_id', '=', id).execute();
-    await this.scrubAudit(
-      tx,
-      sql`
-        organization_id = ${id} or (target_kind = 'organization' and target_id = ${id})
-        or (target_kind = 'project' and target_id in (select id::text from projects where organization_id = ${id}))
-        or actor_session_id = any(${removed.sessions.map(({ id }) => id)}::uuid[])
-        or actor_sandbox_id = any(${removed.sandboxes}::uuid[])
-        or target_id = any(${removed.sessions.map(({ id }) => id)}::text[])
-        or target_id = any(${removed.sandboxes}::text[])
-      `,
-    );
-
-    await sql`
-      update users u set current_organization_id = (
-        select m.organization_id from organization_members m
-        where m.user_id = u.id and m.organization_id <> ${id}
-        order by m.created_at, m.organization_id limit 1
-      ) where u.current_organization_id = ${id}
-    `.execute(tx);
-    await tx.deleteFrom('projects').where('organization_id', '=', id).execute();
-    const variables = await tx
-      .selectFrom('organization_secrets')
-      .select('name')
-      .where('organization_id', '=', id)
-      .orderBy(sql`name collate "C"`)
-      .execute();
-    const deleted = await tx
-      .deleteFrom('organizations')
-      .where('id', '=', id)
-      .returning(['is_default', 'retention'])
-      .executeTakeFirstOrThrow();
-    if (variables.length > 0) {
-      await this.audit.recordIn(tx, {
-        action: 'environment.variable_delete',
-        actor: SYSTEM_ACTOR,
-        target: { kind: 'organization', id: null },
-        organizationId: id,
-        outcome: 'success',
-        metadata: { names: variables.map(({ name }) => name) },
-      });
-    }
-    if (deleted.is_default) {
-      await sql`update organizations set is_default = true where id = (
-        select id from organizations where delete_at is null order by created_at, id limit 1
-      )`.execute(tx);
-    }
-    await sql`insert into lifecycle_audit_retention (organization_id, days)
-      values (${id}, ${deleted.retention?.audit ?? null})`.execute(tx);
   }
 
   private async scrubAudit(tx: Tx, predicate: ReturnType<typeof sql>): Promise<void> {

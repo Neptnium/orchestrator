@@ -370,6 +370,16 @@ it('seals Jira credentials, uses ADF, checks issue scope, and protects settings 
   expect(await publicConfig.text()).not.toContain('jira-user@example.com');
   expect(publicConfig.headers.get('cache-control')).toBe('no-store');
 
+  const member = await db
+    .selectFrom('users')
+    .select('id')
+    .where('email', '=', 'another@example.com')
+    .executeTakeFirstOrThrow();
+  await db
+    .updateTable('organization_members')
+    .set({ role: 'viewer' })
+    .where('user_id', '=', member.id)
+    .execute();
   for (const [method, path, body] of [
     ['GET', linkPath(id), undefined],
     ['PUT', linkPath(id), settings],
@@ -378,10 +388,10 @@ it('seals Jira credentials, uses ADF, checks issue scope, and protects settings 
     [
       'POST',
       '/api/sessions',
-      { name: 'unowned', projectId: id, issue: { trackerId, issueId: '1042' } },
+      { name: 'viewer', projectId: id, issue: { trackerId, issueId: '1042' } },
     ],
   ] as const) {
-    expect((await other.request(method, path, body)).status).toBe(404);
+    expect((await other.request(method, path, body)).status).toBe(403);
   }
 
   expect(

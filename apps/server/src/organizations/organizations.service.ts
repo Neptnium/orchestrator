@@ -1,10 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
-  MAX_ORGANIZATION_SLUG_LENGTH,
   mayChangeRole,
-  organizationSlug,
-  type CreateOrganizationRequest,
   type Me,
   type OrganizationMember,
   type OrganizationRole,
@@ -20,7 +16,6 @@ import {
   requireAction,
   resourceId,
 } from './organization-access.js';
-import { addOwner, readMe } from './organization-store.js';
 
 /**
  * Locks an organization through a governance change.
@@ -48,19 +43,13 @@ export class OrganizationsService {
   ) {}
 
   /**
-   * Lists the caller's memberships or all organizations for the instance administrator.
+   * Discovers the deployment organization for API clients.
    *
    * @param user - Authenticated caller.
-   * @param all - Whether the instance-wide list was authorized.
-   * @returns Organization summaries ordered by name.
+   * @returns A list containing the deployment organization.
    */
-  async list(user: Me, all: boolean): Promise<OrganizationSummary[]> {
-    const query = summaries(this.db, user.id)
-      .orderBy('organizations.name')
-      .orderBy('organizations.id');
-    return (await (all ? query : query.where('membership.role', 'is not', null)).execute()).map(
-      toSummary,
-    );
+  async list(user: Me): Promise<OrganizationSummary[]> {
+    return (await summaries(this.db, user.id).execute()).map(toSummary);
   }
 
   /**
@@ -81,70 +70,29 @@ export class OrganizationsService {
   }
 
   /**
-   * Creates an organization, reserving a unique slug and adding the caller as owner.
-   *
-   * @param user - Instance admin creating the organization.
-   * @param input - New organization details.
-   * @returns The organization with the caller’s owner membership.
-   * @throws HttpException when the slug is taken or the creator's deletion is scheduled.
-   */
-  async create(user: Me, input: CreateOrganizationRequest): Promise<OrganizationSummary> {
-    return this.db.transaction().execute(async (tx) => {
-      const creator = await tx
-        .selectFrom('users')
-        .select('delete_at')
-        .where('id', '=', user.id)
-        .forNoKeyUpdate()
-        .executeTakeFirstOrThrow();
-      if (creator.delete_at !== null)
-        throw new ConflictException('Cancel account deletion before creating an organization');
-      const id = randomUUID();
-      const base = input.slug ?? organizationSlug(input.name);
-      let slug = base;
-      let number = 1;
-      for (;;) {
-        const created = await tx
-          .insertInto('organizations')
-          .values({ id, name: input.name, slug })
-          .onConflict((conflict) => conflict.column('slug').doNothing())
-          .returning('id')
-          .executeTakeFirst();
-        if (created !== undefined) break;
-        if (input.slug !== undefined) throw organizationError('slug_taken');
-        const suffix = `-${++number}`;
-        slug =
-          base.slice(0, MAX_ORGANIZATION_SLUG_LENGTH - suffix.length).replace(/-+$/, '') + suffix;
-      }
-      await addOwner(tx, id, user.id);
-      return this.get(user, id, tx);
-    });
-  }
-
-  /**
-   * Updates the name or slug without changing the organization's identity.
+   * Updates the organization's name.
    *
    * @param user - Authenticated caller.
    * @param id - Organization to update.
    * @param input - Validated edits.
    * @returns The updated organization summary.
-   * @throws HttpException when the mutation is refused or the slug is taken.
+   * @throws HttpException when the mutation is refused.
    */
   async update(
     user: Me,
     id: string,
     input: UpdateOrganizationRequest,
   ): Promise<OrganizationSummary> {
-    try {
-      return await this.db.transaction().execute(async (tx) => {
-        await lockOrganization(tx, id);
-        requireAction(await organizationActor(tx, id, user), 'organization.update');
-        await tx.updateTable('organizations').set(input).where('id', '=', id).execute();
-        return this.get(user, id, tx);
-      });
-    } catch (error) {
-      if (isConstraint(error, 'organizations_slug_key')) throw organizationError('slug_taken');
-      throw error;
-    }
+    return this.db.transaction().execute(async (tx) => {
+      await lockOrganization(tx, id);
+      requireAction(await organizationActor(tx, id, user), 'organization.update');
+      await tx
+        .updateTable('organizations')
+        .set({ name: input.name })
+        .where('id', '=', id)
+        .execute();
+      return this.get(user, id, tx);
+    });
   }
 
   /**
@@ -184,7 +132,7 @@ export class OrganizationsService {
     role: OrganizationRole,
   ): Promise<OrganizationMember> {
     const updated = await this.db.transaction().execute(async (tx) => {
-      const member = await this.checkMemberChange(tx, user, id, userId, role, false);
+      const member = await this.checkMemberChange(tx, user, id, userId, role);
       if (role === 'owner') {
         const account = await tx
           .selectFrom('users')
@@ -207,69 +155,16 @@ export class OrganizationsService {
     return updated;
   }
 
-  /**
-   * Removes a member or the caller's own membership and falls back to the oldest remaining one.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization the account leaves.
-   * @param userId - Account whose membership ends.
-   * @param leave - Whether the caller is leaving their own membership.
-   * @throws HttpException when the mutation is refused.
-   */
-  async remove(user: Me, id: string, userId: string, leave = false): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
-      await this.checkMemberChange(tx, user, id, userId, null, leave);
-      await tx
-        .selectFrom('users')
-        .select('id')
-        .where('id', '=', userId)
-        .forUpdate()
-        .executeTakeFirst();
-      await tx
-        .deleteFrom('organization_members')
-        .where('organization_id', '=', id)
-        .where('user_id', '=', userId)
-        .execute();
-      await selectFallback(tx, userId, id);
-    });
-    this.bus.publish('project.access_changed', { projectId: null });
-  }
-
-  /**
-   * Makes another membership current and returns the account with its new selection.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization to make current.
-   * @returns The account with its updated current membership.
-   * @throws HttpException when the caller has no membership in the organization.
-   */
-  async setCurrent(user: Me, id: string): Promise<Me> {
-    return this.db.transaction().execute(async (tx) => {
-      await lockOrganization(tx, id);
-      if ((await organizationActor(tx, id, user)).role === null)
-        throw organizationError('not_found');
-      await tx
-        .updateTable('users')
-        .set({ current_organization_id: id })
-        .where('id', '=', user.id)
-        .execute();
-      const updated = await readMe(tx, { userId: user.id });
-      if (updated === null) throw organizationError('not_found');
-      return updated;
-    });
-  }
-
   private async checkMemberChange(
     tx: Tx,
     user: Me,
     id: string,
     userId: string,
-    role: OrganizationRole | null,
-    leave: boolean,
+    role: OrganizationRole,
   ) {
     await lockOrganization(tx, id);
     const actor = await organizationActor(tx, id, user);
-    if (!leave) requireAction(actor, 'members.manage');
+    requireAction(actor, 'members.manage');
     const member = await tx
       .selectFrom('organization_members as membership')
       .innerJoin('users', 'users.id', 'membership.user_id')
@@ -278,8 +173,7 @@ export class OrganizationsService {
       .where('membership.user_id', '=', resourceId(userId))
       .executeTakeFirst();
     if (member === undefined) throw organizationError('not_found');
-    if (!leave && !mayChangeRole(actor, member.role, role))
-      throw organizationError('role_required', 'owner');
+    if (!mayChangeRole(actor, member.role, role)) throw organizationError('role_required', 'owner');
     if (member.role === 'owner' && role !== 'owner') {
       const otherOwner = await tx
         .selectFrom('organization_members as membership')
@@ -289,6 +183,7 @@ export class OrganizationsService {
         .where('membership.role', '=', 'owner')
         .where('membership.user_id', '!=', member.user_id)
         .where('users.delete_at', 'is', null)
+        .where('users.disabled_at', 'is', null)
         .limit(1)
         .executeTakeFirst();
       if (otherOwner === undefined) throw organizationError('last_owner');
@@ -351,31 +246,4 @@ function toMember(row: {
     role: row.role,
     joinedAt: row.created_at.toISOString(),
   };
-}
-
-async function selectFallback(tx: Tx, userId: string, removed: string): Promise<void> {
-  const next = await tx
-    .selectFrom('organization_members')
-    .select('organization_id')
-    .where('user_id', '=', userId)
-    .where('organization_id', '!=', removed)
-    .orderBy('created_at')
-    .orderBy('organization_id')
-    .limit(1)
-    .executeTakeFirst();
-  await tx
-    .updateTable('users')
-    .set({ current_organization_id: next?.organization_id ?? null })
-    .where('id', '=', userId)
-    .where('current_organization_id', '=', removed)
-    .execute();
-}
-
-function isConstraint(error: unknown, constraint: string): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'constraint' in error &&
-    error.constraint === constraint
-  );
 }

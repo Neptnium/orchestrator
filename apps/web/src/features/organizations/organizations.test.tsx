@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 import {
+  ACCOUNT_DATA_SETTINGS_PATH,
   BUDGETS_SETTINGS_PAGE_PATH,
   budgetUsagePath,
-  CURRENT_ORGANIZATION_PATH,
   INVITATION_ACCEPT_PATH,
   INVITATION_PREVIEW_PATH,
   INVITATION_REGISTER_PATH,
   MODEL_ROUTING_SETTINGS_PATH,
   ORGANIZATIONS_API_PATH,
   ORGANIZATION_DATA_SETTINGS_PATH,
+  SAML_PROVIDERS_PATH,
   SSO_OPTIONS_PATH,
   SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
-  organizationLeavePath,
   organizationMembersPath,
   organizationPath,
   scimSettingsPath,
@@ -30,7 +30,6 @@ import {
   sampleInvitationPreview,
   sampleInvitationToken,
   sampleMembers,
-  secondTeam,
   team,
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
@@ -69,15 +68,7 @@ function input(label: string) {
   return control;
 }
 
-function confirmation(label: string) {
-  const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
-    (element) => element.textContent === label,
-  );
-  if (confirm === undefined) throw new Error(`Missing confirmation: ${label}`);
-  return confirm;
-}
-
-describe('organization switcher and settings', () => {
+describe('organization settings', () => {
   it('saves organization policy and shows projects blocked by it', async () => {
     const path = `/api/organizations/${team.id}/policies`;
     let saved = false;
@@ -119,95 +110,50 @@ describe('organization switcher and settings', () => {
     });
   });
 
-  it('switches memberships and scopes the project list to the tab', async () => {
-    const filters: (string | null)[] = [];
-    const app = await renderApp({
-      route: general,
-      mock: { organizationAccount: organizationAccount() },
-      respond: ({ pathname, searchParams, method }) => {
-        if (pathname === '/api/projects' && method === 'GET')
-          filters.push(searchParams.get('organizationId'));
-        return undefined;
-      },
-    });
-    await waitFor(() => hasText(secondTeam.name));
-    select('Current organization', secondTeam.id);
-    await waitFor(
-      () => filters.includes(secondTeam.id) && app.router.state.location.pathname === '/',
-    );
-    expect(filters).toContain(team.id);
-    expect(app.requests).toContainEqual({
-      method: 'PUT',
-      path: CURRENT_ORGANIZATION_PATH,
-      body: { organizationId: secondTeam.id },
-    });
-  });
-
-  it('lets an instance administrator create and select an organization', async () => {
+  it('renames the deployment organization without a switcher or lifecycle controls', async () => {
     const app = await renderApp({
       route: general,
       mock: { organizationAccount: organizationAccount('owner', true) },
     });
-    click(button('Create organization'));
-    expect(focused()).toBe(input('Name'));
-    typeInto(input('Name'), 'Production');
-    click(button('Create'));
-    await waitFor(() => hasText('Production') && app.router.state.location.pathname === '/');
-    expect(app.requests).toContainEqual({
-      method: 'POST',
-      path: ORGANIZATIONS_API_PATH,
-      body: { name: 'Production' },
-    });
-  });
-
-  it('renames an organization', async () => {
-    await renderApp({
-      route: general,
-      mock: { organizationAccount: organizationAccount() },
-    });
+    expect(named('a', 'Organization')).not.toBeNull();
+    expect(field('Current organization')).toBeNull();
     expect(named('button', 'Create organization')).toBeNull();
+    expect(named('button', 'Delete organization')).toBeNull();
     typeInto(input('Organization name'), 'Release Engineering');
     click(button('Save name'));
     await waitFor(() => hasText('Organization name saved.'));
+    expect(input('Organization name').value).toBe('Release Engineering');
+    expect(app.requests).toContainEqual({
+      method: 'PATCH',
+      path: organizationPath(team.id),
+      body: { name: 'Release Engineering' },
+    });
+    expect(app.requests.some(({ path }) => path === ORGANIZATIONS_API_PATH)).toBe(false);
   });
 
-  it('schedules and cancels organization deletion from Data settings', async () => {
+  it('retains the account erasure confirmation, grace period and cancellation', async () => {
     let deleteAt: string | null = null;
-    const dataPath = `${organizationPath(team.id)}/data`;
+    const dataPath = '/api/auth/me/data';
     const app = await renderApp({
-      route: ORGANIZATION_DATA_SETTINGS_PATH,
-      mock: { organizationAccount: organizationAccount(), organizationsWithProjects: [team.id] },
+      route: ACCOUNT_DATA_SETTINGS_PATH,
+      mock: { organizationAccount: organizationAccount() },
       respond: ({ method, pathname }) => {
         if (method === 'GET' && pathname === dataPath) {
-          return {
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              deleteAt,
-              retention: {
-                sessions: null,
-                attachments: null,
-                artifacts: null,
-                audit: null,
-                usage: null,
-              },
-              auditMaximumDays: null,
-              exports: [],
-            }),
-          };
+          return json(200, { deleteAt, retention: null, auditMaximumDays: null, exports: [] });
         }
         if (pathname !== `${dataPath}/deletion`) return undefined;
         deleteAt = method === 'PUT' ? '2026-12-20T12:00:00.000Z' : null;
-        return { status: 204, contentType: '', body: '' };
+        return noContent();
       },
     });
-    await waitFor(() => named('button', 'Schedule deletion') !== null);
-    click(button('Schedule deletion'));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Schedule deletion')));
     expect(focused()).toBe(button('Cancel'));
     press(button('Cancel'), 'Escape');
     expect(app.requests.some(({ path }) => path === `${dataPath}/deletion`)).toBe(false);
     click(button('Schedule deletion'));
-    click(confirmation('Schedule deletion'));
+    click(
+      await waitFor(() => named<HTMLButtonElement>('[role="dialog"] button', 'Schedule deletion')),
+    );
     await waitFor(() => hasText('Deletion scheduled for'));
     expect(app.requests).toContainEqual({
       method: 'PUT',
@@ -221,6 +167,48 @@ describe('organization switcher and settings', () => {
       path: `${dataPath}/deletion`,
       body: {},
     });
+  });
+
+  it('keeps retention and exports available in Organization Data settings', async () => {
+    await renderApp({
+      route: ORGANIZATION_DATA_SETTINGS_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `${organizationPath(team.id)}/data`
+          ? json(200, {
+              deleteAt: null,
+              retention: {
+                sessions: null,
+                attachments: null,
+                artifacts: null,
+                audit: null,
+                usage: null,
+              },
+              auditMaximumDays: null,
+              exports: [],
+            })
+          : undefined,
+    });
+    await waitFor(() => hasText('Retention') && hasText('Export data'));
+    expect(named('button', 'Schedule deletion')).toBeNull();
+  });
+
+  it('offers the deployment organization as the only scoped SAML provider option', async () => {
+    const { requests } = await renderApp({
+      route: '/settings/sso',
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: ({ pathname }) =>
+        pathname === SAML_PROVIDERS_PATH
+          ? json(200, { origin: 'https://app.example.com', providers: [] })
+          : undefined,
+    });
+    click(button('SAML 2.0'));
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Add SAML provider')));
+    const scope = await waitFor(() =>
+      document.querySelector<HTMLSelectElement>('select[name="organizationId"]'),
+    );
+    expect(Array.from(scope.options, ({ value }) => value)).toEqual(['', team.id]);
+    expect(requests.some(({ path }) => path === '/api/instance/organizations')).toBe(false);
   });
 
   it('shows a provisioning credential once and lets the owner hide it', async () => {
@@ -247,7 +235,7 @@ describe('organization switcher and settings', () => {
     expect(domains.readOnly).toBe(true);
     expect(named('button', 'Save domains')).toBeNull();
     click(await waitFor(() => named<HTMLButtonElement>('button', 'Generate credential')));
-    click(confirmation('Generate'));
+    click(await waitFor(() => named<HTMLButtonElement>('[role="dialog"] button', 'Generate')));
     await waitFor(() => hasText(issued));
     click(button('Hide credential'));
     expect(hasText(issued)).toBe(false);
@@ -298,10 +286,10 @@ describe('organization switcher and settings', () => {
 });
 
 describe('members', () => {
-  it('lists roles and disables removing, leaving or demoting the last owner', async () => {
+  it('lists roles and disables demoting the last owner', async () => {
     await renderApp({ route: members, mock: { organizationAccount: organizationAccount() } });
     await waitFor(() => hasText('Last owner'));
-    expect(button('Leave organization').disabled).toBe(true);
+    expect(named('button', 'Leave organization')).toBeNull();
     const role = document.querySelector<HTMLSelectElement>('select[aria-describedby]');
     expect(role?.disabled).toBe(true);
     expect(
@@ -309,7 +297,7 @@ describe('members', () => {
     ).toContain('Assign another owner first');
   });
 
-  it('changes and removes a member with confirmation', async () => {
+  it('changes a member role with confirmation', async () => {
     const app = await renderApp({
       route: members,
       mock: { organizationAccount: organizationAccount() },
@@ -320,35 +308,9 @@ describe('members', () => {
     select('Role for alex@example.com', 'admin');
     click(button('Change role'));
     await waitFor(() => hasText('Role saved for alex@example.com.'));
-    click(button('Remove alex@example.com'));
-    click(button('Remove member'));
-    await waitFor(() => hasText('alex@example.com removed.'));
+    expect(named('button', 'Remove alex@example.com')).toBeNull();
     const path = organizationMembersPath(team.id, alex.userId);
     expect(app.requests).toContainEqual({ method: 'PATCH', path, body: { role: 'admin' } });
-    expect(app.requests).toContainEqual({ method: 'DELETE', path, body: {} });
-  });
-
-  it('lets a viewer leave and selects the remaining organization', async () => {
-    const me = organizationAccount('viewer');
-    const app = await renderApp({
-      route: members,
-      mock: {
-        organizationAccount: me,
-        organizationMembers: sampleMembers(me).map((person) =>
-          person.userId === account.id ? person : { ...person, role: 'owner' },
-        ),
-      },
-    });
-    await waitFor(() => named('button', 'Leave organization') !== null);
-    expect(named('button', 'Remove alex@example.com')).toBeNull();
-    click(button('Leave organization'));
-    click(confirmation('Leave organization'));
-    await waitFor(() => app.router.state.location.pathname === '/');
-    expect(app.requests).toContainEqual({
-      method: 'POST',
-      path: organizationLeavePath(team.id),
-      body: {},
-    });
   });
 
   it('explains a concurrent last-owner rejection', async () => {
@@ -360,13 +322,13 @@ describe('members', () => {
         organizationMembers: sampleMembers(me).map((person) => ({ ...person, role: 'owner' })),
       },
       respond: ({ method, pathname }) =>
-        method === 'POST' && pathname === organizationLeavePath(team.id)
+        method === 'PATCH' && pathname === organizationMembersPath(team.id, account.id)
           ? organizationFailure('last_owner')
           : undefined,
     });
-    await waitFor(() => named('button', 'Leave organization') !== null);
-    click(button('Leave organization'));
-    click(confirmation('Leave organization'));
+    await waitFor(() => hasText('alex@example.com'));
+    select(`Role for ${account.email}`, 'member');
+    click(button('Change role'));
     await waitFor(() => hasText('Assign another owner first'));
   });
 });
@@ -544,19 +506,15 @@ describe('invitation acceptance', () => {
 });
 
 describe('read-only project sessions', () => {
-  it('uses the resource organization even when the sidebar is on another organization', async () => {
+  it('uses the viewer role of the deployment organization', async () => {
     const app = await renderApp({
       route: `/sessions/${workerBySlug('elf-run').summary.id}`,
       mock: {
-        organizationAccount: organizationAccount(),
-        sampleProject: { ...projectRecord(), organizationId: secondTeam.id },
+        organizationAccount: organizationAccount('viewer'),
+        sampleProject: { ...projectRecord(), organizationId: team.id },
       },
     });
-    await waitFor(
-      () =>
-        hasText('Read-only session. Member access or higher is required.') &&
-        app.requests.some(({ path }) => path === ORGANIZATIONS_API_PATH),
-    );
+    await waitFor(() => hasText('Read-only session. Member access or higher is required.'));
     expect(document.querySelector('textarea')).toBeNull();
     expect(named('button', 'Files')).toBeNull();
     expect(named('button', 'Browser')).toBeNull();

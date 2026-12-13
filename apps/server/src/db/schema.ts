@@ -79,7 +79,7 @@ export interface UsersTable {
   password_hash: string | null;
   created_at: GeneratedTimestamp;
   instance_admin: Generated<boolean>;
-  current_organization_id: Generated<string | null>;
+  current_organization_id: Generated<string>;
   disabled_at: Generated<Date | null>;
   delete_at: Generated<Date | null>;
 }

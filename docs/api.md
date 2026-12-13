@@ -61,6 +61,24 @@ operations that have separate read and write scopes for the same resource.
 
 See [the wire protocol](protocol.md) for request and response details.
 
+## Organization scope
+
+Every account belongs to the deployment organization. `GET /api/auth/me`,
+with a cookie or an `account.read` token, returns its id and the caller's
+role in `currentOrganization`. The cookie-authenticated discovery route
+`GET /api/organizations` returns a list containing that organization.
+
+Organization-scoped routes keep their `/api/organizations/:id/…` paths.
+The `organizationId` filter on project and session lists is optional.
+When supplied, it identifies the deployment organization. Personal access
+tokens resolve the same organization and role as the account that created
+them. The existing token scopes continue to apply.
+
+Administrators can use **Organization** settings to edit the display
+name, manage roles and send invitations. The API has no organization
+creation, deletion or switch operation. See the [organization
+contract](protocol.md#organization-and-members) for the retained routes.
+
 ## Project visibility
 
 Projects are public within their organization by default. Private projects

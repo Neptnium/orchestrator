@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import {
   type CreatedPersonalToken,
   type Me,
-  type OrganizationSummary,
+  type CurrentOrganization,
   type SamlProvider,
   type SessionDetail,
   SAML_AUTH_PATH,
@@ -13,6 +13,7 @@ import {
 } from '@app/protocol';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { hashToken } from '../src/common/crypto.js';
+import { organizationActor } from '../src/organizations/organization-access.js';
 import * as outbound from '../src/projects/default-branch.js';
 import { SCIM_SCHEMA } from '../src/scim/scim-protocol.js';
 import { FakeSamlIdp } from './fake-saml.js';
@@ -30,7 +31,7 @@ const publicOrigin = 'https://app.example.com';
 let test: SettingsTestServer;
 let cleanup: (() => Promise<void>) | undefined;
 let idp: FakeSamlIdp;
-let organization: OrganizationSummary;
+let organization: CurrentOrganization;
 let provider: SamlProvider;
 let address = 0;
 
@@ -41,7 +42,9 @@ beforeAll(async () => {
     ORCH_TRUSTED_PROXIES: '127.0.0.1',
   });
   cleanup = () => stopSettingsServer(test);
-  organization = await test.api.json('POST', '/api/organizations', { name: 'Directory' });
+  const { currentOrganization } = await test.api.json<Me>('GET', '/api/auth/me');
+  if (currentOrganization == null) throw new Error('Missing deployment organization');
+  organization = currentOrganization;
   provider = await addProvider('directory', organization.id);
 });
 
@@ -174,7 +177,7 @@ it('imports metadata by URL and invalidates pending requests after rotation', as
   }
 });
 
-it('links signed NameIDs, provisions into the configured organization and preserves the OIDC default scope', async () => {
+it('links signed NameIDs and provisions scoped and instance SAML accounts into the deployment organization', async () => {
   const first = await signIn('saml-user@example.com', 'directory-user');
   expect(first.me.currentOrganization).toMatchObject({ id: organization.id, role: 'member' });
   const changed = await signIn('changed@example.com', 'directory-user');
@@ -182,19 +185,25 @@ it('links signed NameIDs, provisions into the configured organization and preser
   const second = await start();
   const duplicate = await submit(second, idp.response(second.request, { subject: 'different-id' }));
   expect(duplicate.headers.get('location')).toContain('sso_error=identity_conflict');
+  const existing = await test.other.json<Me>('GET', '/api/auth/me');
+  expect((await signIn(existing.email, 'existing-directory-user')).me).toMatchObject({
+    id: existing.id,
+    currentOrganization: { id: organization.id, role: 'member' },
+  });
+  const admin = await test.api.json<Me>('GET', '/api/auth/me');
   const scoped = await start();
-  const outsider = await submit(
+  const refused = await submit(
     scoped,
-    idp.response(scoped.request, { subject: 'outside', email: 'other@example.com' }),
+    idp.response(scoped.request, { subject: 'instance-admin', email: admin.email }),
   );
-  expect(outsider.headers.get('location')).toContain('sso_error=denied');
+  expect(refused.headers.get('location')).toContain('sso_error=denied');
   const instanceProvider = await addProvider('instance-saml', null);
   const instance = await signIn(
     'instance-saml@example.com',
     'instance-user',
     instanceProvider.slug,
   );
-  expect(instance.me.currentOrganization?.id).not.toBe(organization.id);
+  expect(instance.me.currentOrganization).toMatchObject({ id: organization.id, role: 'member' });
 });
 
 it('rejects wrong signatures, unsigned assertions, expiration, recipient and audience mismatches', async () => {
@@ -238,57 +247,53 @@ it('binds login to its starting browser and accepts each verified assertion ID o
 });
 
 it('allows SCIM email claims only in domains set by the instance admin', async () => {
-  const org = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-    name: 'Domain policy',
-  });
-  const settings = scimSettingsPath(org.id);
+  const settings = scimSettingsPath(organization.id);
   const owner = await test.other.json<Me>('GET', '/api/auth/me');
-  await test.db
-    .insertInto('organization_members')
-    .values({
-      organization_id: org.id,
-      user_id: owner.id,
-      role: 'owner',
-    })
-    .execute();
-  const { token } = await test.other.json<{ token: string }>('POST', `${settings}/credential`);
-  const directory = new ScimClient(org.id, token);
-  const refused = async (response: Response) => {
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ status: '400', scimType: 'invalidValue' });
-  };
+  const memberPath = `/api/organizations/${organization.id}/members/${owner.id}`;
+  await test.api.json('PATCH', memberPath, { role: 'owner' });
+  try {
+    const { token } = await test.other.json<{ token: string }>('POST', `${settings}/credential`);
+    const directory = new ScimClient(organization.id, token);
+    const refused = async (response: Response) => {
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ status: '400', scimType: 'invalidValue' });
+    };
 
-  await refused(await directory.request('POST', '/Users', { userName: 'first@example.com' }));
-  expect(
-    (await test.other.request('PUT', `${settings}/allowed-domains`, ['outside.example'])).status,
-  ).toBe(403);
-  expect(
-    (await test.api.request('PUT', `${settings}/allowed-domains`, ['example.com'])).status,
-  ).toBe(204);
-  await refused(
-    await directory.request('POST', '/Users', { userName: 'executive@outside.example' }),
-  );
+    await refused(await directory.request('POST', '/Users', { userName: 'first@example.com' }));
+    expect(
+      (await test.other.request('PUT', `${settings}/allowed-domains`, ['outside.example'])).status,
+    ).toBe(403);
+    expect(
+      (await test.api.request('PUT', `${settings}/allowed-domains`, ['example.com'])).status,
+    ).toBe(204);
+    await refused(
+      await directory.request('POST', '/Users', { userName: 'executive@outside.example' }),
+    );
 
-  const id = await directory.create('/Users', { userName: 'first@example.com' });
-  await refused(
-    await directory.request('PUT', `/Users/${id}`, { userName: 'executive@outside.example' }),
-  );
-  await refused(
-    await directory.patch(`/Users/${id}`, {
-      op: 'replace',
-      path: 'emails',
-      value: [{ value: 'executive@outside.example', primary: true }],
-    }),
-  );
-  expect(await (await directory.request('GET', `/Users/${id}`)).json()).toMatchObject({
-    userName: 'first@example.com',
-    emails: [{ value: 'first@example.com' }],
-  });
+    const id = await directory.create('/Users', { userName: 'first@example.com' });
+    await refused(
+      await directory.request('PUT', `/Users/${id}`, { userName: 'executive@outside.example' }),
+    );
+    await refused(
+      await directory.patch(`/Users/${id}`, {
+        op: 'replace',
+        path: 'emails',
+        value: [{ value: 'executive@outside.example', primary: true }],
+      }),
+    );
+    expect(await (await directory.request('GET', `/Users/${id}`)).json()).toMatchObject({
+      userName: 'first@example.com',
+      emails: [{ value: 'first@example.com' }],
+    });
 
-  expect((await test.api.request('PUT', `${settings}/allowed-domains`, [])).status).toBe(204);
-  expect(
-    (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: false })).status,
-  ).toBe(200);
+    expect((await test.api.request('PUT', `${settings}/allowed-domains`, [])).status).toBe(204);
+    expect(
+      (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: false }))
+        .status,
+    ).toBe(200);
+  } finally {
+    await test.api.json('PATCH', memberPath, { role: 'member' });
+  }
 });
 
 it('provisions and deprovisions an organization directory with revocation, role mapping and audit', async () => {
@@ -296,7 +301,7 @@ it('provisions and deprovisions an organization directory with revocation, role 
   expect(
     (await test.api.request('PUT', `${settings}/allowed-domains`, ['example.com'])).status,
   ).toBe(204);
-  expect((await test.other.request('POST', `${settings}/credential`)).status).toBe(404);
+  expect((await test.other.request('POST', `${settings}/credential`)).status).toBe(403);
   const { token } = await test.api.json<{ token: string }>('POST', `${settings}/credential`);
   const stored = await test.db
     .selectFrom('scim_settings')
@@ -310,10 +315,7 @@ it('provisions and deprovisions an organization directory with revocation, role 
   expect((await (await test.api.request('GET', settings)).text()).includes(token)).toBe(false);
   const directory = new ScimClient(organization.id, token);
   expect((await directory.request('GET', '/ServiceProviderConfig')).status).toBe(200);
-  const otherOrg = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-    name: 'Other directory',
-  });
-  const crossOrg = new ScimClient(otherOrg.id, token);
+  const crossOrg = new ScimClient(randomUUID(), token);
   expect((await crossOrg.request('GET', '/Users')).status).toBe(401);
   expect(
     (await directory.request('POST', '/Users', { userName: 'other@example.com' })).status,
@@ -397,12 +399,24 @@ it('provisions and deprovisions an organization directory with revocation, role 
     ).status,
   ).toBe(200);
 
+  const membership = () =>
+    test.db
+      .selectFrom('organization_members')
+      .select(['organization_id', 'role', 'created_at'])
+      .where('user_id', '=', id)
+      .executeTakeFirstOrThrow();
+  const activeMembership = await membership();
   expect(
     (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: false })).status,
   ).toBe(200);
   expect(
     (await account.api.request('GET', '/api/auth/me', undefined, account.headers)).status,
   ).toBe(401);
+  expect(await membership()).toEqual(activeMembership);
+  expect(await organizationActor(test.db, organization.id, account.me)).toEqual({
+    instanceAdmin: false,
+    role: null,
+  });
   expect(
     (
       await account.api.request('GET', `/api/sessions/${sessionId}`, undefined, {
@@ -439,6 +453,10 @@ it('provisions and deprovisions an organization directory with revocation, role 
   expect(
     (await directory.patch(`/Users/${id}`, { op: 'replace', path: 'active', value: true })).status,
   ).toBe(200);
+  expect(await membership()).toEqual(activeMembership);
+  expect(
+    (await account.api.request('GET', '/api/auth/me', undefined, account.headers)).status,
+  ).toBe(401);
   expect(
     (await directory.patch(`/Groups/${group}`, { op: 'remove', path: `members[value eq "${id}"]` }))
       .status,

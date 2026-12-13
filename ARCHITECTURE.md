@@ -39,8 +39,10 @@ for people and coding agents changing the code. Wire formats are in
 
 ## Domain model
 
-- **User**: tonight a single admin, created on the first-run setup page or
-  seeded from the environment.
+- **User**: the first account is the instance administrator, created on
+  the first-run setup page or seeded from the environment. Later accounts
+  join the deployment organization through registration with an invitation
+  or identity provisioning.
 - **Agent account**: a credential a user gives the agents of their own
   sessions (`agent_accounts`, Settings, "Agent accounts"): a pasted key or
   token (sealed), or the agent CLI's own sign-in, whose credentials stay on
@@ -48,8 +50,8 @@ for people and coding agents changing the code. Wire formats are in
   user and agent; the `AgentCredentialProvider` serves it, falling back to
   the server's environment. A CLI sign-in runs in a short-lived sandbox of
   its own (`agent_logins`). See docs/protocol.md, "Agent accounts".
-- **Project**: a repository and its settings, owned by one user (`projects`
-  table): name, repository URL (never changes), default branch (read from
+- **Project**: a repository and its settings, scoped to the deployment
+  organization through `projects.organization_id`: name, repository URL (never changes), default branch (read from
   the repository's `HEAD` at creation, else `main`), branch prefix, colour,
   initial, settings, archive time. Sessions belong to a project or to none
   (project-less chats). The project board (`GET /api/projects/:id/board`)
@@ -120,6 +122,32 @@ Tonight creating a session creates one sandbox. Nothing in the schema, the
 protocol or the runner assumes one session per sandbox: every runner message
 carries a `sessionId`, the runner keeps per-session state, and the runner token
 belongs to the sandbox.
+
+### Organization
+
+A deployment has one organization after first-admin setup. Setup creates
+the `organizations` row and its first owner in the same transaction.
+Postgres limits the table to one row, enrolls new accounts at insertion,
+and requires a membership for every account. The membership stores the
+account's role. Cookie sessions and personal access tokens use the same
+account and membership lookup. An explicit organization id in a scoped
+route identifies the deployment organization.
+
+The **Organization** settings page supports renaming, member roles and
+invitations. The organization id, slug and project ids remain stable
+across a rename. The organization schema and scoped URLs remain available
+to organization-level features.
+
+On upgrade from several organizations, the oldest row survives, with
+ties broken by id. Each account keeps its highest role and accounts
+without membership join as members. Projects move by id with their
+sessions, artifacts, project memberships and project-level limits. Usage
+totals and attachment usage follow the surviving organization. Settings,
+secrets, exports, invitations and repository grants of discarded
+organizations are dropped. Project references to external secrets are cleared
+when their organization namespace changes, and formerly inherited names
+are masked. See the [upgrade guide](docs/upgrade.md#upgrading-to-one-organization-per-deployment)
+for migration logs and recovery.
 
 ## Data flow of a session
 
@@ -647,7 +675,7 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
 
 ## Data lifecycle
 
-Postgres holds organization retention periods, erasure deadlines and
+Postgres holds organization retention periods, account erasure deadlines and
 single-use export state. Background workers serialize lifecycle mutations
 with a transaction lock and claim external cleanup intents with row
 locks. Session erasure uses the sandbox and runner-token lock order,
@@ -784,7 +812,7 @@ Details, the metric list and a dashboard: docs/observability.md.
   on a consumer Google account was verified once and its mailbox may have
   changed hands (`email_not_authoritative`). One transaction, under an advisory lock on the
   email, does that and opens the login session; a new account goes through
-  `SsoUserProvisioning` in it to join the default organization.
+  `SsoUserProvisioning` in it. The account insert enrolls it in the deployment organization.
   `users.password_hash` is nullable: such accounts are unknown to password
   login. A provider with password login off refuses a verified password for
   its linked accounts and its domains (403 `sso_required`), never for the
@@ -802,9 +830,11 @@ Details, the metric list and a dashboard: docs/observability.md.
   hashed bearer credential. Postgres scopes the directory's accounts and
   groups to that organization. Provisioning can grant up to organization
   admin through explicit mappings. Deactivation is serialized with login,
-  token issuance and sandbox creation. It disables the account, revokes
-  browser sessions and personal tokens, and enqueues owner session stops
-  through the normal detach and cleanup path in the same transaction.
+  token issuance and sandbox creation. It disables access while retaining
+  the membership, revokes browser sessions and personal tokens, and enqueues
+  owner session stops through the normal detach and cleanup path in the same
+  transaction. Reactivation updates the same membership using current
+  directory mappings.
 - **Runners**: one random token per sandbox, only its hash stored, presented
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. Docker authentication also checks the direct TCP peer

@@ -130,12 +130,5 @@ export async function signInIdentity(tx: Tx, identity: VerifiedSsoIdentity) {
       .values({ provider_id: providerId, subject, user_id: user.id, email })
       .execute();
   }
-  if (organizationId !== undefined) {
-    await tx
-      .updateTable('users')
-      .set({ current_organization_id: organizationId })
-      .where('id', '=', user.id)
-      .execute();
-  }
   return { user, how, session: await insertLoginSession(tx, user.id, identity.ttl) };
 }

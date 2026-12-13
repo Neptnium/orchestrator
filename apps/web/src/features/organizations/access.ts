@@ -6,35 +6,16 @@ import {
   type Me,
   type OrganizationRole,
 } from '@app/protocol';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
-import { authKeys, meQuery } from '../auth/queries';
-import { organizationsApi } from './api';
+import { useQuery } from '@tanstack/react-query';
+import { meQuery } from '../auth/queries';
 
-/** Cache prefix for organization lists and settings. */
+/** Cache keys of organization settings. */
 export const organizationKeys = {
   all: ['organizations'] as const,
-  list: ['organizations', 'mine'] as const,
   secrets: (id: string) => ['organizations', id, 'secrets'] as const,
   members: (id: string) => ['organizations', id, 'members'] as const,
   invitations: (id: string) => ['organizations', id, 'invitations'] as const,
 };
-
-/**
- * The signed-in account's memberships, refreshed to pick up role changes in other clients.
- *
- * @param enabled - Whether organization routes are supported and needed.
- * @returns The memberships query options.
- */
-export function organizationsQuery(enabled = true) {
-  return queryOptions({
-    queryKey: organizationKeys.list,
-    queryFn: ({ signal }) => organizationsApi.list(signal),
-    enabled,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
-  });
-}
 
 /** Labels for the roles used in controls and permission explanations. */
 export const roleLabels: Record<OrganizationRole, string> = {
@@ -79,9 +60,9 @@ export function actionReason(
 }
 
 /**
- * Reads the current organization of this tab from the signed-in account cache.
+ * Reads the deployment organization from the signed-in account cache.
  *
- * @returns The organization, null for no selection, or undefined for legacy servers.
+ * @returns The organization when the server has supplied it.
  */
 export function useCurrentOrganization() {
   const { data: me } = useQuery(meQuery());
@@ -89,7 +70,7 @@ export function useCurrentOrganization() {
 }
 
 /**
- * Resolves access for an explicit resource organization or for the selected organization.
+ * Resolves access for an explicit resource organization or for the deployment organization.
  * A missing organization on a legacy project or a personal session keeps its existing behavior.
  *
  * @param organizationId - Resource organization, null for personal resources, undefined for the current organization.
@@ -99,36 +80,12 @@ export function useOrganizationAccess(organizationId: string | null | undefined)
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
   const id = organizationId === undefined ? current?.id : organizationId;
-  const mine = useQuery(organizationsQuery(id != null && current !== undefined));
-  const membership = mine.data?.find((org) => org.id === id);
-  const role = mine.data === undefined && current?.id === id ? current?.role : membership?.role;
-  const actor = organizationActor(me, role ?? null);
+  const actor = organizationActor(me, current?.id === id ? (current?.role ?? null) : null);
   const legacy = current === undefined && organizationId === undefined;
   return (action: AuthorizationAction): string | null => {
     if (AUTHORIZATION_MATRIX[action].scope !== 'instance' && (legacy || organizationId === null)) {
       return null;
     }
     return actionReason(actor, action);
-  };
-}
-
-/**
- * Refreshes the account's fallback organization after leaving or deleting the selected one.
- *
- * @returns The callback to run with the departed organization ID.
- */
-export function useAfterOrganizationExit() {
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  return async (organizationId: string) => {
-    await queryClient.cancelQueries({ queryKey: authKeys.me });
-    queryClient.setQueryData(authKeys.me, (me: Me | undefined) =>
-      me?.currentOrganization?.id === organizationId ? { ...me, currentOrganization: null } : me,
-    );
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: authKeys.me }),
-      queryClient.invalidateQueries({ queryKey: organizationKeys.all }),
-    ]);
-    await navigate({ to: '/', replace: true });
   };
 }

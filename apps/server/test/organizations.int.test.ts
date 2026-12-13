@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  type ArtifactPage,
   type AttachmentRef,
   type AuditEventPage,
   type Automation,
   type CreatedInvitation,
   type CreatedPersonalToken,
   type Cue,
-  type DataSettings,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
   MAX_PENDING_INVITATIONS,
@@ -28,7 +28,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { isViewerStreamPath } from '../src/browser/viewer-request.js';
 import { hashToken, randomToken } from '../src/common/crypto.js';
-import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
+import { hashPassword } from '../src/auth/password.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -79,6 +79,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.deleteFrom('login_attempts').execute();
+  await db.deleteFrom('organization_invitations').where('accepted_at', 'is', null).execute();
 });
 
 afterAll(async () => {
@@ -86,19 +87,6 @@ afterAll(async () => {
   await database?.drop();
   if (blobDir !== undefined) await rm(blobDir, { recursive: true, force: true });
 });
-
-async function finishOrganizationDeletion(...ids: string[]): Promise<void> {
-  await db
-    .updateTable('organizations')
-    .set({ delete_at: sql<Date>`now() - interval '1 minute'` })
-    .where('id', 'in', ids)
-    .execute();
-  await server.app.get(DataRetentionWorker).sweep();
-}
-
-async function org(name: string = randomUUID()): Promise<OrganizationSummary> {
-  return owner.json('POST', '/api/organizations', { name });
-}
 
 function invite(
   id: string,
@@ -175,138 +163,59 @@ it('keeps the registered Nest routes and authorization table in sync', () => {
   ).toEqual(ROUTE_ACCESS.map(({ method, path }) => `${method} ${path}`).sort());
 });
 
-it('creates unique slugs, keeps them on rename, and restricts project access even for instance admins', async () => {
-  const left = await org('Équipe locale');
-  const right = await org('Équipe locale');
-  expect([left.slug, right.slug]).toEqual(['equipe-locale', 'equipe-locale-2']);
-  await error(
-    owner.request('POST', '/api/organizations', { name: 'Another', slug: left.slug }),
-    409,
-    'slug_taken',
-  );
-  expect(
-    await owner.json('PATCH', `/api/organizations/${left.id}`, { name: 'Renamed' }),
-  ).toMatchObject({ name: 'Renamed', slug: left.slug });
-  await error(
-    owner.request('PATCH', `/api/organizations/${left.id}`, { slug: right.slug }),
-    409,
-    'slug_taken',
-  );
-
-  const { api, me } = await member('owner', left.id);
-  await error(
-    api.request('POST', '/api/organizations', { name: 'Forbidden' }),
-    403,
-    'instance_admin_required',
-  );
-  await error(api.request('GET', '/api/instance/organizations'), 403, 'instance_admin_required');
-  const project = await api.json<Project>('POST', '/api/projects', {
-    name: 'Private',
-    repoUrl: 'https://example.test/team/repo',
-  });
-  expect(project.organizationId).toBe(left.id);
-  await api.json('DELETE', `/api/organizations/${left.id}`, undefined, [204]);
-  expect(
-    (await api.json<DataSettings>('GET', `/api/organizations/${left.id}/data`)).deleteAt,
-  ).not.toBeNull();
-  await api.json('DELETE', `/api/organizations/${left.id}/data/deletion`, undefined, [204]);
-  await api.json(
-    'DELETE',
-    `/api/organizations/${left.id}/members/${(await owner.json<Me>('GET', '/api/auth/me')).id}`,
-    undefined,
-    [204],
-  );
-  await error(owner.request('GET', `/api/projects/${project.id}`), 404, 'not_found');
-  await error(owner.request('GET', `/api/projects?organizationId=${left.id}`), 404, 'not_found');
-  expect(await owner.json('GET', `/api/organizations/${left.id}`)).toMatchObject({
-    role: null,
-    memberCount: 1,
-  });
-  expect(await owner.json('GET', `/api/organizations/${left.id}/members`)).toMatchObject([
-    { userId: me.id, role: 'owner' },
+it('discovers and renames the deployment organization and retires its lifecycle routes', async () => {
+  const account = await owner.json<Me>('GET', '/api/auth/me');
+  const path = `/api/organizations/${defaultOrg}`;
+  expect(await owner.json<OrganizationSummary[]>('GET', '/api/organizations')).toMatchObject([
+    { id: defaultOrg, role: 'owner' },
   ]);
-  expect(await owner.json('GET', '/api/instance/organizations')).toEqual(
-    expect.arrayContaining([expect.objectContaining({ id: left.id, role: null })]),
-  );
-  await owner.json('DELETE', `/api/organizations/${right.id}`, undefined, [204]);
-  await finishOrganizationDeletion(right.id);
-  await error(owner.request('GET', `/api/organizations/${right.id}`), 404, 'not_found');
-});
-
-it('serializes owner departures and falls back to the oldest remaining membership', async () => {
-  const first = await org();
-  const second = await org();
-  const { api, me } = await member('owner', first.id);
-  const extra = await invite(second.id, 'viewer', me.email);
-  const switched = await api.json<Me>('POST', '/api/invitations/accept', { token: extra.token });
-  expect(switched.currentOrganization?.id).toBe(second.id);
-  await error(
-    api.request('PUT', '/api/auth/me/organization', { organizationId: defaultOrg }),
-    404,
-    'not_found',
-  );
-  expect(
-    await api.json('PUT', '/api/auth/me/organization', { organizationId: first.id }),
-  ).toMatchObject({ currentOrganization: { id: first.id, role: 'owner' } });
-  const result = await Promise.all(
-    [owner, api].map((client) => client.request('POST', `/api/organizations/${first.id}/leave`)),
-  );
-  expect(result.map(({ status }) => status).sort()).toEqual([204, 409]);
-  expect(await result.find(({ status }) => status === 409)?.json()).toMatchObject({
-    code: 'last_owner',
+  expect(await owner.json('PATCH', path, { name: 'Renamed' })).toMatchObject({
+    id: defaultOrg,
+    name: 'Renamed',
+    slug: DEFAULT_ORGANIZATION_SLUG,
   });
-  const remaining = await owner.json<Array<{ userId: string; role: string }>>(
-    'GET',
-    `/api/organizations/${first.id}/members`,
-  );
-  expect(remaining).toHaveLength(1);
-  const last = remaining[0]?.userId ?? '';
-  await error(
-    owner.request('PATCH', `/api/organizations/${first.id}/members/${last}`, { role: 'member' }),
-    409,
-    'last_owner',
-  );
-  await error(
-    owner.request('DELETE', `/api/organizations/${first.id}/members/${last}`),
-    409,
-    'last_owner',
-  );
-  await owner.json('DELETE', `/api/organizations/${first.id}`, undefined, [204]);
-  await finishOrganizationDeletion(first.id);
-  expect(await api.json('GET', '/api/auth/me')).toMatchObject({
-    currentOrganization: { id: second.id },
+  expect(await owner.json('GET', '/api/auth/me')).toMatchObject({
+    currentOrganization: { id: defaultOrg, name: 'Renamed', role: 'owner' },
   });
-  await owner.json('DELETE', `/api/organizations/${second.id}`, undefined, [204]);
-  await finishOrganizationDeletion(second.id);
-  expect(await api.json('GET', '/api/auth/me')).toMatchObject({ currentOrganization: null });
-});
-
-it('selects a surviving membership when two of the account’s organizations are deleted concurrently', async () => {
-  const oldest = await org();
-  const next = await org();
-  const last = await org();
-  const { api, me } = await member('viewer', oldest.id);
-  for (const organization of [last, next]) {
-    const invitation = await invite(organization.id, 'viewer', me.email);
-    await api.json('POST', '/api/invitations/accept', { token: invitation.token });
+  expect((await owner.request('PATCH', path, { slug: 'different' })).status).toBe(400);
+  for (const [method, route, body] of [
+    ['POST', '/api/organizations', { name: 'Second organization' }],
+    ['GET', '/api/instance/organizations', undefined],
+    ['PUT', '/api/auth/me/organization', { organizationId: defaultOrg }],
+    ['DELETE', path, undefined],
+    ['POST', `${path}/leave`, {}],
+    ['DELETE', `${path}/members/${account.id}`, undefined],
+  ] as const) {
+    expect((await owner.request(method, route, body)).status, `${method} ${route}`).toBe(404);
   }
-  expect(await api.json('GET', '/api/auth/me')).toMatchObject({
-    currentOrganization: { id: next.id },
-  });
-  await Promise.all(
-    [next, last].map(({ id }) =>
-      owner.json('DELETE', `/api/organizations/${id}`, undefined, [204]),
-    ),
-  );
-  await finishOrganizationDeletion(next.id, last.id);
-  expect(await api.json('GET', '/api/auth/me')).toMatchObject({
-    currentOrganization: { id: oldest.id },
-  });
+  const unknown = randomUUID();
+  await error(owner.request('GET', `/api/organizations/${unknown}`), 404, 'not_found');
+  await error(owner.request('GET', `/api/projects?organizationId=${unknown}`), 404, 'not_found');
+  await owner.json('PATCH', path, { name: DEFAULT_ORGANIZATION_NAME });
+});
+
+it('serializes competing demotions so the organization keeps an owner', async () => {
+  const first = await owner.json<Me>('GET', '/api/auth/me');
+  const { me: second } = await member('owner', defaultOrg);
+  const path = `/api/organizations/${defaultOrg}/members`;
+  try {
+    const responses = await Promise.all(
+      [first.id, second.id].map((id) =>
+        owner.request('PATCH', `${path}/${id}`, { role: 'member' }),
+      ),
+    );
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(await responses.find(({ status }) => status === 409)?.json()).toMatchObject({
+      code: 'last_owner',
+    });
+  } finally {
+    await owner.json('PATCH', `${path}/${first.id}`, { role: 'owner' });
+    await owner.json('PATCH', `${path}/${second.id}`, { role: 'member' });
+  }
 });
 
 it('issues one-time hashed invitations and checks expiry, account, and email errors in order', async () => {
-  const target = await org();
-  const invited = await invite(target.id, 'member');
+  const invited = await invite(defaultOrg, 'member');
   const { token, email } = invited;
   expect(new URL(invited.url).hash).toBe(`#${token}`);
   const stored = await db
@@ -317,12 +226,13 @@ it('issues one-time hashed invitations and checks expiry, account, and email err
   expect(stored.token_hash).toBe(hashToken(token));
   const listed = await owner.json<Array<Record<string, unknown>>>(
     'GET',
-    `/api/organizations/${target.id}/invitations`,
+    `/api/organizations/${defaultOrg}/invitations`,
   );
-  expect(listed).toMatchObject([{ id: invited.id, status: 'pending' }]);
-  expect(listed[0]).not.toHaveProperty('token');
-  expect(listed[0]).not.toHaveProperty('tokenHash');
-  expect(listed[0]).not.toHaveProperty('url');
+  const listedInvitation = listed.find(({ id }) => id === invited.id);
+  expect(listedInvitation).toMatchObject({ id: invited.id, status: 'pending' });
+  expect(listedInvitation).not.toHaveProperty('token');
+  expect(listedInvitation).not.toHaveProperty('tokenHash');
+  expect(listedInvitation).not.toHaveProperty('url');
   expect(await owner.json('POST', '/api/invitations/preview', { token })).toMatchObject({
     email,
     accountExists: false,
@@ -345,14 +255,24 @@ it('issues one-time hashed invitations and checks expiry, account, and email err
     code: 'invitation_used',
   });
   await error(
-    owner.request('POST', `/api/organizations/${target.id}/invitations`, { email, role: 'viewer' }),
+    owner.request('POST', `/api/organizations/${defaultOrg}/invitations`, {
+      email,
+      role: 'viewer',
+    }),
     409,
     'already_member',
   );
 
-  const other = await org();
-  const first = await invite(other.id, 'viewer', email);
-  const second = await invite(other.id, 'member', email);
+  const first = await invite(defaultOrg, 'viewer');
+  const second = await invite(defaultOrg, 'member', first.email);
+  await db
+    .insertInto('users')
+    .values({
+      id: randomUUID(),
+      email: first.email,
+      password_hash: await hashPassword(PASSWORD),
+    })
+    .execute();
   await error(
     owner.request('POST', '/api/invitations/preview', { token: first.token }),
     410,
@@ -392,10 +312,9 @@ it('issues one-time hashed invitations and checks expiry, account, and email err
 });
 
 it('protects owner invitations from admins, including replacement, and makes revocation repeatable', async () => {
-  const target = await org();
-  const { api } = await member('admin', target.id);
-  const pending = await invite(target.id, 'owner');
-  const list = `/api/organizations/${target.id}/invitations`;
+  const { api } = await member('admin', defaultOrg);
+  const pending = await invite(defaultOrg, 'owner');
+  const list = `/api/organizations/${defaultOrg}/invitations`;
   await error(api.request('DELETE', `${list}/${pending.id}`), 403, 'role_required');
   await error(
     api.request('POST', list, { email: pending.email, role: 'viewer' }),
@@ -414,13 +333,12 @@ it('protects owner invitations from admins, including replacement, and makes rev
   );
 });
 
-it('shares project work with members, blocks viewer writes and raw reads, and closes open streams on removal', async () => {
-  const target = await org();
-  const { api, me } = await member('viewer', target.id);
+it('shares project work with members, blocks viewer writes and raw reads, and closes the browser on demotion', async () => {
+  const { api, me } = await member('viewer', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Shared',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
     name: 'Shared session',
@@ -428,10 +346,14 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
   });
   const projectPath = `/api/projects/${project.id}`;
   const sessionPath = `/api/sessions/${session.id}`;
-  expect(await api.json('GET', '/api/projects')).toMatchObject([
-    { id: project.id, organizationId: target.id },
-  ]);
-  expect(await api.json('GET', '/api/sessions')).toMatchObject([{ id: session.id }]);
+  expect(await api.json('GET', '/api/projects')).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: project.id, organizationId: defaultOrg }),
+    ]),
+  );
+  expect(await api.json('GET', '/api/sessions')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: session.id })]),
+  );
   expect(await api.json('GET', sessionPath)).toMatchObject({ id: session.id });
   for (const [method, path, body] of [
     ['PATCH', projectPath, { name: 'Changed' }],
@@ -454,7 +376,7 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
   try {
     await sessionStream.open(`${server.url}${sessionPath}/stream`, api.cookieHeader);
     await projectStream.open(`${server.url}${projectPath}/stream`, api.cookieHeader);
-    const change = `/api/organizations/${target.id}/members/${me.id}`;
+    const change = `/api/organizations/${defaultOrg}/members/${me.id}`;
     await owner.json('PATCH', change, { role: 'member' });
     expect(await api.json('PATCH', sessionPath, { title: 'Member edit' })).toMatchObject({
       title: 'Member edit',
@@ -488,13 +410,7 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
     } finally {
       ws.terminate();
     }
-    await owner.json('DELETE', change, undefined, [204]);
-    await waitFor(
-      () => Promise.resolve(sessionStream.ended && projectStream.ended ? true : undefined),
-      'both streams ended',
-    );
-    await error(api.request('GET', sessionPath), 404, 'not_found');
-    expect(await owner.json('GET', sessionPath)).toMatchObject({ id: session.id });
+    expect(await api.json('GET', sessionPath)).toMatchObject({ id: session.id });
   } finally {
     await sessionStream.close();
     await projectStream.close();
@@ -503,12 +419,11 @@ it('shares project work with members, blocks viewer writes and raw reads, and cl
 });
 
 it('serves attachments from another project member only after the session prompt references them', async () => {
-  const target = await org();
-  const { api } = await member('member', target.id);
+  const { api } = await member('member', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Shared attachments',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
     name: 'Shared session',
@@ -555,12 +470,11 @@ it('serves attachments from another project member only after the session prompt
 });
 
 it('keeps permanent orchestrator conversations and archives private within a shared project', async () => {
-  const target = await org();
-  const { api } = await member('member', target.id);
+  const { api } = await member('member', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Shared project with personal conversations',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const path = `/api/projects/${project.id}/orchestrator`;
   const first = await owner.json<OrchestratorHome>('POST', `${path}/open`, {});
@@ -580,13 +494,12 @@ it('keeps permanent orchestrator conversations and archives private within a sha
   expect(await owner.json('GET', path)).toMatchObject({ session: { id: first.session?.id } });
 });
 
-it('enforces current organization roles for scoped tokens on requests and open streams', async () => {
-  const target = await org();
-  const { api, me } = await member('admin', target.id);
+it('rechecks the organization role and token revocation on requests and streams', async () => {
+  const { api, me } = await member('admin', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Bearer stream',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const path = `/api/projects/${project.id}`;
   const token = await api.json<CreatedPersonalToken>('POST', '/api/auth/tokens', {
@@ -598,7 +511,9 @@ it('enforces current organization roles for scoped tokens on requests and open s
   const bearer = new ApiClient(server.url);
   expect((await bearer.request('GET', path, undefined, headers)).status).toBe(200);
   expect((await bearer.request('PATCH', path, { name: 'Allowed edit' }, headers)).status).toBe(200);
-  await owner.json('PATCH', `/api/organizations/${target.id}/members/${me.id}`, { role: 'viewer' });
+  await owner.json('PATCH', `/api/organizations/${defaultOrg}/members/${me.id}`, {
+    role: 'viewer',
+  });
   await error(
     bearer.request('PATCH', path, { name: 'Viewer edit' }, headers),
     403,
@@ -610,18 +525,17 @@ it('enforces current organization roles for scoped tokens on requests and open s
     signal: AbortSignal.timeout(10_000),
   });
   expect(stream.status).toBe(200);
-  await owner.json('DELETE', `/api/organizations/${target.id}/members/${me.id}`, undefined, [204]);
+  await api.json('DELETE', `/api/auth/tokens/${token.id}`, undefined, [204]);
   await stream.text();
-  await error(bearer.request('GET', path, undefined, headers), 404, 'not_found');
+  expect((await bearer.request('GET', path, undefined, headers)).status).toBe(401);
 });
 
 it('hides private project resources on every project and session route', async () => {
-  const target = await org();
-  const { api } = await member('member', target.id);
+  const { api } = await member('member', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Private route sweep',
     repoUrl: 'https://example.test/team/private-repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
     visibility: 'private',
   });
   const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
@@ -720,7 +634,7 @@ it('hides private project resources on every project and session route', async (
       status = 401;
     } else if (route.action === 'budgets.read' || route.action === 'budgets.manage') {
       path = path
-        .replace(':id', target.id)
+        .replace(':id', defaultOrg)
         .replace(':scopeId', project.id)
         .replace(':scope', 'project');
       status = 403;
@@ -757,17 +671,25 @@ it('hides private project resources on every project and session route', async (
     }
   }
   await error(api.request('GET', `/api/artifacts?sessionId=${session.id}`), 404, 'not_found');
-  for (const path of ['/api/projects', '/api/sessions', '/api/automations']) {
-    expect(await api.json('GET', path), path).toEqual([]);
+  for (const [path, id] of [
+    ['/api/projects', project.id],
+    ['/api/sessions', session.id],
+    ['/api/automations', automation],
+  ] as const) {
+    const records = await api.json<Array<{ id: string }>>('GET', path);
+    expect(
+      records.map((record) => record.id),
+      path,
+    ).not.toContain(id);
   }
-  expect(await api.json('GET', '/api/artifacts')).toEqual({ artifacts: [], hasMore: false });
+  const page = await api.json<ArtifactPage>('GET', '/api/artifacts');
+  expect(page.artifacts.map((record) => record.id)).not.toContain(artifact);
 });
 
 it('keeps admins and the creator in control, revokes selected members, and preserves their work', async () => {
-  const target = await org();
-  const creator = await member('admin', target.id);
-  const admin = await member('admin', target.id);
-  const selected = await member('member', target.id);
+  const creator = await member('admin', defaultOrg);
+  const admin = await member('admin', defaultOrg);
+  const selected = await member('member', defaultOrg);
   const outsider = await member('member', defaultOrg);
   const project = await creator.api.json<Project>('POST', '/api/projects', {
     name: 'Selected project',
@@ -776,7 +698,7 @@ it('keeps admins and the creator in control, revokes selected members, and prese
   expect(project.visibility).toBe('public');
   const path = `/api/projects/${project.id}`;
   const access = `${path}/access`;
-  await owner.json('PATCH', `/api/organizations/${target.id}/members/${creator.me.id}`, {
+  await owner.json('PATCH', `/api/organizations/${defaultOrg}/members/${creator.me.id}`, {
     role: 'member',
   });
   await error(
@@ -788,7 +710,7 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     (
       await creator.api.request('PATCH', access, {
         visibility: 'private',
-        memberIds: [outsider.me.id],
+        memberIds: [randomUUID()],
       })
     ).status,
   ).toBe(400);
@@ -948,21 +870,12 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     });
     const audit = await admin.api.json<AuditEventPage>(
       'GET',
-      `/api/audit/events?organizationId=${target.id}&action=project.access_update`,
+      `/api/audit/events?organizationId=${defaultOrg}&action=project.access_update`,
     );
     expect(audit.events[0]).toMatchObject({
       action: 'project.access_update',
       metadata: { removed: [selected.me.id] },
     });
-    await owner.json(
-      'DELETE',
-      `/api/organizations/${target.id}/members/${creator.me.id}`,
-      undefined,
-      [204],
-    );
-    await error(creator.api.request('GET', path), 404, 'not_found');
-    const rejoin = await invite(target.id, 'member', creator.me.email);
-    await creator.api.json('POST', '/api/invitations/accept', { token: rejoin.token });
     expect(await creator.api.json('GET', access)).toMatchObject({
       canManage: true,
       members: [{ userId: creator.me.id }],
@@ -977,18 +890,15 @@ it('keeps admins and the creator in control, revokes selected members, and prese
 });
 
 it('lets organization admins read only their organization’s audit events and protects integration settings', async () => {
-  const target = await org();
-  const unrelated = await org();
-  const admin = await member('admin', target.id);
-  const viewer = await member('viewer', target.id);
+  const admin = await member('admin', defaultOrg);
+  const viewer = await member('viewer', defaultOrg);
   const createProject = (organizationId: string) =>
     owner.json<Project>('POST', '/api/projects', {
       name: 'Audited project',
       repoUrl: 'https://example.test/team/repo',
       organizationId,
     });
-  const project = await createProject(target.id);
-  const foreign = await createProject(unrelated.id);
+  const project = await createProject(defaultOrg);
   const path = `/api/projects/${project.id}`;
   for (const suffix of [
     '/issue-tracker',
@@ -1003,15 +913,14 @@ it('lets organization admins read only their organization’s audit events and p
     expect.arrayContaining([
       expect.objectContaining({
         action: 'project.create',
-        organizationId: target.id,
+        organizationId: defaultOrg,
         target: { kind: 'project', id: project.id },
       }),
     ]),
   );
-  expect(events.some((event) => event.target.id === foreign.id)).toBe(false);
   expect(
-    (await admin.api.request('GET', `/api/audit/events?organizationId=${unrelated.id}`)).status,
-  ).toBe(403);
+    (await admin.api.request('GET', `/api/audit/events?organizationId=${randomUUID()}`)).status,
+  ).toBe(404);
   expect((await viewer.api.request('GET', '/api/audit/events')).status).toBe(403);
 });
 
@@ -1022,12 +931,11 @@ const auditAutomation = {
 };
 
 it('audits a viewer’s environment, automation and session writes refused by the guard', async () => {
-  const target = await org();
-  const { api, me } = await member('viewer', target.id);
+  const { api, me } = await member('viewer', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Audited refusals',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const projectPath = `/api/projects/${project.id}`;
   const automation = await owner.json<Automation>(
@@ -1067,7 +975,7 @@ it('audits a viewer’s environment, automation and session writes refused by th
   }
   const { events } = await owner.json<AuditEventPage>(
     'GET',
-    `/api/audit/events?organizationId=${target.id}&actorKind=user&actorId=${me.id}`,
+    `/api/audit/events?organizationId=${defaultOrg}&actorKind=user&actorId=${me.id}`,
   );
   for (const [, , , action] of cases) {
     expect(
@@ -1082,13 +990,12 @@ it('audits a viewer’s environment, automation and session writes refused by th
 });
 
 it('keeps denied cue, session creation, review and artifact writes in the organization log', async () => {
-  const target = await org();
-  const { api: admin } = await member('admin', target.id);
-  const { api: viewer, me } = await member('viewer', target.id);
+  const { api: admin } = await member('admin', defaultOrg);
+  const { api: viewer, me } = await member('viewer', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Scoped audit refusals',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const cue = await owner.json<Cue>('POST', `/api/projects/${project.id}/cues`, {
     name: 'Audit cue',
@@ -1147,7 +1054,7 @@ it('keeps denied cue, session creation, review and artifact writes in the organi
   const event = (kind: string, id: string | null, route: string): unknown =>
     expect.objectContaining({
       action: 'access.denied',
-      organizationId: target.id,
+      organizationId: defaultOrg,
       target: { kind, id },
       outcome: 'denied',
       metadata: { route, status: 403, code: 'role_required' },
@@ -1164,12 +1071,11 @@ it('keeps denied cue, session creation, review and artifact writes in the organi
 });
 
 it('keeps deleted automation events in the organization log', async () => {
-  const target = await org();
-  const { api } = await member('admin', target.id);
+  const { api } = await member('admin', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Audit deletion',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
   });
   const automation = await api.json<Automation>(
     'POST',
@@ -1179,55 +1085,49 @@ it('keeps deleted automation events in the organization log', async () => {
   await api.json('DELETE', `/api/automations/${automation.id}`, undefined, [204]);
   const { events } = await api.json<AuditEventPage>(
     'GET',
-    '/api/audit/events?action=automation.delete',
+    `/api/audit/events?action=automation.delete&targetKind=automation&targetId=${automation.id}`,
   );
   expect(events).toMatchObject([
     {
-      organizationId: target.id,
+      organizationId: defaultOrg,
       outcome: 'success',
       target: { kind: 'automation', id: automation.id },
     },
   ]);
 });
 
-it('limits pending invitations while allowing replacement and preserving an already-member token', async () => {
-  const target = await org();
-  const me = await owner.json<Me>('GET', '/api/auth/me');
-  const pending = await invite(target.id, 'viewer');
-  const api = new ApiClient(server.url);
-  await api.json('POST', '/api/invitations/register', { token: pending.token, password: PASSWORD });
-  expect((await api.login(pending.email, PASSWORD)).status).toBe(200);
-  const other = await org();
-  const invited = await invite(other.id, 'member', pending.email);
-  const account = await api.json<Me>('GET', '/api/auth/me');
+it('accepts a pending invitation for a provisioned account without lowering its role', async () => {
+  const invited = await invite(defaultOrg, 'viewer');
   await db
-    .insertInto('organization_members')
+    .insertInto('users')
     .values({
-      organization_id: other.id,
-      user_id: account.id,
-      role: 'viewer',
+      id: randomUUID(),
+      email: invited.email,
+      password_hash: await hashPassword(PASSWORD),
     })
     .execute();
-  await error(
-    api.request('POST', '/api/invitations/accept', { token: invited.token }),
-    409,
-    'already_member',
+  const api = new ApiClient(server.url);
+  expect((await api.login(invited.email, PASSWORD)).status).toBe(200);
+  expect(await api.json('POST', '/api/invitations/accept', { token: invited.token })).toMatchObject(
+    {
+      currentOrganization: { id: defaultOrg, role: 'member' },
+    },
   );
-  expect(
-    await owner.json('POST', '/api/invitations/preview', { token: invited.token }),
-  ).toMatchObject({ email: pending.email });
   await error(
-    owner.request('DELETE', `/api/organizations/${target.id}/invitations/${pending.id}`),
+    owner.request('DELETE', `/api/organizations/${defaultOrg}/invitations/${invited.id}`),
     410,
     'invitation_used',
   );
+});
 
+it('limits pending invitations while allowing replacement', async () => {
+  const me = await owner.json<Me>('GET', '/api/auth/me');
   await db
     .insertInto('organization_invitations')
     .values(
-      Array.from({ length: MAX_PENDING_INVITATIONS - 1 }, (_, index) => ({
+      Array.from({ length: MAX_PENDING_INVITATIONS }, (_, index) => ({
         id: randomUUID(),
-        organization_id: other.id,
+        organization_id: defaultOrg,
         email: `pending-${index}@example.test`,
         role: 'viewer' as const,
         token_hash: hashToken(randomToken()),
@@ -1237,27 +1137,23 @@ it('limits pending invitations while allowing replacement and preserving an alre
     )
     .execute();
   await error(
-    owner.request('POST', `/api/organizations/${other.id}/invitations`, {
+    owner.request('POST', `/api/organizations/${defaultOrg}/invitations`, {
       email: 'overflow@example.test',
       role: 'member',
     }),
     409,
     'limit_reached',
   );
-  const replacement = await invite(other.id, 'member', 'pending-0@example.test');
+  const replacement = await invite(defaultOrg, 'member', 'pending-0@example.test');
   expect(replacement).toMatchObject({ email: 'pending-0@example.test', status: 'pending' });
 });
 
-it('scopes artifacts by their session ahead of the current organization and hides content from viewers', async () => {
-  const source = await org();
-  const { api, me } = await member('viewer', source.id);
-  const unrelated = await org();
-  const link = await invite(unrelated.id, 'viewer', me.email);
-  await api.json('POST', '/api/invitations/accept', { token: link.token });
+it('scopes artifacts to the deployment organization or session and hides content from viewers', async () => {
+  const { api } = await member('viewer', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Artifacts',
     repoUrl: 'https://example.test/team/repo',
-    organizationId: source.id,
+    organizationId: defaultOrg,
   });
   const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
     name: 'Artifact producer',
@@ -1276,10 +1172,10 @@ it('scopes artifacts by their session ahead of the current organization and hide
       sha256: hashToken('ok'),
     })
     .execute();
-  expect(await api.json('GET', '/api/artifacts')).toMatchObject({ artifacts: [] });
-  expect(await api.json('GET', `/api/artifacts?organizationId=${source.id}`)).toMatchObject({
-    artifacts: [{ id }],
-  });
+  for (const path of ['/api/artifacts', `/api/artifacts?organizationId=${defaultOrg}`]) {
+    const { artifacts } = await api.json<ArtifactPage>('GET', path);
+    expect(artifacts.map((artifact) => artifact.id)).toContain(id);
+  }
   expect(await api.json('GET', `/api/artifacts?sessionId=${session.id}`)).toMatchObject({
     artifacts: [{ id }],
   });
@@ -1287,7 +1183,7 @@ it('scopes artifacts by their session ahead of the current organization and hide
     (
       await api.request(
         'GET',
-        `/api/artifacts?sessionId=${session.id}&organizationId=${unrelated.id}`,
+        `/api/artifacts?sessionId=${session.id}&organizationId=${randomUUID()}`,
       )
     ).status,
   ).toBe(400);

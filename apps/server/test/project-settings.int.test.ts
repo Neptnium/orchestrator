@@ -187,14 +187,14 @@ describe('settings', () => {
     });
   });
 
-  it("refuses another user's project with 404", async () => {
+  it('requires an admin to edit project settings', async () => {
     const project = await createProject(test.api);
     const response = await patch(
       project,
       { settings: { workerAutomation: { autoReview: true } } },
       test.other,
     );
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(403);
   });
 });
 

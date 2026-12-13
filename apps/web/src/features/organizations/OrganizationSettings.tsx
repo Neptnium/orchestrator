@@ -2,6 +2,7 @@ import {
   MAX_ORGANIZATION_NAME_LENGTH,
   type AuthorizationActor,
   type CurrentOrganization,
+  type Me,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -10,13 +11,7 @@ import { TextField } from '../../ui/TextField';
 import { authKeys, meQuery } from '../auth/queries';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { FieldMessage } from '../project-settings/layout';
-import {
-  actionReason,
-  organizationActor,
-  organizationKeys,
-  organizationsQuery,
-  roleLabels,
-} from './access';
+import { actionReason, organizationActor, roleLabels } from './access';
 import { organizationErrorText, organizationsApi } from './api';
 import { Invitations } from './Invitations';
 import { Members } from './Members';
@@ -25,14 +20,14 @@ import { Provisioning } from './Provisioning';
 import { OrganizationSecrets } from './OrganizationSecrets';
 import { UsageBudgets } from './UsageBudgets';
 
-/** Information shared by the settings views for the currently selected organization. */
+/** Information shared by the settings views for the deployment organization. */
 export interface OrganizationSettingsProps {
   organization: CurrentOrganization;
   actor: AuthorizationActor;
 }
 
 /**
- * Selecting a settings section keeps the current organization in view.
+ * Shows the requested section of the organization settings.
  *
  * @param props - Settings section to render.
  * @returns The organization settings layout.
@@ -44,17 +39,10 @@ export function OrganizationSettings({
     'general' | 'members' | 'invitations' | 'policies' | 'provisioning' | 'secrets' | 'usage';
 }) {
   const { data: me } = useQuery(meQuery());
-  const current = me?.currentOrganization;
-  const mine = useQuery(organizationsQuery(current != null));
-  const membership = mine.data?.find(({ id }) => id === current?.id);
-  const actor = organizationActor(
-    me,
-    mine.data === undefined ? (current?.role ?? null) : (membership?.role ?? null),
-  );
-  const organization =
-    current == null ? null : { ...current, name: membership?.name ?? current.name };
+  const organization = me?.currentOrganization;
+  const actor = organizationActor(me, organization?.role ?? null);
   const title = {
-    general: 'General',
+    general: 'Organization',
     members: 'Members',
     invitations: 'Invitations',
     policies: 'Policies',
@@ -63,10 +51,7 @@ export function OrganizationSettings({
     usage: 'Usage and budgets',
   }[section];
   const description = {
-    general:
-      organization === null
-        ? undefined
-        : `${organization.name} · ${actor.role === null ? 'Instance administrator' : roleLabels[actor.role]}`,
+    general: organization == null ? undefined : roleLabels[organization.role],
     members:
       'Owners manage the organization. Admins manage members, invitations and project settings. Members work in sessions. Viewers can read project activity.',
     invitations: 'Invite people by email and share their invitation link directly.',
@@ -84,17 +69,7 @@ export function OrganizationSettings({
       description={description}
       maxWidth={section === 'usage' ? 1120 : 860}
     >
-      {organization === null ? (
-        <p className="m-0 text-ink-2">
-          {current === undefined
-            ? 'Organization settings are unavailable on this server.'
-            : 'Select an organization in the sidebar to open its settings.'}
-        </p>
-      ) : actionReason(actor, 'organization.read') !== null ? (
-        <FieldMessage>
-          This organization is no longer available. Select another organization.
-        </FieldMessage>
-      ) : section === 'general' ? (
+      {organization == null ? null : section === 'general' ? (
         <General key={organization.id} organization={organization} actor={actor} />
       ) : section === 'members' ? (
         <Members key={organization.id} organization={organization} actor={actor} />
@@ -126,70 +101,60 @@ function General({ organization, actor }: OrganizationSettingsProps) {
   const rename = useMutation({
     mutationFn: (updatedName: string) => organizationsApi.update(id, { name: updatedName }),
     onSuccess: (updated) => {
-      client.setQueryData(
-        organizationKeys.list,
-        (list: Awaited<ReturnType<typeof organizationsApi.list>> | undefined) =>
-          list?.map((row) => (row.id === id ? updated : row)),
-      );
-      client.setQueryData(
-        authKeys.me,
-        (me: Awaited<ReturnType<typeof organizationsApi.select>> | undefined) =>
-          me?.currentOrganization?.id === id
-            ? {
-                ...me,
-                currentOrganization: {
-                  ...me.currentOrganization,
-                  name: updated.name,
-                  slug: updated.slug,
-                },
-              }
-            : me,
+      client.setQueryData(authKeys.me, (me: Me | undefined) =>
+        me?.currentOrganization?.id === id
+          ? {
+              ...me,
+              currentOrganization: {
+                ...me.currentOrganization,
+                name: updated.name,
+              },
+            }
+          : me,
       );
       setDraft(null);
-      void client.invalidateQueries({ queryKey: organizationKeys.list });
     },
   });
+
   return (
-    <>
-      <form
-        className="flex flex-col gap-2.5 border-b border-line pb-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (editReason === null && name.trim() && name.trim() !== organization.name)
-            rename.mutate(name.trim());
-        }}
-      >
-        <div className="flex items-end gap-3 mobile:flex-wrap">
-          <TextField
-            className="w-full max-w-[360px]"
-            label="Organization name"
-            required
-            maxLength={MAX_ORGANIZATION_NAME_LENGTH}
-            value={name}
-            readOnly={editReason !== null}
-            onChange={(event) => {
-              setDraft(event.target.value);
-            }}
-          />
-          {editReason === null && (
-            <Button
-              type="submit"
-              variant="primary"
-              touchTarget
-              disabled={rename.isPending || !name.trim() || name.trim() === organization.name}
-            >
-              {rename.isPending ? 'Saving…' : 'Save name'}
-            </Button>
-          )}
-        </div>
-        {editReason !== null && <FieldMessage tone="note">{editReason}</FieldMessage>}
-        {rename.isError && <FieldMessage>{organizationErrorText(rename.error)}</FieldMessage>}
-        {rename.isSuccess && (
-          <p role="status" className="m-0 text-meta text-ink-3">
-            Organization name saved.
-          </p>
+    <form
+      className="flex flex-col gap-2.5 border-b border-line pb-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (editReason === null && name.trim() && name.trim() !== organization.name)
+          rename.mutate(name.trim());
+      }}
+    >
+      <div className="flex items-end gap-3 mobile:flex-wrap">
+        <TextField
+          className="w-full max-w-[360px]"
+          label="Organization name"
+          required
+          maxLength={MAX_ORGANIZATION_NAME_LENGTH}
+          value={name}
+          readOnly={editReason !== null}
+          onChange={(event) => {
+            setDraft(event.target.value);
+          }}
+        />
+        {editReason === null && (
+          <Button
+            type="submit"
+            variant="primary"
+            touchTarget
+            disabled={rename.isPending || !name.trim() || name.trim() === organization.name}
+          >
+            {rename.isPending ? 'Saving…' : 'Save name'}
+          </Button>
         )}
-      </form>
-    </>
+      </div>
+      {editReason !== null && <FieldMessage tone="note">{editReason}</FieldMessage>}
+      {rename.isError && <FieldMessage>{organizationErrorText(rename.error)}</FieldMessage>}
+      {rename.isSuccess && (
+        <p role="status" className="m-0 text-meta text-ink-3">
+          Organization name saved.
+        </p>
+      )}
+    </form>
   );
 }

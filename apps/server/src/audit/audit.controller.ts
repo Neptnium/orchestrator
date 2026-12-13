@@ -18,6 +18,7 @@ import { apiError } from '../common/api-error.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { parseInput } from '../common/validation.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { selectedOrganization } from '../organizations/organization-access.js';
 import { userActor } from './audit-record.js';
 import { AuditService } from './audit.service.js';
 
@@ -42,8 +43,8 @@ export function auditError(code: AuditErrorCode, message: string): HttpException
  */
 function scopedFilter(user: Me, filter: AuditEventFilter): AuditEventFilter {
   if (user.admin) return filter;
-  const organizationId = filter.organizationId ?? user.currentOrganization?.id;
-  if (organizationId === undefined)
+  const organizationId = selectedOrganization(user, filter.organizationId);
+  if (organizationId === null)
     throw auditError('admin_required', 'An administrator must read the audit log');
   return { ...filter, organizationId };
 }

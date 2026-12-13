@@ -16,8 +16,8 @@ export const lifecycleApi = {
   settings: (id: string | null, signal?: AbortSignal) =>
     apiJson('GET', path(id), DataSettingsSchema, undefined, signal),
   retention: (id: string, policy: DataRetention) => apiVoid('PUT', `${path(id)}/retention`, policy),
-  schedule: (id: string | null) => apiVoid('PUT', `${path(id)}/deletion`, { confirm: true }),
-  cancel: (id: string | null) => apiVoid('DELETE', `${path(id)}/deletion`),
+  schedule: () => apiVoid('PUT', `${path(null)}/deletion`, { confirm: true }),
+  cancel: () => apiVoid('DELETE', `${path(null)}/deletion`),
   request: (id: string | null) => apiJson('POST', `${path(id)}/exports`, DataExportSchema),
   link: (id: string | null, exportId: string) =>
     apiJson('POST', `${path(id)}/exports/${exportId}/link`, DataDownloadSchema),

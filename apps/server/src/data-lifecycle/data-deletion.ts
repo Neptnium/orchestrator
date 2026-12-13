@@ -4,9 +4,9 @@ import { sql } from 'kysely';
 import { AuditService } from '../audit/audit.service.js';
 import { type AuditOrigin, userActor } from '../audit/audit-record.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
-import { authorizeData, type DataScope, lockLifecycle } from './data-scope.js';
+import { lockLifecycle } from './data-scope.js';
 
-/** Requests and cancels grace-period deletion for an account or organization. */
+/** Requests and cancels grace-period deletion for an account. */
 @Injectable()
 export class DataDeletion {
   constructor(
@@ -17,33 +17,25 @@ export class DataDeletion {
   /**
    * Sets a deletion deadline once, or cancels that deadline before erasure starts.
    * @param user - Authenticated account.
-   * @param scope - Organization id or null to delete the caller's account.
    * @param scheduled - True to schedule, false to cancel.
    * @param origin - Source of the request when available.
    */
-  async set(
-    user: Me,
-    scope: DataScope,
-    scheduled: boolean,
-    origin: AuditOrigin | null = null,
-  ): Promise<void> {
+  async set(user: Me, scheduled: boolean, origin: AuditOrigin | null = null): Promise<void> {
     await this.db.transaction().execute(async (tx) => {
       await lockLifecycle(tx);
-      await authorizeData(tx, user, scope, 'organization.delete');
-      if (scope === null && scheduled) await lockAccountOrganizations(tx, user.id);
-      const table = scope === null ? 'users' : 'organizations';
-      const id = scope ?? user.id;
+      if (scheduled) await lockAccountOrganizations(tx, user.id);
+      const id = user.id;
       const row = await tx
-        .selectFrom(table)
+        .selectFrom('users')
         .select('delete_at')
         .where('id', '=', id)
         .forUpdate()
         .executeTakeFirst();
       if (row === undefined) throw new NotFoundException();
       if ((row.delete_at !== null) === scheduled) return;
-      if (scheduled && scope === null) await checkAccountDeletion(tx, user.id);
+      if (scheduled) await checkAccountDeletion(tx, user.id);
       await tx
-        .updateTable(table)
+        .updateTable('users')
         .set({
           delete_at: scheduled
             ? sql<Date>`now() + make_interval(days => ${DATA_DELETION_GRACE_DAYS})`
@@ -54,8 +46,8 @@ export class DataDeletion {
       await this.audit.recordIn(tx, {
         action: scheduled ? 'data.deletion.schedule' : 'data.deletion.cancel',
         actor: userActor(user),
-        target: { kind: scope === null ? 'user' : 'organization', id },
-        organizationId: scope,
+        target: { kind: 'user', id },
+        organizationId: null,
         origin,
         outcome: 'success',
       });
@@ -95,19 +87,17 @@ export async function checkAccountDeletion(tx: Tx, userId: string): Promise<void
         and not exists (
           select 1 from organization_members other join users on users.id = other.user_id
           where other.organization_id = member.organization_id and other.role = 'owner'
-            and other.user_id <> ${userId} and users.delete_at is null
+            and other.user_id <> ${userId} and users.delete_at is null and users.disabled_at is null
         )
     ) as owner_required, exists (
       select 1 from users where id = ${userId} and instance_admin
         and not exists (select 1 from users where id <> ${userId}
-          and instance_admin and delete_at is null)
+          and instance_admin and delete_at is null and disabled_at is null)
         and exists (select 1 from users where id <> ${userId})
     ) as admin_required
   `.execute(tx);
   if (rows[0]?.owner_required)
-    throw new ConflictException(
-      'Assign another owner to each organization before deleting your account',
-    );
+    throw new ConflictException('Assign another organization owner before deleting your account');
   if (rows[0]?.admin_required)
     throw new ConflictException(
       'The instance needs another administrator before you can delete your account',

@@ -56,31 +56,16 @@ export function DataPage({ organization }: { organization: boolean }) {
       title="Data"
       description={organization ? current?.name : 'Your account'}
     >
-      {organization && id === null ? (
-        <FieldMessage tone="note">Select an organization in the sidebar.</FieldMessage>
-      ) : !canRead ? (
+      {organization && id === null ? null : !canRead ? (
         <FieldMessage tone="note">An organization owner can manage these settings.</FieldMessage>
       ) : (
-        <Settings
-          key={id ?? 'account'}
-          id={id}
-          canExport={canExport}
-          subject={organization ? 'organization' : 'account'}
-        />
+        <Settings key={id ?? 'account'} id={id} canExport={canExport} />
       )}
     </InstanceSettingsLayout>
   );
 }
 
-function Settings({
-  id,
-  canExport,
-  subject,
-}: {
-  id: string | null;
-  canExport: boolean;
-  subject: string;
-}) {
+function Settings({ id, canExport }: { id: string | null; canExport: boolean }) {
   const client = useQueryClient();
   const key = ['data-lifecycle', id] as const;
   const settings = useQuery({
@@ -107,7 +92,7 @@ function Settings({
         />
       )}
       {canExport && <Exports id={id} exports={data.exports} refresh={refresh} />}
-      <Deletion id={id} subject={subject} deadline={data.deleteAt} refresh={refresh} />
+      {id === null && <Deletion deadline={data.deleteAt} refresh={refresh} />}
     </div>
   );
 }
@@ -272,29 +257,19 @@ function ExportRow({ organization, entry }: { organization: string | null; entry
   );
 }
 
-function Deletion({
-  id,
-  subject,
-  deadline,
-  refresh,
-}: {
-  id: string | null;
-  subject: string;
-  deadline: string | null;
-  refresh: Refresh;
-}) {
+function Deletion({ deadline, refresh }: { deadline: string | null; refresh: Refresh }) {
   const [confirm, setConfirm] = useState(false);
   const schedule = useMutation({
-    mutationFn: () => lifecycleApi.schedule(id),
+    mutationFn: lifecycleApi.schedule,
     onSuccess: async () => {
       await refresh();
       setConfirm(false);
     },
   });
-  const cancel = useMutation({ mutationFn: () => lifecycleApi.cancel(id), onSuccess: refresh });
+  const cancel = useMutation({ mutationFn: lifecycleApi.cancel, onSuccess: refresh });
   return (
     <section className="flex flex-col items-start gap-3">
-      <h3 className="m-0 text-[15px] font-semibold">Delete {subject}</h3>
+      <h3 className="m-0 text-[15px] font-semibold">Delete account</h3>
       {deadline === null ? (
         <>
           <p className="m-0 text-ink-2">
@@ -331,12 +306,8 @@ function Deletion({
       <ConfirmDialog
         open={confirm}
         destructive
-        title={`Schedule deletion of this ${subject}?`}
-        description={
-          id === null
-            ? 'Your account, sessions, and credentials will be removed when the grace period ends.'
-            : 'This organization and its projects, sessions, and integrations will be removed when the grace period ends.'
-        }
+        title="Schedule deletion of this account?"
+        description="Your account, sessions, and credentials will be removed when the grace period ends."
         confirmLabel="Schedule deletion"
         pending={schedule.isPending}
         error={schedule.error}

@@ -14,7 +14,6 @@ import type {
   Me,
   NotificationList,
   OrganizationRole,
-  OrganizationSummary,
   Project,
   SessionDetail,
   SessionSummary,
@@ -189,10 +188,22 @@ function noteTurn(command: { commandId: string; text: string }, response: string
 }
 
 it('moves ownership and the notification, preserving access through the project', async () => {
-  const project = await createProject(test.api);
+  const project = await createProject(test.api, { visibility: 'private' });
   const receiver = await member(project, 'member');
   const admin = await member(project, 'admin');
   const viewer = await member(project, 'viewer');
+  test.cleanups.push(async () => {
+    await test.api.json(
+      'PATCH',
+      `/api/organizations/${project.organizationId}/members/${admin.me.id}`,
+      {
+        role: 'member',
+      },
+    );
+  });
+  await test.api.json('PATCH', `/api/projects/${project.id}/access`, {
+    memberIds: [receiver.me.id, viewer.me.id],
+  });
   const outsider = await test.other.json<Me>('GET', '/api/auth/me');
   const { session, runner, seq } = await readyWorker(project);
   const transfer = handoff(session.id, 'transfer');
@@ -261,13 +272,7 @@ it('moves ownership and the notification, preserving access through the project'
 });
 
 it('uses private project access for both the receiver picker and transfer', async () => {
-  const organization = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-    name: 'Private handoff test',
-  });
-  const project = await createProject(test.api, {
-    organizationId: organization.id,
-    visibility: 'private',
-  });
+  const project = await createProject(test.api, { visibility: 'private' });
   const invited = await member(project, 'member');
   const unselected = await member(project, 'member');
   const admin = await member(project, 'admin');

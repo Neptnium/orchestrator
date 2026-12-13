@@ -12,12 +12,11 @@ import {
   type DataExport,
   type DataSettings,
   type Me,
-  type OrganizationSummary,
   type Project,
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { userActor } from '../src/audit/audit-record.js';
 import { SESSION_COOKIE, insertLoginSession } from '../src/auth/auth.service.js';
@@ -37,7 +36,7 @@ import {
   waitFor,
 } from './harness.js';
 
-const sandboxProvider = new StubSandboxProvider();
+let sandboxProvider: StubSandboxProvider;
 const accountPath = '/api/auth/me/data';
 const old = sql<Date>`now() - interval '30 days'`;
 const due = sql<Date>`now() - interval '1 minute'`;
@@ -54,7 +53,8 @@ let owner: ApiClient;
 let me: Me;
 let blobDir: string | undefined;
 
-beforeAll(async () => {
+beforeEach(async () => {
+  sandboxProvider = new StubSandboxProvider();
   database = await createTestDatabase();
   const config = testConfig(database.url, {
     ORCH_AUDIT_RETENTION_DAYS: '14',
@@ -72,16 +72,15 @@ beforeAll(async () => {
   me = await owner.json('GET', '/api/auth/me');
 });
 
-afterAll(async () => {
+afterEach(async () => {
   await closeServer?.();
   await database?.drop();
   if (blobDir !== undefined) await rm(blobDir, { recursive: true, force: true });
 });
 
 async function project() {
-  const org = await owner.json<OrganizationSummary>('POST', '/api/organizations', {
-    name: randomUUID(),
-  });
+  const org = me.currentOrganization;
+  if (org == null) throw new Error('Missing fixture organization');
   const result = await owner.json<Project>('POST', '/api/projects', {
     name: 'Lifecycle fixture',
     repoUrl: 'https://example.test/team/repo',
@@ -99,8 +98,10 @@ async function newAccount(org: string, role: 'owner' | 'member' = 'member') {
       .values({ id, email, password_hash: null, current_organization_id: org })
       .execute();
     await tx
-      .insertInto('organization_members')
-      .values({ user_id: id, organization_id: org, role })
+      .updateTable('organization_members')
+      .set({ role })
+      .where('user_id', '=', id)
+      .where('organization_id', '=', org)
       .execute();
     return insertLoginSession(tx, id, 1);
   });
@@ -436,21 +437,9 @@ it('preserves an active organization owner while another owner awaits account de
     204,
   );
 
-  expect((await pending.request('POST', '/api/organizations', { name: randomUUID() })).status).toBe(
-    409,
-  );
-  const leave = await owner.request('POST', `/api/organizations/${org.id}/leave`);
-  expect(leave.status).toBe(409);
-  expect(await leave.json()).toMatchObject({ code: 'last_owner' });
   const demote = await pending.request('PATCH', `${members}/${me.id}`, { role: 'member' });
   expect(demote.status).toBe(409);
   expect(await demote.json()).toMatchObject({ code: 'last_owner' });
-  const remove = await pending.request('DELETE', `${members}/${me.id}`);
-  expect(remove.status).toBe(409);
-  expect(await remove.json()).toMatchObject({ code: 'last_owner' });
-
-  // Pending owners can still leave as long as a surviving owner remains.
-  expect((await pending.request('POST', `/api/organizations/${org.id}/leave`)).status).toBe(204);
   await db.updateTable('users').set({ delete_at: due }).where('id', '=', pending.id).execute();
   await worker.sweep();
   expect((await pending.request('GET', '/api/auth/me')).status).toBe(401);
@@ -563,7 +552,7 @@ it('prunes whole terminal sessions and keeps files until their final reference i
   expect(sandboxProvider.removed).toContainEqual({ sandboxId: aged.sandboxId, removeVolume: true });
 });
 
-it('cancels account deletion during grace, erases due accounts and organizations, and anonymizes audit actors', async () => {
+it('cancels account deletion during grace, erases due accounts, and anonymizes audit actors', async () => {
   const { org, project: p, path } = await project();
   const member = await newAccount(org.id);
   const s = await session(p.id, member.id, 'ready');
@@ -624,23 +613,21 @@ it('cancels account deletion during grace, erases due accounts and organizations
     target_id: null,
   });
 
-  await owner.json('PUT', `${path}/deletion`, { confirm: true }, [204]);
-  await db.updateTable('organizations').set({ delete_at: due }).where('id', '=', org.id).execute();
-  await Promise.all([worker.sweep(), worker.sweep()]);
-  expect((await owner.request('GET', path)).status).toBe(404);
-  expect(await db.selectFrom('projects').select('id').where('id', '=', p.id).execute()).toEqual([]);
-  expect(
-    await db
-      .selectFrom('audit_events')
-      .select('actor_kind')
-      .where('organization_id', '=', org.id)
-      .where('action', '=', 'data.deletion.schedule')
-      .execute(),
-  ).toEqual([{ actor_kind: 'anonymous' }]);
-  await waitFor(
-    async () => ((await blobs.get(contributorFile.key)) === null ? true : undefined),
-    'shared bytes removed',
-  );
+  for (const method of ['PUT', 'DELETE']) {
+    expect(
+      (
+        await owner.request(
+          method,
+          `${path}/deletion`,
+          method === 'PUT' ? { confirm: true } : undefined,
+        )
+      ).status,
+    ).toBe(404);
+  }
+  await worker.sweep();
+  expect((await owner.request('GET', path)).status).toBe(200);
+  expect((await owner.request('GET', `/api/projects/${p.id}`)).status).toBe(200);
+  expect(await blobs.get(contributorFile.key)).toEqual(bytes);
 });
 
 it('backfills historical attachment references from commands and persisted events during migration', async () => {

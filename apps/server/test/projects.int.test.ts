@@ -1,4 +1,3 @@
-import { addOwner } from '../src/organizations/organization-store.js';
 // Projects, session metadata, the board and the project stream, through the
 // HTTP API against a real Postgres.
 import { randomUUID } from 'node:crypto';
@@ -69,19 +68,6 @@ beforeAll(async () => {
       password_hash: await hashPassword('second-user-password'),
     })
     .execute();
-  await db.transaction().execute(async (tx) => {
-    const user = await tx
-      .selectFrom('users')
-      .select('id')
-      .where('email', '=', 'second@example.com')
-      .executeTakeFirstOrThrow();
-    const id = randomUUID();
-    await tx
-      .insertInto('organizations')
-      .values({ id, name: 'Second organization', slug: 'second' })
-      .execute();
-    await addOwner(tx, id, user.id);
-  });
   other = new ApiClient(server.url);
   expect((await other.login('second@example.com', 'second-user-password')).status).toBe(200);
 });
@@ -384,16 +370,11 @@ describe('sessions in projects', () => {
     expect(response.status).toBe(400);
   });
 
-  it('refuses unknown, foreign and archived projects, and foreign parents', async () => {
+  it('refuses unknown and archived projects and foreign personal parents', async () => {
     const project = await createProject();
-    const foreign = await other.json<Project>('POST', '/api/projects', {
-      name: 'theirs',
-      repoUrl: REPO,
-    });
     const statusOf = async (body: Partial<CreateSessionRequest>) =>
       (await api.request('POST', '/api/sessions', { name: 'x', ...body })).status;
     expect(await statusOf({ projectId: randomUUID() })).toBe(404);
-    expect(await statusOf({ projectId: foreign.id })).toBe(404);
     expect(await statusOf({ projectId: project.id, parentSessionId: randomUUID() })).toBe(404);
     const theirSession = await other.json<SessionDetail>('POST', '/api/sessions', { name: 'x' });
     expect(await statusOf({ parentSessionId: theirSession.id })).toBe(404);
@@ -722,9 +703,8 @@ describe('project stream', () => {
     expect(sessionFrames(stream, inProject.id)).toEqual([]);
   });
 
-  it('is not served for another user project, and ends at logout', async () => {
+  it('requires authentication and ends at logout', async () => {
     const project = await createProject();
-    expect((await other.request('GET', `/api/projects/${project.id}/stream`)).status).toBe(404);
     const anonymous = new ApiClient(server.url);
     expect((await anonymous.request('GET', '/api/projects/none/stream')).status).toBe(401);
 
@@ -737,25 +717,22 @@ describe('project stream', () => {
 });
 
 describe('ownership', () => {
-  it('never shows another user project or its sessions', async () => {
+  it('shares projects across members and restricts project settings to admins', async () => {
     const project = await createProject();
     const session = await createSession({ projectId: project.id });
-    const routes: [string, string, unknown?][] = [
-      ['GET', `/api/projects/${project.id}`],
-      ['PATCH', `/api/projects/${project.id}`, { name: 'stolen' }],
-      ['GET', `/api/projects/${project.id}/board`],
-      ['GET', `/api/projects/${project.id}/stream`],
-      ['GET', `/api/sessions?projectId=${project.id}`],
-      ['PATCH', `/api/sessions/${session.id}`, { title: 'stolen' }],
-    ];
-    for (const [method, path, body] of routes) {
-      expect((await other.request(method, path, body)).status, `${method} ${path}`).toBe(404);
-    }
-    const theirs = await other.json<Project[]>('GET', '/api/projects');
-    expect(theirs.map((p) => p.id)).not.toContain(project.id);
-    const theirSessions = await other.json<SessionSummary[]>('GET', '/api/sessions?projectId=none');
-    expect(theirSessions.map((s) => s.id)).not.toContain(session.id);
-    expect((await api.json<Project>('GET', `/api/projects/${project.id}`)).name).toBe(project.name);
-    expect((await api.json<SessionDetail>('GET', `/api/sessions/${session.id}`)).title).toBeNull();
+    expect(await other.json('GET', `/api/projects/${project.id}`)).toMatchObject({
+      id: project.id,
+    });
+    expect(await other.json('GET', `/api/projects/${project.id}/board`)).toBeDefined();
+    expect(await other.json('GET', `/api/sessions?projectId=${project.id}`)).toMatchObject([
+      { id: session.id },
+    ]);
+    expect(
+      (await other.request('PATCH', `/api/projects/${project.id}`, { name: 'stolen' })).status,
+    ).toBe(403);
+    const projects = await other.json<Project[]>('GET', '/api/projects');
+    expect(projects.map((p) => p.id)).toContain(project.id);
+    const personal = await other.json<SessionSummary[]>('GET', '/api/sessions?projectId=none');
+    expect(personal.map((s) => s.id)).not.toContain(session.id);
   });
 });

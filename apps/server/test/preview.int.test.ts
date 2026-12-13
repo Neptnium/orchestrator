@@ -232,15 +232,16 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
   expect((await api.request('POST', `${path}/grants`, { port: 9222 })).status).toBe(404);
 
   const other = new ApiClient(b.url);
-  const { id, headers: otherHeaders } = await previewLogin('outside@example.com');
-  expect((await other.request('GET', `${path}/ports`, undefined, otherHeaders)).status).toBe(404);
-  expect((await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders)).status).toBe(
-    404,
-  );
+  const { id, headers: otherHeaders } = await previewLogin('public-preview@example.com');
+  const memberPorts = await other.request('GET', `${path}/ports`, undefined, otherHeaders);
+  expect(memberPorts.status).toBe(200);
+  expect(await memberPorts.json()).toEqual({ ports: [PORT] });
 
   await databaseConnection
-    .insertInto('organization_members')
-    .values({ organization_id: organizationId, user_id: id, role: 'viewer' })
+    .updateTable('organization_members')
+    .set({ role: 'viewer' })
+    .where('organization_id', '=', organizationId)
+    .where('user_id', '=', id)
     .execute();
   expect((await other.request('GET', `${path}/ports`, undefined, otherHeaders)).status).toBe(200);
   expect((await other.request('POST', `${path}/grants`, { port: PORT }, otherHeaders)).status).toBe(
@@ -349,14 +350,12 @@ it('keeps grants private, short-lived, single-use and bound to the port, origin 
 
 it('requires private project access for discovery, issuance, redemption and cookie use', async () => {
   const { id, headers } = await previewLogin('private-preview@example.com');
-  await databaseConnection
-    .insertInto('organization_members')
-    .values({ organization_id: organizationId, user_id: id, role: 'member' })
-    .execute();
   const member = new ApiClient(b.url);
   const projectAccess = `/api/projects/${projectId}/access`;
   await api.json('PATCH', projectAccess, { visibility: 'private' });
   try {
+    expect((await member.request('GET', `${path}/ports`)).status).toBe(401);
+    expect((await member.request('POST', `${path}/grants`, { port: PORT })).status).toBe(401);
     const ports = () => member.request('GET', `${path}/ports`, undefined, headers);
     const grant = () => member.request('POST', `${path}/grants`, { port: PORT }, headers);
     expect((await ports()).status).toBe(404);
@@ -378,6 +377,7 @@ it('requires private project access for discovery, issuance, redemption and cook
     expect((await grant()).status).toBe(404);
     expect((await previewRequest(a, pending, pending.pathname + pending.search)).status).toBe(401);
     expect((await previewRequest(b, address, '/', { cookie })).status).toBe(401);
+    expect((await previewRequest(b, address, '/')).status).toBe(401);
   } finally {
     await api.json('PATCH', projectAccess, { visibility: 'public', memberIds: [] });
   }

@@ -57,6 +57,56 @@ replacing the next one. Once a new migration commits, a previously serving old
 replica can keep running, but a fresh process of that version will refuse to
 start. Plan enough capacity to finish the rollout on the new version.
 
+## Upgrading to one organization per deployment
+
+Schedule a maintenance window, stop all old server replicas, and take a
+[pre-upgrade backup](#back-up-first) before starting the new version. The
+server consolidates organizations during startup. To recover the previous
+organization data, restore the backup with the previous release as described
+in [Downgrade and recovery](#downgrade-and-recovery).
+
+Before merging several organizations, review the SAML providers scoped to
+the oldest organization. After consolidation, a retained scoped provider can
+link and sign in any enabled account other than an instance administrator,
+including owners from the other organizations. SAML domain allowlists apply
+to new account provisioning. Remove any scoped provider you would only trust
+to authenticate members of the original organization. The migration logs the
+IDs of the retained scoped providers and the number of newly enrolled accounts.
+
+- The oldest organization survives. If creation times match, the lowest UUID
+  wins. Projects and their data move with their existing IDs. Each account
+  keeps its highest organization role, and accounts without a membership
+  receive the member role. The surviving organization's policy applies to
+  moved projects. Private project memberships and project budgets move with
+  the projects, and usage totals are combined. The surviving organization
+  keeps its retention policy. Any scheduled organization erasure is cleared.
+- The migration discards organization-level configuration from the other
+  organizations, including invitations, SSO and SCIM configuration,
+  organization tokens, repository grants, webhooks, shared variables, exports,
+  and organization and member budget limits. The startup log lists the
+  surviving organization ID, the IDs and affected row counts of discarded
+  organizations, and any scheduled erasure deadlines for those organizations.
+  Recreate any configuration you still need in the surviving organization.
+  Personal access tokens and project webhooks stay attached to their account
+  or project.
+- Review the startup log for project IDs and variable names whose secret
+  references were removed. External references use an organization-specific
+  provider namespace. Moved projects get unset entries for those references
+  and formerly inherited variables so a same-named variable in the surviving
+  organization cannot take their place. Reconfigure the variables you want
+  the moved projects to use.
+- Review repository grants for moved projects. Credential issuance records
+  move with the projects so later grant removals can revoke matching tokens.
+  During the maintenance window, revoke unexpired GitLab tokens covered only
+  by discarded grants at GitLab. They remain valid until revocation or expiry.
+
+Use **Organization** settings to edit the name and manage members, roles,
+and invitations. API clients can read the deployment organization ID from
+`GET /api/auth/me` and use it in existing organization-scoped routes. Remove
+client calls that create, delete, switch, or leave organizations. Account
+erasure, retention and exports remain available. Removing all organization
+data requires removing the deployment.
+
 ## Sessions on older sandbox images
 
 Changing a configured image selects it for new sandboxes. Existing Docker

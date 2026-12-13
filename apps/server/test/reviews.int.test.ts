@@ -1145,7 +1145,7 @@ it('auto-reviews a ready or new head only once and cancels superseded, closed an
   });
 });
 
-it('scopes every review route and stream to the worker or reviewer owner', async () => {
+it('allows organization viewers to read review history without changing it', async () => {
   const worker = await newWorker();
   const run = await request(worker);
   const other = new ApiClient(server.url);
@@ -1160,18 +1160,25 @@ it('scopes every review route and stream to the worker or reviewer owner', async
     })
     .execute();
   expect((await other.login(email, password)).status).toBe(200);
-  const routes: [string, string, unknown?][] = [
-    ['GET', requestPath(worker.id)],
-    ['GET', requestPath(run.reviewerSessionId!)],
+  const user = await db()
+    .selectFrom('users')
+    .select('id')
+    .where('email', '=', email)
+    .executeTakeFirstOrThrow();
+  await db()
+    .updateTable('organization_members')
+    .set({ role: 'viewer' })
+    .where('user_id', '=', user.id)
+    .execute();
+  expect(await other.json('GET', requestPath(worker.id))).toBeDefined();
+  const writes: [string, string, unknown?][] = [
     ['POST', requestPath(worker.id), {}],
     ['POST', runPath(run, '/cancel')],
     ['POST', runPath(run, '/deliver')],
     ['PATCH', runPath(run), { archived: true }],
-    ['GET', `/api/sessions/${worker.id}/stream`],
-    ['GET', `/api/sessions/${run.reviewerSessionId!}/stream`],
   ];
-  for (const [method, path, body] of routes) {
-    expect((await other.request(method, path, body)).status).toBe(404);
+  for (const [method, path, body] of writes) {
+    expect((await other.request(method, path, body)).status, `${method} ${path}`).toBe(403);
   }
   expect(await history(worker.id)).toEqual([run]);
 });

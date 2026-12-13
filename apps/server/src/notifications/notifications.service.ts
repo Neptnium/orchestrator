@@ -92,6 +92,7 @@ export class NotificationsService {
     const insert = async (writing: Tx) => {
       const session = await writing
         .selectFrom('sessions as session')
+        .innerJoin('users as owner', 'owner.id', 'session.owner_id')
         .leftJoin('projects as project', 'project.id', 'session.project_id')
         .select([
           'session.id',
@@ -102,6 +103,7 @@ export class NotificationsService {
           'project.name as project_name',
         ])
         .where('session.id', '=', input.sessionId)
+        .where('owner.disabled_at', 'is', null)
         .where((eb) =>
           projectReferenceMembership(eb.ref('session.owner_id'), eb.ref('session.project_id')),
         )

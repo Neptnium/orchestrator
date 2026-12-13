@@ -246,14 +246,12 @@ describe('script events', () => {
     // A seq that is not a tool or script output is 404.
     const none = await test.api.request('GET', `/api/sessions/${session.id}/events/1/output`);
     expect(none.status).toBe(404);
-    expect(
-      (
-        await test.other.request(
-          'GET',
-          `/api/sessions/${session.id}/events/${String(done.seq)}/output`,
-        )
-      ).status,
-    ).toBe(404);
+    const memberResponse = await test.other.request(
+      'GET',
+      `/api/sessions/${session.id}/events/${String(done.seq)}/output`,
+    );
+    expect(memberResponse.status).toBe(200);
+    expect(await memberResponse.text()).toBe(long);
   });
 
   it('closes the connection of a runner that supplies a blob key', async () => {

@@ -18,7 +18,6 @@ import { SamlService } from '../src/sso/saml.service.js';
 // Operational writes and transient handshakes do not change security configuration.
 // These exact route keys are checked against the registered controllers.
 const exceptions: Readonly<Record<string, string>> = {
-  'PUT /api/auth/me/organization': 'Selects a view of an existing membership.',
   'POST /api/auth/saml/:slug/start':
     'Creates only an expiring SAML request; the callback audits sign-in.',
   'POST /api/auth/sso/:slug/start':
@@ -147,11 +146,8 @@ const delegated = new Map<string, AuditDelegate>([
   ['PUT /api/scim/v2/:id/:kind/:resourceId', scimWrite],
   ['PATCH /api/scim/v2/:id/:kind/:resourceId', scimWrite],
   ['DELETE /api/scim/v2/:id/:kind/:resourceId', scimWrite],
-  ['DELETE /api/organizations/:id', deletion],
   ['PUT /api/auth/me/data/deletion', deletion],
   ['DELETE /api/auth/me/data/deletion', deletion],
-  ['PUT /api/organizations/:id/data/deletion', deletion],
-  ['DELETE /api/organizations/:id/data/deletion', deletion],
   [
     'PUT /api/organizations/:id/data/retention',
     { call: 'this.settings.update(', target: LifecycleSettings.prototype, method: 'update' },

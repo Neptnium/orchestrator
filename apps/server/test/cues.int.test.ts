@@ -143,10 +143,10 @@ describe('the Cues tab', () => {
     );
   });
 
-  it("answers 404 for another user's project and cues", async () => {
+  it('allows member reads and requires an admin to manage cues', async () => {
     const project = await createProject(test.api);
     const mine = await cue(project, { name: 'Mine', kind: 'prompt', body: 'x' });
-    expect((await test.other.request('GET', `/api/projects/${project.id}/cues`)).status).toBe(404);
+    expect((await test.other.request('GET', `/api/projects/${project.id}/cues`)).status).toBe(200);
     expect(
       (
         await test.other.request('POST', `/api/projects/${project.id}/cues`, {
@@ -155,11 +155,11 @@ describe('the Cues tab', () => {
           body: 'x',
         })
       ).status,
-    ).toBe(404);
+    ).toBe(403);
     expect((await test.other.request('PATCH', `/api/cues/${mine.id}`, { name: 'x' })).status).toBe(
-      404,
+      403,
     );
-    expect((await test.other.request('DELETE', `/api/cues/${mine.id}`)).status).toBe(404);
+    expect((await test.other.request('DELETE', `/api/cues/${mine.id}`)).status).toBe(403);
   });
 });
 
@@ -318,8 +318,7 @@ describe('running a cue', () => {
     const chat = await createSession(test.api, {});
     expect((await run(chat, foreign.id)).status).toBe(404);
     expect(
-      (await test.other.request('POST', `/api/sessions/${target.id}/cues/${foreign.id}/run`))
-        .status,
+      (await test.other.request('POST', `/api/sessions/${chat.id}/cues/${foreign.id}/run`)).status,
     ).toBe(404);
     expect(
       (await test.api.request('POST', `/api/sessions/${target.id}/scripts/${foreign.id}/stop`))

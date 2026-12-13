@@ -22,6 +22,7 @@ import {
 import type { Request, Response } from 'express';
 import { BodylessMutation, CurrentUser, Public, RawMutation } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { selectedOrganization } from '../organizations/organization-access.js';
 import { ArtifactsService } from './artifacts.service.js';
 
 /** Runner artifact upload and owner-scoped artifact routes. */
@@ -75,7 +76,7 @@ export class ArtifactsController {
     return this.artifacts.list(
       user.id,
       parseInput(ArtifactListQuerySchema, query),
-      user.currentOrganization?.id,
+      selectedOrganization(user),
     );
   }
 

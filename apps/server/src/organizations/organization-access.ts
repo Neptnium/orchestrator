@@ -23,8 +23,6 @@ const messages: Record<OrganizationErrorCode, string> = {
   role_required: 'An organization role is required',
   instance_admin_required: 'Instance admin access is required',
   last_owner: 'The organization must have an owner',
-  slug_taken: 'The organization slug is taken',
-  organization_not_empty: 'The organization still owns projects',
   already_member: 'The account is already a member',
   account_exists: 'The account already exists',
   invitation_not_found: 'Invitation not found',
@@ -100,10 +98,12 @@ export async function organizationActor(
         .onRef('membership.organization_id', '=', 'organizations.id')
         .on('membership.user_id', '=', user.id),
     )
-    .select('membership.role')
+    .leftJoin('users as account', 'account.id', 'membership.user_id')
+    .select(['membership.role', 'account.disabled_at'])
     .where('organizations.id', '=', resourceId(organizationId))
     .executeTakeFirst();
   if (row === undefined) throw organizationError('not_found');
+  if (row.disabled_at !== null) return { instanceAdmin: false, role: null };
   return { instanceAdmin: user.admin === true, role: row.role };
 }
 
@@ -176,17 +176,20 @@ export function resourceId(value: unknown): string {
 }
 
 /**
- * Organization selected for a list. A null result has no project content.
+ * Resolves the deployment organization and checks an optional explicit scope.
  *
- * @param user - Caller with a current organization, if selected.
+ * @param user - Caller with the deployment organization.
  * @param explicit - Organization id supplied by the request.
- * @returns The organization id in scope, or null.
+ * @returns The organization id in scope, or null for a caller without organization context.
+ * @throws HttpException when the explicit id does not match the deployment organization.
  */
 export function selectedOrganization(
   user: Pick<Me, 'currentOrganization'>,
   explicit?: string,
 ): string | null {
-  return explicit ?? user.currentOrganization?.id ?? null;
+  const id = user.currentOrganization?.id ?? null;
+  if (explicit !== undefined && resourceId(explicit) !== id) throw organizationError('not_found');
+  return id;
 }
 
 function filterId(value: unknown): string | undefined {
@@ -229,7 +232,12 @@ export class OrganizationAccess {
     const queryOrganization = req.query['organizationId'];
     switch (resolver) {
       case 'organization':
-        return this.checkOrganization(user, resourceId(id), action);
+        return this.checkOrganization(
+          user,
+          selectedOrganization(user, resourceId(id)),
+          action,
+          true,
+        );
       case 'organization_body':
         return this.checkOrganization(
           user,
@@ -244,8 +252,9 @@ export class OrganizationAccess {
           action,
         );
       case 'audit_filter': {
-        const organization = selectedOrganization(user, filterId(queryOrganization));
+        const filter = filterId(queryOrganization);
         if (user.admin) return;
+        const organization = selectedOrganization(user, filter);
         if (
           organization === null ||
           !isAllowed(await organizationActor(this.db, organization, user), action)

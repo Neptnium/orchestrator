@@ -19,16 +19,6 @@ export const team: OrganizationSummary = {
   createdAt: fixtureTime(0),
 };
 
-/** Second membership used when switching or leaving. */
-export const secondTeam: OrganizationSummary = {
-  ...team,
-  id: fixtureId(24, 2),
-  name: 'Research Lab',
-  slug: 'research-lab',
-  role: 'viewer',
-  memberCount: 1,
-};
-
 /** Invitation page's synthetic token, never issued by a running server. */
 export const sampleInvitationToken = 'a'.repeat(43);
 
