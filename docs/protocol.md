@@ -1849,6 +1849,23 @@ admin lets one organization use one connection for some repositories.
   grant. They clone public repositories only, and have no pull request.
 - An organization admin can create a project for any repository URL; until
   a grant covers it, no connection serves it.
+- **Identity**: a grant is bound to the identity its connection had when
+  it was made (`sourceControlConnectionIdentity`: provider, repository
+  host, App or application id), not only to the connection id. The
+  environment's `ORCH_GITHUB_*` App keeps one id whatever it is configured
+  to and has no row to delete, so when the configuration names another App
+  or host its grants become `stale`: they cover nothing (an exact grant
+  never carries over to a same-path repository of the new App or host),
+  the list shows them with `stale: true`, and the instance admin makes them
+  again.
+- **Settlement**: a credential is handed out only after a last grant check
+  in the transaction that records it: the server locks a covering grant
+  (`FOR SHARE`) and records the token under it. Deleting a grant locks it
+  (`FOR UPDATE`) and queues the revocation of the tokens recorded under it
+  that no remaining grant covers. A token minted while its last covering
+  grant is being deleted is therefore either recorded first and revoked by
+  the deletion, or settles after it, finds no grant, is recorded for
+  revocation and is withheld from the sandbox (`not_configured`).
 
 | Method and path                                | Body                           | Response                                                                                                 |
 | ---------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------- |
@@ -1857,10 +1874,9 @@ admin lets one organization use one connection for some repositories.
 | `DELETE /api/instance/repository-grants/:id`   |                                | 204; the connection stops serving the organization's matching projects at their next use                 |
 
 At most 200 grants per organization (`MAX_REPOSITORY_GRANTS`). Deleting a
-connection or an organization deletes its grants. A grant revoked while a
-session runs stops new credentials at once; a sandbox token already
-issued is revoked as when a connection is removed ("Removing a
-connection").
+connection or an organization deletes its grants. Revoking a grant stops
+new credentials at once, and the tokens recorded under it are revoked as
+when a connection is removed ("Removing a connection").
 
 ### Which organization a route acts in
 
@@ -2043,14 +2059,22 @@ organizations starts:
    still decides who may reach it). No access check reads a project's
    `owner_id` any more.
 7. Create `repository_grants` (`id`, `organization_id`, `connection_id`,
-   `pattern`, `created_by` nullable, `created_at`; unique on organization,
-   connection and pattern; deleted with their organization or connection).
-   For every existing project whose repository a connection serves today
-   (the head of `rankSourceControlConnections`), give the default
-   organization an exact grant (`<namespace>/<name>`) on that connection,
-   so existing projects keep their credentials and pull requests and
-   nothing wider is granted. Behaviour change: sessions without a project
-   no longer get a repository credential (public clones only).
+   `connection_identity`, `pattern`, `created_by` nullable, `created_at`;
+   unique on organization, connection and pattern; deleted with their
+   organization or connection), and record the grant on each credential
+   issuance row.
+8. Seed the default organization's grants. The environment's App is
+   configuration, not a row, so the server does this on its first start
+   after the migration, once (a marker row records it), not in SQL: for
+   every existing project, an exact grant (`<namespace>/<name>`) on every
+   connection `rankSourceControlConnections` lists for its repository (the
+   whole ranked list, not only its head: today the server moves on to the
+   next connection when the first says it is not installed on the
+   repository, and that fallback must keep working), bound to each
+   connection's current identity. Existing projects keep their credentials
+   and pull requests, and nothing wider than their own repositories is
+   granted. Behaviour change: sessions without a project no longer get a
+   repository credential (public clones only).
 
 A new instance has no account when the migration runs, so step 4 creates
 nothing. The first-run setup and the `ORCH_ADMIN_EMAIL` seed then create

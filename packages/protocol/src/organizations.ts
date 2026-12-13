@@ -558,11 +558,23 @@ export const RepositoryGrantPatternSchema = z
  * covered too before any credential is minted or any action taken
  * ({@link isRepositoryGranted}). A session without a project never uses a
  * connection.
+ *
+ * A grant is bound to the connection's identity when it is made
+ * ({@link sourceControlConnectionIdentity}: provider, repository host, App
+ * or application), not only to its id: the environment's `ORCH_GITHUB_*`
+ * App keeps one id whatever it is configured to, so a grant made for one
+ * App must not carry over to another App, or another host, with the same
+ * paths. A grant whose identity is not the connection's current one is
+ * `stale`: it covers nothing until the instance admin makes it again.
  */
 export const RepositoryGrantSchema = z.object({
   id: IdSchema,
   organizationId: IdSchema,
   connectionId: IdSchema,
+  /** The connection's identity when the grant was made ({@link sourceControlConnectionIdentity}). */
+  connectionIdentity: z.string(),
+  /** True when the connection's identity changed since: the grant covers nothing. */
+  stale: z.boolean(),
   pattern: z.string(),
   /** Email of the instance admin who created it, null once that account is gone. */
   createdBy: z.string().nullable(),
@@ -597,6 +609,41 @@ export const CreateRepositoryGrantRequestSchema = z.object({
 
 /** Body of `POST /api/instance/repository-grants`. */
 export type CreateRepositoryGrantRequest = z.input<typeof CreateRepositoryGrantRequestSchema>;
+
+/**
+ * Builds the identity of a source control connection that a repository
+ * grant is bound to.
+ *
+ * @remarks
+ * `appId` is the GitHub App's id, or the GitLab application's id (its
+ * client id). None of the three is secret. The environment's App gets a new
+ * identity when `ORCH_GITHUB_*` names another App or host, which makes its
+ * grants stale.
+ *
+ * @param input - The connection's provider, repository host and App or application id.
+ * @returns `<provider>:<host, lower-cased>:<appId>`.
+ */
+export function sourceControlConnectionIdentity(input: {
+  provider: string;
+  repositoryHost: string;
+  appId: string;
+}): string {
+  return `${input.provider}:${input.repositoryHost.toLowerCase()}:${input.appId}`;
+}
+
+/** What a grant check needs of a grant: its connection, that connection's identity then, and its pattern. */
+export type RepositoryGrantRule = Pick<
+  RepositoryGrant,
+  'connectionId' | 'connectionIdentity' | 'pattern'
+>;
+
+/** A connection as the grant checks see it: its id and current identity. */
+export interface GrantableConnection {
+  /** Connection id. */
+  readonly id: string;
+  /** Its current identity ({@link sourceControlConnectionIdentity}). */
+  readonly identity: string;
+}
 
 /**
  * Tells whether a grant pattern covers a repository.
@@ -634,19 +681,31 @@ export function repositoryGrantCovers(
  * served it (`not_configured`), and the server logs the connection and
  * both paths.
  *
- * @param grants - The organization's grants (connection and pattern).
- * @param connectionId - The connection that would act.
+ * A credential is handed out only after a last check, when it is settled:
+ * in the transaction that records it, the server locks a covering grant
+ * (`FOR SHARE`) and records the token under it; deleting a grant locks it
+ * (`FOR UPDATE`) and queues the revocation of the tokens recorded under it.
+ * So a token minted while its last covering grant is being deleted is
+ * either recorded first, and revoked by the deletion, or settles after it,
+ * finds no grant, is recorded for revocation and withheld from the
+ * sandbox (`not_configured`).
+ *
+ * @param grants - The organization's grants.
+ * @param connection - The connection that would act, with its current identity.
  * @param repository - The canonical repository the provider resolved.
- * @returns True when a grant on that connection covers it.
+ * @returns True when a grant on that connection, made for its current
+ *   identity, covers it.
  */
 export function isRepositoryGranted(
-  grants: readonly Pick<RepositoryGrant, 'connectionId' | 'pattern'>[],
-  connectionId: string,
+  grants: readonly RepositoryGrantRule[],
+  connection: GrantableConnection,
   repository: SourceControlRepository,
 ): boolean {
   return grants.some(
     (grant) =>
-      grant.connectionId === connectionId && repositoryGrantCovers(grant.pattern, repository),
+      grant.connectionId === connection.id &&
+      grant.connectionIdentity === connection.identity &&
+      repositoryGrantCovers(grant.pattern, repository),
   );
 }
 
@@ -677,17 +736,15 @@ export function repositoryFromPath(path: string): SourceControlRepository | null
  * without a project passes no grant and so gets none: it clones without a
  * credential (public repositories only) and has no pull request.
  *
- * @param matches - Ranked matches, best first.
- * @param grants - The organization's grants (connection and pattern).
+ * @param matches - Ranked matches, best first; each connection carries its current identity.
+ * @param grants - The organization's grants.
  * @returns The matches some grant covers, in the same order.
  */
-export function grantedSourceControlMatches<T extends SourceControlCandidate>(
+export function grantedSourceControlMatches<T extends SourceControlCandidate & GrantableConnection>(
   matches: readonly SourceControlMatch<T>[],
-  grants: readonly Pick<RepositoryGrant, 'connectionId' | 'pattern'>[],
+  grants: readonly RepositoryGrantRule[],
 ): SourceControlMatch<T>[] {
-  return matches.filter((match) =>
-    isRepositoryGranted(grants, match.connection.id, match.repository),
-  );
+  return matches.filter((match) => isRepositoryGranted(grants, match.connection, match.repository));
 }
 
 /*

@@ -21,6 +21,8 @@ import {
   rankSourceControlConnections,
   repositoryGrantCovers,
   RepositoryGrantPatternSchema,
+  type GrantableConnection,
+  sourceControlConnectionIdentity,
   type SourceControlCandidate,
   DEFAULT_INVITATION_TTL_HOURS,
   DEFAULT_ORGANIZATION_NAME,
@@ -567,7 +569,22 @@ describe('members and invitations', () => {
 
 describe('repository grants', () => {
   const GITHUB = 'https://github.com';
-  const candidate = (id: string, createdAt: string): SourceControlCandidate => ({
+  const identityOf = (id: string) =>
+    sourceControlConnectionIdentity({
+      provider: 'github',
+      repositoryHost: 'github.com',
+      appId: id === ID ? '101' : '202',
+    });
+  const grant = (connectionId: string, pattern: string) => ({
+    connectionId,
+    connectionIdentity: identityOf(connectionId),
+    pattern,
+  });
+  const candidate = (
+    id: string,
+    createdAt: string,
+  ): SourceControlCandidate & GrantableConnection => ({
+    identity: identityOf(id),
     id,
     provider: 'github',
     source: 'settings',
@@ -631,30 +648,25 @@ describe('repository grants', () => {
     expect(grantedSourceControlMatches(ranked, [])).toEqual([]);
     // A grant on the second connection only: the first one never serves the repository.
     expect(
-      grantedSourceControlMatches(ranked, [{ connectionId: OTHER_ID, pattern: 'acme/*' }]).map(
+      grantedSourceControlMatches(ranked, [grant(OTHER_ID, 'acme/*')]).map(
         (match) => match.connection.id,
       ),
     ).toEqual([OTHER_ID]);
     // A grant for another repository, or the right repository on another connection: nothing.
+    expect(grantedSourceControlMatches(ranked, [grant(ID, 'acme/web')])).toEqual([]);
     expect(
-      grantedSourceControlMatches(ranked, [{ connectionId: ID, pattern: 'acme/web' }]),
-    ).toEqual([]);
-    expect(
-      grantedSourceControlMatches(ranked, [
-        { connectionId: '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61', pattern: '*' },
-      ]),
+      grantedSourceControlMatches(ranked, [grant('0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2e61', '*')]),
     ).toEqual([]);
     // Order is kept.
     expect(
-      grantedSourceControlMatches(ranked, [
-        { connectionId: OTHER_ID, pattern: '*' },
-        { connectionId: ID, pattern: 'acme/api' },
-      ]).map((match) => match.connection.id),
+      grantedSourceControlMatches(ranked, [grant(OTHER_ID, '*'), grant(ID, 'acme/api')]).map(
+        (match) => match.connection.id,
+      ),
     ).toEqual([ID, OTHER_ID]);
   });
 
   it('authorizes the repository the provider resolved, not only the path the URL names', () => {
-    const grants = [{ connectionId: ID, pattern: 'acme/*' }];
+    const grants = [grant(ID, 'acme/*')];
     // The URL names acme/api: the connection is picked.
     expect(grantedSourceControlMatches(ranked, grants).map((match) => match.connection.id)).toEqual(
       [ID],
@@ -662,10 +674,48 @@ describe('repository grants', () => {
     // The provider follows a move to other/api: no credential, no action.
     const moved = repositoryFromPath('other/api');
     expect(moved).toEqual({ owner: 'other', name: 'api' });
-    expect(isRepositoryGranted(grants, ID, moved!)).toBe(false);
-    expect(isRepositoryGranted(grants, ID, repositoryFromPath('Acme/tools/cli')!)).toBe(true);
-    expect(isRepositoryGranted(grants, OTHER_ID, repositoryFromPath('acme/api')!)).toBe(false);
-    expect(isRepositoryGranted([], ID, repositoryFromPath('acme/api')!)).toBe(false);
+    expect(isRepositoryGranted(grants, connections[0]!, moved!)).toBe(false);
+    expect(
+      isRepositoryGranted(grants, connections[0]!, repositoryFromPath('Acme/tools/cli')!),
+    ).toBe(true);
+    expect(isRepositoryGranted(grants, connections[1]!, repositoryFromPath('acme/api')!)).toBe(
+      false,
+    );
+    expect(isRepositoryGranted([], connections[0]!, repositoryFromPath('acme/api')!)).toBe(false);
+  });
+
+  it('stops a grant when its connection changes identity', () => {
+    const grants = [grant(ID, '*')];
+    const api = { owner: 'acme', name: 'api' };
+    expect(isRepositoryGranted(grants, connections[0]!, api)).toBe(true);
+    // The environment's App keeps its id but now names another App, or another host.
+    for (const identity of [
+      sourceControlConnectionIdentity({
+        provider: 'github',
+        repositoryHost: 'github.com',
+        appId: '999',
+      }),
+      sourceControlConnectionIdentity({
+        provider: 'github',
+        repositoryHost: 'ghe.example.com',
+        appId: '101',
+      }),
+    ]) {
+      expect(isRepositoryGranted(grants, { id: ID, identity }, api)).toBe(false);
+      expect(
+        grantedSourceControlMatches(
+          ranked.map((match) => ({ ...match, connection: { ...match.connection, identity } })),
+          grants,
+        ),
+      ).toEqual([]);
+    }
+    expect(
+      sourceControlConnectionIdentity({
+        provider: 'github',
+        repositoryHost: 'GitHub.com',
+        appId: '1',
+      }),
+    ).toBe('github:github.com:1');
   });
 
   it.each([
