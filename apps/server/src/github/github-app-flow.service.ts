@@ -464,11 +464,13 @@ export class GitHubAppFlowService {
   ): Promise<BrowserAnswer> {
     const connectionId = IdSchema.safeParse(id);
     if (!connectionId.success) return this.redirect(publicOrigin, {});
-    const connection = connectionId.data;
-    const record = await this.registry.connection(connection);
+    const record = await this.registry.connection(connectionId.data);
     if (record?.provider !== 'github' || record.source !== 'settings') {
       return this.redirect(publicOrigin, {});
     }
+    // The stored id, not the path's spelling (a UUID in any case finds the
+    // same row): one audit target and one once-per-window key per connection.
+    const connection = record.id;
     const recordInstall = (
       outcome: 'success' | 'denied' | 'failure',
       result: string,

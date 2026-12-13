@@ -8,6 +8,7 @@ import {
   type AuditOutcome,
   type AuditTargetKind,
   cutToLength,
+  IdSchema,
   isSecretAuditMetadataKey,
   MAX_AUDIT_METADATA_KEYS,
   MAX_AUDIT_METADATA_LIST_LENGTH,
@@ -242,6 +243,21 @@ export function toAuditEvent(row: Selectable<AuditEventsTable>): AuditEvent {
   };
 }
 
+/**
+ * The stored form of a target id: a UUID in lower case, as Postgres writes
+ * it (a path may spell it in capitals and still name the same row), so an
+ * exact-match filter finds every event of the target; any other id
+ * redacted and cut.
+ *
+ * @param id - The call site's target id.
+ * @returns The stored id, or null.
+ */
+function targetIdOf(id: string | null): string | null {
+  if (id === null || id === '') return null;
+  if (IdSchema.safeParse(id).success) return id.toLowerCase();
+  return cutToLength(secrets.redact(id), MAX_AUDIT_TARGET_ID_LENGTH);
+}
+
 /** The stored columns of an entry. */
 type AuditRow = Omit<Selectable<AuditEventsTable>, 'id' | 'occurred_at' | 'metadata'> & {
   metadata: string;
@@ -265,10 +281,7 @@ function rowOf(entry: AuditEntry): AuditRow {
       actor.kind === 'user' && actor.label != null ? cutToLength(actor.label, 320) : null,
     action: entry.action,
     target_kind: entry.target.kind,
-    target_id:
-      entry.target.id === null || entry.target.id === ''
-        ? null
-        : cutToLength(secrets.redact(entry.target.id), MAX_AUDIT_TARGET_ID_LENGTH),
+    target_id: targetIdOf(entry.target.id),
     outcome: entry.outcome,
     ip: entry.origin?.ip ?? null,
     user_agent: entry.origin?.userAgent ?? null,

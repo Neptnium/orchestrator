@@ -587,14 +587,16 @@ describe('creating and installing the App', () => {
     // The setup URL is public and the connection id is known to project
     // owners: a repeated refusal is recorded once a minute per address.
     await browse(`${gitHubAppSetupPath(id)}?installation_id=43`, null);
+    // The same connection spelled in capitals is the same connection.
+    await browse(`${gitHubAppSetupPath(id.toUpperCase())}?installation_id=44`, null);
     const denied = await db
       .selectFrom('audit_events')
-      .select('id')
+      .select('target_id')
       .where('action', '=', 'source_control.connection_install')
-      .where('target_id', '=', id)
       .where('outcome', '=', 'denied')
+      .where(sql<boolean>`lower(target_id) = ${id}`)
       .execute();
-    expect(denied).toHaveLength(1);
+    expect(denied).toEqual([{ target_id: id }]);
     expect(fake.requestsTo('GET', /^\/app\/installations$/)).toHaveLength(reads);
     // An unknown connection: the settings page, nothing more.
     expect(settingsQuery((await browse(gitHubAppSetupPath(randomUUID()))).location)).toEqual({});
