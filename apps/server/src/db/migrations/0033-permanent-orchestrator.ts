@@ -25,6 +25,9 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create unique index sessions_project_orchestrator_idx
       on sessions (project_id, owner_id)
       where role = 'orchestrator' and project_id is not null and archived_at is null;
+    alter table sandboxes add column workspace_retirement_requested boolean not null default false;
+    create index sandboxes_workspace_retirement_idx on sandboxes (id)
+      where workspace_retirement_requested;
   `.execute(db);
 }
 
@@ -35,6 +38,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
  */
 export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
+    alter table sandboxes drop column workspace_retirement_requested;
     drop index sessions_project_orchestrator_idx;
     create unique index sessions_project_orchestrator_idx
       on sessions (project_id, owner_id)

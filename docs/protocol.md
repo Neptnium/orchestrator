@@ -5276,10 +5276,12 @@ event log and composer as a worker.
   attaches the runner at the following seq. The existing session ID, history
   and agent choices carry forward. The optional `conversationContext` field
   on `session.attach` is a bounded excerpt of prior chat text for the new
-  agent's first turn. Current clients keep the event stream open through a
-  sandbox stop and restart.
+  agent's first turn. The server reads recent user prompts and their replies
+  and removes the previous workspace after the sandbox stops. Current clients
+  keep the event stream open through a sandbox stop and restart.
 - Clear requires the confirmed conversation ID. Archiving, requesting its
-  stop and reserving the replacement commit together. Retrying Clear for an
+  stop and workspace removal, and reserving the replacement commit together.
+  Retrying Clear for an
   already archived conversation returns the current one. Workers continue
   with their existing parent linkage and archived history remains readable
   at its original session URL.

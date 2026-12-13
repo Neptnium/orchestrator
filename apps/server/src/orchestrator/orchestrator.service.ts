@@ -8,6 +8,7 @@ import {
   type SessionSummary,
 } from '@app/protocol';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
+import { SandboxesService } from '../sandboxes/sandboxes.service.js';
 import { toSessionSummary } from '../sessions/mappers.js';
 import { type Actor, MAX_LISTED_SESSIONS, SessionsService } from '../sessions/sessions.service.js';
 import { findOrchestratorSession } from './orchestrator-session.js';
@@ -26,6 +27,7 @@ export class OrchestratorService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
   ) {}
 
   /**
@@ -139,6 +141,7 @@ export class OrchestratorService {
           'The orchestrator conversation changed. Reload it and try again.',
         );
       }
+      await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
       const stopping = await this.sessions.stopIn(tx, current.id);
       await tx
         .updateTable('sessions')

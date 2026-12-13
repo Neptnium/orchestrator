@@ -10,6 +10,7 @@ import {
   isTerminalSessionStatus,
   RUNNER_TOKEN_SCOPES,
   SERVER_EVENT_TYPES,
+  TERMINAL_SANDBOX_STATUSES,
   type RunnerAuthErrorCode,
   type RunnerTokenScope,
   type SandboxBuildLog,
@@ -139,6 +140,22 @@ export class SandboxesService {
       .where('status', 'not in', TERMINAL_STATUSES)
       .executeTakeFirstOrThrow();
     return Number(row.count);
+  }
+
+  /**
+   * Records workspace retirement in the transaction that replaces or clears
+   * an orchestrator conversation. The monitor waits for a terminal sandbox.
+   *
+   * @param tx - Conversation lifecycle transaction, before locking its session.
+   * @param sandboxId - Previous sandbox, or null for a dormant conversation.
+   */
+  async requestWorkspaceRetirement(tx: Tx, sandboxId: string | null): Promise<void> {
+    if (sandboxId === null) return;
+    await tx
+      .updateTable('sandboxes')
+      .set({ workspace_retirement_requested: true })
+      .where('id', '=', sandboxId)
+      .execute();
   }
 
   /**
@@ -675,6 +692,7 @@ export class SandboxesService {
         }
       }
       await this.reconcileLifecycle();
+      await this.reconcileWorkspaceRetirement();
     } catch (error) {
       this.logger.error('monitor pass failed', { error: String(error) });
     } finally {
@@ -728,6 +746,51 @@ export class SandboxesService {
           );
         });
         if (ended !== null) await this.afterFailure(id, ended);
+      }
+    }
+  }
+
+  private async reconcileWorkspaceRetirement(): Promise<void> {
+    const retired = await this.db
+      .selectFrom('sandboxes')
+      .select('id')
+      .where('workspace_retirement_requested', '=', true)
+      .where('status', 'in', TERMINAL_STATUSES)
+      .execute();
+    for (const { id } of retired) {
+      try {
+        const archived = await this.db.transaction().execute(async (tx) => {
+          const sandbox = await this.lockForEnd(tx, id);
+          if (
+            !sandbox?.workspace_retirement_requested ||
+            !TERMINAL_SANDBOX_STATUSES.includes(sandbox.status)
+          )
+            return [];
+          const sessions = await tx
+            .selectFrom('sessions')
+            .select(['id', 'archived_at', 'project_id', 'role'])
+            .where('sandbox_id', '=', id)
+            .execute();
+          if (
+            sessions.some(
+              (session) =>
+                session.archived_at === null ||
+                session.project_id === null ||
+                session.role !== 'orchestrator',
+            )
+          )
+            return [];
+
+          await this.provider.remove(id, { removeVolume: true });
+          // The sandbox FK clears the archived conversation's sandboxId.
+          // Its session, events, and child links remain available.
+          await tx.deleteFrom('sandboxes').where('id', '=', id).execute();
+          return sessions;
+        });
+        for (const session of archived)
+          this.bus.publish('session.changed', { sessionId: session.id });
+      } catch (error) {
+        this.logger.warn('workspace retirement failed', { sandboxId: id, error: String(error) });
       }
     }
   }

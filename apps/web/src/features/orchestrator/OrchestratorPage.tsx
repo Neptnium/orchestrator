@@ -193,6 +193,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
               {(status === 'stopped' || status === 'crashed' || status === 'failed') && (
                 <Button
                   disabled={restart.isPending || clear.isPending}
+                  title="Start a fresh sandbox and remove the previous workspace"
                   onClick={() => {
                     restart.mutate(session.id);
                   }}
@@ -222,7 +223,7 @@ export function OrchestratorPage({ projectId }: OrchestratorPageProps) {
         <ConfirmDialog
           open={clearTarget !== null}
           title="Clear this conversation?"
-          description="The current conversation will be archived and a fresh chat will open. Running workers will continue."
+          description="The conversation will be archived, its sandbox workspace will be removed, and a fresh chat will open. Running workers will continue."
           confirmLabel="Clear conversation"
           pendingLabel="Clearing…"
           pending={clear.isPending}

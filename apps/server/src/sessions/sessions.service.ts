@@ -414,7 +414,7 @@ export class SessionsService {
             .selectFrom('sandboxes')
             .select('status')
             .where('id', '=', session.sandbox_id)
-            .forKeyShare()
+            .forNoKeyUpdate()
             .executeTakeFirst();
     const current = await tx
       .selectFrom('sessions')
@@ -458,6 +458,7 @@ export class SessionsService {
       );
     requireAvailableDriver(await driverAvailabilityFor(tx, this.config, actor.id), agent.driver);
     const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
+    await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
     await tx
       .updateTable('sessions')
       .set({

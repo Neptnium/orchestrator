@@ -638,7 +638,19 @@ describe('orchestrator home', () => {
     await lead.runner.nextCommand('session.detach');
     await lead.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
     await waitForStatus(first.id, 'stopped');
+    await waitFor(
+      () =>
+        provider.removed.some(
+          ({ sandboxId, removeVolume }) => sandboxId === first.sandboxId && removeVolume,
+        ) || undefined,
+      'cleared workspace removed',
+    );
     expect((await detailOf(child.id)).status).toBe('provisioning');
+    expect(
+      provider.removed.some(
+        ({ sandboxId, removeVolume }) => sandboxId === child.sandboxId && removeVolume,
+      ),
+    ).toBe(false);
 
     // Sessions outside a project are not concerned.
     await createSession({ name: 'lead', role: 'orchestrator' });
@@ -656,24 +668,25 @@ describe('orchestrator home', () => {
     );
     const firstCommand = await original.nextPrompt();
     expect(firstCommand.commandId).toBe(prompt.commandId);
-    await original.emit(
-      userMessage(firstCommand),
-      turnStarted('original', prompt.commandId),
-      {
-        type: 'assistant.delta',
-        payload: { turnId: 'original', messageId: 'm', text: 'I remember.' },
-      },
-      {
-        type: 'turn.completed',
-        payload: { turnId: 'original', stopReason: 'end_turn', usage: null },
-      },
-    );
+    await original.emit(userMessage(firstCommand), turnStarted('original', prompt.commandId));
+    const chunk = 'remember ';
+    const chunks: EventBody[] = Array.from({ length: 160 }, () => ({
+      type: 'assistant.delta',
+      payload: { turnId: 'original', messageId: 'm', text: chunk },
+    }));
+    for (let offset = 0; offset < chunks.length; offset += 32) {
+      await original.emit(...chunks.slice(offset, offset + 32));
+    }
+    await original.emit({
+      type: 'turn.completed',
+      payload: { turnId: 'original', stopReason: 'end_turn', usage: null },
+    });
     await api.json('POST', `/api/sessions/${first.id}/stop`);
     await original.runner.nextCommand('session.detach');
     await original.emit({ type: 'session.detached', payload: { reason: 'stop_requested' } });
     await waitForStatus(first.id, 'stopped');
     expect((await readHome(project.id)).session).toMatchObject({ id: first.id, status: 'stopped' });
-    const historyPath = `/api/sessions/${first.id}/events?limit=100`;
+    const historyPath = `/api/sessions/${first.id}/events?limit=1000`;
     const before = (await api.json<EventsPage>('GET', historyPath)).events;
     expect(before.at(-1)?.type).toBe('session.stopped');
 
@@ -699,12 +712,50 @@ describe('orchestrator home', () => {
     expect(attached.command.conversationContext).toBe(
       JSON.stringify([
         { role: 'user', text: 'Keep my work' },
-        { role: 'assistant', text: 'I remember.' },
+        { role: 'assistant', text: chunk.repeat(chunks.length) },
       ]),
     );
     expect((await detailOf(first.id)).status).toBe('ready');
     await api.json('POST', `/api/sessions/${first.id}/prompts`, { text: 'Continue' });
     expect(await attached.runner.nextCommand('session.prompt')).toMatchObject({ text: 'Continue' });
+  });
+
+  it('retires the previous workspace after restarting a stopped conversation', async () => {
+    const project = await createProject();
+    const first = (await ensure(project.id)).session;
+    const sandboxId = first.sandboxId;
+    if (sandboxId === null) throw new Error('Missing first sandbox');
+    await waitForSandboxStart(api, first.id);
+    await stopAndWait(first.id);
+    expect(
+      provider.removed.some((removal) => removal.sandboxId === sandboxId && removal.removeVolume),
+    ).toBe(false);
+
+    const remove = provider.remove.bind(provider);
+    let attempts = 0;
+    const spy = vi.spyOn(provider, 'remove').mockImplementation(async (id, options) => {
+      if (id === sandboxId && options.removeVolume && ++attempts === 1) {
+        throw new Error('Temporary workspace removal failure');
+      }
+      await remove(id, options);
+    });
+    try {
+      const restarted = (await ensure(project.id, { sessionId: first.id })).session;
+      await waitFor(async () => {
+        const row = await db
+          .selectFrom('sandboxes')
+          .select('id')
+          .where('id', '=', sandboxId)
+          .executeTakeFirst();
+        return row === undefined ? true : undefined;
+      }, 'replaced sandbox retired');
+      expect(provider.removed).toContainEqual({ sandboxId, removeVolume: true });
+      expect(restarted.id).toBe(first.id);
+      expect(restarted.sandboxId).not.toBe(sandboxId);
+      expect(attempts).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('answers 404 for a project that is not the user’s, and refuses bad requests', async () => {

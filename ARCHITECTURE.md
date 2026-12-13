@@ -73,7 +73,10 @@ waiting_permission → stopping → stopped`, or `crashed` / `failed`. It may
   appends `session.restarted` before attaching a new runner at the next seq.
   The replacement agent receives an excerpt of earlier turns. Clear atomically
   archives the old conversation, requests its sandbox stop, and reserves a
-  fresh conversation. The archive is available from the project home. Workers
+  fresh conversation. Restart and Clear mark the replaced workspace for
+  removal after its sandbox is terminal. The crash monitor reconciles this
+  durable request and keeps the conversation log. The archive is available
+  from the project home. Workers
   keep their original parent link. Ordinary session lists and the board omit
   the project's orchestrator conversations.
   Its agent's tools (list, create, message and stop the project's workers,
