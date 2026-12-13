@@ -50,6 +50,9 @@ import { agentLoginView } from './agent-login-view.js';
 /** Most sign-ins running at once on the server, every user included. */
 export const MAX_ACTIVE_AGENT_LOGINS = 8;
 
+/** Unfinished accounts, including those awaiting volume removal, per owner and agent. */
+const MAX_UNFINISHED_ACCOUNTS = 2;
+
 /** Name of the transaction lock that serializes the admission of sign-ins. */
 const ADMISSION_LOCK = 'agent_logins.admission';
 
@@ -123,13 +126,12 @@ export class AgentLoginsService {
   }
 
   /**
-   * Starts a CLI sign-in for an agent: the user's `cli_login` account of
-   * that agent (created when missing), a new sign-in row, and its container.
+   * Starts a CLI sign-in for a personal or organization account in a dedicated container.
    *
    * @remarks
    * A sign-in already running for the account is cancelled: the newest one
-   * wins. A Claude sign-in needs the encryption key, since the code the user
-   * pastes is stored sealed until the runner takes it.
+   * wins. Each owner can add up to two unfinished accounts of an agent at a time.
+   * A Claude sign-in needs the encryption key to seal the pasted code.
    *
    * @param userId - The logged-in user.
    * @param agent - The agent to sign in.
@@ -164,6 +166,22 @@ export class AgentLoginsService {
       await sql`select pg_advisory_xact_lock(hashtext(${ADMISSION_LOCK}))`.execute(tx);
       let accountId = options.accountId;
       if (accountId === undefined) {
+        const unfinished = tx
+          .selectFrom('agent_accounts')
+          .select('id')
+          .where('agent', '=', agent)
+          .where('kind', '=', 'cli_login')
+          .where('signed_in', '=', false)
+          .limit(MAX_UNFINISHED_ACCOUNTS);
+        const owned = organizationOwned
+          ? unfinished.where('organization_id', '=', scope.organizationId)
+          : unfinished.where('user_id', '=', userId);
+        if ((await owned.execute()).length === MAX_UNFINISHED_ACCOUNTS) {
+          throw agentAccountError(
+            'limit_reached',
+            'Finish or remove an unfinished sign-in account, or wait for its cleanup, before adding another',
+          );
+        }
         accountId = randomUUID();
         await tx
           .insertInto('agent_accounts')

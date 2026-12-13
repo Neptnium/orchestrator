@@ -643,20 +643,39 @@ describe('pasted keys and tokens', () => {
 });
 
 it.each([
-  { fallback: 'a replacement default', replace: true },
-  { fallback: 'the server credential', replace: false },
+  { fallback: 'a replacement default', change: 'removed', replace: true },
+  { fallback: 'the server credential', change: 'removed', replace: false },
+  { fallback: 'the server credential', change: 'revoked', replace: false },
 ])(
-  'restarts an orchestrator with $fallback after its saved account is removed',
-  async ({ replace }) => {
+  'restarts an orchestrator with $fallback after its saved account is $change',
+  async ({ change, replace }) => {
     const test = await startSettingsServer({
       ORCH_ENVIRONMENT_KEY: KEY,
       OPENAI_API_KEY: ENV_OPENAI_KEY,
     });
     try {
-      const saved = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      const owner = change === 'revoked' ? test.other : test.api;
+      const saved = await call<AgentAccount>(owner, 'POST', '/api/agent-accounts', {
         agent: 'codex',
         secret: OPENAI_KEY,
       });
+      let sharingPath: string | undefined;
+      if (change === 'revoked') {
+        const recipient = await test.api.json<Me>('GET', '/api/auth/me');
+        const member = await owner.json<Me>('GET', '/api/auth/me');
+        const organizationId = recipient.currentOrganization?.id ?? '';
+        const accountsPath = `/api/organizations/${organizationId}/agent-accounts`;
+        sharingPath = `${accountsPath}/${saved.id}/sharing`;
+        await test.db
+          .insertInto('organization_members')
+          .values({ organization_id: organizationId, user_id: member.id, role: 'member' })
+          .execute();
+        await call(owner, 'PUT', sharingPath, { everyone: false, memberIds: [recipient.id] });
+        await call(test.api, 'PUT', `${accountsPath}/default`, {
+          agent: 'codex',
+          accountId: saved.id,
+        });
+      }
       const project = await createProject(test.api);
       const path = `/api/projects/${project.id}/orchestrator`;
       const { session } = await test.api.json<OrchestratorHome>('POST', path, { driver: 'codex' });
@@ -676,7 +695,11 @@ it.each([
             makeDefault: true,
           })
         : null;
-      await call(test.api, 'DELETE', `/api/agent-accounts/${saved.id}`);
+      if (sharingPath === undefined) {
+        await call(owner, 'DELETE', `/api/agent-accounts/${saved.id}`);
+      } else {
+        await call(owner, 'PUT', sharingPath, { everyone: false, memberIds: [] });
+      }
       const rejected = await test.api.request('POST', path, {
         sessionId: session.id,
         accountId: saved.id,
@@ -1563,6 +1586,32 @@ describe('CLI sign-in', () => {
     expect((await list(test)).logins.map(({ id }) => id)).toEqual([first.id, second.id]);
     expect(test.provider.specs.get(first.id)?.agentHome).toEqual({ accountId: first.accountId });
     expect(test.provider.specs.get(second.id)?.agentHome).toEqual({ accountId: second.accountId });
+  });
+
+  it('caps unfinished accounts per owner and agent while allowing a retry or a new sign-in after completion', async () => {
+    const first = await start('codex');
+    const second = await start('codex');
+    await refusal(
+      await test.api.request('POST', '/api/agent-accounts/logins', { agent: 'codex' }),
+      409,
+      'limit_reached',
+    );
+    expect((await list(test)).accounts.map(({ id }) => id)).toEqual([
+      first.accountId,
+      second.accountId,
+    ]);
+    const otherOwner = await call<AgentLogin>(test.other, 'POST', '/api/agent-accounts/logins', {
+      agent: 'codex',
+    });
+    expect(otherOwner.accountId).not.toBe(first.accountId);
+
+    const retry = await start('codex', first.accountId);
+    expect(test.provider.specs.get(retry.id)?.agentHome).toEqual({ accountId: first.accountId });
+    expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
+    expect((await runnerCall(test, retry.id, 'result', { outcome: 'succeeded' })).status).toBe(204);
+    const next = await start('codex');
+    expect(next.accountId).not.toBe(first.accountId);
+    expect(next.accountId).not.toBe(second.accountId);
   });
 
   it('signs Codex in with the address and one-time code its CLI prints', async () => {
