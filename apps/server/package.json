@@ -21,12 +21,14 @@
     "@nestjs/common": "12.6.3",
     "@nestjs/core": "12.6.3",
     "@nestjs/platform-express": "12.6.3",
+    "@node-saml/node-saml": "5.2.0",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/context-async-hooks": "3.1.2",
     "@opentelemetry/core": "3.1.2",
     "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
     "@opentelemetry/resources": "3.1.2",
     "@opentelemetry/sdk-trace": "3.1.2",
+    "@xmldom/xmldom": "0.9.12",
     "cookie-parser": "1.4.7",
     "dockerode": "5.0.1",
     "express": "5.3.0",
@@ -47,6 +49,7 @@
     "@types/dockerode": "4.0.2",
     "@types/express": "5.0.6",
     "@types/pg": "8.23.1",
-    "@types/ws": "8.18.2"
+    "@types/ws": "8.18.2",
+    "xml-crypto": "6.4.0"
   }
 }

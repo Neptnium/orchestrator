@@ -1,12 +1,6 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
-import {
-  emailDomain,
-  type Me,
-  SSO_FLOW_TTL_MS,
-  ssoCallbackPath,
-  type SsoLoginErrorCode,
-} from '@app/protocol';
+import { type Me, SSO_FLOW_TTL_MS, ssoCallbackPath, type SsoLoginErrorCode } from '@app/protocol';
 import { sql } from 'kysely';
 import { apiError } from '../common/api-error.js';
 import { hashToken } from '../common/crypto.js';
@@ -21,7 +15,6 @@ import {
 } from '../environment/environment-cipher.js';
 import {
   consumeAuthAttempt,
-  insertLoginSession,
   type OpenedLoginSession,
   pruneLoginSessions,
 } from '../auth/auth.service.js';
@@ -39,6 +32,7 @@ import {
   SsoProvidersService,
 } from './sso-providers.service.js';
 import { readMe } from '../organizations/organization-store.js';
+import { signInIdentity, SsoLoginRefusal } from './sso-identity.js';
 import { SSO_USER_PROVISIONING, type SsoUserProvisioning } from './sso-user-provisioning.js';
 
 /** Sign-ins one client address (or IPv6 /64) may start per minute. */
@@ -117,23 +111,6 @@ interface ConsumedFlow {
   verifier: string;
   redirectUri: string;
   redirectPath: string;
-}
-
-/** A refused sign-in: its code for the login page, and a detail for the log only. */
-class SsoLoginRefusal extends Error {
-  /**
-   * Builds the refusal.
-   *
-   * @param code - What the login page says.
-   * @param detail - What the log says (free of secrets).
-   */
-  constructor(
-    readonly code: SsoLoginErrorCode,
-    detail: string,
-  ) {
-    super(detail);
-    this.name = 'SsoLoginRefusal';
-  }
 }
 
 /**
@@ -523,74 +500,17 @@ export class SsoLoginService {
     if (current === undefined) {
       throw new SsoLoginRefusal('provider_removed', 'the provider was removed during the sign-in');
     }
-    await sql`select pg_advisory_xact_lock(hashtextextended(${`orch.sso.email.${email}`}, 0))`.execute(
-      tx,
-    );
-    const ttl = this.config.sessionTtlHours;
-    const linked = await tx
-      .selectFrom('sso_identities')
-      .innerJoin('users', 'users.id', 'sso_identities.user_id')
-      .select(['users.id', 'users.email'])
-      .where('sso_identities.provider_id', '=', provider.id)
-      .where('sso_identities.subject', '=', subject)
-      .executeTakeFirst();
-    if (linked !== undefined) {
-      await tx
-        .updateTable('sso_identities')
-        .set({ email, last_login_at: sql<Date>`now()` })
-        .where('provider_id', '=', provider.id)
-        .where('subject', '=', subject)
-        .execute();
-      return { user: linked, how: 'linked', session: await insertLoginSession(tx, linked.id, ttl) };
-    }
-    if (!authoritative) {
-      throw new SsoLoginRefusal(
-        'email_not_authoritative',
-        'the provider is not authoritative for this address (Google: neither Gmail nor Workspace)',
-      );
-    }
-    const existing = await tx
-      .selectFrom('users')
-      .select(['id', 'email'])
-      .where('email', '=', email)
-      .executeTakeFirst();
-    if (existing !== undefined) {
-      const other = await tx
-        .selectFrom('sso_identities')
-        .select('subject')
-        .where('user_id', '=', existing.id)
-        .where('provider_id', '=', provider.id)
-        .executeTakeFirst();
-      if (other !== undefined) {
-        throw new SsoLoginRefusal(
-          'identity_conflict',
-          'the account is linked to another subject of this provider',
-        );
-      }
-      await tx
-        .insertInto('sso_identities')
-        .values({ provider_id: provider.id, subject, user_id: existing.id, email })
-        .execute();
-      return {
-        user: existing,
-        how: 'link_created',
-        session: await insertLoginSession(tx, existing.id, ttl),
-      };
-    }
-    if (!current.allowed_domains.includes(emailDomain(email))) {
-      throw new SsoLoginRefusal(
-        'domain_not_allowed',
-        `no account has this email and ${emailDomain(email)} is not an allowed domain`,
-      );
-    }
-    const user = { id: randomUUID(), email };
-    await tx.insertInto('users').values({ id: user.id, email, password_hash: null }).execute();
-    await tx
-      .insertInto('sso_identities')
-      .values({ provider_id: provider.id, subject, user_id: user.id, email })
-      .execute();
-    await this.provisioning.userCreated(tx, user, { id: provider.id, slug: provider.slug });
-    return { user, how: 'created', session: await insertLoginSession(tx, user.id, ttl) };
+    return signInIdentity(tx, {
+      table: 'sso_identities',
+      providerId: provider.id,
+      subject,
+      email,
+      authoritative,
+      allowedDomains: current.allowed_domains,
+      ttl: this.config.sessionTtlHours,
+      provision: (db, user) =>
+        this.provisioning.userCreated(db, user, { id: provider.id, slug: provider.slug }),
+    });
   }
 }
 

@@ -91,6 +91,21 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'webhook.update': 'Webhook changed',
   'webhook.remove': 'Webhook removed',
   'webhook.test': 'Webhook test queued',
+  'saml.provider_create': 'SAML provider added',
+  'saml.provider_update': 'SAML metadata rotated',
+  'saml.provider_delete': 'SAML provider removed',
+  'scim.credential_issue': 'Provisioning credential issued',
+  'scim.credential_revoke': 'Provisioning credential revoked',
+  'scim.mappings_update': 'Provisioning role mappings updated',
+  'scim.domains_update': 'Provisioning email domains updated',
+  'scim.authentication_refused': 'Provisioning credential refused',
+  'scim.user_create': 'Directory user created',
+  'scim.user_update': 'Directory user updated',
+  'scim.user_deactivate': 'Directory user deactivated',
+  'scim.user_delete': 'Directory user deleted',
+  'scim.group_create': 'Directory group created',
+  'scim.group_update': 'Directory group updated',
+  'scim.group_delete': 'Directory group deleted',
 };
 
 /** The actions by group, as the action filter lists them. */
@@ -106,6 +121,9 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
       'sso.provider_create',
       'sso.provider_update',
       'sso.provider_remove',
+      'saml.provider_create',
+      'saml.provider_update',
+      'saml.provider_delete',
       'access.denied',
     ],
   },
@@ -187,6 +205,23 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
     ],
   },
   {
+    label: 'Provisioning',
+    actions: [
+      'scim.credential_issue',
+      'scim.credential_revoke',
+      'scim.mappings_update',
+      'scim.domains_update',
+      'scim.authentication_refused',
+      'scim.user_create',
+      'scim.user_update',
+      'scim.user_deactivate',
+      'scim.user_delete',
+      'scim.group_create',
+      'scim.group_update',
+      'scim.group_delete',
+    ],
+  },
+  {
     label: 'Notifications and webhooks',
     actions: [
       'chat_destination.set',
@@ -235,6 +270,9 @@ export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
   agent_account: 'Agent account',
   review: 'Review',
   artifact: 'Artifact',
+  identity_provider: 'Identity provider',
+  provisioning: 'Provisioning',
+  scim_group: 'Directory group',
 };
 
 /**

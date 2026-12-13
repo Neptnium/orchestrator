@@ -79,6 +79,7 @@ export function LoginPage({ redirect, ssoError, onDismissSsoError }: LoginPagePr
       const { authorizationUrl } = await startSsoLogin(
         provider.slug,
         redirect === undefined ? {} : { redirect },
+        provider.saml,
       );
       browserNavigation.assign(authorizationUrl);
     } catch (error) {
@@ -130,7 +131,7 @@ export function LoginPage({ redirect, ssoError, onDismissSsoError }: LoginPagePr
           <>
             <ul aria-label="Single sign-on" className="m-0 flex list-none flex-col gap-2 p-0">
               {providers.map((provider) => (
-                <li key={provider.slug}>
+                <li key={`${provider.saml === true ? 'saml' : 'oidc'}:${provider.slug}`}>
                   <Button
                     touchTarget
                     icon="sign-in"
@@ -140,7 +141,7 @@ export function LoginPage({ redirect, ssoError, onDismissSsoError }: LoginPagePr
                     }}
                     className="h-10 w-full justify-center border! border-line-strong bg-surface! text-ink! disabled:text-ink-4!"
                   >
-                    {leavingFor?.slug === provider.slug
+                    {leavingFor === provider
                       ? `Opening ${provider.displayName}…`
                       : `Sign in with ${provider.displayName}`}
                   </Button>

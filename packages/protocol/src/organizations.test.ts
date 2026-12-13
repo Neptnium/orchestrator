@@ -292,6 +292,7 @@ describe('route access', () => {
     own_membership: null,
     personal: null,
     invitation_token: null,
+    external_identity: null,
   };
 
   it('lists each route once', () => {

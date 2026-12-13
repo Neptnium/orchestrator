@@ -273,6 +273,7 @@ export class AuthService {
       const current = await tx
         .selectFrom('users')
         .select('password_hash')
+        .where('disabled_at', 'is', null)
         .where('id', '=', user.id)
         .forShare()
         .executeTakeFirst();

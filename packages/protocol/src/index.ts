@@ -70,3 +70,4 @@ export * from './usage.js';
 export * from './workspace.js';
 export * from './issue-trackers.js';
 export * from './organization-policies.js';
+export * from './saml-scim.js';

@@ -16,6 +16,7 @@ import type { Readable } from 'node:stream';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Inject,
@@ -378,6 +379,7 @@ export class SessionsService {
    * @returns The dormant session id.
    */
   async createDormantOrchestrator(tx: Tx, actor: Actor, projectId: string): Promise<string> {
+    await this.requireActiveOwner(tx, actor.id);
     const project = await this.lockProject(tx, actor, projectId);
     const { agent, automation } = this.projectSettings.prepareSession(project, 'orchestrator', {});
     const id = randomUUID();
@@ -525,12 +527,24 @@ export class SessionsService {
     requirePolicy(agentPolicyViolations(layers, agent));
   }
 
+  private async requireActiveOwner(tx: Tx, ownerId: string): Promise<void> {
+    // All allocations take the creation lock, which deprovisioning holds until it queues stops.
+    const owner = await tx
+      .selectFrom('users')
+      .select('id')
+      .where('id', '=', ownerId)
+      .where('disabled_at', 'is', null)
+      .executeTakeFirst();
+    if (!owner) throw new ForbiddenException('Session owner is disabled');
+  }
+
   private async allocateSandbox(
     tx: Tx,
     ownerId: string,
     agentDriver: RoleAgent['driver'],
     sandboxImage: PreparedSession['sandboxImage'],
   ): Promise<string> {
+    await this.requireActiveOwner(tx, ownerId);
     const sandboxId = randomUUID();
     if ((await this.sandboxes.countActive(tx)) >= this.config.sandbox.maxActive) {
       throw new HttpException(

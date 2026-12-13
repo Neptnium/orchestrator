@@ -89,6 +89,9 @@ export function SettingsNav() {
             />
           )}
           <SectionLink to="/settings/organization/policies" icon="shield" label="Policies" />
+          {access('provisioning.manage') === null && (
+            <SectionLink to="/settings/organization/provisioning" icon="key" label="Provisioning" />
+          )}
           {!globalAudit && access('audit_log.read') === null && (
             <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
           )}

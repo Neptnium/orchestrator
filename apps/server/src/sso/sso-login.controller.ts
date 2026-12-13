@@ -31,6 +31,7 @@ import { setSessionCookie } from '../auth/auth.controller.js';
 import { BodylessMutation, browserOrigin, Public } from '../auth/auth.guard.js';
 import { LoginThrottledException } from '../auth/auth.service.js';
 import { type SsoCallbackQuery, SsoLoginService } from './sso-login.service.js';
+import { DATABASE, type Db } from '../db/database.js';
 import { SsoProvidersService } from './sso-providers.service.js';
 
 /**
@@ -60,6 +61,7 @@ export class SsoLoginController {
     @Inject(SsoLoginService) private readonly login: SsoLoginService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(SsoProvidersService) private readonly providers: SsoProvidersService,
+    @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -73,7 +75,18 @@ export class SsoLoginController {
   @Get()
   async options(@Res({ passthrough: true }) response: Response): Promise<SsoLoginOptions> {
     response.setHeader('Cache-Control', 'no-store');
-    return { providers: await this.providers.loginProviders() };
+    const [oidc, saml] = await Promise.all([
+      this.providers.loginProviders(),
+      this.db
+        .selectFrom('saml_providers')
+        .select(['slug', 'display_name as displayName'])
+        .orderBy('display_name')
+        .orderBy('id')
+        .execute(),
+    ]);
+    return {
+      providers: [...oidc, ...saml.map((provider) => ({ ...provider, saml: true as const }))],
+    };
   }
 
   /**

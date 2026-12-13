@@ -12,13 +12,14 @@ import {
   organizationLeavePath,
   organizationMembersPath,
   organizationPath,
+  scimSettingsPath,
 } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { workerBySlug } from '../../../test/fixtures/v2';
-import { json } from '../../../test/fixtures/v2/responses';
+import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import {
   organizationAccount,
@@ -190,6 +191,65 @@ describe('organization switcher and settings', () => {
     await waitFor(() => hasText('Delete all projects in this organization before deleting it.'));
   });
 
+  it('shows a provisioning credential once and lets the owner hide it', async () => {
+    const settings = scimSettingsPath(team.id);
+    const issued = 'one-time-directory-fixture';
+    let enabled = false;
+    await renderApp({
+      route: `${general}/provisioning`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname, method }) => {
+        if (pathname === settings) {
+          return json(200, { enabled, url: 'https://app.example.com/scim', roleMappings: [] });
+        }
+        if (pathname === `${settings}/credential` && method === 'POST') {
+          enabled = true;
+          return json(201, { token: issued });
+        }
+        return undefined;
+      },
+    });
+    const domains = await waitFor(() =>
+      field<HTMLInputElement>('Allowed provisioning email domains'),
+    );
+    expect(domains.readOnly).toBe(true);
+    expect(named('button', 'Save domains')).toBeNull();
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Generate credential')));
+    click(confirmation('Generate'));
+    await waitFor(() => hasText(issued));
+    click(button('Hide credential'));
+    expect(hasText(issued)).toBe(false);
+    await waitFor(() => named('button', 'Rotate credential'));
+  });
+
+  it('saves normalized provisioning domains as an instance administrator', async () => {
+    const settings = scimSettingsPath(team.id);
+    const path = `${settings}/allowed-domains`;
+    const { requests } = await renderApp({
+      route: `${general}/provisioning`,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: ({ pathname, method }) => {
+        if (pathname === settings) {
+          return json(200, {
+            enabled: false,
+            url: 'https://app.example.com/scim',
+            roleMappings: [],
+            allowedDomains: [],
+          });
+        }
+        if (pathname === path && method === 'PUT') return noContent();
+        return undefined;
+      },
+    });
+    const domains = await waitFor(() =>
+      field<HTMLInputElement>('Allowed provisioning email domains'),
+    );
+    typeInto(domains, 'Example.com, example.org');
+    click(button('Save domains'));
+    await waitFor(() => requests.some((request) => request.path === path));
+    expect(requests).toContainEqual({ method: 'PUT', path, body: ['example.com', 'example.org'] });
+  });
+
   it('gives viewers read-only organization settings on mobile', async () => {
     await renderApp({
       route: general,
@@ -199,6 +259,7 @@ describe('organization switcher and settings', () => {
     expect(input('Organization name').readOnly).toBe(true);
     expect(named('button', 'Delete organization')).toBeNull();
     expect(named('a', 'Invitations')).toBeNull();
+    expect(named('a', 'Provisioning')).toBeNull();
     expect(named('a', 'Members')).not.toBeNull();
   });
 });

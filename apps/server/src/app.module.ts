@@ -79,6 +79,10 @@ import { IssueTrackersController } from './issue-trackers/issue-trackers.control
 import { IssueTrackersService } from './issue-trackers/issue-trackers.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
 import { OidcClient } from './sso/oidc-client.js';
+import { ScimController, ScimSettingsController } from './scim/scim.controller.js';
+import { ScimService } from './scim/scim.service.js';
+import { SamlLoginController, SamlSettingsController } from './sso/saml.controller.js';
+import { SamlService } from './sso/saml.service.js';
 import { SsoLoginController } from './sso/sso-login.controller.js';
 import { SsoLoginService } from './sso/sso-login.service.js';
 import { SsoProvidersService } from './sso/sso-providers.service.js';
@@ -236,6 +240,10 @@ export class AppModule {
         GitHubAppController,
         EgressController,
         SsoLoginController,
+        SamlLoginController,
+        SamlSettingsController,
+        ScimController,
+        ScimSettingsController,
         SsoSettingsController,
       ],
       providers: [
@@ -294,6 +302,8 @@ export class AppModule {
         { provide: OidcClient, useFactory: () => new OidcClient() },
         SsoProvidersService,
         SsoLoginService,
+        SamlService,
+        ScimService,
         { provide: SSO_USER_PROVISIONING, useClass: DefaultOrganizationSsoProvisioning },
         OrganizationAccess,
         OrganizationsService,

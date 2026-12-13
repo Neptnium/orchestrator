@@ -214,6 +214,16 @@ export class OrganizationsService {
   ): Promise<OrganizationMember> {
     return this.db.transaction().execute(async (tx) => {
       const member = await this.checkMemberChange(tx, user, id, userId, role, false);
+      if (role === 'owner') {
+        const account = await tx
+          .selectFrom('users')
+          .select('id')
+          .where('id', '=', userId)
+          .where('disabled_at', 'is', null)
+          .forShare()
+          .executeTakeFirst();
+        if (!account) throw organizationError('not_found');
+      }
       await tx
         .updateTable('organization_members')
         .set({ role })

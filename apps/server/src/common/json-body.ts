@@ -1,3 +1,5 @@
+import { SAML_PROVIDERS_PATH } from '@app/protocol';
+import { SCIM_MEDIA_TYPE, SCIM_SCHEMA } from '../scim/scim-protocol.js';
 import { STATUS_CODES } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
@@ -41,11 +43,17 @@ export function jsonBodyParser(): (
 ) => void {
   const parse = express.json();
   const parseLarge = express.json({ limit: PROJECT_JSON_LIMIT });
+  const parseMetadata = express.json({ limit: '1mb' });
+  const parseScim = express.json({ limit: '512kb', type: [SCIM_MEDIA_TYPE, 'application/json'] });
   return (request, response, next) => {
     const large =
       ENVIRONMENT_PATH.test(request.path) ||
       (request.method === 'PATCH' && PROJECT_PATH.test(request.path));
-    const parser = large ? parseLarge : parse;
+    const scim = /^\/api\/scim\/v2\//i.test(request.path);
+    const metadata =
+      request.path.toLowerCase() === SAML_PROVIDERS_PATH ||
+      request.path.toLowerCase().startsWith(`${SAML_PROVIDERS_PATH}/`);
+    const parser = scim ? parseScim : metadata ? parseMetadata : large ? parseLarge : parse;
     parser(request, response, (error?: unknown) => {
       if (error === undefined || error === null) {
         next();
@@ -54,6 +62,17 @@ export function jsonBodyParser(): (
       const reported = (error as { status?: unknown }).status;
       const statusCode =
         typeof reported === 'number' && reported >= 400 && reported < 500 ? reported : 400;
+      if (scim) {
+        response
+          .status(statusCode)
+          .type(SCIM_MEDIA_TYPE)
+          .json({
+            schemas: [SCIM_SCHEMA.error],
+            status: String(statusCode),
+            detail: BODY_ERROR_MESSAGES[statusCode] ?? 'Invalid request body',
+          });
+        return;
+      }
       response.status(statusCode).json({
         statusCode,
         error: STATUS_CODES[statusCode] ?? 'Bad Request',

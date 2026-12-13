@@ -38,6 +38,12 @@ export const policyDefaults = createRoute({
   component: InstancePolicyDefaults,
 });
 
+/** The organization provisioning route. */
+export const provisioning = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/settings/organization/provisioning',
+  component: () => <OrganizationSettings section="provisioning" />,
+});
 /** The public invitation acceptance route. */
 export const invite = createRoute({
   getParentRoute: () => rootRoute,

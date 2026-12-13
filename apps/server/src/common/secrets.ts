@@ -11,7 +11,7 @@ import type { AppConfig } from '../config/config.js';
 import { privateKeySecretParts } from '../github/github-app-key.js';
 import { GITHUB_INSTALLATION_TOKEN_FORMAT } from '../github/github-installation-tokens.js';
 import { GITLAB_SECRET_FORMATS } from '../gitlab/gitlab-token-formats.js';
-import { RUNNER_TOKEN_PREFIX } from './crypto.js';
+import { RUNNER_TOKEN_PREFIX, SCIM_TOKEN_PREFIX } from './crypto.js';
 
 /**
  * What a kind of credential looks like, for redaction that does not depend
@@ -68,6 +68,17 @@ const PERSONAL_TOKEN_FORMAT: SecretFormat = {
   ),
   partialTail: new RegExp(
     `(?<!${RUNNER_TOKEN_CHAR})${PERSONAL_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
+  ),
+};
+
+/** The prefix and the 43 base64url characters of a SCIM token. */
+const SCIM_TOKEN_FORMAT: SecretFormat = {
+  pattern: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${SCIM_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{43}(?!${RUNNER_TOKEN_CHAR})`,
+    'g',
+  ),
+  partialTail: new RegExp(
+    `(?<!${RUNNER_TOKEN_CHAR})${SCIM_TOKEN_PREFIX}${RUNNER_TOKEN_CHAR}{0,42}$`,
   ),
 };
 
@@ -359,6 +370,7 @@ export function registerConfigSecrets(config: AppConfig): void {
   secrets.addFormat(RUNNER_TOKEN_FORMAT);
   secrets.addFormat(MODEL_GATEWAY_TOKEN_FORMAT);
   secrets.addFormat(PERSONAL_TOKEN_FORMAT);
+  secrets.addFormat(SCIM_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
   secrets.add(config.agentCredentials.anthropicApiKey);
   secrets.add(config.agentCredentials.openaiApiKey);

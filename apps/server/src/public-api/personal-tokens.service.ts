@@ -66,18 +66,28 @@ export class PersonalTokensService {
       );
     }
     const token = PERSONAL_TOKEN_PREFIX + randomToken();
-    const row = await this.db
-      .insertInto('personal_access_tokens')
-      .values({
-        id: randomUUID(),
-        user_id: user.id,
-        token_hash: hashToken(token),
-        name: input.name,
-        scopes: input.scopes,
-        expires_at: expiry,
-      })
-      .returning(metadata)
-      .executeTakeFirstOrThrow();
+    const row = await this.db.transaction().execute(async (tx) => {
+      const account = await tx
+        .selectFrom('users')
+        .select('id')
+        .where('id', '=', user.id)
+        .where('disabled_at', 'is', null)
+        .forShare()
+        .executeTakeFirst();
+      if (!account) throw new UnauthorizedException('Account is disabled');
+      return tx
+        .insertInto('personal_access_tokens')
+        .values({
+          id: randomUUID(),
+          user_id: user.id,
+          token_hash: hashToken(token),
+          name: input.name,
+          scopes: input.scopes,
+          expires_at: expiry,
+        })
+        .returning(metadata)
+        .executeTakeFirstOrThrow();
+    });
     return { ...present(row), token };
   }
 

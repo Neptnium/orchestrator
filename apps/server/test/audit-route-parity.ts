@@ -5,11 +5,16 @@ import { ROUTE_ACCESS } from '@app/protocol';
 import { expect } from 'vitest';
 import { auditPermissionAnswer } from '../src/audit/permission-answer.js';
 import { GitHubAppFlowService } from '../src/github/github-app-flow.service.js';
+import { ScimController } from '../src/scim/scim.controller.js';
+import { ScimService } from '../src/scim/scim.service.js';
+import { SamlService } from '../src/sso/saml.service.js';
 
 // Operational writes and transient handshakes do not change security configuration.
 // These exact route keys are checked against the registered controllers.
 const exceptions: Readonly<Record<string, string>> = {
   'PUT /api/auth/me/organization': 'Selects a view of an existing membership.',
+  'POST /api/auth/saml/:slug/start':
+    'Creates only an expiring SAML request; the callback audits sign-in.',
   'POST /api/auth/sso/:slug/start':
     'Creates only an expiring OIDC flow; the callback audits sign-in.',
   'POST /api/invitations/preview': 'Reads a pending invitation; only the request quota is updated.',
@@ -64,15 +69,70 @@ const stateChangingGets = new Set([
   '/api/audit/events/export',
 ]);
 
-const delegated = new Map([
-  ['GET /api/source-control/github/callback', { call: 'this.flow.callback(', method: 'callback' }],
-  ['GET /api/source-control/github/:id/setup', { call: 'this.flow.setup(', method: 'setup' }],
+interface AuditDelegate {
+  call: string;
+  target: object;
+  method: string;
+  next?: AuditDelegate;
+}
+
+const scimCredential = {
+  call: 'this.scim.credential(',
+  target: ScimService.prototype,
+  method: 'credential',
+};
+const scimWrite = {
+  call: 'this.write(',
+  target: ScimController.prototype,
+  method: 'write',
+  next: { call: 'this.scim.mutate(', target: ScimService.prototype, method: 'mutate' },
+};
+
+const delegated = new Map<string, AuditDelegate>([
+  [
+    'GET /api/source-control/github/callback',
+    { call: 'this.flow.callback(', target: GitHubAppFlowService.prototype, method: 'callback' },
+  ],
+  [
+    'GET /api/source-control/github/:id/setup',
+    { call: 'this.flow.setup(', target: GitHubAppFlowService.prototype, method: 'setup' },
+  ],
+  [
+    'POST /api/auth/saml/:slug/callback',
+    { call: 'this.saml.callback(', target: SamlService.prototype, method: 'callback' },
+  ],
+  ['POST /api/organizations/:id/provisioning/credential', scimCredential],
+  ['DELETE /api/organizations/:id/provisioning/credential', scimCredential],
+  [
+    'PUT /api/organizations/:id/provisioning/allowed-domains',
+    {
+      call: 'this.scim.setAllowedDomains(',
+      target: ScimService.prototype,
+      method: 'setAllowedDomains',
+    },
+  ],
+  [
+    'PUT /api/organizations/:id/provisioning/role-mappings',
+    { call: 'this.scim.setMappings(', target: ScimService.prototype, method: 'setMappings' },
+  ],
+  ['POST /api/scim/v2/:id/:kind', scimWrite],
+  ['PUT /api/scim/v2/:id/:kind/:resourceId', scimWrite],
+  ['PATCH /api/scim/v2/:id/:kind/:resourceId', scimWrite],
+  ['DELETE /api/scim/v2/:id/:kind/:resourceId', scimWrite],
 ]);
 
 function writesAudit(handler: unknown): boolean {
   return (
     typeof handler === 'function' && /\.audit\.(?:audited|record|recordIn)\(/.test(String(handler))
   );
+}
+
+function writesDelegatedAudit(handler: unknown, delegate: AuditDelegate): boolean {
+  if (typeof handler !== 'function' || !String(handler).includes(delegate.call)) return false;
+  const next: unknown = Object.getOwnPropertyDescriptor(delegate.target, delegate.method)?.value;
+  return delegate.next === undefined
+    ? writesAudit(next)
+    : writesDelegatedAudit(next, delegate.next);
 }
 
 function metadataPaths(value: string | string[]): string[] {
@@ -116,12 +176,7 @@ export function expectAuditRouteParity(modules: ModulesContainer): void {
               writesAudit(handler) ||
               (/\bauditPermissionAnswer\s*\)?\s*\(/.test(String(handler)) &&
                 /\baudit\.audited\(/.test(String(auditPermissionAnswer))) ||
-              (delegate !== undefined &&
-                String(handler).includes(delegate.call) &&
-                writesAudit(
-                  Object.getOwnPropertyDescriptor(GitHubAppFlowService.prototype, delegate.method)
-                    ?.value,
-                ));
+              (delegate !== undefined && writesDelegatedAudit(handler, delegate));
             if (audited === Object.hasOwn(exceptions, key)) {
               missing.push(
                 `${key} (${audited ? 'remove stale exception' : 'missing audit or exception'})`,
