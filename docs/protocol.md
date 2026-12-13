@@ -4974,7 +4974,10 @@ or reach another route.
 An agent account belongs to a user or an organization. Both can add several
 accounts for the same agent. Each user can set one default per agent, including
 an account shared with them or available through the organization. Account IDs
-survive migration, as do sealed keys and sign-in volumes.
+survive migration, as do sealed keys and sign-in volumes. Rolling back to
+the personal account schema requires personal owners and at most one active
+CLI account per owner and agent. Rollback removes account grants, saved
+selections and per-account turn usage.
 
 Gemini CLI takes a pasted Google AI Studio key. OpenCode and Aider take
 Anthropic and OpenAI keys and support one default for each model provider.

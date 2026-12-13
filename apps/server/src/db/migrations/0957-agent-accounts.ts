@@ -21,9 +21,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     );
     alter table agent_accounts
       add constraint agent_account_has_owner check (user_id is not null or organization_id is not null),
-      add constraint agent_account_everyone check (not available_to_all or user_id is null),
-      drop constraint if exists agent_accounts_agent_check;
-    alter table agent_logins drop constraint if exists agent_logins_agent_check;
+      add constraint agent_account_everyone check (not available_to_all or user_id is null);
     drop index agent_accounts_one_cli_login;
     create index agent_accounts_organization on agent_accounts (organization_id, agent) where not removing;
     create table agent_account_grants (
@@ -98,5 +96,59 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       select d.account_id, c.models
       from driver_model_catalogs c join agent_account_defaults d
         on d.user_id = c.user_id and d.agent = c.driver;
+  `.execute(db);
+}
+
+/**
+ * Restores the personal account schema and removes account-sharing metadata.
+ *
+ * @remarks
+ * The former owner and CLI sign-in constraints reject a rollback that would
+ * require deleting organization accounts or additional CLI login accounts.
+ *
+ * @param db - Database to migrate back.
+ */
+export async function down(db: Kysely<unknown>): Promise<void> {
+  await sql`
+    alter table agent_accounts alter column user_id set not null;
+    create unique index agent_accounts_one_cli_login
+      on agent_accounts (user_id, agent) where kind = 'cli_login' and not removing;
+    alter table agent_accounts add column is_default boolean not null default false;
+    update agent_accounts a set is_default = true
+      from agent_account_defaults d
+      where a.id = d.account_id and a.user_id = d.user_id and a.agent = d.agent and not a.removing;
+    create unique index agent_accounts_one_default
+      on agent_accounts (user_id, agent) where is_default;
+    alter table agent_accounts add constraint agent_accounts_default_active check (not (is_default and removing));
+
+    drop table agent_account_model_catalogs;
+    drop table agent_account_turn_usage;
+    drop table agent_account_deliveries;
+    drop table agent_account_defaults;
+    drop table agent_account_grants;
+    alter table sessions
+      drop column agent_account_organization_id,
+      drop column agent_account_id,
+      drop column agent_account_selected_by,
+      drop column agent_account_selection_seq;
+    alter table agent_accounts
+      drop constraint agent_account_has_owner,
+      drop constraint agent_account_everyone,
+      drop column organization_id,
+      drop column available_to_all;
+    alter table organizations drop column allow_sandbox_account_sharing;
+
+    -- The previous schema keeps one latest reading per member, driver and label.
+    delete from usage_reports r using (
+      select ctid, row_number() over (
+        partition by user_id, driver, account_label
+        order by reported_at desc, seq desc, session_id desc, account_id desc nulls last
+      ) as position
+      from usage_reports
+    ) older
+    where r.ctid = older.ctid and older.position > 1;
+    alter table usage_reports
+      drop column account_id,
+      add unique nulls not distinct (user_id, driver, account_label);
   `.execute(db);
 }

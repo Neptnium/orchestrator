@@ -50,6 +50,7 @@ const KEY3 = randomBytes(32).toString('base64');
 const LONG = `env-secret-${randomUUID()}`;
 /** A value too short for the redactor: only never writing it keeps it out. */
 const SHORT = 'ζ短值7';
+const ACCOUNT_SECRET = ['sk', 'proj', randomUUID().replaceAll('-', '')].join('-');
 
 /** Everything the servers of this file write to stdout and stderr. */
 const output: string[] = [];
@@ -69,6 +70,7 @@ afterAll(() => {
   expect(text).not.toContain(LONG);
   expect(text).not.toContain(`${LONG}2`);
   expect(text).not.toContain(SHORT);
+  expect(text).not.toContain(ACCOUNT_SECRET);
 });
 
 const put = (client: ApiClient, projectId: string, name: string, value: unknown) =>
@@ -569,6 +571,10 @@ describe('with a key', () => {
     const project = await createProject(test.api);
     await put(test.api, project.id, 'TOKEN', LONG);
     await put(test.api, project.id, 'SHORT', SHORT);
+    const account = await test.api.json<{ id: string }>('POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: ACCOUNT_SECRET,
+    });
     const cue = await test.api.json<{ id: string }>('POST', `/api/projects/${project.id}/cues`, {
       name: 'Check',
       kind: 'command',
@@ -658,6 +664,7 @@ describe('with a key', () => {
     const params: Record<string, (path: string) => string> = {
       id: idFor,
       scope: idFor,
+      accountId: () => account.id,
       hookId: () => hook.id,
       kind: () => 'Users',
       resourceId: () => randomUUID(),
@@ -684,7 +691,8 @@ describe('with a key', () => {
       if (
         url.startsWith('/api/automations') ||
         url.startsWith('/api/artifacts') ||
-        url.startsWith(webhookPath)
+        url.startsWith(webhookPath) ||
+        (url.startsWith('/api/organizations/') && url.includes('/agent-accounts'))
       ) {
         expect(response.ok, route.path).toBe(true);
       }
@@ -696,6 +704,7 @@ describe('with a key', () => {
       if (stream) expect(text.length, route.path).toBeGreaterThan(0);
       expect(text, route.path).not.toContain(LONG);
       expect(text, route.path).not.toContain(SHORT);
+      expect(text, route.path).not.toContain(ACCOUNT_SECRET);
     }
     // The answers of the mutations hold no value either.
     const answers = [
