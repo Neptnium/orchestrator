@@ -1,5 +1,6 @@
 // F10: only the current runner connection of a sandbox may write events or
 // acknowledge commands, and two different events at one seq are reported.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { rm } from 'node:fs/promises';
 import { RUNNER_WS_PATH, type SessionDetail } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -253,7 +254,8 @@ describe('F10: superseded runner sockets are fenced', () => {
     const eventLog = server.app.get(EventLogService);
     const ingest = eventLog.ingestRunnerEvents.bind(eventLog);
     const transaction = db.transaction.bind(db);
-    let armed = false;
+    const ingestContext = new AsyncLocalStorage<boolean>();
+    let intercepted = false;
     let reached: () => void = () => undefined;
     const checked = new Promise<void>((resolve) => {
       reached = resolve;
@@ -262,16 +264,15 @@ describe('F10: superseded runner sockets are fenced', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    vi.spyOn(eventLog, 'ingestRunnerEvents').mockImplementation((...args) => {
-      armed = true; // Its transaction is opened synchronously.
-      const result = ingest(...args);
-      armed = false;
-      return result;
-    });
+    // Keep the scope through any reads before the event transaction. Other
+    // background writers also use this pool and must keep running.
+    vi.spyOn(eventLog, 'ingestRunnerEvents').mockImplementation((...args) =>
+      ingestContext.run(args[1] === sessionId, () => ingest(...args)),
+    );
     vi.spyOn(db, 'transaction').mockImplementation(() => {
       const builder = transaction();
-      if (!armed) return builder;
-      armed = false;
+      if (ingestContext.getStore() !== true || intercepted) return builder;
+      intercepted = true;
       return {
         execute: <T>(
           callback: (tx: Parameters<Parameters<typeof builder.execute>[0]>[0]) => Promise<T>,

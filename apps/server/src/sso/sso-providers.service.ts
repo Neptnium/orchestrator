@@ -347,6 +347,7 @@ export class SsoProvidersService {
         .set({ client_secret_sealed: sealed.sealed, client_secret_key_id: sealed.keyId })
         .where('id', '=', row.id)
         .where('client_secret_key_id', '=', row.client_secret_key_id)
+        .where('client_secret_sealed', '=', row.client_secret_sealed)
         .execute();
       resealed++;
     }

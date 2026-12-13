@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   cutToLength,
@@ -5,6 +7,7 @@ import {
   sandboxImageRegistry,
   type SandboxBuildLog,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { secrets } from '../common/secrets.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
@@ -84,7 +87,8 @@ export class ProjectSandboxImages {
       }
     };
     try {
-      if (this.provider.buildImage === undefined) {
+      const buildImage = this.provider.buildImage?.bind(this.provider);
+      if (buildImage === undefined) {
         throw new SandboxImageError('This sandbox provider cannot build a Dockerfile');
       }
       const context = await this.repository.read(
@@ -95,17 +99,33 @@ export class ProjectSandboxImages {
         base,
         signal,
       );
-      const result = await this.provider.buildImage(
-        {
-          projectId: project.id,
-          context,
-          dockerfile: source.path,
-          resources: this.config.sandbox,
-          onOutput: append,
-        },
-        base,
-        signal,
-      );
+      // The provider checks Docker's cache inside the lock. Other servers
+      // can reuse its result without racing the write to the same image tag.
+      const hash = createHash('sha256').update(context).digest('hex');
+      const key = JSON.stringify(['orch.image.build', project.id, base, source.path, hash]);
+      let result: Awaited<ReturnType<typeof buildImage>> | undefined;
+      while (result === undefined) {
+        signal.throwIfAborted();
+        result = await this.db.transaction().execute(async (tx) => {
+          const claim = await sql<{ locked: boolean }>`
+            select pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) as locked
+          `.execute(tx);
+          if (claim.rows[0]?.locked !== true) return undefined;
+          signal.throwIfAborted();
+          return buildImage(
+            {
+              projectId: project.id,
+              context,
+              dockerfile: source.path,
+              resources: this.config.sandbox,
+              onOutput: append,
+            },
+            base,
+            signal,
+          );
+        });
+        if (result === undefined) await sleep(250, undefined, { signal });
+      }
       status = result.cached ? 'cached' : 'built';
       return result.image;
     } finally {

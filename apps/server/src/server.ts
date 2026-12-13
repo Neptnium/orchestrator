@@ -269,8 +269,8 @@ export async function startServer(
         gateway.close();
         await runnerTls.close(tlsServer);
         sandboxes.stop();
-        agentLogins.stop();
         grantBackfillAbort.abort();
+        await agentLogins.stop();
         await blobCleanup.stop();
         await webhookDispatcher.stop();
         await reviews.stop();

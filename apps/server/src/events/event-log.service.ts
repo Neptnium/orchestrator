@@ -22,6 +22,7 @@ import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
+import { EnvironmentService } from '../environment/environment.service.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
 import { ReviewProjection } from '../reviews/review-projection.js';
@@ -105,6 +106,7 @@ export class EventLogService {
     @Inject(ReviewProjection) private readonly reviews: ReviewProjection,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(AutomationEventsService) private readonly automationEvents: AutomationEventsService,
+    @Inject(EnvironmentService) private readonly environment: EnvironmentService,
   ) {
     this.logger = logger.child('event-log');
   }
@@ -228,6 +230,7 @@ export class EventLogService {
       stopRequested: false,
     };
     const superseded = { ...nothing, upToSeq: 0, closedReason: null, superseded: true };
+    await this.environment.registerSandboxValues(sandboxId);
     const clean = events.map(
       (event) =>
         ({

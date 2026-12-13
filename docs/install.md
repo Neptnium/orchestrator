@@ -48,7 +48,9 @@ docker compose logs server | grep 'FIRST-RUN SETUP'
 ```
 
 That token grants access to the first-run setup page. Keep the logs private
-and complete setup before making the instance public.
+and complete setup before making the instance public. With the Compose
+`multi` profile, check both `server` and `server-b` logs for the
+`FIRST-RUN SETUP` line. The replica that issued the shared token prints it.
 
 ## Kubernetes with Helm
 

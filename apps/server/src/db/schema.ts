@@ -45,6 +45,7 @@ import type { UsageReportsTable } from '../usage/usage-projection.js';
 import type { UsageModelRequestsTable } from '../usage/usage-model-requests.js';
 import type { ModelRoutingSettingsTable } from '../model-gateway/model-routing-settings.js';
 import type { ModelGatewayTokensTable } from '../model-gateway/model-gateway-tables.js';
+import type { GitHubEnvironmentChecksTable } from '../github/github-source-control-kit.js';
 import type {
   PullRequestActionsTable,
   PullRequestsTable,
@@ -175,6 +176,15 @@ export interface SetupTokensTable {
   id: Generated<number>;
   token_hash: string;
   created_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+  issued_by: Generated<string | null>;
+}
+
+/** Cluster-wide suppression window for a sandbox's denied destination. */
+export interface EgressDenialNoticesTable {
+  sandbox_id: string;
+  host: string;
+  port: number;
   expires_at: Timestamp;
 }
 
@@ -718,6 +728,16 @@ export interface ProjectEnvironmentTable {
   updated_at: GeneratedTimestamp;
 }
 
+/** Encrypted versions served to a sandbox, retained until the sandbox is removed. */
+export interface SandboxEnvironmentRedactionsTable {
+  sandbox_id: string;
+  project_id: string;
+  name: string;
+  fingerprint: string;
+  value_encrypted: Buffer;
+  key_id: string;
+}
+
 /** Project-specific, encrypted registry authentication. */
 export interface ProjectSandboxRegistryCredentialsTable {
   project_id: string;
@@ -886,6 +906,7 @@ export interface Database extends NotificationTables {
   webhook_deliveries: WebhookDeliveriesTable;
   webhook_attempts: WebhookAttemptsTable;
   setup_tokens: SetupTokensTable;
+  egress_denial_notices: EgressDenialNoticesTable;
   sandboxes: SandboxesTable;
   runner_tokens: RunnerTokensTable;
   sessions: SessionsTable;
@@ -913,6 +934,7 @@ export interface Database extends NotificationTables {
   sso_identities: SsoIdentitiesTable;
   sso_flows: SsoFlowsTable;
   github_manifest_forms: GitHubManifestFormsTable;
+  github_environment_checks: GitHubEnvironmentChecksTable;
   session_branches: SessionBranchesTable;
   session_pull_request_admissions: SessionPullRequestAdmissionsTable;
   orchestrator_requests: OrchestratorRequestsTable;
@@ -922,6 +944,7 @@ export interface Database extends NotificationTables {
   session_issues: SessionIssuesTable;
   pull_request_actions: PullRequestActionsTable;
   project_environment: ProjectEnvironmentTable;
+  sandbox_environment_redactions: SandboxEnvironmentRedactionsTable;
   project_sandbox_registry_credentials: ProjectSandboxRegistryCredentialsTable;
   cues: CuesTable;
   audit_events: AuditEventsTable;

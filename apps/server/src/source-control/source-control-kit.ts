@@ -1,4 +1,5 @@
 import type { SourceControlProviderKind } from '@app/protocol';
+import type { DbOrTx } from '../db/database.js';
 import type { GitHostProvider } from '../git-host/git-host-provider.js';
 import type { SourceControlConnectionRecord } from './source-control-records.js';
 
@@ -62,7 +63,8 @@ export interface SourceControlProviderKit {
    * have no row (the App of the `ORCH_GITHUB_*` variables), as they stand
    * now. Absent when the provider has none.
    *
+   * @param db - Connection or transaction of the registry read.
    * @returns The connections.
    */
-  environmentConnections?(): readonly SourceControlConnectionRecord[];
+  environmentConnections?(db: DbOrTx): Promise<readonly SourceControlConnectionRecord[]>;
 }

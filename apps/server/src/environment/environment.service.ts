@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import { projectMembership } from '../organizations/resource-membership.js';
 import {
@@ -155,6 +156,7 @@ export class EnvironmentService implements OnModuleDestroy {
       void this.registerProject(projectId);
     });
     await this.reseal();
+    await this.resealRedactions();
     const rows = await this.db
       .selectFrom('project_environment')
       .select(['project_id', 'name', 'value_encrypted', 'key_id'])
@@ -315,6 +317,9 @@ export class EnvironmentService implements OnModuleDestroy {
       .select(['project_id', 'name', 'value_encrypted', 'key_id'])
       .where('project_id', '=', session.project_id)
       .where('value_length', '>', 0)
+      .where('value_encrypted', 'is not', null)
+      .where('key_id', 'is not', null)
+      .$narrowType<{ value_encrypted: Buffer; key_id: string }>()
       .orderBy(sql`name collate "C"`)
       .execute();
     const variables: EnvVarEntry[] = [];
@@ -336,6 +341,17 @@ export class EnvironmentService implements OnModuleDestroy {
       variables.push({ name: row.name, value });
     }
     if (variables.length > 0) {
+      await this.db
+        .insertInto('sandbox_environment_redactions')
+        .values(
+          rows.map((row) => ({
+            ...row,
+            sandbox_id: sandboxId,
+            fingerprint: createHash('sha256').update(row.value_encrypted).digest('hex'),
+          })),
+        )
+        .onConflict((conflict) => conflict.doNothing())
+        .execute();
       this.bus.publish('project.environment', { projectId: session.project_id });
     }
     return {
@@ -344,6 +360,65 @@ export class EnvironmentService implements OnModuleDestroy {
         ? {}
         : { mcpServers: projectSettingsOf({ settings: session.settings }).mcpServers }),
     };
+  }
+
+  /**
+   * Registers the environment versions the sandbox actually received, before its events are stored.
+   * Continues with the values this replica can open when a snapshot is unreadable.
+   * @param sandboxId - Sandbox that sent the events.
+   * @throws Error if the database read fails.
+   */
+  async registerSandboxValues(sandboxId: string): Promise<void> {
+    const rows = await this.db
+      .selectFrom('sandbox_environment_redactions')
+      .select(['project_id', 'name', 'value_encrypted', 'key_id'])
+      .where('sandbox_id', '=', sandboxId)
+      .execute();
+    let unreadable = 0;
+    for (const row of rows) {
+      try {
+        secrets.add(this.open(row));
+      } catch (error) {
+        if (!(error instanceof SealedValueError)) throw error;
+        unreadable++;
+      }
+    }
+    if (unreadable > 0) {
+      this.logger.warn('sandbox environment redactions could not be opened', {
+        sandboxId,
+        count: unreadable,
+      });
+    }
+  }
+
+  private async resealRedactions(): Promise<void> {
+    const current = this.config.environmentKeys.current;
+    if (current === null) return;
+    const rows = await this.db
+      .selectFrom('sandbox_environment_redactions')
+      .selectAll()
+      .where('key_id', '!=', current.id)
+      .execute();
+    let unreadable = 0;
+    for (const row of rows) {
+      try {
+        const sealed = sealValue(current, row.project_id, row.name, this.open(row));
+        await this.db
+          .updateTable('sandbox_environment_redactions')
+          .set({ value_encrypted: sealed.sealed, key_id: sealed.keyId })
+          .where('sandbox_id', '=', row.sandbox_id)
+          .where('project_id', '=', row.project_id)
+          .where('name', '=', row.name)
+          .where('fingerprint', '=', row.fingerprint)
+          .where('key_id', '=', row.key_id)
+          .execute();
+      } catch (error) {
+        if (!(error instanceof SealedValueError)) throw error;
+        unreadable++;
+      }
+    }
+    if (unreadable > 0)
+      this.logger.warn('sandbox environment redactions could not be opened', { count: unreadable });
   }
 
   /**
@@ -409,6 +484,7 @@ export class EnvironmentService implements OnModuleDestroy {
         .where('project_id', '=', row.project_id)
         .where('name', '=', row.name)
         .where('key_id', '=', row.key_id)
+        .where('value_encrypted', '=', row.value_encrypted)
         .execute();
       resealed++;
     }

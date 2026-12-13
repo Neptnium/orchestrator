@@ -169,9 +169,8 @@ export function gitLabRedirectUri(publicOrigin: string): string {
  * GitLab kit of the source control registry.
  *
  * @remarks
- * Postgres holds everything: each use reads the connection's row and opens
- * its secrets. The only memory is a cache of the current access token per
- * connection, which a restart loses at no cost. A refresh runs under a lock
+ * Postgres holds the connection and grant. Every request reads the current
+ * grant so it observes refreshes and revocations from other servers. A refresh runs under a lock
  * of the connection's row and stores the new pair in that transaction:
  * GitLab invalidates both old tokens when it answers, so two refreshes with
  * the same refresh token would cut the connection.
@@ -181,7 +180,6 @@ export class GitLabConnections implements SourceControlProviderKit {
   readonly provider = 'gitlab' as const;
 
   private readonly logger: JsonLogger;
-  private readonly cachedTokens = new Map<string, { accessToken: string; expiresAt: number }>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
@@ -253,7 +251,6 @@ export class GitLabConnections implements SourceControlProviderKit {
         .execute();
       return true;
     });
-    this.cachedTokens.delete(connectionId);
     if (revoked) this.logger.info('gitlab grant revoked', { connectionId });
   }
 
@@ -549,7 +546,6 @@ export class GitLabConnections implements SourceControlProviderKit {
         exchange.error.code === 'host_unavailable' ? 'host_unavailable' : 'token_exchange_failed',
       );
     }
-    this.cachedTokens.delete(connectionId);
     const checked = await this.checkConnection(connectionId);
     // Removed right after the grant was stored: its cleanup revokes the grant.
     if (checked === null) return { error: 'state_invalid' };
@@ -570,20 +566,8 @@ export class GitLabConnections implements SourceControlProviderKit {
    */
   tokenSource(connectionId: string): GitLabTokenSource {
     return {
-      accessToken: async (signal) => {
-        const cached = this.cachedTokens.get(connectionId);
-        if (
-          cached !== undefined &&
-          cached.expiresAt - Date.now() > GITLAB_TOKEN_REFRESH_MARGIN_MS
-        ) {
-          return cached.accessToken;
-        }
-        return this.currentAccessToken(connectionId, null, signal);
-      },
-      renew: (rejected, signal) => {
-        this.cachedTokens.delete(connectionId);
-        return this.currentAccessToken(connectionId, rejected, signal);
-      },
+      accessToken: (signal) => this.currentAccessToken(connectionId, null, signal),
+      renew: (rejected, signal) => this.currentAccessToken(connectionId, rejected, signal),
     };
   }
 
@@ -635,7 +619,7 @@ export class GitLabConnections implements SourceControlProviderKit {
     if (current === null) {
       throw new GitHostError('unauthorized', 'The GitLab connection is not authorized');
     }
-    if (usable(current)) return this.remember(connectionId, current);
+    if (usable(current)) return current.accessToken;
 
     type Outcome = { kind: 'failed'; error: GitHostError } | { kind: 'ok'; grant: StoredGrant };
     const result = await this.db.transaction().execute(async (tx): Promise<Outcome> => {
@@ -695,19 +679,8 @@ export class GitLabConnections implements SourceControlProviderKit {
         },
       };
     });
-    if (result.kind === 'failed') {
-      this.cachedTokens.delete(connectionId);
-      throw result.error;
-    }
-    return this.remember(connectionId, result.grant);
-  }
-
-  private remember(connectionId: string, grant: StoredGrant): string {
-    this.cachedTokens.set(connectionId, {
-      accessToken: grant.accessToken,
-      expiresAt: grant.expiresAt,
-    });
-    return grant.accessToken;
+    if (result.kind === 'failed') throw result.error;
+    return result.grant.accessToken;
   }
 
   /**

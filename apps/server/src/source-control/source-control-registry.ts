@@ -143,9 +143,10 @@ export class SourceControlRegistry {
       .orderBy('id')
       .execute();
     const stored = rows.map(recordOfRow);
-    const environment = [...this.kits.values()].flatMap(
-      (kit) => kit.environmentConnections?.() ?? [],
-    );
+    const environment: SourceControlConnectionRecord[] = [];
+    for (const kit of this.kits.values()) {
+      environment.push(...((await kit.environmentConnections?.(db)) ?? []));
+    }
     return [...stored, ...environment].sort(
       (a, b) =>
         a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
@@ -164,7 +165,8 @@ export class SourceControlRegistry {
     db: DbOrTx = this.db,
   ): Promise<SourceControlConnectionRecord | null> {
     for (const kit of this.kits.values()) {
-      const found = kit.environmentConnections?.().find((record) => record.id === id);
+      const records = await kit.environmentConnections?.(db);
+      const found = records?.find((record) => record.id === id);
       if (found !== undefined) return found;
     }
     const row = await db
@@ -184,7 +186,7 @@ export class SourceControlRegistry {
    */
   async hasConnections(): Promise<boolean> {
     for (const kit of this.kits.values()) {
-      if ((kit.environmentConnections?.().length ?? 0) > 0) return true;
+      if (((await kit.environmentConnections?.(this.db))?.length ?? 0) > 0) return true;
     }
     const row = await this.db
       .selectFrom('source_control_connections')
