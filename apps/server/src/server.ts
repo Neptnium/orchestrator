@@ -220,6 +220,7 @@ export async function startServer(
   const grantBackfill = grantMigration
     .resolvePending(grantBackfillAbort.signal)
     .catch((error: unknown) => {
+      if (grantBackfillAbort.signal.aborted) return;
       logger.warn('repository grant backfill interrupted', {
         reason: error instanceof Error ? error.message : 'Unknown backfill error',
       });

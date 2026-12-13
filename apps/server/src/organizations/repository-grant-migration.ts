@@ -75,6 +75,7 @@ export class RepositoryGrantMigration {
    * Resolves pending provider aliases after the server starts listening.
    *
    * @param signal - Aborts provider calls during server shutdown.
+   * @throws The signal’s abort reason when the server shuts down.
    */
   async resolvePending(signal: AbortSignal): Promise<void> {
     const projects = await this.db
@@ -87,7 +88,7 @@ export class RepositoryGrantMigration {
     for (const current of projects) {
       const { project_id } = current;
       for (const candidate of current.candidates ?? []) {
-        if (signal.aborted) return;
+        signal.throwIfAborted();
         const live = await this.registry.connection(candidate.id);
         let canonical: SourceControlRepository | null = null;
         if (live !== null && grantableConnection(live).identity === candidate.identity) {
@@ -97,7 +98,7 @@ export class RepositoryGrantMigration {
               signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
             });
           } catch (error) {
-            if (signal.aborted) return;
+            signal.throwIfAborted();
             if (!(error instanceof GitHostError) || !error.notInstalled) {
               this.logger.warn('repository grant backfill will retry canonical lookup', {
                 connectionId: candidate.id,
@@ -109,7 +110,7 @@ export class RepositoryGrantMigration {
             // A definitive refusal preserves the URL grant and allows ranked fallbacks.
           }
         }
-        if (signal.aborted) return;
+        signal.throwIfAborted();
         await this.db.transaction().execute(async (tx) => {
           const row = await tx
             .selectFrom('repository_grant_migration')
