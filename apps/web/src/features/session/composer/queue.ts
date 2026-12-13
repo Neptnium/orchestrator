@@ -10,6 +10,8 @@ import { queuedPrompts, type AttachmentRef, type SessionEvent } from '@app/proto
 export interface SentPrompt {
   /** Command id returned by `POST /prompts`, echoed by `user.message`. */
   commandId: string;
+  /** Last visible sequence when this prompt was submitted. */
+  afterSeq?: number;
   /** Prompt text. */
   text: string;
   /** Attached files. */
@@ -42,7 +44,9 @@ export function promptQueue(
 ): QueueEntry[] {
   // Echoed prompts are in the events; cancelled ones never run.
   const echoed = new Set<string>();
+  let recoveredAt = 0;
   for (const event of events) {
+    if (event.type === 'session.recovering') recoveredAt = event.seq;
     if (event.type === 'user.message' || event.type === 'prompt.cancelled') {
       echoed.add(event.payload.commandId);
     }
@@ -55,8 +59,13 @@ export function promptQueue(
       state: 'queued',
     })),
     ...sent
-      .filter((prompt) => !echoed.has(prompt.commandId))
-      .map((prompt): QueueEntry => ({ ...prompt, state: 'sent' })),
+      .filter((prompt) => !echoed.has(prompt.commandId) && (prompt.afterSeq ?? 0) >= recoveredAt)
+      .map(({ commandId, text, attachments }): QueueEntry => ({
+        commandId,
+        text,
+        attachments,
+        state: 'sent',
+      })),
   ];
 }
 
@@ -90,6 +99,7 @@ export function unstartedPrompts(events: readonly SessionEvent[]): Set<string> {
         never.add(event.payload.commandId);
         queue = queue.filter((id) => id !== event.payload.commandId);
         break;
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

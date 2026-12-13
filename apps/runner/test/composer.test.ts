@@ -45,6 +45,7 @@ it('cancels a queued prompt durably and processes remaining prompts once after r
     'agent_credential.fetch',
     'model_gateway',
     'network.denied',
+    'session.recovery',
     'artifacts',
     'orchestrator.tools',
   ]);

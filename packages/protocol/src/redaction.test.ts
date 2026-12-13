@@ -354,6 +354,7 @@ describe('F07: redactEventPayload keeps protocol values (review round 1)', () =>
     'agent.error': { turnId: ID, message: 'm', code: null, fatal: false },
     'session.detached': { reason: 'r' },
     'session.history_incomplete': { reason: 'forced_stop', lastStoredSeq: 0, message: 'm' },
+    'session.recovering': { lastStoredSeq: 12, message: 'recovering' },
     'session.stopped': { reason: 'shutdown' },
     'session.crashed': {
       reason: 'container_missing',

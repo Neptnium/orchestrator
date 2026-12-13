@@ -156,6 +156,9 @@ const ORCHESTRATOR_BROWSER_EVENT_TYPES: readonly string[] = [
   'browser.closed',
 ];
 
+/** Events added for runner recovery. */
+const RECOVERY_EVENT_TYPES = ['session.recovering'];
+
 /** Event types of the project settings, automations and artifacts additions. */
 const SETTINGS_ARTIFACTS_EVENT_TYPES: readonly string[] = [
   'script.started',
@@ -375,6 +378,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...SETTINGS_ARTIFACTS_EVENT_TYPES,
       ...EGRESS_EVENT_TYPES,
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
+      ...RECOVERY_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -609,6 +613,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...SETTINGS_ARTIFACTS_EVENT_TYPES,
       ...EGRESS_EVENT_TYPES,
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
+      ...RECOVERY_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -926,6 +931,7 @@ describe("today's events, commands and bodies, before the project settings, auto
       ...SETTINGS_ARTIFACTS_EVENT_TYPES,
       ...EGRESS_EVENT_TYPES,
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
+      ...RECOVERY_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(

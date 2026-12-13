@@ -6,7 +6,13 @@ import { setupProgress, type EventBody } from '@app/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readBufferedEvents } from '../../test/helpers.js';
 import { createLogger } from '../log.js';
-import { EVENTS_FILE, SessionStore, sessionsRoot, STATE_FILE } from './session-store.js';
+import {
+  EVENTS_FILE,
+  LostSessionBufferError,
+  SessionStore,
+  sessionsRoot,
+  STATE_FILE,
+} from './session-store.js';
 
 const log = createLogger('silent');
 let dataDir: string;
@@ -620,6 +626,35 @@ describe('SessionStore', () => {
       await store.close();
     }
   });
+
+  it.each(['missing log', 'short log', 'invalid complete line', 'gap'] as const)(
+    'detects permanent loss: %s',
+    async (problem) => {
+      const store = await newStore();
+      const first = await store.append(delta('first'));
+      const second = await store.append(delta('second'));
+      await store.close();
+      const path = join(store.dir, EVENTS_FILE);
+      switch (problem) {
+        case 'missing log':
+          await rm(path);
+          break;
+        case 'short log':
+          await writeFile(path, JSON.stringify(first) + '\n');
+          break;
+        case 'invalid complete line':
+          await appendFile(path, '{"not":"an event"}\n');
+          break;
+        case 'gap':
+          await writeFile(path, JSON.stringify(second) + '\n');
+          break;
+      }
+      await expect(SessionStore.load(store.dir, log)).rejects.toBeInstanceOf(
+        LostSessionBufferError,
+      );
+      expect(await SessionStore.loadAll(root, log)).toEqual([]);
+    },
+  );
 
   it('skips unreadable session directories and deletes destroyed ones', async () => {
     const store = await newStore();

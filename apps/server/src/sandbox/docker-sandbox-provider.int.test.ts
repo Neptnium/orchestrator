@@ -224,6 +224,7 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
     await p.remove(s.sandboxId, { removeVolume: true });
     expect(await p.inspect(s.sandboxId)).toEqual({
       status: 'missing',
+      volumeMissing: true,
       exitCode: null,
       oomKilled: false,
       error: null,

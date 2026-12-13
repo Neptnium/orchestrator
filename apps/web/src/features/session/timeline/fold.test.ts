@@ -119,6 +119,30 @@ describe('buildTimeline', () => {
     });
   });
 
+  it('clears the active turn and abandons its permission when recovery starts', () => {
+    const timeline = buildTimeline([
+      ...preamble,
+      makeEvent(7, 'permission.requested', {
+        turnId: 't-1',
+        requestId: 'permission',
+        toolCallId: null,
+        title: 'Allow?',
+        description: null,
+        options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }],
+      }),
+      makeEvent(8, 'session.recovering', {
+        lastStoredSeq: 7,
+        message: 'Send the unfinished prompt again.',
+      }),
+    ]);
+    expect(timeline.status).toBe('provisioning');
+    expect(timeline.activeTurnId).toBeNull();
+    expect(timeline.items.find((item) => item.kind === 'permission')).toMatchObject({
+      state: 'abandoned',
+    });
+    expect(timeline.items.at(-1)).toMatchObject({ text: 'Recovering session' });
+  });
+
   it('concatenates assistant deltas per message and marks the last one streaming', () => {
     const timeline = buildTimeline([
       ...preamble,

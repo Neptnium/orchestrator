@@ -47,7 +47,7 @@ export async function openSessionPermissions(
           select seq from session_events
           where session_id = ${sessionId} and seq <= ${through}
             and type in ('session.created', 'session.ready', 'turn.started', 'turn.completed',
-                         'session.detached', 'session.stopped', 'session.crashed', 'session.failed')
+                         'session.recovering', 'session.detached', 'session.stopped', 'session.crashed', 'session.failed')
           order by seq desc limit 1
         ), 0)
       order by payload->>'turnId', payload->>'requestId', seq desc

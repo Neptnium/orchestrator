@@ -86,6 +86,7 @@ export function trackSessionPermissions(pending: Set<string>, event: EventBody):
     case 'session.created':
     case 'session.restarted':
     case 'session.ready':
+    case 'session.recovering':
     case 'turn.started':
     case 'turn.completed':
     case 'session.detached':
@@ -135,6 +136,7 @@ export function nextSessionStatus(
   if (current === 'stopping') return current;
   switch (type) {
     case 'session.created':
+    case 'session.recovering':
       return 'provisioning';
     case 'session.ready':
     case 'turn.completed':

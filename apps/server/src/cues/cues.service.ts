@@ -16,6 +16,7 @@ import {
   type CueApiError,
   type CueErrorCode,
   type CueRunAccepted,
+  isTerminalEventType,
   isTerminalSessionStatus,
   isValidCueBody,
   MAX_CUES_PER_PROJECT,
@@ -47,6 +48,7 @@ const CUE_ERROR_MESSAGES: Readonly<Record<CueErrorCode, string>> = {
 const SCRIPT_RUN_EVENT_TYPES = [
   'script.started',
   'script.finished',
+  'session.recovering',
   'session.detached',
   'session.stopped',
   'session.crashed',
@@ -432,5 +434,7 @@ export class CuesService {
  * @returns True after `session.detached` or a terminal event.
  */
 function sessionDetached(events: readonly SessionEvent[]): boolean {
-  return events.some((event) => !event.type.startsWith('script.'));
+  return events.some(
+    (event) => event.type === 'session.detached' || isTerminalEventType(event.type),
+  );
 }

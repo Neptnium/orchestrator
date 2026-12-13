@@ -103,6 +103,7 @@ describe('who writes the new events', () => {
       'session.created',
       'session.restarted',
       'session.history_incomplete',
+      'session.recovering',
       'session.stopped',
       'session.crashed',
       'session.failed',

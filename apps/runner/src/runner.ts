@@ -4,6 +4,7 @@ import {
   planEventFrames,
   PROTOCOL_VERSION,
   RUNNER_WS_PATH,
+  SESSION_RECOVERY_CAPABILITY,
   type RunnerCapability,
   type BrowserRequestMessage,
   type RunnerCommand,
@@ -30,7 +31,13 @@ import { parseAgentCredentialKey } from './environment/agent-credential.js';
 import { createLogger, errorMessage, type Logger } from './log.js';
 import { SessionRuntime, type SessionGitDeps } from './session/session-runtime.js';
 import { MAX_EVENT_PAYLOAD_CHARS } from './session/event-bounds.js';
-import { CompactedHistoryError, SessionStore, sessionsRoot } from './store/session-store.js';
+import {
+  CompactedHistoryError,
+  LostSessionBufferError,
+  SessionStore,
+  sessionsRoot,
+} from './store/session-store.js';
+import { recoveryWorkspaces, recoverWorkspace } from './store/workspace-recovery.js';
 import {
   installOrchestratorCommands,
   installPullRequestCommand,
@@ -84,6 +91,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'agent_credential.fetch',
   'model_gateway',
   'network.denied',
+  SESSION_RECOVERY_CAPABILITY,
 ];
 
 /**
@@ -141,6 +149,8 @@ export class Runner {
   private readonly driverFactory: DriverFactory;
   private readonly timings: ConnectionTimings;
   private readonly sessions = new Map<string, SessionRuntime>();
+  /** Permanently damaged buffers, omitted from hello until the server reattaches or closes them. */
+  private readonly lostBuffers = new Set<string>();
   /** Replay positions on the current connection, absent until `welcome`. */
   private readonly cursors = new Map<string, ReplayCursor>();
   /** Sessions with work for the shared event sender. */
@@ -277,7 +287,10 @@ export class Runner {
       log: this.log,
       handlers: {
         onOpen: () => {
-          this.onOpen();
+          void this.onOpen().catch((error: unknown) => {
+            this.log.error('Could not inspect session workspaces', { error: errorMessage(error) });
+            this.connection?.reconnect();
+          });
         },
         onMessage: (message) => {
           this.onMessage(message);
@@ -542,6 +555,11 @@ export class Runner {
           await this.reload(sessionId);
         })
         .catch((error: unknown) => {
+          if (error instanceof LostSessionBufferError) {
+            this.lostBuffers.add(sessionId);
+            this.connection?.reconnect();
+            return;
+          }
           this.log.error('Could not reload the session', {
             sessionId,
             error: errorMessage(error),
@@ -604,22 +622,24 @@ export class Runner {
   }
 
   /** New socket: forget what was sent on the previous one and say hello. */
-  private onOpen(): void {
-    this.epoch += 1;
+  private async onOpen(): Promise<void> {
+    const epoch = ++this.epoch;
     this.welcomed = false;
     this.cursors.clear();
     this.pendingFlushes.clear();
     this.browsers.connectionClosed();
+    const workspaces = await recoveryWorkspaces(this.options.config.dataDir);
+    if (this.epoch !== epoch || this.stopping) return;
     this.send({
       type: 'hello',
       protocolVersion: PROTOCOL_VERSION,
       sandboxId: this.options.config.sandboxId,
       runnerVersion: RUNNER_VERSION,
       capabilities: this.capabilities,
-      sessions: [...this.sessions.values()].map((runtime) => ({
-        sessionId: runtime.sessionId,
-        lastSeq: runtime.store.lastSeq,
-      })),
+      recoveryWorkspaces: workspaces,
+      sessions: [...this.sessions.values()]
+        .filter((runtime) => !this.lostBuffers.has(runtime.sessionId))
+        .map((runtime) => ({ sessionId: runtime.sessionId, lastSeq: runtime.store.lastSeq })),
     });
   }
 
@@ -656,7 +676,7 @@ export class Runner {
         });
         return;
       case 'session.closed':
-        this.closeSession(message.sessionId, message.reason);
+        void this.closeSession(message.sessionId, message.reason);
         return;
       case 'error':
         this.log.warn('Server reported an error', { code: message.code, message: message.message });
@@ -731,12 +751,14 @@ export class Runner {
         runner: PROTOCOL_VERSION,
       });
     }
-    for (const sessionId of message.closed) this.closeSession(sessionId, 'closed by the server');
+    for (const sessionId of message.closed)
+      void this.closeSession(sessionId, 'closed by the server');
     const acked = new Map(message.acked.map((entry) => [entry.sessionId, entry.lastSeq]));
     for (const runtime of this.sessions.values()) {
       const { store } = runtime;
-      // A session the server does not list keeps the runner's own acked seq.
-      const serverSeq = Math.min(acked.get(store.sessionId) ?? store.state.ackedSeq, store.lastSeq);
+      // A session the server reset will receive a replacement attach.
+      const serverSeq = acked.get(store.sessionId) ?? store.state.ackedSeq;
+      if (this.lostBuffers.has(store.sessionId) || serverSeq > store.lastSeq) continue;
       if (serverSeq < store.state.ackedSeq) {
         this.log.warn('Server holds fewer events than it acknowledged; resending from disk', {
           sessionId: store.sessionId,
@@ -992,11 +1014,23 @@ export class Runner {
     const runtime = this.sessions.get(sessionId);
 
     if (command.kind === 'session.attach') {
-      if (runtime !== undefined) {
-        if (runtime.store.hasCommand(commandId)) ack();
-        else reject('Session is already attached');
+      if (runtime?.store.hasCommand(commandId) && !this.lostBuffers.has(sessionId)) {
+        ack();
         return;
       }
+      if (runtime !== undefined && !command.recovery) {
+        reject('Session is already attached');
+        return;
+      }
+      const workdir = command.recovery
+        ? await recoverWorkspace(this.options.config.dataDir, sessionId)
+        : null;
+      if (command.recovery && workdir === null) {
+        // Reconcile again without claiming this workspace survived.
+        this.connection?.reconnect();
+        return;
+      }
+      if (runtime !== undefined) await this.closeSession(sessionId, 'replacing lost buffer');
       const store = await SessionStore.create(this.root, {
         sessionId,
         nextSeq: command.nextSeq,
@@ -1004,7 +1038,8 @@ export class Runner {
           name: command.name,
           driver: command.driver,
           repoUrl: command.repoUrl,
-          workdir: null,
+          workdir,
+          ...(command.recovery ? { recoveredWorkspace: true as const } : {}),
           model: command.model,
           effort: command.effort,
           approvalMode: command.approvalMode,
@@ -1017,10 +1052,16 @@ export class Runner {
           ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
         },
         commandId,
+        ...(command.recovery &&
+        command.recoveryBranch !== undefined &&
+        command.recoveryBranch.branch === command.branch
+          ? { recoveryBranch: command.recoveryBranch }
+          : {}),
         maxLogBytes: this.options.config.eventLogMaxBytes,
         log: this.log,
       });
       const created = this.createRuntime(store);
+      this.lostBuffers.delete(sessionId);
       this.sessions.set(sessionId, created);
       if (this.welcomed) this.cursors.set(sessionId, { seq: store.lastSeq, offset: store.logEnd });
       ack();
@@ -1059,10 +1100,11 @@ export class Runner {
    * @param sessionId - Session id.
    * @param reason - Reason given by the server, logged.
    */
-  private closeSession(sessionId: string, reason: string): void {
+  private closeSession(sessionId: string, reason: string): Promise<void> | undefined {
     const runtime = this.sessions.get(sessionId);
     if (runtime === undefined) return;
     this.sessions.delete(sessionId);
+    this.lostBuffers.delete(sessionId);
     this.cursors.delete(sessionId);
     this.pendingFlushes.delete(sessionId);
     this.storageFailures.delete(sessionId);
@@ -1083,6 +1125,7 @@ export class Runner {
       })
       .finally(() => this.closing.delete(teardown));
     this.closing.add(teardown);
+    return teardown;
   }
 
   /**

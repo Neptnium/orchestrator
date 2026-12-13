@@ -920,6 +920,7 @@ export class SessionsService {
         'user.message',
         'turn.started',
         'prompt.cancelled',
+        'session.recovering',
         'session.detached',
         'session.stopped',
         'session.crashed',
@@ -960,6 +961,7 @@ export class SessionsService {
       .where((eb) =>
         eb.or([
           eb('type', 'in', [
+            'session.recovering',
             'session.detached',
             'session.stopped',
             'session.crashed',

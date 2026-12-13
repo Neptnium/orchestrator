@@ -196,6 +196,7 @@ export function runningTasks(events: readonly SessionEvent[]): RunningTaskView[]
       case 'task.ended':
         tasks.delete(event.payload.taskId);
         break;
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

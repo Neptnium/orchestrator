@@ -449,6 +449,7 @@ export const AUTO_FIX_EVENT_TYPES = [
   'turn.started',
   'turn.completed',
   'prompt.cancelled',
+  'session.recovering',
   'session.detached',
   'session.stopped',
   'session.crashed',
@@ -513,6 +514,9 @@ export function autoFixProgress(
         break;
       case 'prompt.cancelled':
         if (event.commandId === commandId) return 'done';
+        break;
+      case 'session.recovering':
+        if (progress === 'queued' || progress === 'running') return 'done';
         break;
       case 'session.detached':
       case 'session.stopped':

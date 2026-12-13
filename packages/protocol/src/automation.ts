@@ -429,6 +429,7 @@ export function activeAutoFix(events: readonly SessionEvent[]): ActiveAutoFix | 
         queue = queue.filter((item) => item.commandId !== commandId);
         break;
       }
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

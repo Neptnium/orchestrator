@@ -51,6 +51,7 @@ export * from './projects.js';
 export * from './prompt-queue.js';
 export * from './pull-requests.js';
 export * from './public-api.js';
+export * from './recovery.js';
 export * from './redaction.js';
 export * from './reviews.js';
 export * from './runner.js';

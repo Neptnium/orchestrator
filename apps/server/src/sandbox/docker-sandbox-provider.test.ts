@@ -558,7 +558,11 @@ describe('DockerSandboxProvider (fake Docker API)', () => {
     });
     routes = [];
     route('GET', `/containers/${CONTAINER}/json`, { status: 404, json: { message: 'gone' } });
-    await expect(provider.inspect(SANDBOX_ID)).resolves.toMatchObject({ status: 'missing' });
+    route('GET', `/volumes/${VOLUME}`, { status: 404, json: { message: 'gone' } });
+    await expect(provider.inspect(SANDBOX_ID)).resolves.toMatchObject({
+      status: 'missing',
+      volumeMissing: true,
+    });
   });
 
   it('only uses the configured network of the running container for the provisioned token', async () => {

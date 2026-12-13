@@ -61,6 +61,7 @@ export function queuedPrompts(events: readonly SessionEvent[]): QueuedPromptView
         queue = queue.filter((prompt) => prompt.commandId !== commandId);
         break;
       }
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

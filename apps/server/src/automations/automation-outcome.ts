@@ -51,6 +51,7 @@ export async function followAutomationRun(
         'turn.started',
         'turn.completed',
         'prompt.cancelled',
+        'session.recovering',
         'session.detached',
         'session.stopped',
         'session.crashed',

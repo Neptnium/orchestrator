@@ -115,9 +115,9 @@ export class EventLogService {
    * Appends a server-written event inside the caller's transaction.
    *
    * @remarks
-   * Only valid while no runner owns the session (before attach, or to end
-   * it); see DECISIONS.md. The caller publishes {@link notifyAppended} after
-   * its transaction commits.
+   * Only valid when no runner owns the sequence: before attach, during
+   * fenced recovery or at session end. The caller publishes
+   * {@link notifyAppended} after its transaction commits.
    *
    * @param tx - Open transaction.
    * @param sessionId - Session to append to.

@@ -972,6 +972,7 @@ export function recentWorkerOutput(
         }
         dropWaiting();
         break;
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':
@@ -1097,8 +1098,8 @@ export interface SpawnGroupView {
  * A group is a run of `worker.spawned` events of one turn. What the chat
  * draws between two of them ends the run: the agent's text or reasoning
  * (`assistant.delta`, `reasoning.delta`), a prompt (`user.message`), an
- * error (`agent.error`), the turn's boundaries, and the end of the
- * session. Tool calls, permission requests and every other event do not:
+ * error (`agent.error`), the turn's boundaries, runner recovery, and the
+ * end of the session. Tool calls, permission requests and other events do not:
  * an agent that creates five workers with five tool calls, each one
  * approved, still shows one block.
  *
@@ -1130,6 +1131,7 @@ export function spawnGroups(events: readonly SessionEvent[]): SpawnGroupView[] {
       case 'agent.error':
       case 'turn.started':
       case 'turn.completed':
+      case 'session.recovering':
       case 'session.detached':
       case 'session.stopped':
       case 'session.crashed':

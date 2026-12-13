@@ -996,6 +996,10 @@ const turnEnd: EventBody = {
   type: 'turn.completed',
   payload: { turnId: 't-1', stopReason: 'end_turn', usage: null },
 };
+const recovering = (lastStoredSeq: number): EventBody => ({
+  type: 'session.recovering',
+  payload: { lastStoredSeq, message: 'The runner lost its buffer.' },
+});
 
 /** A registry without any secret. */
 const NO_SECRETS = new SecretRedactor();
@@ -1193,6 +1197,23 @@ describe('recentWorkerOutput', () => {
       ).toEqual([['assistant', 'ok']]);
     },
   );
+
+  it('drops abandoned permissions when the runner recovers and becomes ready', () => {
+    const waiting = [delta('m-1', 'Saved output.'), asked('old', 'Run the lost turn?')];
+    const recovered = [
+      ...waiting,
+      recovering(waiting.length),
+      {
+        type: 'session.ready',
+        payload: { workdir: '/data/workspace', driver: 'fake', runnerVersion: 'test' },
+      } satisfies EventBody,
+    ];
+    expect(output(recovered)).toEqual([['assistant', 'Saved output.']]);
+    expect(output([...recovered, asked('new', 'Run the new turn?')])).toEqual([
+      ['assistant', 'Saved output.'],
+      ['permission', 'Run the new turn?'],
+    ]);
+  });
 
   it('shows errors', () => {
     const error: EventBody = {
@@ -2152,6 +2173,7 @@ describe('spawnGroups', () => {
     ],
     ['the turn ends', turnEnd],
     ['a turn starts', { type: 'turn.started', payload: { turnId: 't-1' } }],
+    ['the runner recovers', recovering(1)],
     ['the session is detached', { type: 'session.detached', payload: { reason: 'stop' } }],
   ] as [string, EventBody][])(
     'starts another block when %s between two workers',

@@ -25,6 +25,8 @@ export interface WorkerFoldState {
   activity: SessionActivity;
   /** Permission identities still open at the cursor. */
   pendingPermissionIds: ReadonlySet<string>;
+  /** Whether a lost runner's replacement has yet to become ready. */
+  recovering: boolean;
 }
 
 /** An event as the fold reads it: its seq, its type and its payload. */
@@ -47,6 +49,7 @@ export const INITIAL_WORKER_FOLD: WorkerFoldState = {
   status: 'provisioning',
   activity: INITIAL_SESSION_ACTIVITY,
   pendingPermissionIds: new Set<string>(),
+  recovering: false,
 };
 
 /**
@@ -109,10 +112,15 @@ export function foldWorkerWait(
     const status = nextSessionStatus(current.status, event.type, pendingPermissionIds.size > 0);
     const activity = nextSessionActivity(current.activity, status, event);
     if (activity !== current.activity) {
-      const reason = waitingReasonOf(activity, event);
+      const reason =
+        current.recovering && event.type === 'session.ready' && activity === 'idle'
+          ? 'failed'
+          : waitingReasonOf(activity, event);
       entered = reason === null ? null : { reason, event };
     }
-    current = { checkedSeq: event.seq, status, activity, pendingPermissionIds };
+    const recovering =
+      status === 'provisioning' && (current.recovering || event.type === 'session.recovering');
+    current = { checkedSeq: event.seq, status, activity, pendingPermissionIds, recovering };
   }
   return { state: current, wait: entered };
 }

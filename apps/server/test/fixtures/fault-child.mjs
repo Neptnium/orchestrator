@@ -22,6 +22,7 @@ if (process.argv[2] === 'upgrade') {
     { authorizeRunner: async () => ({ ok: false, code: 'unauthorized' }) },
     null,
     null,
+    null, // JobsService is unused before a runner connects.
     { runnerChunks: { maxEventBytes: 4096, maxTotalBytes: 8192 } },
     logger,
     null,
