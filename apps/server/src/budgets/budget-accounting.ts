@@ -18,7 +18,8 @@ export interface BudgetSubject {
   userId: string;
 }
 
-interface DailyUsage {
+/** Token and source counts accepted for one UTC accounting date. */
+export interface DailyUsage {
   inputTokens: string;
   outputTokens: string;
   turns: number;
