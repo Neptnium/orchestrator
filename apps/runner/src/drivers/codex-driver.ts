@@ -17,6 +17,7 @@ import {
   type UsageMeter,
   MAX_AGENT_MODELS,
   ModelIdSchema,
+  MODEL_GATEWAY_TOKEN_ENV,
   type AgentModel,
   type EventPayload,
 } from '@app/protocol';
@@ -50,6 +51,44 @@ export const CODEX_THREAD_SETTINGS = {
   sandbox: 'danger-full-access',
   approvalPolicy: 'on-request',
 } as const;
+
+/** Id of the provider the runner defines for Codex when it uses the model gateway. */
+export const CODEX_GATEWAY_PROVIDER_ID = 'model_gateway';
+
+/**
+ * Builds the `codex` arguments that send its model requests to the model
+ * gateway.
+ *
+ * @remarks
+ * A custom model provider (learn.chatgpt.com/docs/config-file/config-advanced.md,
+ * "Custom model providers"), given as `-c` overrides before the subcommand
+ * so nothing is written to the sandbox volume: `base_url` is the gateway's
+ * (Codex posts to `<base_url>/responses`), `env_key` names the variable
+ * holding the gateway token, sent as `Authorization: Bearer`, and
+ * `wire_api` is the Responses API. A custom provider needs no OpenAI login
+ * (`requiresOpenaiAuth` is false), so no device code is asked for.
+ *
+ * @param gateway - The session's gateway, if any.
+ * @returns The arguments; none without a gateway for the OpenAI API.
+ */
+export function codexGatewayArgs(gateway: DriverSessionContext['modelGateway']): string[] {
+  if (gateway?.api !== 'openai') return [];
+  const provider = `model_providers.${CODEX_GATEWAY_PROVIDER_ID}`;
+  // A JSON string is a valid TOML basic string.
+  const toml = (value: string): string => JSON.stringify(value);
+  return [
+    '-c',
+    `model_provider=${toml(CODEX_GATEWAY_PROVIDER_ID)}`,
+    '-c',
+    `${provider}.name=${toml('Model gateway')}`,
+    '-c',
+    `${provider}.base_url=${toml(gateway.baseUrl)}`,
+    '-c',
+    `${provider}.env_key=${toml(MODEL_GATEWAY_TOKEN_ENV.openai)}`,
+    '-c',
+    `${provider}.wire_api=${toml('responses')}`,
+  ];
+}
 
 /** How long a device-code login may take before the turn fails. */
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
@@ -302,7 +341,7 @@ export class CodexDriver implements AgentDriver {
       ctx.startupSignal?.throwIfAborted();
       const process = new AgentProcess(
         CODEX_COMMAND,
-        ['app-server'],
+        [...codexGatewayArgs(ctx.modelGateway), 'app-server'],
         ctx.workdir,
         agentEnvironment(
           this.options.env ?? globalThis.process.env,

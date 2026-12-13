@@ -131,11 +131,13 @@ async function sendCueWhenReady(command: string): Promise<string> {
 }
 
 /** A driver factory that records what each start received, then runs the fake agent. */
-function recordingFactory(starts: Array<{ credential: unknown; env: unknown }>): DriverFactory {
+function recordingFactory(
+  starts: Array<{ credential: unknown; env: unknown; modelGateway?: unknown }>,
+): DriverFactory {
   return (id, options) => ({
     id,
     startSession(ctx) {
-      starts.push({ credential: ctx.credential, env: ctx.env });
+      starts.push({ credential: ctx.credential, env: ctx.env, modelGateway: ctx.modelGateway });
       return fakeOnlyDriverFactory('fake', options).startSession(ctx);
     },
   });
@@ -248,6 +250,31 @@ describe('agent credential', { timeout: 2 * LOADED_MACHINE_MS }, () => {
     // Scanned once the runner wrote everything it would.
     await h.stopRunner(runner);
     expect(await filesContaining(h.dataDir, [credential])).toEqual([]);
+  });
+
+  it('points the agent at the model gateway of its own server with a gateway credential', async () => {
+    // A dummy gateway token: the format the server issues, random value.
+    const token = `mgw_${Buffer.from(randomUUID().replaceAll('-', '')).toString('base64url').slice(0, 43)}`;
+    h.storage.agentCredentialHandler = (session, { requestId }) =>
+      h.sealedCredential(session, requestId, [{ name: 'ANTHROPIC_AUTH_TOKEN', value: token }], {
+        api: 'anthropic',
+      });
+    const starts: Array<{ credential: unknown; env: unknown; modelGateway?: unknown }> = [];
+    const runner = await h.startRunner({ driverFactory: recordingFactory(starts) });
+    await h.attach(sessionId, { driver: 'claude-code' });
+    expect(starts).toHaveLength(1);
+    expect(starts[0]?.credential).toEqual({ ANTHROPIC_AUTH_TOKEN: token });
+    // The runner's own server, over HTTP: the agent reaches the server its runner does.
+    const gateway = starts[0]?.modelGateway as { api: string; baseUrl: string } | undefined;
+    expect(gateway?.api).toBe('anthropic');
+    expect(gateway?.baseUrl).toMatch(
+      /^http:\/\/127\.0\.0\.1:\d+(\/[^/]+)*\/api\/model-gateway\/anthropic$/,
+    );
+    expect(JSON.stringify(starts[0]?.env)).not.toContain(token);
+    expect(secrets.redact(`token ${token}`)).toBe('token [redacted]');
+    await h.stopRunner(runner);
+    expect(await filesContaining(h.dataDir, [token])).toEqual([]);
+    expect(JSON.stringify(h.storage.list(sessionId))).not.toContain(token);
   });
 
   it('starts an agent whose driver needs no credential', async () => {

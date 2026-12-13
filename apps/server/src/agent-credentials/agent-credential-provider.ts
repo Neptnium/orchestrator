@@ -1,11 +1,32 @@
-import type { AgentCredentialVariable, AgentDriverId } from '@app/protocol';
+import type { AgentCredentialVariable, AgentDriverId, ModelGatewayGrant } from '@app/protocol';
 
-/** What a provider is asked for: one session's agent, and its driver. */
+/** What a provider is asked for: one session's agent, its driver, owner and sandbox. */
 export interface AgentCredentialSubject {
   /** Session whose agent the runner starts. */
   sessionId: string;
   /** The session's driver. */
   driver: AgentDriverId;
+  /** The session's owner, whose API keys a gateway credential uses. */
+  ownerId: string;
+  /** The sandbox of the runner that asks. */
+  sandbox: {
+    /** Sandbox id. */
+    id: string;
+    /** The generation of the runner token that asks. */
+    generation: number;
+    /** What its runner announced (`RunnerCapability` values). */
+    runnerCapabilities: readonly string[];
+  };
+  /** Address the runner asked from, already checked against its sandbox's. */
+  peerAddress: string;
+}
+
+/** What a provider answers: variables for the agent process, and whether they open the model gateway. */
+export interface AgentCredential {
+  /** The variables to set in the agent process's environment; empty for none. */
+  variables: AgentCredentialVariable[];
+  /** Set when the only variable is a model gateway token (`AgentCredentialPayload.modelGateway`). */
+  modelGateway?: ModelGatewayGrant;
 }
 
 /**
@@ -14,26 +35,27 @@ export interface AgentCredentialSubject {
  * @remarks
  * The runner asks for it each time it starts a session's agent (see
  * `RunnerAgentCredentialController` and docs/protocol.md, "Agent
- * credential"), and hands the answer to the agent process only. One
- * implementation today, `EnvAgentCredentialProvider`: the server's own
- * environment, read on each request. A server-side model gateway (short-lived
- * per-session tokens and a base URL pointing at the server) would be another
- * implementation; the runner's drivers apply whatever variables they receive,
- * so they would not change. Implementations store nothing: no table, no file,
- * no cache that outlives a request.
+ * credential"), and hands the answer to the agent process only. The server
+ * composes two implementations: `ModelGatewayCredentialProvider` issues a
+ * gateway token when the session's owner has an API key for the driver's
+ * API (docs/protocol.md, "Model gateway"), and otherwise defers to
+ * `EnvAgentCredentialProvider`, the server's own environment (the Claude
+ * subscription token). The runner's drivers apply whatever they receive.
+ * Implementations keep nothing that outlives a request but the gateway
+ * token's hash.
  */
 export interface AgentCredentialProvider {
   /**
    * Returns the credential of a session's agent.
    *
-   * @param subject - Session and driver.
-   * @returns The variables to set in the agent process's environment; an
-   *   empty list when the driver needs no credential from the server (Codex
-   *   logs in from inside the sandbox, the fake driver needs none).
+   * @param subject - Session, driver, owner, sandbox and runner address.
+   * @returns The credential; an empty list of variables when the driver
+   *   needs none from the server (Codex logs in from inside the sandbox
+   *   without an API key, the fake driver needs none).
    * @throws AgentCredentialNotConfigured when the driver needs a credential
-   *   the server does not have.
+   *   the server does not have, or the runner cannot apply it.
    */
-  credentialFor(subject: AgentCredentialSubject): Promise<AgentCredentialVariable[]>;
+  credentialFor(subject: AgentCredentialSubject): Promise<AgentCredential>;
 }
 
 /** Injection token of the {@link AgentCredentialProvider}. */

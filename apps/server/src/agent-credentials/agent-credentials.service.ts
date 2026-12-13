@@ -14,6 +14,7 @@ import { DATABASE, type Db } from '../db/database.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import type { SandboxRow } from '../db/schema.js';
 import {
+  type AgentCredential,
   AGENT_CREDENTIAL_PROVIDER,
   type AgentCredentialProvider,
   AgentCredentialNotConfigured,
@@ -80,7 +81,10 @@ export class AgentCredentialsService {
    * answer never holds a value in clear: only the sandbox's private key,
    * which never leaves its container's environment, opens it.
    *
-   * @param sandbox - Sandbox of the authenticated runner, with its public key.
+   * @param sandbox - Sandbox of the authenticated runner, with its public key
+   *   and what its runner announced.
+   * @param runner - The generation of the runner's token, and the address it
+   *   asked from (already checked against its sandbox's).
    * @param sessionId - Session whose agent the runner starts.
    * @param requestId - The request's correlation id, sealed with the answer.
    * @returns The sealed credential; null when the driver needs none.
@@ -91,13 +95,14 @@ export class AgentCredentialsService {
    *   unknown driver, or variables the protocol refuses).
    */
   async forRunner(
-    sandbox: Pick<SandboxRow, 'id' | 'agent_credential_key'>,
+    sandbox: Pick<SandboxRow, 'id' | 'agent_credential_key' | 'runner_capabilities'>,
+    runner: { generation: number; peerAddress: string },
     sessionId: string,
     requestId: string,
   ): Promise<SealedAgentCredential | null> {
     const session = await this.db
       .selectFrom('sessions')
-      .select(['driver', 'status'])
+      .select(['driver', 'status', 'owner_id'])
       .where('id', '=', sessionId)
       .where('sandbox_id', '=', sandbox.id)
       .executeTakeFirst();
@@ -115,9 +120,19 @@ export class AgentCredentialsService {
     const driver = AgentDriverIdSchema.safeParse(session.driver);
     if (!driver.success) throw this.refuse(new AgentCredentialRefusal('internal'), fields);
 
-    let variables: AgentCredentialVariable[];
+    let credential: AgentCredential;
     try {
-      variables = await this.provider.credentialFor({ sessionId, driver: driver.data });
+      credential = await this.provider.credentialFor({
+        sessionId,
+        driver: driver.data,
+        ownerId: session.owner_id,
+        sandbox: {
+          id: sandbox.id,
+          generation: runner.generation,
+          runnerCapabilities: sandbox.runner_capabilities,
+        },
+        peerAddress: runner.peerAddress,
+      });
     } catch (error) {
       if (!(error instanceof AgentCredentialNotConfigured)) throw error;
       throw this.refuse(new AgentCredentialRefusal('not_configured', error.message), {
@@ -125,14 +140,25 @@ export class AgentCredentialsService {
         driver: driver.data,
       });
     }
+    const variables: AgentCredentialVariable[] = credential.variables;
     // Before anything else can see them.
     for (const { value } of variables) secrets.add(value);
-    const served = { ...fields, driver: driver.data, names: variables.map(({ name }) => name) };
+    const served = {
+      ...fields,
+      driver: driver.data,
+      names: variables.map(({ name }) => name),
+      ...(credential.modelGateway === undefined
+        ? {}
+        : { modelGateway: credential.modelGateway.api }),
+    };
     if (variables.length === 0) {
       this.logger.info('agent credential served', served);
       return null;
     }
-    const payload = AgentCredentialPayloadSchema.safeParse({ variables });
+    const payload = AgentCredentialPayloadSchema.safeParse({
+      variables,
+      ...(credential.modelGateway === undefined ? {} : { modelGateway: credential.modelGateway }),
+    });
     if (!payload.success) {
       // A value too short to redact, a name the runner would refuse: never answered.
       throw this.refuse(new AgentCredentialRefusal('internal'), { ...fields, driver: driver.data });

@@ -10,6 +10,8 @@ import {
   DEFAULT_APPROVAL_MODE,
   MAX_PULL_REQUEST_BODY_LENGTH,
   MAX_PULL_REQUEST_TITLE_LENGTH,
+  type ModelGatewayGrant,
+  modelGatewayBaseUrl,
   PULL_REQUEST_REQUEST_TIMEOUT_MS,
   type ApprovalMode,
   type ToolKind,
@@ -231,7 +233,10 @@ export class SessionRuntime {
    * (or failed to): memory only. Fetched before Setup so its values are
    * registered for redaction before any sandbox output is captured.
    */
-  private agentCredential: Readonly<Record<string, string>> | null = null;
+  private agentCredential: {
+    variables: Readonly<Record<string, string>>;
+    modelGateway: ModelGatewayGrant | null;
+  } | null = null;
   private cue: { commandId: string; abort: AbortController; finished: Promise<unknown> } | null =
     null;
   private detaching: Promise<void> | null = null;
@@ -1383,12 +1388,22 @@ export class SessionRuntime {
       startupSignal.throwIfAborted();
       const driver = this.deps.driverFactory(session.driver, this.deps.driverOptions);
       // The driver puts it in the agent process's environment; nothing else gets it.
-      const credential = this.agentCredential ?? {};
+      const credential = this.agentCredential?.variables ?? {};
+      const gateway = this.agentCredential?.modelGateway ?? null;
+      const endpoint = this.deps.environmentEndpoint;
       this.agentCredential = null;
       const agent = await driver.startSession({
         sessionId: this.sessionId,
         workdir,
         credential,
+        ...(gateway === null || endpoint === undefined
+          ? {}
+          : {
+              modelGateway: {
+                api: gateway.api,
+                baseUrl: modelGatewayBaseUrl(endpoint.serverUrl, gateway.api),
+              },
+            }),
         browserInstructions: this.deps.browser?.toolInstructions,
         env: {
           ...this.projectEnvironment,
@@ -1479,7 +1494,7 @@ export class SessionRuntime {
     this.agentCredential = null;
     const endpoint = this.deps.environmentEndpoint;
     if (endpoint === undefined) {
-      this.agentCredential = {};
+      this.agentCredential = { variables: {}, modelGateway: null };
       return true;
     }
     const shutdown = this.attachAbort.signal;
@@ -1492,7 +1507,7 @@ export class SessionRuntime {
     );
     if (shutdown.aborted || this.stopped()) return false;
     if (outcome?.ok === true) {
-      this.agentCredential = outcome.variables;
+      this.agentCredential = { variables: outcome.variables, modelGateway: outcome.modelGateway };
       return true;
     }
     const failure = outcome ?? {

@@ -13,6 +13,7 @@
  */
 export * from './activity.js';
 export * from './agent-credential.js';
+export * from './model-gateway.js';
 export * from './agent.js';
 export * from './api.js';
 export * from './approval.js';

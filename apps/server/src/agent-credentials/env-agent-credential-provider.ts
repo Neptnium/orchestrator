@@ -1,6 +1,6 @@
-import type { AgentCredentialVariable } from '@app/protocol';
 import type { AppConfig } from '../config/config.js';
 import {
+  type AgentCredential,
   type AgentCredentialProvider,
   type AgentCredentialSubject,
   AgentCredentialNotConfigured,
@@ -36,7 +36,7 @@ export class EnvAgentCredentialProvider implements AgentCredentialProvider {
    * @returns The Claude token for `claude-code`; nothing for the other drivers.
    * @throws AgentCredentialNotConfigured for `claude-code` without a token.
    */
-  credentialFor(subject: AgentCredentialSubject): Promise<AgentCredentialVariable[]> {
+  credentialFor(subject: AgentCredentialSubject): Promise<AgentCredential> {
     switch (subject.driver) {
       case 'claude-code': {
         const token = this.credentials.claudeCodeOauthToken;
@@ -45,11 +45,11 @@ export class EnvAgentCredentialProvider implements AgentCredentialProvider {
             new AgentCredentialNotConfigured(subject.driver, CLAUDE_TOKEN_NOT_CONFIGURED),
           );
         }
-        return Promise.resolve([{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: token }]);
+        return Promise.resolve({ variables: [{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: token }] });
       }
       case 'codex':
       case 'fake':
-        return Promise.resolve([]);
+        return Promise.resolve({ variables: [] });
     }
   }
 }

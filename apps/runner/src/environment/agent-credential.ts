@@ -18,6 +18,7 @@ import {
   AgentCredentialResponseSchema,
   MAX_AGENT_CREDENTIAL_ATTEMPTS,
   MAX_SEALED_AGENT_CREDENTIAL_BYTES,
+  type ModelGatewayGrant,
   runnerAgentCredentialPath,
   type SealedAgentCredential,
 } from '@app/protocol';
@@ -93,11 +94,17 @@ const INITIAL_RETRY_DELAY_MS = 1_000;
  *
  * @remarks
  * `variables` are secrets: the runner hands them to the agent process and
- * to nothing else. A failure carries the fatal `agent.error` code and a
- * message for the user that quotes no value.
+ * to nothing else. `modelGateway` says the only variable is a model gateway
+ * token, and for which API: the driver points its CLI at the gateway. A
+ * failure carries the fatal `agent.error` code and a message for the user
+ * that quotes no value.
  */
 export type AgentCredentialOutcome =
-  | { ok: true; variables: Readonly<Record<string, string>> }
+  | {
+      ok: true;
+      variables: Readonly<Record<string, string>>;
+      modelGateway: ModelGatewayGrant | null;
+    }
   | {
       ok: false;
       code: 'agent_credential_missing' | 'agent_credential_unavailable';
@@ -160,7 +167,7 @@ export async function fetchAgentCredential(
         const parsed = AgentCredentialResponseSchema.safeParse(body);
         if (!parsed.success || parsed.data.requestId !== requestId) continue;
         const { sealed } = parsed.data;
-        if (sealed === null) return { ok: true, variables: {} };
+        if (sealed === null) return { ok: true, variables: {}, modelGateway: null };
         if (key === null) {
           return {
             ok: false,
@@ -169,7 +176,7 @@ export async function fetchAgentCredential(
           };
         }
         // Throws (and is asked again) when it does not open: another key, a changed byte.
-        const { variables } = openAgentCredential(
+        const { variables, modelGateway } = openAgentCredential(
           key,
           sealed,
           agentCredentialAad(sessionId, requestId),
@@ -179,6 +186,7 @@ export async function fetchAgentCredential(
         return {
           ok: true,
           variables: Object.fromEntries(variables.map(({ name, value }) => [name, value])),
+          modelGateway: modelGateway ?? null,
         };
       }
       const refusal = AgentCredentialErrorSchema.safeParse(body);
@@ -192,7 +200,9 @@ export async function fetchAgentCredential(
               message: `The server refused the agent credential (${code}): ${message}`,
             };
       }
-      if (response.status === 404 && isMissingRoute(body, path)) return { ok: true, variables: {} };
+      if (response.status === 404 && isMissingRoute(body, path)) {
+        return { ok: true, variables: {}, modelGateway: null };
+      }
     } catch {
       // A transport or JSON error can include the response. Keep it in memory.
     }

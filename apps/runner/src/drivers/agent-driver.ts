@@ -44,6 +44,7 @@ import type {
   AttachmentRef,
   EventPayload,
   EventPayloadInput,
+  ModelGatewayApi,
   PromptSource,
 } from '@app/protocol';
 import type { Logger } from '../log.js';
@@ -194,6 +195,18 @@ export interface DriverSessionContext {
    * Empty or absent when the session's driver needs none.
    */
   credential?: Readonly<Record<string, string>>;
+  /**
+   * Set when `credential` is a model gateway token (docs/protocol.md, "Model
+   * gateway"): the driver points its CLI at this base URL, where the server
+   * relays its model requests with the API key. Absent: the CLI talks to its
+   * vendor as usual.
+   */
+  modelGateway?: {
+    /** The vendor API the token opens. */
+    api: ModelGatewayApi;
+    /** The gateway's base URL for that API, as the sandbox reaches the server. */
+    baseUrl: string;
+  };
   /** Instructions for the session's browser tool, when available. */
   browserInstructions?: string;
   /** Selection requested at attach or recovered after restart. */

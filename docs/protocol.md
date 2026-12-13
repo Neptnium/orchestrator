@@ -1120,6 +1120,7 @@ resent on every connection):
 | `automation.prompts`     | copies the prompt source `automation` into `user.message`                                                         |
 | `command.receipts`       | persists command receipts until settlement and reconciles them on reconnect                                       |
 | `agent_credential.fetch` | fetches the agent credential sealed to its sandbox's key before Setup, hands it to the agent process only         |
+| `model_gateway`          | applies a credential's `modelGateway`: points the agent CLI at the server's model gateway with the gateway token  |
 
 The current runner announces `session.configure`, `session.cancel_prompt`,
 `approval_modes`, `agent.models` and `workspace.rpc`, and `browser` when a
@@ -1158,7 +1159,11 @@ older one would start the agent without them. It attaches a `claude-code`
 session in a sandbox it provisioned with a credential key only to a runner
 that announced `agent_credential.fetch`: an older one only reads the token
 from the container environment, which the server no longer sets there (see
-"Agent credential"). It answers `unsupported` (409) to a command
+"Agent credential"). It issues a model gateway credential only to a runner
+that announced `model_gateway` (an older one would send the gateway token to
+the vendor): for a session that would use the gateway, the credential route
+answers `not_configured` and the session fails with a reason that says to
+rebuild the agents image (see "Model gateway"). It answers `unsupported` (409) to a command
 cue for a session whose runner did not announce `scripts`. It sends a
 prompt whose source is `automation` only to a runner that announced
 `automation.prompts`, as for `orchestrator.prompts`. An artifact is only
@@ -3344,8 +3349,9 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
 
 ## Agent credential
 
-What an agent CLI needs to reach its model (today the Claude subscription
-token of `claude-code` sessions) never goes into a sandbox's environment, a
+What an agent CLI needs to reach its model (the Claude subscription token
+of `claude-code` sessions, or a model gateway token when the session's owner
+has an API key, see "Model gateway") never goes into a sandbox's environment, a
 runner command, a WebSocket frame or an event, and never crosses the network
 in clear. The runner asks the server for it before each agent start, and
 gives it to the agent process only (`packages/protocol/src/agent-credential.ts`).
@@ -3381,7 +3387,10 @@ Content-Type: application/json
   with a device code inside its sandbox, `fake` needs none), which is an
   answer, not a failure. Opened, it is the JSON `{ "variables": [...] }`
   (`AgentCredentialPayloadSchema`): what to set in the agent process's
-  environment, and in no other. Names are among
+  environment, and in no other; with `"modelGateway": { "api": "anthropic" }`
+  (or `"openai"`), the only variable is a model gateway token in the API's
+  `MODEL_GATEWAY_TOKEN_ENV` and the runner points the CLI at the gateway
+  (see "Model gateway"). Names are among
   `AGENT_CREDENTIAL_ENV_NAMES` (`CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`,
   `CODEX_API_KEY`), all of them `SECRET_ENV_NAMES`, each at most once. A
@@ -3486,9 +3495,155 @@ variables in its CLI's environment, over every other variable (a token in
 the runner's own environment is dropped); git, the credential helper, Setup
 and Cleanup scripts, command cues and the browser never receive them. On
 the server the credential comes from an `AgentCredentialProvider` at each
-request (today the server's own environment) and is registered for
-redaction; it is never written to Postgres, a log line (only the request
-id, session, driver and variable names) or an event.
+request (a gateway token when the session's owner has an API key for the
+driver's API, else the server's own environment) and is registered for
+redaction; it is never written to Postgres (a gateway token only as its
+hash), a log line (only the request id, session, driver, variable names and
+gateway API) or an event.
+
+## Model gateway
+
+A session whose owner has an API key for its driver's API reaches its
+model through the server: the agent process gets the gateway's URL and a
+short-lived token, never the key, and the server relays each request to the
+vendor with the key (`packages/protocol/src/model-gateway.ts`,
+`apps/server/src/model-gateway/`). Subscription logins never go through it:
+Anthropic's terms forbid a third party to route requests through Claude.ai
+credentials (DECISIONS.md, "Q2"), so a `claude-code` session whose owner has
+no Anthropic API key gets `CLAUDE_CODE_OAUTH_TOKEN` as before (see "Agent
+credential"), and a `codex` one without an OpenAI key logs in with a device
+code inside its sandbox.
+
+| Driver        | API                    | Token variable         | Points the CLI at the gateway with                                                               |
+| ------------- | ---------------------- | ---------------------- | ------------------------------------------------------------------------------------------------ |
+| `claude-code` | `anthropic` (Messages) | `ANTHROPIC_AUTH_TOKEN` | `ANTHROPIC_BASE_URL=<server>/api/model-gateway/anthropic`                                        |
+| `codex`       | `openai` (Responses)   | `OPENAI_API_KEY`       | `codex -c model_provider="model_gateway" -c model_providers.model_gateway.base_url=… app-server` |
+
+**API keys.** One key per user and API, stored by an admin (the agent
+accounts page will let each user manage their own, ARCHITECTURE.md,
+"Planned next"). Write-only: no answer holds a key.
+
+| Method and path                                       | Body               | Response                                 |
+| ----------------------------------------------------- | ------------------ | ---------------------------------------- |
+| `GET /api/admin/users/:userId/model-api-keys`         |                    | `ModelApiKeyList` (APIs and `updatedAt`) |
+| `PUT /api/admin/users/:userId/model-api-keys/:api`    | `ModelApiKeyInput` | `ModelApiKey`                            |
+| `DELETE /api/admin/users/:userId/model-api-keys/:api` |                    | 204                                      |
+
+`:api` is `anthropic` or `openai`. A key has 8 to 4,096 printable ASCII
+characters without spaces. Errors are `ModelApiKeyError` bodies:
+`admin_required` 403, `not_found` 404 (no such user, or no key to delete),
+`encryption_key_missing` 409 (no `ORCH_ENVIRONMENT_KEY`) and
+`invalid_request` 400. Keys are sealed like the source control secrets (see
+"Secrets at rest"): AES-256-GCM under a key derived from
+`ORCH_ENVIRONMENT_KEY` with its own HKDF info (`model-api-keys-v1`), the user
+id and the API as additional data (`model_api_keys`). Each key is registered
+with the redactor when it is stored, at start and whenever it is opened.
+
+**The gateway token.** When the runner asks for the agent credential (see
+"Agent credential") of a session whose owner has a key for the driver's
+API, the server issues a token, `mgw_` then 32 random bytes in base64url,
+and answers it sealed, with `modelGateway`. It stores only the SHA-256
+(`model_gateway_tokens`) with what the token is bound to: the session, the
+API, the sandbox and its generation (of the runner token that asked), and
+the address the runner asked from. Issuing a token revokes the session's
+older ones, so a session has one live token: the runner asks again at every
+agent start. A token holds while all of these hold, read from Postgres at
+each request:
+
+- it is not revoked, and was used within `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS`
+  (24 hours by default; each request pushes the expiry back);
+- its session is attached to its sandbox, neither ended nor stopping, and
+  has no detach queued;
+- its sandbox is at its generation (a stop, crash, failure or new
+  provisioning moves it on, as for runner tokens) and accepts runners;
+- the request comes from the address the token was issued to (its
+  sandbox's: the runner's request was checked against the sandbox provider);
+- the route is of its API.
+
+The token is otherwise opaque and carries no scope of its own: it opens the
+gateway, for one session's model requests, and no other route. The server
+also redacts any text shaped like a token. The retention job
+(`model_gateway.retain`, hourly) deletes the tokens that no longer hold.
+
+**Routes.** Under `/api/model-gateway`, with the token in
+`Authorization: Bearer` (or `x-api-key`), outside the login: the routes take
+no cookie, and a request with an `Origin` (a browser) is refused.
+
+| Method and path                                              | Relayed to                       |
+| ------------------------------------------------------------ | -------------------------------- |
+| `POST /api/model-gateway/anthropic/v1/messages`              | `POST /v1/messages`              |
+| `POST /api/model-gateway/anthropic/v1/messages/count_tokens` | `POST /v1/messages/count_tokens` |
+| `POST /api/model-gateway/openai/v1/responses`                | `POST /v1/responses`             |
+
+Those are what the CLIs call with a custom base URL
+(code.claude.com/docs/en/llm-gateway-protocol.md;
+learn.chatgpt.com/docs/enterprise/gateway-compatibility.md). Claude Code's
+connection-warming `HEAD /api/hello` and its opt-in model discovery
+(`GET /v1/models`) get `not_found`, which it tolerates. The query string
+(`?beta=true`) is relayed as it is, to `ORCH_MODEL_GATEWAY_ANTHROPIC_URL` or
+`ORCH_MODEL_GATEWAY_OPENAI_URL` (the vendors' APIs by default).
+
+**What is relayed.** The body unchanged, and the headers as an open list
+(vendors add `anthropic-*` headers and `anthropic-beta` values with each
+release) minus hop-by-hop headers, `Authorization`, `x-api-key`, cookies,
+`Origin`, `Referer` and the forwarding headers; `Accept-Encoding: identity`
+is asked so the gateway can read the usage. The key goes in the vendor's own
+header: `x-api-key` for Anthropic, `Authorization: Bearer` for OpenAI. The
+answer comes back with its status, its body unchanged and its headers
+(`retry-after`, `x-should-retry`, `anthropic-ratelimit-*`, `request-id`…),
+minus hop-by-hop headers and `Set-Cookie`, with `Cache-Control: no-store`.
+An error of the vendor is relayed as it is, so the CLI retries or reports it
+as it would a direct call.
+
+**Streaming and limits.** Request and response bodies are streamed with
+back-pressure, chunk by chunk, never buffered: an SSE event reaches the CLI
+as soon as the vendor sends it (`ping` events included). A request body
+over `MAX_MODEL_GATEWAY_REQUEST_BYTES` (32 MiB) or slower than 60 s is
+refused; a response is cut after 64 MiB, 10 minutes without its headers, 10
+minutes without a byte, or an hour in all. At most 32 requests per session
+are in flight on one server instance.
+
+**Cancellation.** When the agent's connection closes (the CLI cancelled, the
+sandbox stopped), the vendor request is aborted at once. When its token
+stops holding (the session stops or ends, the sandbox ends or moves to
+another generation), a request in flight is stopped: the gateway checks
+again on the bus's `sandbox.ended`, `sandbox.commands` and `session.changed`
+signals and every 15 s. A response stopped after its headers ends with a
+broken stream, never a clean end the CLI could take for a complete answer.
+
+**Errors of the gateway** take the shape of the API's own errors, so the CLI
+shows them as it would the vendor's: `{ "type": "error", "error": { "type":
+"authentication_error", "message": "…" }, "code": "unauthorized" }` on the
+Anthropic routes (`ModelGatewayAnthropicErrorSchema`), `{ "error": {
+"message": "…", "type": "invalid_request_error", "code": "unauthorized",
+"param": null } }` on the OpenAI route (`ModelGatewayOpenAiErrorSchema`).
+Codes (`MODEL_GATEWAY_ERROR_CODES`): `unauthorized` 401 (every token
+refusal, one code for all), `not_found` 404, `payload_too_large` 413,
+`request_timeout` 408, `too_many_requests` 429 (with `retry-after: 1`),
+`key_not_configured` 409 (the owner's key was removed, or cannot be
+opened), `upstream_unavailable` 502, `upstream_timeout` 504 and `internal` 500. No message quotes a value.
+
+**Usage.** Each relayed request is a row of `usage_model_requests`: the
+user, the session (kept after the session is deleted), the API and
+operation (`messages`, `count_tokens`, `responses`), the model the vendor
+answered with, its status, the outcome (`completed`, `cancelled`, `failed`)
+and the tokens the vendor reported, read from the response as it passes:
+Anthropic's `message_start` and last `message_delta` events (or the body
+when it does not stream), OpenAI's `response.completed` (or `incomplete`,
+`failed`) event (or the body). Counts are the vendor's own: Anthropic's
+`input_tokens` excludes the cached tokens (`cache_read_input_tokens`,
+`cache_creation_input_tokens`), OpenAI's includes them (`cached_tokens` in
+`cache_read_input_tokens`) and its `output_tokens` include the reasoning
+tokens. A count the vendor did not report is null, and token counting uses
+none. Rows older than `ORCH_MODEL_USAGE_RETENTION_DAYS` (400) are deleted by
+the retention job. A log line per request says the same, without a header,
+a body or a value.
+
+**What a compromised sandbox can still do** with its token: send model
+requests billed to its owner's key, from its own address, while its session
+is live (bounded by the limits above, not by a budget yet). It cannot read
+the key, use the token from another container or after its session ends,
+or reach another route.
 
 ## Branches, pushes and pull requests
 

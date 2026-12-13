@@ -229,6 +229,24 @@ const ShellInput = z.object({ command: z.string().optional(), description: z.str
 type ToolKind = EventPayload<'tool.call'>['kind'];
 
 /**
+ * The variables that point Claude Code at the model gateway.
+ *
+ * @remarks
+ * `ANTHROPIC_BASE_URL` is where Claude Code sends `/v1/messages`; the
+ * credential's `ANTHROPIC_AUTH_TOKEN` goes as `Authorization: Bearer`
+ * (code.claude.com/docs/en/llm-gateway-connect.md). Set last, over any
+ * project variable of the same name.
+ *
+ * @param gateway - The session's gateway, if any.
+ * @returns The variables; none without a gateway for the Anthropic API.
+ */
+export function claudeGatewayEnvironment(
+  gateway: DriverSessionContext['modelGateway'],
+): Record<string, string> {
+  return gateway?.api === 'anthropic' ? { ANTHROPIC_BASE_URL: gateway.baseUrl } : {};
+}
+
+/**
  * {@link AgentDriver} for Claude Code, driven over the Agent Client Protocol
  * through the `claude-agent-acp` adapter.
  *
@@ -238,7 +256,9 @@ type ToolKind = EventPayload<'tool.call'>['kind'];
  * from its environment. The runner fetches it from the server when it starts
  * the agent and passes it as `ctx.credential`; the driver sets it in the
  * adapter's environment only. A token in the runner's own environment is
- * dropped.
+ * dropped. When the session's owner has an Anthropic API key, the credential
+ * is instead a model gateway token (`ANTHROPIC_AUTH_TOKEN`), and
+ * `ANTHROPIC_BASE_URL` points at the server's gateway (`ctx.modelGateway`).
  * The runner advertises no file-system or terminal capability: Claude Code
  * reads, writes and runs commands itself inside the sandbox, and asks for
  * permission through `session/request_permission`, which maps one to one onto
@@ -283,11 +303,13 @@ export class ClaudeCodeDriver implements AgentDriver {
       [],
       ctx.workdir,
       // The token comes from the server at each start (`ctx.credential`),
-      // never from the runner's own environment.
+      // never from the runner's own environment. With the model gateway, it
+      // is a gateway token, and the gateway's URL replaces Anthropic's.
       agentEnvironment(this.options.env ?? globalThis.process.env, {
         ...ctx.env,
         ...CLAUDE_CONTAINER_ENV,
         ...ctx.credential,
+        ...claudeGatewayEnvironment(ctx.modelGateway),
       }),
       ctx.agentStopGraceMs,
     );

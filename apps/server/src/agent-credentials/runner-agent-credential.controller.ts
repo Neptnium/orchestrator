@@ -101,6 +101,8 @@ export class RunnerAgentCredentialController {
     try {
       const sealed = await this.credentials.forRunner(
         sandbox,
+        // authorizeRunner refused a request without a peer address.
+        { generation: auth.grant.generation, peerAddress: incoming.socket.remoteAddress ?? '' },
         session.data,
         request.data.requestId,
       );

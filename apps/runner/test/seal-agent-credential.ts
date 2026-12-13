@@ -15,6 +15,7 @@ import {
   AGENT_CREDENTIAL_SEAL_LABEL,
   agentCredentialAad,
   type AgentCredentialVariable,
+  type ModelGatewayGrant,
   type SealedAgentCredential,
 } from '@app/protocol';
 
@@ -33,12 +34,13 @@ export function testSandboxKey(): TestSandboxKey {
   };
 }
 
-/** Seals variables to a sandbox's public key for one session and request. */
+/** Seals variables (and a gateway grant) to a sandbox's public key for one session and request. */
 export function sealForTest(
   publicKey: string,
   sessionId: string,
   requestId: string,
   variables: AgentCredentialVariable[],
+  modelGateway?: ModelGatewayGrant,
 ): SealedAgentCredential {
   const recipient = createPublicKey({
     key: Buffer.from(publicKey, 'base64'),
@@ -62,7 +64,10 @@ export function sealForTest(
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
   cipher.setAAD(Buffer.from(agentCredentialAad(sessionId, requestId), 'utf8'));
   const ciphertext = Buffer.concat([
-    cipher.update(JSON.stringify({ variables }), 'utf8'),
+    cipher.update(
+      JSON.stringify(modelGateway === undefined ? { variables } : { variables, modelGateway }),
+      'utf8',
+    ),
     cipher.final(),
   ]);
   return {

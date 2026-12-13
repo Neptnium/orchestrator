@@ -407,6 +407,7 @@ describe('capabilities', () => {
       'automation.prompts',
       'command.receipts',
       'agent_credential.fetch',
+      'model_gateway',
     ]);
   });
 

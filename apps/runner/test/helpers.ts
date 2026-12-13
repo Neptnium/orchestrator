@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type {
   AgentCredentialVariable,
   AgentDriverId,
+  ModelGatewayGrant,
   RunnerCommand,
   SessionEvent,
 } from '@app/protocol';
@@ -248,12 +249,19 @@ export class Harness {
     sessionId: string,
     requestId: string,
     variables: AgentCredentialVariable[],
+    modelGateway?: ModelGatewayGrant,
   ): CredentialAnswer {
     return {
       status: 200,
       body: {
         requestId,
-        sealed: sealForTest(this.credentialKey.publicKey, sessionId, requestId, variables),
+        sealed: sealForTest(
+          this.credentialKey.publicKey,
+          sessionId,
+          requestId,
+          variables,
+          modelGateway,
+        ),
       },
     };
   }

@@ -81,6 +81,7 @@ const SUPPORTED_CAPABILITIES: RunnerCapability[] = [
   'environment',
   'command.receipts',
   'agent_credential.fetch',
+  'model_gateway',
 ];
 
 /**
