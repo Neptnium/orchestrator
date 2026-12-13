@@ -350,8 +350,9 @@ With `ORCH_TRACING_OTLP_ENDPOINT` set, `main.ts` loads the OpenTelemetry SDK
 before the server starts and exports spans in batches as OTLP/JSON over HTTP.
 Any OTLP/HTTP receiver works (the OpenTelemetry Collector, Jaeger, Tempo,
 vendors). A collector that is down costs dropped spans, never a failed
-request; at most 4096 spans wait for export. On shutdown the server exports
-what is queued.
+request; at most 4096 spans wait for export. On shutdown the server gives
+the queued spans up to 3 s (within its 8 s shutdown deadline); a collector
+that fails then never changes the exit status.
 
 | Span                                                  | Kind               | Made by                                                                                                         |
 | ----------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -370,7 +371,10 @@ every request starts its own trace, so nobody outside can choose trace ids or
 force sampling. No trace context is sent to GitHub or GitLab. Query
 parameters (the values) are never recorded; the SQL text is redacted with the
 server's secret registry. Error spans record the error's class, not its
-message, which can quote what a runner or a git host sent.
+message, which can quote what a runner or a git host sent: the exporter
+removes error text from every span, pg-boss's included (the status message
+becomes `error.type`; `exception.message` and `exception.stacktrace` are
+dropped, `exception.type` stays).
 
 **Logs.** A JSON log line written inside a sampled span carries `trace_id`
 and `span_id` (the field names of OpenTelemetry's log data model), so a log
@@ -388,8 +392,10 @@ Try it locally with Jaeger's all-in-one image (OTLP/HTTP on port 4318) on the
 | `GET /api/health/ready` | Postgres answers within 2 s and every migration of this build is applied; 503 otherwise. | Readiness, the compose healthcheck.         |
 | `GET /api/health`       | Same as `/api/health/ready`, kept for existing clients.                                  | Former probe.                               |
 
-The compose file's healthcheck (and the server image's `HEALTHCHECK`) asks
-`/api/health/ready` every 5 s; `docker compose ps` shows the server
+Probes share one database check at a time, run with a 2 s
+`statement_timeout`, so probes against a stuck or locked database never pile
+up on the connection pool. The compose file's healthcheck (and the server
+image's `HEALTHCHECK`) asks `/api/health/ready` every 5 s; `docker compose ps` shows the server
 `healthy` once it is ready. Docker does not restart an unhealthy container by
 itself. On Kubernetes, use `/api/health/live` as the liveness probe: a
 Postgres outage then makes the server unready (no traffic) without restarting

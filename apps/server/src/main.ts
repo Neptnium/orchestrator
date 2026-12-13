@@ -12,6 +12,11 @@ import { startServer } from './server.js';
  * down and resend their buffered events when it is back.
  */
 
+/** A shutdown that takes longer exits with status 1. */
+const SHUTDOWN_DEADLINE_MS = 8_000;
+/** Most of that deadline the queued spans get to reach the collector. */
+const TRACE_FLUSH_BUDGET_MS = 3_000;
+
 const config = loadConfig(process.env);
 const logger = new JsonLogger(config.logLevel);
 let tracing: TracingHandle | null = null;
@@ -39,17 +44,25 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     if (stopping) return;
     stopping = true;
     logger.info('shutting down', { signal });
-    const force = setTimeout(() => process.exit(1), 8_000);
+    const deadline = Date.now() + SHUTDOWN_DEADLINE_MS;
+    const force = setTimeout(() => process.exit(1), SHUTDOWN_DEADLINE_MS);
     force.unref();
-    server
-      .close()
-      .then(() => tracing?.shutdown())
-      .then(
-        () => process.exit(0),
-        (error: unknown) => {
-          logger.error('shutdown failed', { error: String(error) });
-          process.exit(1);
-        },
-      );
+    // What is left of the deadline, at most the budget; a collector that is
+    // down or slow never changes the exit status (the handle never rejects).
+    const flushTraces = async (): Promise<void> => {
+      const left = deadline - Date.now() - 500;
+      await tracing?.shutdown(Math.max(0, Math.min(TRACE_FLUSH_BUDGET_MS, left)));
+    };
+    server.close().then(
+      async () => {
+        await flushTraces();
+        process.exit(0);
+      },
+      async (error: unknown) => {
+        logger.error('shutdown failed', { error: String(error) });
+        await flushTraces();
+        process.exit(1);
+      },
+    );
   });
 }

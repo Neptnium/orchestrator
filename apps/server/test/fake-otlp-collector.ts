@@ -15,6 +15,10 @@ export interface CollectedSpan {
   attributes: Record<string, unknown>;
   /** `status.code`: 0 unset, 1 ok, 2 error. */
   statusCode: number;
+  /** `status.message`, empty when none. */
+  statusMessage: string;
+  /** Span events with their attribute values. */
+  events: { name: string; attributes: Record<string, unknown> }[];
   /** Instrumentation scope that made it. */
   scope: string;
   /** `service.name` of its resource. */
@@ -45,7 +49,8 @@ interface ExportRequest {
         name: string;
         kind: number;
         attributes?: KeyValue[];
-        status?: { code?: number };
+        status?: { code?: number; message?: string };
+        events?: { name: string; attributes?: KeyValue[] }[];
       }[];
     }[];
   }[];
@@ -58,6 +63,8 @@ interface ExportRequest {
 export class FakeOtlpCollector {
   readonly spans: CollectedSpan[] = [];
   readonly requests: IncomingHttpHeaders[] = [];
+  /** Raw bodies of the export requests. */
+  readonly bodies: string[] = [];
   private server: Server | null = null;
   private base = '';
 
@@ -76,7 +83,9 @@ export class FakeOtlpCollector {
           return;
         }
         this.requests.push(request.headers);
-        this.collect(JSON.parse(Buffer.concat(chunks).toString('utf8')) as ExportRequest);
+        const body = Buffer.concat(chunks).toString('utf8');
+        this.bodies.push(body);
+        this.collect(JSON.parse(body) as ExportRequest);
         response.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
       });
     });
@@ -114,6 +123,11 @@ export class FakeOtlpCollector {
             kind: span.kind,
             attributes: attributes(span.attributes),
             statusCode: span.status?.code ?? 0,
+            statusMessage: span.status?.message ?? '',
+            events: (span.events ?? []).map((event) => ({
+              name: event.name,
+              attributes: attributes(event.attributes),
+            })),
             scope: scopeSpans.scope?.name ?? '',
             service: typeof service === 'string' ? service : '',
           });

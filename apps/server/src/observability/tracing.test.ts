@@ -1,5 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { SpanStatusCode } from '@opentelemetry/api';
 import express from 'express';
 import { CompiledQuery } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -7,7 +8,7 @@ import { FakeOtlpCollector, SPAN_KIND } from '../../test/fake-otlp-collector.js'
 import { JsonLogger } from '../common/logger.js';
 import { httpObservability } from './http-observability.js';
 import { startTracing, type TracingHandle } from './tracing-sdk.js';
-import { inSpan, tracedFetch, traceQuery, tracingActive } from './tracing.js';
+import { inSpan, tracedFetch, tracer, traceQuery, tracingActive } from './tracing.js';
 
 const collector = new FakeOtlpCollector();
 const upstreamHeaders: IncomingHttpHeaders[] = [];
@@ -99,6 +100,16 @@ describe('tracing', () => {
     await expect(
       inSpan('runner.message', { root: true }, () => Promise.reject(new TypeError('boom'))),
     ).rejects.toThrow('boom');
+    // What pg-boss records for a failed job: the message (here a git host's
+    // answer) as the status and in an exception event, with the stack.
+    const job = tracer.startSpan('process source_control.cleanup');
+    job.setAttribute('error.type', 'GitLabOAuthError');
+    job.recordException(new Error('GitLab answered invalid_grant for the revoked grant'));
+    job.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: 'GitLab answered invalid_grant for the revoked grant',
+    });
+    job.end();
     await tracing.shutdown();
     expect(tracingActive()).toBe(false);
 
@@ -154,6 +165,17 @@ describe('tracing', () => {
     // Probes and queries outside a span make no span.
     expect(collector.spans.some((span) => span.name.includes('/api/health'))).toBe(false);
     expect(collector.named('SELECT')).toHaveLength(1);
+    const [exported] = collector.named('process source_control.cleanup');
+    expect(exported).toMatchObject({
+      statusCode: 2,
+      attributes: { 'error.type': 'GitLabOAuthError' },
+    });
+    expect(exported?.statusMessage).toBe('GitLabOAuthError');
+    expect(exported?.events).toEqual([
+      { name: 'exception', attributes: { 'exception.type': 'Error' } },
+    ]);
+    expect(collector.bodies.join('')).not.toContain('invalid_grant');
+    expect(collector.bodies.join('')).not.toContain('tracing.test.ts');
     const [failed] = collector.named('runner.message');
     expect(failed).toMatchObject({
       parentSpanId: '',
