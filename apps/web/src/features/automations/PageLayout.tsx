@@ -1,7 +1,6 @@
 import type { Project } from '@app/protocol';
-import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { projectsQuery } from '../projects/queries';
+import { useProjects } from '../projects/queries';
 import { errorMessage } from '../../lib/http';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { TopBar } from '../../shell/TopBar';
@@ -23,7 +22,7 @@ export function PageLayout({
   title: 'Automations' | 'Artifacts';
   children: (project: Project) => ReactNode;
 }) {
-  const query = useQuery(projectsQuery());
+  const query = useProjects();
   const [selected, setSelected] = useState<string>();
   const projects = query.data ?? [];
   const project =

@@ -133,7 +133,7 @@ export function changeApplied(
  */
 export function storeProject(queryClient: QueryClient, project: Project): void {
   queryClient.setQueryData(projectKeys.project(project.id), project);
-  queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
+  queryClient.setQueriesData<Project[]>({ queryKey: projectKeys.list }, (list) =>
     list?.map((entry) => (entry.id === project.id ? project : entry)),
   );
 }

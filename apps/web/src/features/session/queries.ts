@@ -14,12 +14,16 @@ export const sessionKeys = {
 /**
  * Query of the session list, refreshed every few seconds and on focus.
  *
+ * @param organizationId - The selected organization, null for personal sessions only.
  * @returns Query options for `GET /api/sessions`.
  */
-export function sessionsQuery() {
+export function sessionsQuery(organizationId?: string | null) {
   return queryOptions({
-    queryKey: sessionKeys.sessions,
-    queryFn: fetchSessions,
+    queryKey:
+      organizationId === undefined
+        ? sessionKeys.sessions
+        : [...sessionKeys.sessions, organizationId],
+    queryFn: () => fetchSessions(organizationId),
     refetchInterval: SESSION_LIST_REFRESH_MS,
     refetchOnWindowFocus: true,
   });

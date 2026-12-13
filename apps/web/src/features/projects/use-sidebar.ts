@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useMatchRoute, useParams, useRouter } from '@tanstack/react-router';
 import { ApiRequestError } from '../../lib/http';
 import { PROJECT_ORCHESTRATOR_PATH } from './paths';
-import { projectsQuery, scopeSessionsQuery } from './queries';
+import { useProjects, scopeSessionsQuery } from './queries';
 import { useProjectStream } from './use-project-stream';
 
 /*
@@ -27,7 +27,7 @@ export type ProjectsApi = 'unknown' | 'available' | 'missing';
  * @returns The API's state.
  */
 export function useProjectsApi(): ProjectsApi {
-  const { data, error } = useQuery(projectsQuery());
+  const { data, error } = useProjects();
   if (data !== undefined) return 'available';
   if (error instanceof ApiRequestError && error.status === 404) return 'missing';
   return 'unknown';

@@ -244,6 +244,7 @@ export async function renderApp(options: RenderAppOptions): Promise<RenderedApp>
       const request: MockRequest = {
         method,
         pathname: url.pathname,
+        origin: url.origin,
         searchParams: url.searchParams,
         body,
       };

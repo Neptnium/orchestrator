@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useOrganizationAccess } from '../organizations/access';
 import { ApiRequestError, errorMessage } from '../../lib/http';
 import { SidebarGroup } from '../../shell/SidebarGroup';
 import { Button } from '../../ui/Button';
@@ -6,7 +6,7 @@ import { IconButton } from '../../ui/IconButton';
 import { Tooltip } from '../../ui/Tooltip';
 import { openCreateProject } from './project-dialogs';
 import { ADD_PROJECT_BUTTON_ID, ProjectItem } from './ProjectItem';
-import { projectsQuery } from './queries';
+import { useProjects } from './queries';
 import { useSidebarSelection } from './use-sidebar';
 
 /** Accessible name of the group's `+`. */
@@ -22,7 +22,8 @@ const ADD_PROJECT_LABEL = 'Add project';
  * @returns The section.
  */
 export function ProjectsSection() {
-  const { data, error, isPending } = useQuery(projectsQuery());
+  const { data, error, isPending } = useProjects();
+  const reason = useOrganizationAccess(undefined)('project.create');
   const { routeProjectId, liveProjectId, sessionId } = useSidebarSelection();
   const show = openCreateProject;
   const projects = data?.filter((project) => project.archivedAt === null) ?? [];
@@ -44,7 +45,14 @@ export function ProjectsSection() {
         <p className="m-0 text-secondary text-ink-3">
           No projects yet. A project is a repository its tasks work on.
         </p>
-        <Button icon="plus" onClick={show} aria-haspopup="dialog" className="-ml-2.5 mobile:h-11">
+        <Button
+          disabled={reason !== null}
+          title={reason ?? undefined}
+          icon="plus"
+          onClick={show}
+          aria-haspopup="dialog"
+          className="-ml-2.5 mobile:h-11"
+        >
           New project
         </Button>
       </div>
@@ -69,6 +77,8 @@ export function ProjectsSection() {
         <Tooltip content={ADD_PROJECT_LABEL}>
           {(tooltip) => (
             <IconButton
+              disabled={reason !== null}
+              title={reason ?? undefined}
               {...tooltip}
               id={ADD_PROJECT_BUTTON_ID}
               icon="plus"

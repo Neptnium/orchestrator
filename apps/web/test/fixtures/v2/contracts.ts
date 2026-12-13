@@ -4,6 +4,8 @@ import type { ProjectSnapshot, SessionDetail, SessionEvent } from '@app/protocol
 export interface MockRequest {
   /** HTTP method, upper case. */
   method: string;
+  /** Browser origin, for routes that return a shareable URL. */
+  origin?: string;
   /** URL path, starting with `/api/`. */
   pathname: string;
   /** Query string parameters. */

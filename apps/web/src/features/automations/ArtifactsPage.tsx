@@ -1,3 +1,5 @@
+import { useSessionAccess } from '../../lib/session-access';
+import { useOrganizationAccess } from '../organizations/access';
 import {
   sessionDisplayTitle,
   type Artifact,
@@ -12,7 +14,7 @@ import { subscribeSessionEvents } from '../../lib/session-event-signal';
 import { Button } from '../../ui/Button';
 import { Icon } from '../../ui/Icon';
 import { SearchField } from '../../ui/SearchField';
-import { archivedSessionsQuery, scopeSessionsQuery } from '../projects/queries';
+import { useArchivedSessions, scopeSessionsQuery } from '../projects/queries';
 import { formatBytes } from '../session/panels/files/file-kinds';
 import { artifactDownloadPath, fetchArtifacts } from './api';
 import { artifactIcon } from './format';
@@ -22,7 +24,9 @@ function ArtifactRow({
   artifact,
   sessionName,
   compact,
+  canDownload,
 }: {
+  canDownload: boolean;
   artifact: Artifact;
   sessionName?: string;
   compact: boolean;
@@ -76,14 +80,16 @@ function ArtifactRow({
       >
         {formatDateTime(createdAt)}
       </time>
-      <a
-        href={artifactDownloadPath(id)}
-        download={name}
-        aria-label={`Download ${name}`}
-        className="hov inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-control px-2.5 text-ui text-ink-2 mobile:col-start-2 mobile:row-start-1 mobile:min-h-10"
-      >
-        Download
-      </a>
+      {canDownload && (
+        <a
+          href={artifactDownloadPath(id)}
+          download={name}
+          aria-label={`Download ${name}`}
+          className="hov inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-control px-2.5 text-ui text-ink-2 mobile:col-start-2 mobile:row-start-1 mobile:min-h-10"
+        >
+          Download
+        </a>
+      )}
     </li>
   );
 }
@@ -94,7 +100,9 @@ function ArtifactList({
   name = '',
   sessionNames,
   compact = false,
+  canDownload,
 }: {
+  canDownload: boolean;
   projectId?: ArtifactListQuery['projectId'];
   sessionId?: string;
   name?: string;
@@ -158,6 +166,7 @@ function ArtifactList({
               artifact={artifact}
               sessionName={sessionNames?.get(artifact.sessionId)}
               compact={compact}
+              canDownload={canDownload}
             />
           ))}
         </ul>
@@ -177,10 +186,12 @@ function ArtifactList({
 }
 
 function ProjectArtifacts({ project }: { project: Project }) {
+  const canDownload =
+    useOrganizationAccess(project.organizationId)('session.artifacts.download') === null;
   const [session, setSession] = useState('all');
   const [name, setName] = useState('');
   const active = useQuery(scopeSessionsQuery(project.id));
-  const archived = useQuery(archivedSessionsQuery());
+  const archived = useArchivedSessions();
   const sessions = new Map(
     [
       ...(active.data ?? []),
@@ -225,6 +236,7 @@ function ProjectArtifacts({ project }: { project: Project }) {
       )}
       {(active.isPending || archived.isPending) && <Loading label="Loading session filters" />}
       <ArtifactList
+        canDownload={canDownload}
         projectId={project.id}
         sessionId={session === 'all' ? undefined : session}
         name={name}
@@ -252,6 +264,7 @@ export function ArtifactsPage() {
  * @returns The session artifact list.
  */
 export function SessionArtifacts({ sessionId }: { sessionId: string }) {
+  const canDownload = useSessionAccess()('session.artifacts.download') === null;
   const client = useQueryClient();
   useEffect(
     () =>
@@ -265,7 +278,7 @@ export function SessionArtifacts({ sessionId }: { sessionId: string }) {
 
   return (
     <section aria-label="Session artifacts" className="min-w-0">
-      <ArtifactList sessionId={sessionId} compact />
+      <ArtifactList sessionId={sessionId} compact canDownload={canDownload} />
     </section>
   );
 }

@@ -2,6 +2,7 @@ import type { Project } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useId, type CSSProperties } from 'react';
+import { useOrganizationAccess } from '../organizations/access';
 import { errorMessage } from '../../lib/http';
 import { useShellExtensions } from '../../shell/extensions';
 import { focusWhenRendered } from '../../shell/focus-targets';
@@ -69,20 +70,22 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
   const { sessions, error } = useScopeSessions(project.id, live, open);
   const hasOrchestratorPage = useRouteExists(PROJECT_ORCHESTRATOR_PATH);
   const { projectMenuItems = [] } = useShellExtensions();
+  const access = useOrganizationAccess(project.organizationId);
+  const canEdit = access('project.settings.edit') === null;
   const actions: MenuItem<string>[] = [
-    TASK_ACTION,
-    ...projectMenuItems.map(({ id, label, icon }) => ({
+    ...(access('session.create') === null ? [TASK_ACTION] : []),
+    ...(canEdit ? projectMenuItems : []).map(({ id, label, icon }) => ({
       value: id,
       label,
       leading: <Icon name={icon} />,
     })),
-    ARCHIVE_ACTION,
+    ...(canEdit ? [ARCHIVE_ACTION] : []),
   ];
   const listId = useId();
   const archive = useMutation({
     mutationFn: () => setProjectArchived(project.id, true),
     onSuccess: (archived) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
+      queryClient.setQueriesData<Project[]>({ queryKey: projectKeys.list }, (list) =>
         list?.map((entry) => (entry.id === archived.id ? archived : entry)),
       );
       queryClient.setQueryData(projectKeys.project(archived.id), archived);
@@ -148,26 +151,28 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
             className="mobile:size-10!"
           />
         )}
-        <Menu
-          label={`${project.name} actions`}
-          items={actions}
-          placement="bottom-end"
-          className="min-w-[200px]"
-          onSelect={(action) => {
-            if (action === TASK_ACTION.value) openProjectTask(project.id);
-            else if (action === ARCHIVE_ACTION.value) archive.mutate();
-            else projectMenuItems.find((item) => item.id === action)?.onSelect(project.id);
-          }}
-          renderTrigger={(props) => (
-            <IconButton
-              {...props}
-              icon="more-vertical"
-              label={`${project.name} actions`}
-              size={28}
-              className="mobile:size-10!"
-            />
-          )}
-        />
+        {actions.length > 0 && (
+          <Menu
+            label={`${project.name} actions`}
+            items={actions}
+            placement="bottom-end"
+            className="min-w-[200px]"
+            onSelect={(action) => {
+              if (action === TASK_ACTION.value) openProjectTask(project.id);
+              else if (action === ARCHIVE_ACTION.value) archive.mutate();
+              else projectMenuItems.find((item) => item.id === action)?.onSelect(project.id);
+            }}
+            renderTrigger={(props) => (
+              <IconButton
+                {...props}
+                icon="more-vertical"
+                label={`${project.name} actions`}
+                size={28}
+                className="mobile:size-10!"
+              />
+            )}
+          />
+        )}
       </div>
       {archive.isError && (
         <p role="alert" className="m-0 py-1 pl-6 text-meta text-red">
@@ -182,6 +187,7 @@ export function ProjectItem({ project, selected, live, selectedSessionId }: Proj
           error={error}
           selectedSessionId={selectedSessionId}
           nested
+          editable={access('session.manage') === null}
           emptyLabel="No tasks yet."
         />
       )}

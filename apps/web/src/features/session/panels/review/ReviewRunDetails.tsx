@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../../lib/session-access';
 import type { ReviewRun } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
@@ -57,6 +58,8 @@ export interface ReviewRunDetailsProps {
  * @returns The details.
  */
 export function ReviewRunDetails({ sessionId, run, actions = {} }: ReviewRunDetailsProps) {
+  const access = useSessionAccess();
+  const canManage = access('session.manage') === null;
   const now = useNow();
   const { data: drivers } = useQuery(driversQuery());
   const openInFiles = useOpenInFiles(sessionId);
@@ -69,7 +72,9 @@ export function ReviewRunDetails({ sessionId, run, actions = {} }: ReviewRunDeta
     ? `${commentCount(run.comments.length)}, sending to the agent…`
     : deliveryLine(run);
   const canDeliver =
-    actions.deliver === undefined ? null : deliverPermission(run, actions.deliver.workerEnded);
+    actions.deliver === undefined || access('session.prompt') !== null
+      ? null
+      : deliverPermission(run, actions.deliver.workerEnded);
   // The button stays (busy) while the request is on its way, so focus stays on it.
   const offerDelivery =
     canDeliver !== null &&
@@ -129,33 +134,34 @@ export function ReviewRunDetails({ sessionId, run, actions = {} }: ReviewRunDeta
         </div>
       )}
       <ReviewComments comments={run.comments} onOpenFile={openInFiles} />
-      {(actions.archive !== undefined || (actions.cancel === true && cancellable.allowed)) && (
-        <div className="flex items-center gap-2">
-          {actions.cancel === true && cancellable.allowed && (
-            <FieldButton
-              icon="x"
-              busy={cancel.isPending}
-              onClick={() => {
-                cancel.mutate(run);
-              }}
-            >
-              Cancel review
-            </FieldButton>
-          )}
-          {actions.archive !== undefined && (
-            <FieldButton
-              icon={run.archivedAt === null ? 'archive' : 'undo'}
-              busy={actions.archive.busy}
-              disabledReason={archivable.allowed ? null : REVIEW_ERROR_MESSAGES[archivable.code]}
-              onClick={() => {
-                actions.archive?.onPress(run.archivedAt === null);
-              }}
-            >
-              {run.archivedAt === null ? 'Archive review' : 'Restore'}
-            </FieldButton>
-          )}
-        </div>
-      )}
+      {canManage &&
+        (actions.archive !== undefined || (actions.cancel === true && cancellable.allowed)) && (
+          <div className="flex items-center gap-2">
+            {actions.cancel === true && cancellable.allowed && (
+              <FieldButton
+                icon="x"
+                busy={cancel.isPending}
+                onClick={() => {
+                  cancel.mutate(run);
+                }}
+              >
+                Cancel review
+              </FieldButton>
+            )}
+            {actions.archive !== undefined && (
+              <FieldButton
+                icon={run.archivedAt === null ? 'archive' : 'undo'}
+                busy={actions.archive.busy}
+                disabledReason={archivable.allowed ? null : REVIEW_ERROR_MESSAGES[archivable.code]}
+                onClick={() => {
+                  actions.archive?.onPress(run.archivedAt === null);
+                }}
+              >
+                {run.archivedAt === null ? 'Archive review' : 'Restore'}
+              </FieldButton>
+            )}
+          </div>
+        )}
       <InlineAlert message={error === undefined ? null : reviewActionError(error)} />
     </div>
   );

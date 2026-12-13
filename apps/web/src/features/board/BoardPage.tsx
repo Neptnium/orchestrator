@@ -20,7 +20,7 @@ import { Menu } from '../../ui/Menu';
 import { Spinner } from '../../ui/Spinner';
 import { ArchivedBanner } from '../projects/ArchivedBanner';
 import { ProjectAvatar } from '../projects/ProjectAvatar';
-import { projectQuery, projectsQuery, scopeSessionsQuery } from '../projects/queries';
+import { projectQuery, useProjects, scopeSessionsQuery } from '../projects/queries';
 import { useProjectBoard } from '../projects/use-project-stream';
 import { handleCardNavigation, selectedStageTab, useKeepCardFocus } from './board-focus';
 import { filterBoard } from './board-filter';
@@ -62,7 +62,7 @@ interface PhoneTitleProps {
  */
 function PhoneTitle({ project }: PhoneTitleProps) {
   const navigate = useNavigate();
-  const { data: projects } = useQuery(projectsQuery());
+  const { data: projects } = useProjects();
   if (project === null) return <h1 className="m-0 truncate px-2 text-section">Board</h1>;
 
   const choices = (projects ?? []).filter(

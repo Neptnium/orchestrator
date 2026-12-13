@@ -1,4 +1,5 @@
 import type { Project } from '@app/protocol';
+import { useProjectAccess } from '../projects/queries';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
 import { ApiRequestError, errorMessage } from '../../lib/http';
@@ -90,6 +91,7 @@ export function SettingsModal({
   const descriptionId = useId();
   const projectState = useQuery(projectQuery(projectId));
   const project = projectState.data;
+  const editReason = useProjectAccess(projectId)('project.settings.edit');
 
   // Declared first: it records where focus was before the modal takes it.
   useFocusReturn(true, surfaceRef);
@@ -244,8 +246,14 @@ export function SettingsModal({
                     void projectState.refetch();
                   }}
                 />
-              ) : (
+              ) : editReason === null ? (
                 <TabContent tab={tab} project={project} />
+              ) : (
+                <div className="px-7 pb-5 mobile:px-4">
+                  <p className="m-0 font-medium">{project.name}</p>
+                  <p className="m-0 text-ink-2 [overflow-wrap:anywhere]">{project.repoUrl}</p>
+                  <p className="mt-2 text-secondary text-ink-3">{editReason}</p>
+                </div>
               )}
             </div>
           )}

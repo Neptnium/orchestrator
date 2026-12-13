@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../lib/session-access';
 import { useId, type RefObject } from 'react';
 import { cx } from '../ui/cx';
 import { IconButton } from '../ui/IconButton';
@@ -25,10 +26,14 @@ export interface SidePanelTabs {
  */
 export function useSidePanelTabs(): SidePanelTabs {
   const { sidePanelTabs } = useShellExtensions();
+  const access = useSessionAccess();
+  const allowedTabs = sidePanelTabs.filter(
+    ({ permission }) => permission === undefined || access(permission) === null,
+  );
   const { panelTab } = useShellLayout();
   return {
-    tabs: sidePanelTabs,
-    active: sidePanelTabs.find((tab) => tab.id === panelTab) ?? sidePanelTabs[0],
+    tabs: allowedTabs,
+    active: allowedTabs.find((tab) => tab.id === panelTab) ?? allowedTabs[0],
   };
 }
 

@@ -72,7 +72,7 @@ export function useLiveSession(sessionId: string): LiveSession {
       // history spans several event batches. Later snapshots can race live events.
       setReplayThrough((first) => first ?? detail.lastSeq);
       queryClient.setQueryData(sessionKeys.session(sessionId), detail);
-      queryClient.setQueryData<SessionSummary[]>(sessionKeys.sessions, (list) =>
+      queryClient.setQueriesData<SessionSummary[]>({ queryKey: sessionKeys.sessions }, (list) =>
         patchList(list, detail),
       );
     },

@@ -1,3 +1,4 @@
+import { useOrganizationAccess } from '../organizations/access';
 import type { Project } from '@app/protocol';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { errorMessage } from '../../lib/http';
@@ -22,12 +23,13 @@ export interface ArchivedBannerProps {
  * @returns The banner.
  */
 export function ArchivedBanner({ project }: ArchivedBannerProps) {
+  const reason = useOrganizationAccess(project.organizationId)('project.settings.edit');
   const queryClient = useQueryClient();
   const restore = useMutation({
     mutationFn: () => setProjectArchived(project.id, false),
     onSuccess: (restored) => {
       queryClient.setQueryData(projectKeys.project(restored.id), restored);
-      queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
+      queryClient.setQueriesData<Project[]>({ queryKey: projectKeys.list }, (list) =>
         list?.map((entry) => (entry.id === restored.id ? restored : entry)),
       );
       void queryClient.invalidateQueries({ queryKey: projectKeys.list });
@@ -41,7 +43,8 @@ export function ArchivedBanner({ project }: ArchivedBannerProps) {
       </p>
       <Button
         icon="undo"
-        disabled={restore.isPending}
+        disabled={restore.isPending || reason !== null}
+        title={reason ?? undefined}
         onClick={() => {
           restore.mutate();
         }}

@@ -17,6 +17,7 @@ import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { Modal } from '../../ui/Modal';
 import { TextField } from '../../ui/TextField';
+import { useCurrentOrganization } from '../organizations/access';
 import { createProject } from './api';
 import { ProjectAvatar } from './ProjectAvatar';
 import { projectKeys } from './queries';
@@ -258,11 +259,13 @@ export function CreateProjectModal({ open, onClose }: CreateProjectModalProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const nameRef = useRef<HTMLInputElement>(null);
+  const organizationId = useCurrentOrganization()?.id;
   const mutation = useMutation({
-    mutationFn: createProject,
+    mutationFn: (request: CreateProjectRequest) => createProject({ ...request, organizationId }),
     onSuccess: async (project) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
-        list === undefined ? list : byName([...list, project]),
+      queryClient.setQueryData<Project[]>(
+        projectKeys.listFor(project.organizationId ?? organizationId),
+        (list) => (list === undefined ? list : byName([...list, project])),
       );
       queryClient.setQueryData(projectKeys.project(project.id), project);
       void queryClient.invalidateQueries({ queryKey: projectKeys.list });

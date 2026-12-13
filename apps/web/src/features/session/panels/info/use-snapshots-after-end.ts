@@ -53,7 +53,7 @@ export function useSnapshotsAfterEnd(sessionId: string, lastSeq: number, active:
       const detail: SessionDetail = parsed.data;
       queryClient.setQueryData(sessionKeys.session(sessionId), detail);
       const { sandbox: _sandbox, ...summary } = detail;
-      queryClient.setQueryData<SessionSummary[]>(sessionKeys.sessions, (list) =>
+      queryClient.setQueriesData<SessionSummary[]>({ queryKey: sessionKeys.sessions }, (list) =>
         list?.map((entry) => (entry.id === summary.id ? summary : entry)),
       );
     });

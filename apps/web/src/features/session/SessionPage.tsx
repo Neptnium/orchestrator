@@ -15,6 +15,8 @@ import type { StreamState } from '../../lib/use-session-stream';
 import { useStickToBottom } from '../../lib/use-stick-to-bottom';
 import { ContentPanel } from '../../shell/ContentPanel';
 import { useShellLayout } from '../../shell/layout';
+import { SessionAccessContext } from '../../lib/session-access';
+import { useProjectAccess } from '../projects/queries';
 import { SidePanel, SidePanelSheet, SidePanelSwitches } from '../../shell/SidePanel';
 import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
@@ -240,6 +242,8 @@ export interface SessionPageProps {
 export function SessionPage({ sessionId, headerActions, notice }: SessionPageProps) {
   const { session, error, events, replayThrough, timeline, status, activity, streamState } =
     useLiveSession(sessionId);
+  const access = useProjectAccess(session?.projectId);
+  const promptReason = access('session.prompt');
   useWorkspaceAutoRefresh(sessionId);
   // The server refuses input from a stop request on, before the status says
   // `stopping`: the composer and the task strip follow the request.
@@ -316,13 +320,13 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
         title={title}
         agent={session?.role === 'orchestrator' ? 'orchestrator' : session?.driver}
       />
-      <NewTaskButton variant="tab" />
+      {access('session.create') === null && <NewTaskButton variant="tab" />}
     </TopBar>
   );
 
   if (error !== null && session === undefined && timeline.lastSeq === 0) {
     return (
-      <>
+      <SessionAccessContext value={access}>
         <SessionViewport mobile={isMobile}>
           {topBar}
           <ContentPanel>
@@ -337,12 +341,12 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
             </div>
           </ContentPanel>
         </SessionViewport>
-      </>
+      </SessionAccessContext>
     );
   }
 
   return (
-    <>
+    <SessionAccessContext value={access}>
       <SessionViewport mobile={isMobile}>
         {topBar}
         <ContentPanel>
@@ -376,23 +380,38 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
             <div className="flex-none px-7 pb-5 mobile:flex mobile:max-h-full mobile:flex-col mobile:px-3 mobile:pt-1 mobile:pb-[max(24px,env(safe-area-inset-bottom))]">
               <div className="relative mx-auto w-full max-w-chat mobile:flex mobile:min-h-0 mobile:flex-col">
                 {unseen && <JumpToLatest onJump={jumpToLatest} />}
-                <SessionComposer
-                  key={
-                    session?.role === 'orchestrator' ? (session.sandboxId ?? sessionId) : sessionId
-                  }
-                  sessionId={sessionId}
-                  session={session}
-                  status={controlStatus}
-                  events={events}
-                  replayThrough={replayThrough}
-                  backgroundTasks={
+                {promptReason === null ? (
+                  <SessionComposer
+                    key={
+                      session?.role === 'orchestrator'
+                        ? (session.sandboxId ?? sessionId)
+                        : sessionId
+                    }
+                    sessionId={sessionId}
+                    session={session}
+                    status={controlStatus}
+                    events={events}
+                    replayThrough={replayThrough}
+                    backgroundTasks={
+                      <TaskStrip
+                        sessionId={sessionId}
+                        status={controlStatus}
+                        tasks={timeline.tasks}
+                      />
+                    }
+                  />
+                ) : (
+                  <>
                     <TaskStrip
                       sessionId={sessionId}
                       status={controlStatus}
                       tasks={timeline.tasks}
                     />
-                  }
-                />
+                    <p className="m-0 py-2 text-secondary text-ink-3">
+                      Read-only session. {promptReason}
+                    </p>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -407,6 +426,6 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
           returnFocusRef={isMobile ? panelButtonRef : undefined}
         />
       </SessionEventsContext>
-    </>
+    </SessionAccessContext>
   );
 }

@@ -1,10 +1,11 @@
+import { useOrganizationAccess } from '../organizations/access';
 import {
   APP_DISPLAY_NAME,
   sessionDisplayTitle,
   type Project,
   type SessionSummary,
 } from '@app/protocol';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef } from 'react';
 import { formatAge, formatDateTime } from '../../lib/format';
@@ -15,7 +16,7 @@ import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
 import { setProjectArchived } from './api';
 import { ProjectAvatar } from './ProjectAvatar';
-import { archivedSessionsQuery, projectKeys, projectsQuery } from './queries';
+import { useArchivedSessions, projectKeys, useProjects } from './queries';
 import { agoLabel, sessionDisplayState } from './session-state';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { useSessionUpdate } from './use-session-update';
@@ -62,6 +63,9 @@ interface ArchivedSessionRowProps {
  * @returns The list item.
  */
 function ArchivedSessionRow({ session, project, now }: ArchivedSessionRowProps) {
+  const reason = useOrganizationAccess(session.projectId === null ? null : project?.organizationId)(
+    'session.manage',
+  );
   const update = useSessionUpdate(session.id);
   const rowRef = useRef<HTMLLIElement>(null);
   const title = sessionDisplayTitle(session);
@@ -94,7 +98,8 @@ function ArchivedSessionRow({ session, project, now }: ArchivedSessionRowProps) 
         <Button
           icon="undo"
           aria-label={`Unarchive ${title}`}
-          disabled={update.isPending}
+          disabled={update.isPending || reason !== null}
+          title={reason ?? undefined}
           onClick={() => {
             // The row unmounts once the answer is applied: chain on the promise.
             update
@@ -123,13 +128,14 @@ function ArchivedSessionRow({ session, project, now }: ArchivedSessionRowProps) 
  * @returns The list item.
  */
 function ArchivedProjectRow({ project }: { project: Project }) {
+  const reason = useOrganizationAccess(project.organizationId)('project.settings.edit');
   const queryClient = useQueryClient();
   const rowRef = useRef<HTMLLIElement>(null);
   const restore = useMutation({
     mutationFn: () => setProjectArchived(project.id, false),
     onSuccess: (restored) => {
       const refocus = focusAfterRemoval(rowRef.current);
-      queryClient.setQueryData<Project[]>(projectKeys.list, (list) =>
+      queryClient.setQueriesData<Project[]>({ queryKey: projectKeys.list }, (list) =>
         list?.map((entry) => (entry.id === restored.id ? restored : entry)),
       );
       queryClient.setQueryData(projectKeys.project(restored.id), restored);
@@ -154,7 +160,8 @@ function ArchivedProjectRow({ project }: { project: Project }) {
         <Button
           icon="undo"
           aria-label={`Restore ${project.name}`}
-          disabled={restore.isPending}
+          disabled={restore.isPending || reason !== null}
+          title={reason ?? undefined}
           onClick={() => {
             restore.mutate();
           }}
@@ -181,8 +188,8 @@ function ArchivedProjectRow({ project }: { project: Project }) {
  * @returns The top bar and the content panel.
  */
 export function ArchivedPage() {
-  const sessions = useQuery(archivedSessionsQuery());
-  const projects = useQuery(projectsQuery());
+  const sessions = useArchivedSessions();
+  const projects = useProjects();
   const now = useNow(AGE_RESOLUTION_MS);
 
   useEffect(() => {

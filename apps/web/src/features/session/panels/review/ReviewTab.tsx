@@ -1,3 +1,4 @@
+import { useSessionAccess } from '../../../../lib/session-access';
 import {
   isTerminalSessionStatus,
   type PullRequestDetail,
@@ -42,6 +43,7 @@ interface WorkerReviewViewProps {
 function WorkerReviewView({ session, reviews, pullRequestDetail }: WorkerReviewViewProps) {
   const pullRequest = reviewPullRequestOf(session.pullRequest, pullRequestDetail);
   const { latest, history, archived } = layoutRuns(reviews.runs);
+  const canManage = useSessionAccess()('session.manage') === null;
   const workerEnded = isTerminalSessionStatus(session.status);
   const rootRef = useRef<HTMLDivElement>(null);
   // Owned here, not by the history: restoring the only archived run removes
@@ -53,12 +55,14 @@ function WorkerReviewView({ session, reviews, pullRequestDetail }: WorkerReviewV
   );
   return (
     <div ref={rootRef} className="flex flex-col gap-7 mobile:gap-5">
-      <ReviewControls
-        session={session}
-        reviews={reviews}
-        pullRequest={pullRequest}
-        latest={latest}
-      />
+      {canManage && (
+        <ReviewControls
+          session={session}
+          reviews={reviews}
+          pullRequest={pullRequest}
+          latest={latest}
+        />
+      )}
       <ReviewSection title="Review summary" gap="cards">
         {latest === null ? (
           <p className="m-0 py-2 text-secondary text-ink-3">

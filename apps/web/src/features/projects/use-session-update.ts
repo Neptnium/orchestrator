@@ -49,10 +49,12 @@ export function useSessionUpdate(sessionId: string) {
             : upsertActiveSession(list, summary),
       );
       if (request.archived !== undefined) {
-        queryClient.setQueryData<readonly SessionSummary[]>(projectKeys.archived, (list) =>
-          list === undefined || request.archived === true
-            ? list
-            : list.filter((entry) => entry.id !== summary.id),
+        queryClient.setQueriesData<readonly SessionSummary[]>(
+          { queryKey: projectKeys.archived },
+          (list) =>
+            list === undefined || request.archived === true
+              ? list
+              : list.filter((entry) => entry.id !== summary.id),
         );
         void queryClient.invalidateQueries({ queryKey: projectKeys.archived });
       }

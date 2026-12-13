@@ -42,11 +42,13 @@ function projectPath(scope: ProjectScope, suffix = ''): string {
 /**
  * `GET /api/projects`: the user's projects, archived ones included, by name.
  *
+ * @param organizationId - Explicit organization for this tab, when available.
  * @returns The projects.
  * @throws ApiRequestError when the request fails.
  */
-export function fetchProjects(): Promise<Project[]> {
-  return apiJson('GET', '/api/projects', ProjectListSchema);
+export function fetchProjects(organizationId?: string): Promise<Project[]> {
+  const search = organizationId === undefined ? '' : `?${new URLSearchParams({ organizationId })}`;
+  return apiJson('GET', `/api/projects${search}`, ProjectListSchema);
 }
 
 /**
@@ -103,15 +105,18 @@ export function setProjectArchived(projectId: string, archived: boolean): Promis
  *   null for every session.
  * @param archived - True lists the archived sessions only; false (the
  *   default) the others.
+ * @param organizationId - Explicit organization for an unscoped list.
  * @returns Session summaries, newest first (at most 500).
  * @throws ApiRequestError when the request fails (404 for an unknown project).
  */
 export function fetchScopeSessions(
   scope: ProjectScope | null,
   archived = false,
+  organizationId?: string,
 ): Promise<SessionSummary[]> {
   const query = new URLSearchParams();
   if (scope !== null) query.set('projectId', scope);
+  if (scope === null && organizationId !== undefined) query.set('organizationId', organizationId);
   if (archived) query.set('archived', 'true');
   const search = query.toString();
   return apiJson('GET', `/api/sessions${search === '' ? '' : `?${search}`}`, SessionListSchema);

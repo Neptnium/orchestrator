@@ -5,6 +5,7 @@ export default {
   sidePanelTabs: [
     {
       id: 'browser',
+      permission: 'session.browser.view',
       label: 'Browser',
       icon: 'globe',
       order: 40,

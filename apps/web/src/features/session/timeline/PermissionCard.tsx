@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query';
 import { useId } from 'react';
+import { useSessionAccess } from '../../../lib/session-access';
 import { errorMessage } from '../../../lib/http';
 import type { PermissionItem } from './items';
 import { Button } from '../../../ui/Button';
@@ -42,6 +43,7 @@ export interface PermissionCardProps {
  */
 export function PermissionCard({ sessionId, item }: PermissionCardProps) {
   const headingId = useId();
+  const reason = useSessionAccess()('session.approve_permission');
   const mutation = useMutation({
     mutationFn: (decision: 'allow' | 'deny') =>
       answerPermission(sessionId, item.requestId, decision),
@@ -73,37 +75,41 @@ export function PermissionCard({ sessionId, item }: PermissionCardProps) {
           )}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="primary"
-          disabled={busy}
-          onClick={() => {
-            mutation.mutate('allow');
-          }}
-          className="h-8 mobile:h-10"
-        >
-          Allow
-        </Button>
-        <Button
-          disabled={busy}
-          onClick={() => {
-            mutation.mutate('deny');
-          }}
-          className="h-8 mobile:h-10"
-        >
-          Deny
-        </Button>
-        {busy && (
-          <span role="status" className="text-secondary text-ink-3">
-            {mutation.variables === 'allow' ? 'Allowing…' : 'Denying…'}
-          </span>
-        )}
-        {mutation.isError && (
-          <span role="alert" className="text-secondary text-red">
-            {errorMessage(mutation.error)}
-          </span>
-        )}
-      </div>
+      {reason === null ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() => {
+              mutation.mutate('allow');
+            }}
+            className="h-8 mobile:h-10"
+          >
+            Allow
+          </Button>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              mutation.mutate('deny');
+            }}
+            className="h-8 mobile:h-10"
+          >
+            Deny
+          </Button>
+          {busy && (
+            <span role="status" className="text-secondary text-ink-3">
+              {mutation.variables === 'allow' ? 'Allowing…' : 'Denying…'}
+            </span>
+          )}
+          {mutation.isError && (
+            <span role="alert" className="text-secondary text-red">
+              {errorMessage(mutation.error)}
+            </span>
+          )}
+        </div>
+      ) : (
+        <p className="m-0 text-secondary text-ink-3">{reason}</p>
+      )}
     </section>
   );
 }

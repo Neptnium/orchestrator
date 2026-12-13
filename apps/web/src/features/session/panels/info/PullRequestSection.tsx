@@ -1,3 +1,4 @@
+import { useCurrentOrganization } from '../../../organizations/access';
 import {
   toSessionPullRequest,
   type PullRequestDetail,
@@ -279,6 +280,7 @@ export interface PullRequestSectionProps {
  * @returns The section.
  */
 export function PullRequestSection({ session, lookup, layout }: PullRequestSectionProps) {
+  const organizationAware = useCurrentOrganization() !== undefined;
   const detail = lookup.data?.kind === 'found' ? lookup.data.pullRequest : null;
   // Without a git host the server follows no pull request, whatever an older summary says.
   const pr =
@@ -305,7 +307,9 @@ export function PullRequestSection({ session, lookup, layout }: PullRequestSecti
   } else if (lookup.data.kind === 'not_configured') {
     body = (
       <p className={QUIET}>
-        No git host is configured for this repository, so its pull requests are not followed.
+        {organizationAware
+          ? 'Pull requests are unavailable for this repository. An instance administrator can check its connection and repository access.'
+          : 'No git host is configured for this repository, so its pull requests are not followed.'}
       </p>
     );
   } else {
