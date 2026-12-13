@@ -5887,6 +5887,7 @@ Environment and Cues. What the project stores with itself is
     "archiveOnMerge": false,
     "autoReview": true
   },
+  "sandboxImage": null,
   "scripts": {
     "setup": [
       {
@@ -5908,7 +5909,8 @@ Every field has a default: a stored `{}` parses to
 `DEFAULT_PROJECT_SETTINGS`, where each role has `FALLBACK_ROLE_AGENT` (the
 fake driver, default model and effort, `approve_for_me`: what a session got
 before settings existed), `workerAutomation` is `DEFAULT_WORKER_AUTOMATION`
-and there are no scripts and no egress addition. `egress.allowedHosts`
+and the defaults leave scripts and additional egress hosts empty and use
+the server's sandbox image. `egress.allowedHosts`
 (up to 100 rules, see "Network egress") has no tab yet: set it with
 `PATCH`. Nothing in settings is secret: they go to the
 browser with the project. Environment variables and cues are resources of
@@ -5922,6 +5924,31 @@ replaces that phase's whole list ("Save changes"), and `egress.allowedHosts`
 replaces the whole list. The answer is the
 `Project`. Running sessions keep what they started with: settings apply to
 sessions created afterwards.
+
+### Sandbox image
+
+`settings.sandboxImage` is replaced as a whole. It accepts
+`{"kind":"image","reference":"registry.example.com/team/tools:v1"}`,
+`{"kind":"dockerfile","path":"dev/Dockerfile"}`, or `null` to restore the
+server default. An omitted setting keeps its previous value. A reference
+outside the installation allowlist or a Dockerfile selection when builds
+are disabled yields 400. Selecting a Dockerfile requires an administrator
+(403). At provisioning, a pull, build or runner verification failure
+ends the session with `session.failed` (`provision_failed`).
+
+The owner can manage pull credentials at
+`/api/projects/:id/sandbox-registry/:registry`. `GET` returns
+`{ "configured": boolean }`. `PUT` takes `{ "username": string,
+"password": string }` and returns `{ "configured": true }`. It requires
+an allowlisted registry and returns 409 without a server encryption key.
+`DELETE` clears the login and returns 204. Credentials are write-only
+and separate from `Project.settings`.
+
+`SandboxSummary.buildLog` is null until a Dockerfile build is resolved.
+It then contains `{ status, output, truncated }` with status
+`built`, `cached`, or `failed`. `output` contains at most 16,384 characters
+and `truncated` indicates dropped earlier output. Session REST details and
+SSE status snapshots carry this field. See [Project sandbox images](sandbox-images.md).
 
 ### General
 

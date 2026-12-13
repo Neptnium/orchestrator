@@ -219,9 +219,23 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
  * @returns The section.
  */
 export function SessionSection({ session }: { session: SessionDetail }) {
+  const build = session.sandbox?.buildLog;
   return (
     <PanelSection title="Session">
       <SessionFacts session={session} />
+      {build != null && (
+        <details className="text-secondary">
+          <summary className="cursor-pointer">
+            Sandbox build log ({build.status === 'cached' ? 'cached image' : build.status})
+          </summary>
+          {build.truncated && <p className="text-ink-3">Earlier output was truncated.</p>}
+          {build.output !== '' && (
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-code">
+              {build.output}
+            </pre>
+          )}
+        </details>
+      )}
       <SessionLifecycle session={session} />
     </PanelSection>
   );

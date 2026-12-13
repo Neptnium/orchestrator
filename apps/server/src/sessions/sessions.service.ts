@@ -284,11 +284,8 @@ export class SessionsService {
       }
     }
     const repoUrl = project?.repo_url ?? request.repoUrl;
-    const { agent, fields, scripts, automation } = this.projectSettings.prepareSession(
-      project,
-      request.role,
-      choice,
-    );
+    const { agent, fields, scripts, automation, sandboxImage } =
+      this.projectSettings.prepareSession(project, request.role, choice);
     const drivers = await driverAvailabilityFor(tx, this.config, actor.id);
     beforeProvision?.(agent, drivers);
     const driver = drivers.find((d) => d.id === agent.driver);
@@ -313,6 +310,7 @@ export class SessionsService {
         status: 'provisioning',
         provider: this.provider.name,
         image: sandboxImageForDriver(this.config, agent.driver),
+        ...(sandboxImage === null ? {} : { image_source: JSON.stringify(sandboxImage) }),
         provider_ref: null,
         volume_ref: null,
         agent_credential_key: null,

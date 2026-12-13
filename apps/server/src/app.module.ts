@@ -113,6 +113,9 @@ import {
 import { SessionActivityService } from './pull-requests/session-activity.service.js';
 import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox/sandbox-provider.js';
+import { ProjectSandboxImages } from './sandbox/project-sandbox-images.service.js';
+import { RepositoryBuildContext } from './sandbox/repository-build-context.js';
+import { SandboxRegistryService } from './sandbox/sandbox-registry.service.js';
 import { SandboxesController } from './sandboxes/sandboxes.controller.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { CommandsService } from './sessions/commands.service.js';
@@ -303,6 +306,9 @@ export class AppModule {
         RunnerGateway,
         BrowserRelay,
         ProjectSettingsService,
+        ProjectSandboxImages,
+        RepositoryBuildContext,
+        SandboxRegistryService,
         EnvironmentService,
         CuesService,
         EgressService,

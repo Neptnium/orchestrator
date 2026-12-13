@@ -19,6 +19,8 @@ import type {
   AutomationRunTrigger,
   SessionAgentChoice,
   ProjectSettingsInput,
+  ProjectSandboxImage,
+  SandboxBuildLog,
   SandboxStatus,
   SessionActivity,
   SessionAutomation,
@@ -112,6 +114,16 @@ export interface SandboxesTable {
   status: SandboxStatus;
   provider: string;
   image: string;
+  /** Custom image setting captured when creating the session. */
+  image_source: ColumnType<
+    | Extract<ProjectSandboxImage, { kind: 'image' }>
+    | (Extract<ProjectSandboxImage, { kind: 'dockerfile' }> & { branch: string })
+    | null,
+    string | undefined,
+    never
+  >;
+  /** Bounded output of the final image build attempt. */
+  image_build_log: ColumnType<SandboxBuildLog | null, undefined, string>;
   provider_ref: string | null;
   volume_ref: string | null;
   /**
@@ -531,6 +543,14 @@ export interface ProjectEnvironmentTable {
   updated_at: GeneratedTimestamp;
 }
 
+/** Project-specific, encrypted registry authentication. */
+export interface ProjectSandboxRegistryCredentialsTable {
+  project_id: string;
+  registry: string;
+  value_encrypted: Buffer;
+  key_id: string;
+}
+
 /** Table `cues`: a project's reusable prompts and commands. */
 export interface CuesTable {
   id: string;
@@ -637,6 +657,7 @@ export interface Database extends NotificationTables {
   session_issues: SessionIssuesTable;
   pull_request_actions: PullRequestActionsTable;
   project_environment: ProjectEnvironmentTable;
+  project_sandbox_registry_credentials: ProjectSandboxRegistryCredentialsTable;
   cues: CuesTable;
   audit_events: AuditEventsTable;
 }

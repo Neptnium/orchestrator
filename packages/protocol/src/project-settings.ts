@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
   AgentEffortSchema,
   type AgentModel,
@@ -120,6 +121,7 @@ export const ProjectSettingsSchema = z.object({
   workerAutomation: SessionAutomationSchema.default(DEFAULT_WORKER_AUTOMATION),
   scripts: ProjectScriptsSchema.prefault({}),
   egress: ProjectEgressSchema.prefault({}),
+  sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
 });
 
 /** A project's settings, see {@link ProjectSettingsSchema}. */
@@ -138,6 +140,7 @@ export const DEFAULT_PROJECT_SETTINGS: Readonly<ProjectSettings> = {
   workerAutomation: DEFAULT_WORKER_AUTOMATION,
   scripts: NO_PROJECT_SCRIPTS,
   egress: DEFAULT_PROJECT_EGRESS,
+  sandboxImage: null,
 };
 
 /**
@@ -162,6 +165,7 @@ export const ProjectSettingsPatchSchema = z
       .refine(hasDefinedField, 'Nothing to change')
       .optional(),
     workerAutomation: SessionAutomationPatchSchema.optional(),
+    sandboxImage: ProjectSandboxImageSchema.nullable().optional(),
     scripts: z
       .object({
         setup: SetupStepListSchema.optional(),
@@ -204,6 +208,7 @@ export function applyProjectSettingsPatch(
       cleanup: patch.scripts?.cleanup ?? current.scripts.cleanup,
     },
     egress: patch.egress ?? current.egress,
+    sandboxImage: patch.sandboxImage === undefined ? current.sandboxImage : patch.sandboxImage,
   };
 }
 

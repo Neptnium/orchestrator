@@ -1065,9 +1065,15 @@ describe('events, commands and bodies of the project settings, automations and a
     });
   });
 
-  it('parse the bodies unchanged', () => {
+  it('parse the bodies with additive project settings defaults', () => {
+    const project = ProjectSchema.parse(bodies.project);
+    const { sandboxImage, ...settings } = project.settings;
+    expect(sandboxImage).toBeNull();
+    expect({ ...project, settings }).toEqual(
+      withDefaultEgress(bodies.project as { settings: object }),
+    );
+
     const same: [string, { parse: (value: unknown) => unknown }][] = [
-      ['project', ProjectSchema],
       ['updateProjectRequest', UpdateProjectRequestSchema],
       ['agentSettingsApiError', AgentSettingsApiErrorSchema],
       ['environmentList', EnvironmentVariableListSchema],
@@ -1090,13 +1096,9 @@ describe('events, commands and bodies of the project settings, automations and a
       ['artifactPage', ArtifactPageSchema],
       ['artifactUploadError', ArtifactUploadErrorSchema],
     ];
-    expect(same.map(([name]) => name).sort()).toEqual(Object.keys(bodies).sort());
-    for (const [name, schema] of same) {
-      // The egress settings came later: a stored project parses to their default.
-      const expected =
-        name === 'project' ? withDefaultEgress(bodies[name] as { settings: object }) : bodies[name];
-      expect(schema.parse(bodies[name]), name).toEqual(expected);
-    }
+    expect(['project', ...same.map(([name]) => name)].sort()).toEqual(Object.keys(bodies).sort());
+    for (const [name, schema] of same)
+      expect(schema.parse(bodies[name]), name).toEqual(bodies[name]);
   });
 
   it('apply the settings change to the stored settings', () => {

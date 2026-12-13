@@ -1,3 +1,5 @@
+import type { SandboxRegistryCredential } from '@app/protocol';
+
 /**
  * Injection token of the configured {@link SandboxProvider}.
  */
@@ -16,6 +18,8 @@ export interface SandboxSpec {
   sandboxId: string;
   /** Container image reference. */
   image: string;
+  /** Check that the runner bundle still exists before starting a custom image. */
+  verifyRunner?: boolean;
   /** Environment variables of the sandbox's main process. */
   env: Record<string, string>;
   /** Resource limits. */
@@ -91,6 +95,28 @@ export interface ListedSandbox {
   state: SandboxState;
 }
 
+/** A project-scoped Dockerfile build input. */
+export interface SandboxImageBuild {
+  /** Project id, used to scope the image cache. */
+  projectId: string;
+  /** Repository root as a tar archive of tracked files. */
+  context: Buffer;
+  /** Path of the validated Dockerfile in the archive. */
+  dockerfile: string;
+  /** Resource limits for build steps. */
+  resources: SandboxResources;
+  /** Receives Docker build output. */
+  onOutput: (line: string) => void;
+}
+
+/**
+ * An image could not be prepared or cannot run the official sandbox runner.
+ * The message is safe for the session owner and retried only on a new start.
+ */
+export class SandboxImageError extends Error {
+  override readonly name = 'SandboxImageError';
+}
+
 /**
  * Creates and manages sandboxes: isolated environments where a runner and its
  * agents execute.
@@ -106,6 +132,27 @@ export interface ListedSandbox {
 export interface SandboxProvider {
   /** Provider name stored in `sandboxes.provider`, for example `docker`. */
   readonly name: string;
+
+  /**
+   * Pulls and verifies a project image against the installed official base.
+   * @returns The verified immutable image id.
+   */
+  pullImage?(
+    reference: string,
+    base: string,
+    login: (SandboxRegistryCredential & { registry: string }) | null,
+    signal: AbortSignal,
+  ): Promise<string>;
+
+  /**
+   * Builds or reuses a repository image and verifies it against the official base.
+   * @returns The verified immutable image id and whether the cached image was used.
+   */
+  buildImage?(
+    spec: SandboxImageBuild,
+    base: string,
+    signal: AbortSignal,
+  ): Promise<{ image: string; cached: boolean }>;
 
   /**
    * Creates the sandbox's storage and compute unit without starting it.

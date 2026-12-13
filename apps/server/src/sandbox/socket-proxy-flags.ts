@@ -40,13 +40,16 @@ const HOME = 'orch-home-[0-9a-fA-F-]{36}';
  * `/version` for health checks. Everything else is refused by the proxy
  * (HTTP 405 for a method without any rule, 403 for a path without a match), in
  * particular container exec (`/containers/…/exec`, `/exec/…`), attach, logs,
- * archive (file copy), image pulls and builds, networks and events. Each line
+ * archive reads or writes (file copy), networks and events. Each line
  * is a separate argument (repeated flags are supported since 1.12).
  * docs/docker.md explains each rule; a unit test keeps the two in sync.
  */
 export const SOCKET_PROXY_ALLOW_FLAGS: readonly string[] = [
   `-allowGET=${V}/(_ping|version)`,
   `-allowHEAD=${V}/_ping`,
+  `-allowHEAD=${V}/containers/${SBX}/archive`,
+  `-allowGET=${V}/images/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*/json`,
+  `-allowPOST=${V}/(images/create|build)`,
   `-allowGET=${V}/containers/json`,
   `-allowGET=${V}/containers/${SBX}/json`,
   `-allowPOST=${V}/containers/create`,

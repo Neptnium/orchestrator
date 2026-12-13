@@ -27,7 +27,7 @@ import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { apiError } from '../common/api-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
-import type { ProjectRow } from '../db/schema.js';
+import type { ProjectRow, SandboxRow } from '../db/schema.js';
 import { DefaultBranchResolver } from '../projects/default-branch.js';
 import { readDriverCatalog } from '../sessions/drivers.js';
 import {
@@ -50,6 +50,8 @@ export interface PreparedSession {
   scripts: RunnerScripts | null;
   /** Automation toggles the session starts with (stored once sessions keep them). */
   automation: SessionAutomation;
+  /** The custom image source, including the branch of a repository Dockerfile. */
+  sandboxImage: SandboxRow['image_source'];
 }
 
 /**
@@ -158,21 +160,28 @@ export class ProjectSettingsService {
    *   transaction), or null.
    * @param role - The session's role.
    * @param choice - What the creation chose (`chosenAgentFields` for a REST body).
-   * @returns The agent, its fields, the scripts and the automation toggles.
+   * @returns The agent, its fields, scripts, automation toggles and custom image source.
    */
   prepareSession(
-    project: Pick<ProjectRow, 'settings'> | null,
+    project: Pick<ProjectRow, 'settings' | 'default_branch'> | null,
     role: SessionRole,
     choice: SessionAgentChoice,
   ): PreparedSession {
     const settings = project === null ? null : projectSettingsOf(project);
     const agent = resolveSessionAgent(choice, projectRoleAgent(settings, role));
     const scripts = settings === null ? null : toRunnerScripts(settings.scripts);
+    const image = settings?.sandboxImage ?? null;
     return {
       agent,
       fields: sessionAgentFields(agent, choice, project !== null),
       scripts: scripts !== null && hasRunnerScripts(scripts) ? scripts : null,
       automation: initialSessionAutomation(settings, role),
+      sandboxImage:
+        image?.kind === 'dockerfile' && project !== null
+          ? { ...image, branch: project.default_branch }
+          : image?.kind === 'image'
+            ? image
+            : null,
     };
   }
 

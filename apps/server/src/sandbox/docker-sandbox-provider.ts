@@ -1,11 +1,16 @@
+import { createHash } from 'node:crypto';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { Readable } from 'node:stream';
 import {
   AGENT_HOME_DIR,
   AGENT_HOME_VOLUME_PREFIX,
   LABEL_PREFIX,
   SANDBOX_CONTAINER_PREFIX,
+  type SandboxRegistryCredential,
 } from '@app/protocol';
 import Docker from 'dockerode';
 import { parseDockerHost } from './docker-host.js';
+import { readDockerImageProgress } from './docker-image-progress.js';
 import {
   LABEL_INSTANCE,
   LABEL_MANAGED,
@@ -14,12 +19,14 @@ import {
   SANDBOX_DATA_DIR,
   SANDBOX_ID_PATTERN,
 } from './sandbox-resources.js';
-import type {
-  ListedSandbox,
-  SandboxHandle,
-  SandboxProvider,
-  SandboxSpec,
-  SandboxState,
+import {
+  SandboxImageError,
+  type ListedSandbox,
+  type SandboxHandle,
+  type SandboxImageBuild,
+  type SandboxProvider,
+  type SandboxSpec,
+  type SandboxState,
 } from './sandbox-provider.js';
 
 /** Label holding the agent account of a credential volume (`orch.agent-account.id`). */
@@ -115,6 +122,29 @@ const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Docker's zero time, used for "never started" or "never finished". */
 const DOCKER_ZERO_TIME_PREFIX = '0001-01-01T00:00:00';
+const RUNNER_PATH = '/opt/runner/runner.mjs';
+const VERIFY_RUNNER_LABEL = `${LABEL_PREFIX}verify-runner`;
+const IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
+const IMAGE_PULL_TIMEOUT_MS = 120_000;
+const IMAGE_BUILD_TIMEOUT_MS = 180_000;
+
+/** A Docker request exceeded its own deadline. */
+class DockerRequestDeadlineError extends Error {
+  constructor() {
+    super('Docker request deadline exceeded');
+  }
+}
+
+/** Fields used from Docker image inspection, including omitted OCI metadata. */
+interface ImageInfo {
+  Id: string;
+  RootFS?: { Layers?: string[] };
+  Config?: {
+    Entrypoint?: string[] | null;
+    User?: string;
+    Volumes?: Record<string, unknown> | null;
+  };
+}
 
 /**
  * Returns the container name of a sandbox: `orch-sbx-<sandboxId>`.
@@ -201,8 +231,8 @@ const MISSING_STATE: SandboxState = {
  *   `DELETE /containers/{name}`, `GET /containers/json`
  * - `GET /_ping` ({@link DockerSandboxProvider.ping})
  *
- * Images are never pulled: the sandbox image must already be present on the
- * Docker host (pulling through the proxy would widen the allowlist).
+ * The official base must already be present. Custom project images are
+ * pulled or built, then pinned to the verified image id before creation.
  *
  * Every resource carries `orch.managed=true`, `orch.instance=<instanceId>`,
  * `orch.sandbox.id=<id>` and `orch.role=sandbox`. Before acting on an existing
@@ -217,6 +247,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   readonly name = 'docker';
 
   private readonly docker: Docker;
+  private readonly endpoint: Docker.DockerOptions;
   private readonly requestTimeoutMs: number;
   private readonly network: string;
   private readonly restrictedNetwork: string | null;
@@ -241,7 +272,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw new Error('DockerSandboxProvider: restrictedNetwork must not be empty');
     }
     this.requestTimeoutMs = config.requestTimeoutMs ?? 15_000;
-    this.docker = new Docker(parseDockerHost(config.dockerHost));
+    this.endpoint = parseDockerHost(config.dockerHost);
+    this.docker = new Docker(this.endpoint);
     this.network = config.network;
     this.restrictedNetwork = config.restrictedNetwork ?? null;
     this.instanceId = config.instanceId;
@@ -264,6 +296,207 @@ export class DockerSandboxProvider implements SandboxProvider {
     } catch (error) {
       throw wrapError('ping', '-', error, []);
     }
+  }
+
+  /**
+   * Pulls an allowlisted project reference and verifies its ancestry and runner configuration.
+   * @param reference - Docker image reference.
+   * @param base - Installed official base image.
+   * @param login - Credentials for the selected registry, or null.
+   * @param signal - Provision attempt signal.
+   * @returns The verified immutable image id.
+   */
+  async pullImage(
+    reference: string,
+    base: string,
+    login: (SandboxRegistryCredential & { registry: string }) | null,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const official = await this.officialImage(base, signal);
+    const refusal = `Could not pull sandbox image ${reference}. Check the reference and registry login.`;
+    try {
+      await this.request(
+        async (abortSignal) => {
+          const digest = reference.indexOf('@');
+          const colon = reference.lastIndexOf(':');
+          const separator =
+            digest !== -1 ? digest : colon > reference.lastIndexOf('/') ? colon : -1;
+          const query = new URLSearchParams({
+            fromImage: separator === -1 ? reference : reference.slice(0, separator),
+            tag: separator === -1 ? 'latest' : reference.slice(separator + 1),
+          });
+          const auth =
+            login === null
+              ? null
+              : Buffer.from(
+                  JSON.stringify({
+                    username: login.username,
+                    password: login.password,
+                    serveraddress:
+                      login.registry === 'docker.io'
+                        ? 'https://index.docker.io/v1/'
+                        : login.registry,
+                  }),
+                )
+                  .toString('base64')
+                  .replaceAll('+', '-')
+                  .replaceAll('/', '_');
+          // docker-modem logs request headers when its debug namespace is enabled.
+          const stream = await new Promise<IncomingMessage>((resolve, reject) => {
+            const request = httpRequest(
+              {
+                host: this.endpoint.host,
+                port: this.endpoint.port,
+                socketPath: this.endpoint.socketPath,
+                method: 'POST',
+                path: `/images/create?${query.toString()}`,
+                headers: auth === null ? {} : { 'X-Registry-Auth': auth },
+                signal: abortSignal,
+              },
+              resolve,
+            );
+            request.once('error', reject);
+            request.end();
+          });
+          if (stream.statusCode !== 200) {
+            stream.destroy();
+            throw new SandboxImageError(refusal);
+          }
+          await readDockerImageProgress(stream, refusal);
+        },
+        signal,
+        IMAGE_PULL_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (error instanceof DockerRequestDeadlineError) {
+        throw new SandboxImageError(
+          `The pull for sandbox image ${reference} stopped at the ${IMAGE_PULL_TIMEOUT_MS / 60_000}-minute limit.`,
+        );
+      }
+      // Docker errors can contain registry-provided text and auth details.
+      throw new SandboxImageError(refusal);
+    }
+    return this.verifiedImage(await this.inspectImage(reference, signal), official, base);
+  }
+
+  /**
+   * Builds a committed Dockerfile or reuses the project-scoped image for the same context and base.
+   * @param spec - Bounded context, resources and output receiver.
+   * @param base - Installed official base image.
+   * @param signal - Provision attempt signal.
+   * @returns The verified immutable image id and whether it was already built.
+   */
+  async buildImage(
+    spec: SandboxImageBuild,
+    base: string,
+    signal: AbortSignal,
+  ): Promise<{ image: string; cached: boolean }> {
+    const official = await this.officialImage(base, signal);
+    const hash = createHash('sha256')
+      .update(`v1\0${this.instanceId}\0${spec.projectId}\0${official.Id}\0${spec.dockerfile}\0`)
+      .update(spec.context)
+      .digest('hex');
+    const tag = `orch-project-sandbox:${hash}`;
+    const cached = await this.inspectImage(tag, signal);
+    if (cached !== null) {
+      return { image: this.verifiedImage(cached, official, base), cached: true };
+    }
+    const refusal = 'The sandbox Dockerfile build failed. Open the build log in session Info.';
+    try {
+      await this.request(
+        async (abortSignal) => {
+          const stream = await this.docker.buildImage(Readable.from([spec.context]), {
+            abortSignal,
+            t: tag,
+            dockerfile: spec.dockerfile,
+            version: '1',
+            pull: false,
+            forcerm: true,
+            memory: spec.resources.memoryBytes,
+            memswap: spec.resources.memoryBytes,
+            cpushares: Math.max(2, Math.round(1024 * spec.resources.cpus)),
+            labels: {
+              [LABEL_MANAGED]: 'true',
+              [LABEL_INSTANCE]: this.instanceId,
+              [LABEL_ROLE]: 'project-sandbox-image',
+            },
+          });
+          await readDockerImageProgress(stream, refusal, spec.onOutput);
+        },
+        signal,
+        IMAGE_BUILD_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (error instanceof DockerRequestDeadlineError) {
+        const message = `The sandbox Dockerfile build stopped at the ${IMAGE_BUILD_TIMEOUT_MS / 60_000}-minute limit.`;
+        spec.onOutput(`\n${message}\n`);
+        throw new SandboxImageError(`${message} Open the build log in session Info.`);
+      }
+      throw new SandboxImageError(refusal);
+    }
+    return {
+      image: this.verifiedImage(await this.inspectImage(tag, signal), official, base),
+      cached: false,
+    };
+  }
+
+  private async inspectImage(reference: string, signal: AbortSignal): Promise<ImageInfo | null> {
+    try {
+      // dockerode's Image.inspect drops abortSignal before dialing.
+      return await this.request(
+        (abortSignal) =>
+          new Promise<ImageInfo>((resolve, reject) => {
+            this.docker.modem.dial(
+              {
+                path: `/images/${reference}/json`,
+                method: 'GET',
+                abortSignal,
+                statusCodes: { 200: true, 404: 'no such image' },
+              },
+              (error, image) => {
+                if (error) reject(error);
+                else resolve(image as ImageInfo);
+              },
+            );
+          }),
+        signal,
+      );
+    } catch (error) {
+      if (statusCodeOf(error) === 404) return null;
+      throw new SandboxImageError('Could not inspect the sandbox image on the Docker host');
+    }
+  }
+
+  private async officialImage(base: string, signal: AbortSignal): Promise<ImageInfo> {
+    const official = await this.inspectImage(base, signal);
+    if (
+      official === null ||
+      !official.RootFS?.Layers?.length ||
+      !IMAGE_ID.test(official.Id) ||
+      official.Config?.User === undefined
+    ) {
+      throw new SandboxImageError(
+        `The official sandbox base ${base} is unavailable on the Docker host`,
+      );
+    }
+    return official;
+  }
+
+  private verifiedImage(image: ImageInfo | null, official: ImageInfo, base: string): string {
+    const layers = image?.RootFS?.Layers ?? [];
+    if (
+      image === null ||
+      !IMAGE_ID.test(image.Id) ||
+      !official.RootFS?.Layers?.every((layer, index) => layers[index] === layer) ||
+      JSON.stringify(image.Config?.Entrypoint) !== JSON.stringify(['node', RUNNER_PATH]) ||
+      image.Config?.User !== official.Config?.User ||
+      Object.keys(image.Config?.Volumes ?? {}).length !== 0
+    ) {
+      throw new SandboxImageError(
+        `The sandbox image must be built FROM ${base}, retain its runner entrypoint and user, and declare no volumes`,
+      );
+    }
+    return image.Id;
   }
 
   /**
@@ -301,6 +534,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       volumeRef: sandboxVolumeName(sandboxId),
     };
     const labels = this.labels(sandboxId);
+    if (spec.verifyRunner === true) labels[VERIFY_RUNNER_LABEL] = 'true';
 
     // Volume: POST /volumes/create returns the existing volume when the name
     // is taken, so verify ownership afterwards rather than trusting it.
@@ -423,6 +657,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (existing === null) {
       throw new DockerSandboxError('start', sandboxId, 'container does not exist', 404);
     }
+    if (existing.Config.Labels[VERIFY_RUNNER_LABEL] === 'true' && !existing.State.Running) {
+      await this.verifyRunner(sandboxId, signal);
+    }
     try {
       await this.request(
         (abortSignal) =>
@@ -436,6 +673,32 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       throw wrapError('start', sandboxId, error, []);
     }
+  }
+
+  private async verifyRunner(sandboxId: string, signal?: AbortSignal): Promise<void> {
+    try {
+      const header = await this.request(async (abortSignal) => {
+        const response = (await this.docker
+          .getContainer(sandboxContainerName(sandboxId))
+          .infoArchive({ path: RUNNER_PATH, abortSignal })) as IncomingMessage;
+        response.resume();
+        return response.headers['x-docker-container-path-stat'];
+      }, signal);
+      if (typeof header === 'string') {
+        const stat = JSON.parse(Buffer.from(header, 'base64').toString('utf8')) as {
+          size?: number;
+          mode?: number;
+        };
+        // Go's os.FileMode reserves its upper bits for special file types.
+        if ((stat.size ?? 0) > 0 && stat.mode !== undefined && (stat.mode & 0x8f280000) === 0)
+          return;
+      }
+    } catch {
+      // A file missing from the image and a failed verification both refuse startup.
+    }
+    throw new SandboxImageError(
+      `Could not verify the official runner at ${RUNNER_PATH} in the sandbox image`,
+    );
   }
 
   /**
@@ -878,17 +1141,18 @@ export class DockerSandboxProvider implements SandboxProvider {
   private async request<T>(
     send: (signal: AbortSignal) => Promise<T>,
     attempt?: AbortSignal,
+    timeoutMs = this.requestTimeoutMs,
   ): Promise<T> {
-    const deadline = AbortSignal.timeout(this.requestTimeoutMs);
+    const deadline = AbortSignal.timeout(timeoutMs);
     const signal = attempt === undefined ? deadline : AbortSignal.any([attempt, deadline]);
     signal.throwIfAborted();
     let onAbort!: () => void;
     const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => {
         reject(
-          new Error(
-            deadline.aborted ? 'Docker request deadline exceeded' : 'Docker request cancelled',
-          ),
+          deadline.aborted
+            ? new DockerRequestDeadlineError()
+            : new Error('Docker request cancelled'),
         );
       };
       signal.addEventListener('abort', onAbort, { once: true });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SessionIssueSelectionSchema } from './issue-trackers.js';
+import { SandboxBuildLogSchema } from './sandbox-image.js';
 import { AgentCredentialErrorCodeSchema } from './agent-credential.js';
 import {
   AgentEffortSchema,
@@ -244,6 +245,7 @@ export const SandboxSummarySchema = z.object({
   providerRef: z.string().nullable(),
   runnerConnected: z.boolean(),
   statusReason: z.string().nullable(),
+  buildLog: SandboxBuildLogSchema.nullish().transform((value) => value ?? null),
   createdAt: TimestampSchema,
   updatedAt: TimestampSchema,
 });

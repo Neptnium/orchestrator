@@ -103,6 +103,9 @@ export function changeApplied(
     checks.push(answer.defaultBranchAuto === request.defaultBranchAuto);
   }
   const settings = request.settings;
+  if (settings?.sandboxImage !== undefined) {
+    checks.push(sameValue(answer.settings.sandboxImage, expected.settings.sandboxImage));
+  }
   if (settings?.agents !== undefined) {
     for (const role of ['worker', 'orchestrator', 'reviewer'] as const) {
       if (settings.agents[role] !== undefined) {

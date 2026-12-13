@@ -173,6 +173,37 @@ allows one non-rejected outbox answer per event. Teams uses a webhook or
 workflow to deliver notifications with session links. See
 [chat notification setup](docs/chat-notifications.md).
 
+## Project sandbox images
+
+Session creation snapshots the project's image selection and the Dockerfile
+source branch on its sandbox row.
+The driver still determines the installed official base. The provision job
+checks the installation allowlist before pulling a project reference and
+opens the project's matching registry login only for that pull. Logins are
+sealed in Postgres using a registry-specific key derived from
+`ORCH_ENVIRONMENT_KEY`, with the project id and registry authenticated.
+
+For repository builds the server fetches the default branch into a temporary
+bare Git repository, pins the HTTPS connection to a public address, and sends
+the bounded committed tree and validated Dockerfile to Docker. The build
+receives no runtime environment or credentials. The image cache is
+rebuildable Docker state, keyed by installation, project, base image ID,
+Dockerfile path and archive. The sandbox row holds the bounded build result
+and output, which the session status snapshot carries.
+
+Image preparation runs before taking the sandbox row lock. Installations
+with custom images enabled can provision up to three sandboxes in parallel,
+bounded by the active sandbox limit. The provision job rechecks its claim
+and verifies the sandbox is still provisioning before persisting the log or
+creating the container. A stop can complete during a pull or build.
+
+The server checks Docker's reported root filesystem layer prefix against the
+installed official base. It creates the sandbox using the verified
+image ID and checks for the runner bundle with a Docker metadata request
+before starting it. No container exec is involved. A rejected image ends
+the session through the normal provisioning failure path. Setup and the
+admin trust model are described in [Project sandbox images](docs/sandbox-images.md).
+
 ## Pull requests
 
 Optional: everything here is off without a git host (`ORCH_GIT_HOST`).

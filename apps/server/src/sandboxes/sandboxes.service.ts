@@ -12,6 +12,7 @@ import {
   SERVER_EVENT_TYPES,
   type RunnerAuthErrorCode,
   type RunnerTokenScope,
+  type SandboxBuildLog,
   type SandboxStatus,
   type SessionEvent,
 } from '@app/protocol';
@@ -33,8 +34,10 @@ import { EventLogService } from '../events/event-log.service.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { cleanupAllowanceMs } from '../project-settings/project-settings.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import { ProjectSandboxImages } from '../sandbox/project-sandbox-images.service.js';
 import {
   SANDBOX_PROVIDER,
+  SandboxImageError,
   type SandboxHandle,
   type SandboxProvider,
   type SandboxState,
@@ -83,6 +86,7 @@ export class SandboxesService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(ProjectSandboxImages) private readonly images: ProjectSandboxImages,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('sandboxes');
@@ -97,7 +101,13 @@ export class SandboxesService {
    */
   async start(): Promise<void> {
     await this.db.updateTable('sandboxes').set({ runner_connected: false }).execute();
-    await this.jobs.work('sandbox.provision', (data, job) => this.provision(data, job));
+    const customImages =
+      this.config.sandbox.dockerfileBuilds || this.config.sandbox.allowedRegistries.size > 0;
+    await this.jobs.work(
+      'sandbox.provision',
+      (data, job) => this.provision(data, job),
+      customImages ? Math.min(3, this.config.sandbox.maxActive) : 1,
+    );
     // Every active sandbox can be waiting for its own cleanup at once.
     await this.jobs.work(
       'sandbox.stop',
@@ -143,12 +153,40 @@ export class SandboxesService {
     job: JobWithMetadata<unknown>,
   ): Promise<void> {
     const { sandboxId } = data;
+    const snapshot = await this.db
+      .selectFrom('sandboxes')
+      .select(['id', 'status', 'image', 'image_source'])
+      .where('id', '=', sandboxId)
+      .executeTakeFirst();
+    if (snapshot?.status !== 'provisioning') return;
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    // Image preparation only touches the shared image cache. A stop can finish
+    // while it runs, and the locked lifecycle transaction below decides whether
+    // this attempt still owns container creation and its build log.
+    let buildLog: SandboxBuildLog | undefined;
+    const prepared = await this.images
+      .prepare(snapshot, signal, (log) => {
+        buildLog = log;
+      })
+      .then(
+        (image) => ({ image }),
+        (error: unknown) => ({ error }),
+      );
+    signal.throwIfAborted();
     const outcome = await this.db.transaction().execute(async (tx) => {
       // No token holds while the sandbox is provisioning (its status refuses
       // every one): the new generation needs no lock on the tokens.
       const sandbox = await this.lock(tx, sandboxId);
-      if (sandbox?.status !== 'provisioning') return;
-      const signal = await this.jobs.attemptSignal(tx, job);
+      if (sandbox?.status !== 'provisioning' || (await this.hasStoppingSession(tx, sandboxId)))
+        return;
+      await this.jobs.assertActive(tx, job, signal);
+      if (buildLog !== undefined) {
+        await tx
+          .updateTable('sandboxes')
+          .set({ image_build_log: JSON.stringify(buildLog) })
+          .where('id', '=', sandboxId)
+          .execute();
+      }
       const token = `${RUNNER_TOKEN_PREFIX}${randomToken()}`;
       // The agent credential is sealed to this key's public half when the
       // runner asks for it; the private half never leaves the container env.
@@ -173,12 +211,14 @@ export class SandboxesService {
         // The row lock covers the removed container, its replacement and the
         // token. No stop or other provisioning attempt can interleave them.
         await this.jobs.assertActive(tx, job, signal);
+        if ('error' in prepared) throw prepared.error;
         await this.provider.remove(sandboxId, { removeVolume: false }, signal);
         await this.jobs.assertActive(tx, job, signal);
         handle = await this.provider.create(
           {
             sandboxId,
-            image: sandbox.image,
+            image: prepared.image,
+            ...(sandbox.image_source === null ? {} : { verifyRunner: true }),
             env: runnerEnv,
             restrictedEgress,
             resources: {
@@ -202,7 +242,12 @@ export class SandboxesService {
           attempt: job.retryCount,
           message,
         });
-        if (job.retryCount < job.retryLimit && !/no such image/i.test(message)) throw error;
+        if (
+          job.retryCount < job.retryLimit &&
+          !(error instanceof SandboxImageError) &&
+          !/no such image/i.test(message)
+        )
+          throw error;
         const ended = await this.markFailed(tx, sandboxId, 'provision_failed', message);
         await this.jobs.complete(tx, job, signal);
         return { ended };

@@ -1,7 +1,12 @@
 import { once } from 'node:events';
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   DockerSandboxError,
   DockerSandboxProvider,
@@ -9,19 +14,23 @@ import {
   sandboxContainerName,
   sandboxVolumeName,
 } from './docker-sandbox-provider.js';
-import type { SandboxSpec } from './sandbox-provider.js';
+import { SandboxImageError, type SandboxSpec } from './sandbox-provider.js';
 
 /** A request received by the fake Docker API. */
 interface Recorded {
   method: string;
   url: string;
   body: string;
+  headers: IncomingHttpHeaders;
 }
 
 /** Response of the fake Docker API. */
 interface Reply {
   status: number;
   json?: unknown;
+  headers?: Record<string, string>;
+  stream?: string;
+  startStream?: (response: ServerResponse) => void;
 }
 
 type Route = (req: Recorded) => Reply | undefined;
@@ -89,6 +98,7 @@ beforeAll(async () => {
         method: req.method ?? '',
         url: req.url ?? '',
         body: Buffer.concat(chunks).toString(),
+        headers: req.headers,
       };
       requests.push(recorded);
       let reply: Reply = { status: 500, json: { message: `no fake route for ${recorded.url}` } };
@@ -99,8 +109,9 @@ beforeAll(async () => {
           break;
         }
       }
-      res.writeHead(reply.status, { 'content-type': 'application/json' });
-      res.end(reply.json === undefined ? '' : JSON.stringify(reply.json));
+      res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers });
+      if (reply.startStream !== undefined) reply.startStream(res);
+      else res.end(reply.stream ?? (reply.json === undefined ? '' : JSON.stringify(reply.json)));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -123,6 +134,212 @@ afterAll(async () => {
 beforeEach(() => {
   requests = [];
   routes = [];
+});
+
+describe('project images (fake Docker API)', () => {
+  const imageId = `sha256:${'a'.repeat(64)}`;
+  const baseId = `sha256:${'b'.repeat(64)}`;
+  const base = 'orch-sandbox:test';
+  const reference = 'registry.example.test:5000/org/tools:v1';
+  const buildTag = /^\/images\/orch-project-sandbox:[a-f0-9]{64}\/json$/;
+  const config = { User: 'agent', Entrypoint: ['node', '/opt/runner/runner.mjs'] };
+  const image = (Id: string, Layers: string[]) => ({ Id, RootFS: { Layers }, Config: config });
+  const signal = () => new AbortController().signal;
+  const login = {
+    username: 'test-user',
+    password: 'registry-fixture-x',
+    registry: 'registry.example.test:5000',
+  };
+
+  beforeEach(() => {
+    route('GET', `/images/${base}/json`, { status: 200, json: image(baseId, ['base-layer']) });
+  });
+
+  it('pulls with auth in the Docker header only and returns the verified image id', async () => {
+    route('POST', '/images/create', { status: 200, stream: '{"status":"Pulled"}\n' });
+    route('GET', `/images/${reference}/json`, {
+      status: 200,
+      json: image(imageId, ['base-layer', 'custom-layer']),
+    });
+    await expect(provider.pullImage(reference, base, login, signal())).resolves.toBe(imageId);
+    const pull = requests.find((request) => request.method === 'POST')!;
+    expect(new URL(pull.url, 'http://docker').searchParams).toEqual(
+      new URLSearchParams({ fromImage: 'registry.example.test:5000/org/tools', tag: 'v1' }),
+    );
+    expect(pull.body).not.toContain(login.password);
+    expect(pull.url).not.toContain(login.password);
+    const header = pull.headers['x-registry-auth'] as string;
+    expect(header).toMatch(/^[a-zA-Z0-9_-]+=$/);
+    expect(JSON.parse(Buffer.from(header, 'base64url').toString())).toEqual({
+      username: login.username,
+      password: login.password,
+      serveraddress: login.registry,
+    });
+  });
+
+  it('refuses a matching entrypoint on an unrelated image', async () => {
+    route('POST', '/images/create', { status: 200, stream: '{"status":"Pulled"}\n' });
+    route('GET', `/images/${reference}/json`, { status: 200, json: image(imageId, ['other']) });
+    await expect(provider.pullImage(reference, base, null, signal())).rejects.toThrow(
+      `FROM ${base}`,
+    );
+    expect(
+      requests.find((request) => request.method === 'POST')?.headers['x-registry-auth'],
+    ).toBeUndefined();
+  });
+
+  it('does not expose registry-provided error strings', async () => {
+    route('POST', '/images/create', {
+      status: 200,
+      stream: JSON.stringify({ errorDetail: { message: login.password } }),
+    });
+    await expect(provider.pullImage(reference, base, login, signal())).rejects.toThrow(
+      `Could not pull sandbox image ${reference}. Check the reference and registry login.`,
+    );
+  });
+
+  it.each([
+    { operation: 'pull', deadlineMs: 120_000, abort: 'deadline', message: /pull.*2-minute limit/i },
+    {
+      operation: 'build',
+      deadlineMs: 180_000,
+      abort: 'deadline',
+      message: /build.*3-minute limit/i,
+    },
+    {
+      operation: 'build',
+      deadlineMs: 180_000,
+      abort: 'attempt',
+      message: /Dockerfile build failed/,
+    },
+  ])('reports $operation $abort correctly', async ({ operation, deadlineMs, abort, message }) => {
+    const deadline = new AbortController();
+    const attempt = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === deadlineMs ? deadline.signal : originalTimeout(ms)));
+    onTestFinished(() => {
+      timeout.mockRestore();
+    });
+    const isBuild = operation === 'build';
+    const path = isBuild ? '/build' : '/images/create';
+    if (isBuild) route('GET', buildTag, { status: 404 });
+    const started = new Promise<ServerResponse>((resolve) => {
+      route('POST', path, {
+        status: 200,
+        startStream: (res) => {
+          res.write('{"stream":"Installing tools\\n"}\n');
+          resolve(res);
+        },
+      });
+    });
+    const onOutput = vi.fn();
+    const pending = isBuild
+      ? provider.buildImage(
+          {
+            projectId: SANDBOX_ID,
+            context: Buffer.from('fake archive'),
+            dockerfile: 'Dockerfile',
+            resources: spec.resources,
+            onOutput,
+          },
+          base,
+          attempt.signal,
+        )
+      : provider.pullImage(reference, base, login, attempt.signal);
+    const error = pending.catch((error: unknown) => error);
+    const response = await started;
+    const closed = once(response, 'close');
+    (abort === 'deadline' ? deadline : attempt).abort();
+    await closed;
+    const result = await error;
+    expect(result).toBeInstanceOf(SandboxImageError);
+    expect((result as SandboxImageError).message).toMatch(message);
+    if (isBuild && abort === 'deadline') {
+      expect(onOutput).toHaveBeenCalledWith(expect.stringMatching(/build.*3-minute limit/i));
+    } else {
+      expect(onOutput).not.toHaveBeenCalledWith(expect.stringMatching(/minute limit/i));
+    }
+  });
+
+  it('builds once, keeps output, and scopes the cache to the project and build context', async () => {
+    let builtTag: string | null = null;
+    routes.push((request) => {
+      const url = new URL(request.url, 'http://docker');
+      if (request.method === 'POST' && url.pathname === '/build') {
+        builtTag = url.searchParams.get('t');
+        return { status: 200, stream: '{"stream":"Installing tools\\n"}\n' };
+      }
+      if (buildTag.test(url.pathname)) {
+        return url.pathname === `/images/${builtTag}/json`
+          ? { status: 200, json: image(imageId, ['base-layer', 'custom-layer']) }
+          : { status: 404 };
+      }
+      return undefined;
+    });
+    const onOutput = vi.fn();
+    const build = {
+      projectId: SANDBOX_ID,
+      context: Buffer.from('fake archive'),
+      dockerfile: 'dev/Dockerfile',
+      resources: spec.resources,
+      onOutput,
+    };
+    await expect(provider.buildImage(build, base, signal())).resolves.toEqual({
+      image: imageId,
+      cached: false,
+    });
+    await expect(provider.buildImage(build, base, signal())).resolves.toEqual({
+      image: imageId,
+      cached: true,
+    });
+    expect(onOutput).toHaveBeenCalledExactlyOnceWith('Installing tools\n');
+    const previousTag = builtTag;
+    await expect(
+      provider.buildImage({ ...build, context: Buffer.from('new commit') }, base, signal()),
+    ).resolves.toMatchObject({ cached: false });
+    expect(builtTag).not.toBe(previousTag);
+    const builds = requests.filter((request) => request.url.startsWith('/build?'));
+    expect(builds).toHaveLength(2);
+    expect(builds[0]?.body).toBe('fake archive');
+    expect(builds[0]?.headers['x-registry-auth']).toBeUndefined();
+    const options = new URL(builds[0]!.url, 'http://docker').searchParams;
+    expect(options.get('dockerfile')).toBe('dev/Dockerfile');
+    expect(options.get('pull')).toBe('false');
+    expect(JSON.parse(options.get('labels') ?? '{}')).toMatchObject({ 'orch.managed': 'true' });
+  });
+
+  it.each([true, false])(
+    'checks that the runner exists before start (present=%s)',
+    async (present) => {
+      route('GET', `/containers/${CONTAINER}/json`, {
+        status: 200,
+        json: inspectBody({ ...ownLabels, 'orch.verify-runner': 'true' }, { Running: false }),
+      });
+      route(
+        'HEAD',
+        `/containers/${CONTAINER}/archive`,
+        present
+          ? {
+              status: 200,
+              headers: {
+                'x-docker-container-path-stat': Buffer.from(
+                  JSON.stringify({ size: 1024, mode: 0o644 }),
+                ).toString('base64'),
+              },
+            }
+          : { status: 404 },
+      );
+      route('POST', `/containers/${CONTAINER}/start`, { status: 204 });
+      if (present) await provider.start(SANDBOX_ID);
+      else
+        await expect(provider.start(SANDBOX_ID)).rejects.toThrow(
+          'Could not verify the official runner',
+        );
+      expect(requests.some((request) => request.method === 'POST')).toBe(present);
+    },
+  );
 });
 
 describe('DockerSandboxProvider (fake Docker API)', () => {
