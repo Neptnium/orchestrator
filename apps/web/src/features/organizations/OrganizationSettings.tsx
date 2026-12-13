@@ -9,7 +9,6 @@ import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
 import { authKeys, meQuery } from '../auth/queries';
 import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
-import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
 import {
   actionReason,
@@ -17,7 +16,6 @@ import {
   organizationKeys,
   organizationsQuery,
   roleLabels,
-  useAfterOrganizationExit,
 } from './access';
 import { organizationErrorText, organizationsApi } from './api';
 import { Invitations } from './Invitations';
@@ -106,12 +104,9 @@ export function OrganizationSettings({
 function General({ organization, actor }: OrganizationSettingsProps) {
   const { id } = organization;
   const client = useQueryClient();
-  const afterExit = useAfterOrganizationExit();
   const [draft, setDraft] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
   const name = draft ?? organization.name;
   const editReason = actionReason(actor, 'organization.update');
-  const deleteReason = actionReason(actor, 'organization.delete');
   const rename = useMutation({
     mutationFn: (updatedName: string) => organizationsApi.update(id, { name: updatedName }),
     onSuccess: (updated) => {
@@ -138,11 +133,6 @@ function General({ organization, actor }: OrganizationSettingsProps) {
       void client.invalidateQueries({ queryKey: organizationKeys.list });
     },
   });
-  const remove = useMutation({
-    mutationFn: () => organizationsApi.delete(id),
-    onSuccess: () => afterExit(id),
-  });
-
   return (
     <>
       <form
@@ -184,45 +174,6 @@ function General({ organization, actor }: OrganizationSettingsProps) {
           </p>
         )}
       </form>
-      {deleteReason === null && (
-        <section
-          aria-labelledby="delete-organization-heading"
-          className="flex flex-col items-start gap-2.5"
-        >
-          <h3 id="delete-organization-heading" className="m-0 text-[15px] font-semibold">
-            Delete organization
-          </h3>
-          <p className="m-0 text-ink-2">
-            An organization can be deleted after all its projects are deleted.
-          </p>
-          <Button
-            touchTarget
-            className="text-red"
-            onClick={() => {
-              remove.reset();
-              setConfirm(true);
-            }}
-          >
-            Delete organization
-          </Button>
-        </section>
-      )}
-      <ConfirmDialog
-        open={confirm && deleteReason === null}
-        title={`Delete ${organization.name}?`}
-        description="This removes the organization and all its memberships and invitations."
-        confirmLabel="Delete organization"
-        pendingLabel="Deleting…"
-        pending={remove.isPending}
-        destructive
-        error={remove.isError ? new Error(organizationErrorText(remove.error)) : null}
-        onConfirm={() => {
-          remove.mutate();
-        }}
-        onClose={() => {
-          setConfirm(false);
-        }}
-      />
     </>
   );
 }

@@ -425,11 +425,13 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
       insert into git_credential_issuances (
         id, request_id, session_id, sandbox_id, owner_id, project_id, git_host, repository,
         operation, access, fresh, outcome, error_code, completed_at, connection_id,
-        provider_token_id, provider_token_kind, provider_project_id, provider_expires_at
+        provider_token_id, provider_token_kind, provider_project_id, provider_expires_at,
+        organization_id, deletion_requested_at
       )
       select ${id}, request_id, session_id, sandbox_id, owner_id, project_id, git_host, repository,
         operation, access, fresh, 'failed', 'forbidden', now(), connection_id,
-        ${token.tokenId}, ${token.kind}, ${token.projectId}, ${token.expiresAt}
+        ${token.tokenId}, ${token.kind}, ${token.projectId}, ${token.expiresAt},
+        organization_id, deletion_requested_at
       from git_credential_issuances where id = ${issuanceId}
     `.execute(tx);
     await this.revokeSoon(tx, id);

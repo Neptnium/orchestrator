@@ -23,6 +23,7 @@ export interface UsageModelRequestsTable {
   user_id: string;
   /** Session whose agent made the request; kept after the session is deleted. */
   session_id: string;
+  organization_id: Generated<string | null>;
   /** Agent account whose key was used (`AgentApiKey.accountId`); null for the server's environment. */
   account_id: string | null;
   api: ModelGatewayApi;

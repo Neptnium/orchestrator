@@ -47,6 +47,15 @@ const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']
   ],
 };
 
+const lifecycleRoutes: Partial<Record<string, AuditAction>> = {
+  'DELETE /api/organizations/:id': 'data.deletion.schedule',
+  'PUT /api/organizations/:id/data/deletion': 'data.deletion.schedule',
+  'DELETE /api/organizations/:id/data/deletion': 'data.deletion.cancel',
+  'PUT /api/organizations/:id/data/retention': 'data.retention.update',
+  'POST /api/organizations/:id/data/exports': 'data.export.request',
+  'POST /api/organizations/:id/data/exports/:exportId/link': 'data.export.link',
+};
+
 type RefusalEvent = Pick<
   PendingAuditEntry,
   'action' | 'target' | 'metadata' | 'projectId' | 'organizationId'
@@ -181,6 +190,16 @@ function refusalEvents(key: string, id: string | null, request: Request, user: M
           ];
     }
     default: {
+      const lifecycle = lifecycleRoutes[key];
+      if (lifecycle !== undefined) {
+        return [
+          {
+            action: lifecycle,
+            target: { kind: 'organization', id },
+            organizationId: id,
+          },
+        ];
+      }
       const route = routes[key];
       if (route === undefined) return [];
       const [action, kind] = route;

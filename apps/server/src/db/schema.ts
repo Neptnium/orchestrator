@@ -1,3 +1,4 @@
+import type { DataExport, DataRetention } from '@app/protocol';
 import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type {
   ProjectIssueTrackersTable,
@@ -76,6 +77,7 @@ export interface UsersTable {
   instance_admin: Generated<boolean>;
   current_organization_id: Generated<string | null>;
   disabled_at: Generated<Date | null>;
+  delete_at: Generated<Date | null>;
 }
 
 /** Table `organizations`. */
@@ -87,6 +89,8 @@ export interface OrganizationsTable {
   is_default: Generated<boolean>;
   policy: Generated<unknown>;
   created_at: GeneratedTimestamp;
+  delete_at: Generated<Date | null>;
+  retention: ColumnType<DataRetention | null, string | undefined, string>;
 }
 
 /** Table `organization_members`, keyed by organization and account. */
@@ -380,7 +384,8 @@ export interface DriverModelCatalogsTable {
 /** Metadata of an immutable blob uploaded by a user. */
 export interface AttachmentsTable {
   id: string;
-  owner_id: string;
+  owner_id: string | null;
+  blob_owner_id: Generated<string>;
   name: string;
   media_type: string;
   size: number;
@@ -957,6 +962,46 @@ export interface ArtifactsTable {
   deleted_at: ColumnType<Date | null, undefined, Date | string>;
 }
 
+/** Table `data_exports`, owned by the account that requested the export. */
+export interface DataExportsTable {
+  id: string;
+  user_id: string;
+  organization_id: string | null;
+  status: Generated<DataExport['status']>;
+  created_at: GeneratedTimestamp;
+  expires_at: Generated<Date | null>;
+  download_nonce: Generated<string | null>;
+  downloaded_at: Generated<Date | null>;
+  bytes: Generated<string | null>;
+}
+
+/** Ordered compressed archive chunks, removed with the export or after use. */
+export interface DataExportChunksTable {
+  export_id: string;
+  seq: number;
+  bytes: Buffer;
+}
+
+/** Durable requests to remove external compute or credential volumes. */
+export interface LifecycleResourceDeletionsTable {
+  kind: 'sandbox' | 'agent_home';
+  id: string;
+  retry_at: GeneratedTimestamp;
+}
+
+/** Attachment references owned by a session for its whole lifetime. */
+export interface SessionAttachmentsTable {
+  session_id: string;
+  attachment_id: string;
+}
+
+/** Organization attachment use, including use by a deleted session. */
+export interface AttachmentOrganizationUsageTable {
+  attachment_id: string;
+  organization_id: string;
+  last_used_at: GeneratedTimestamp;
+}
+
 /** Kysely database type: every table of the schema. */
 export interface Database extends NotificationTables {
   runner_ca: {
@@ -965,6 +1010,11 @@ export interface Database extends NotificationTables {
     sealed: Buffer;
     key_id: string;
   };
+  data_exports: DataExportsTable;
+  data_export_chunks: DataExportChunksTable;
+  lifecycle_resource_deletions: LifecycleResourceDeletionsTable;
+  session_attachments: SessionAttachmentsTable;
+  attachment_organization_usage: AttachmentOrganizationUsageTable;
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;
   automation_firings: AutomationFiringsTable;

@@ -115,7 +115,7 @@ export class RunnerAttachmentsController {
 
       const attachment = await this.db
         .selectFrom('attachments')
-        .select(['owner_id', 'size', 'sha256'])
+        .select(['blob_owner_id', 'size', 'sha256'])
         .where('id', '=', attachmentId)
         // Rows from before attachment retention were inserted after the blob write.
         .where(sql<boolean>`coalesce(to_jsonb(attachments)->>'state', 'ready') = 'ready'`)
@@ -124,7 +124,7 @@ export class RunnerAttachmentsController {
       const expected = { size: ref.size, sha256: ref.sha256 ?? attachment.sha256 };
       if (checkAttachmentDownload(expected, attachment) !== 'ok') throw refusal('internal');
 
-      const source = await this.openBlob(attachment.owner_id, attachmentId);
+      const source = await this.openBlob(attachment.blob_owner_id, attachmentId);
       if (source === null) throw refusal('internal');
       const stream = Readable.from(checkedBytes(source, expected), { objectMode: false });
       stream.once('close', () => source.destroy());

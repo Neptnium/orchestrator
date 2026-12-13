@@ -137,46 +137,6 @@ export class OrganizationsService {
   }
 
   /**
-   * Deletes an empty organization and selects new defaults for affected accounts.
-   *
-   * @param user - Authenticated caller.
-   * @param id - Organization to delete.
-   * @throws HttpException when the mutation is refused or the organization owns projects.
-   */
-  async delete(user: Me, id: string): Promise<void> {
-    await this.db
-      .transaction()
-      .execute(async (tx) => {
-        await lockOrganization(tx, id);
-        requireAction(await organizationActor(tx, id, user), 'organization.delete');
-        const project = await tx
-          .selectFrom('projects')
-          .select('id')
-          .where('organization_id', '=', id)
-          .limit(1)
-          .executeTakeFirst();
-        if (project !== undefined) throw organizationError('organization_not_empty');
-        // Lock all affected members, including accounts whose current selection
-        // might just have moved here during a concurrent removal elsewhere.
-        const accounts = await tx
-          .selectFrom('users')
-          .innerJoin('organization_members', 'organization_members.user_id', 'users.id')
-          .select('users.id')
-          .where('organization_members.organization_id', '=', id)
-          .orderBy('users.id')
-          .forUpdate('users')
-          .execute();
-        for (const account of accounts) await selectFallback(tx, account.id, id);
-        await tx.deleteFrom('organizations').where('id', '=', id).execute();
-      })
-      .catch((error: unknown) => {
-        if (isConstraint(error, 'projects_organization_id_fkey'))
-          throw organizationError('organization_not_empty');
-        throw error;
-      });
-  }
-
-  /**
    * Lists members in role order and by email within each role.
    *
    * @param id - Authorized organization id.

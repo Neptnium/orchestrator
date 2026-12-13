@@ -32,7 +32,6 @@ export const organizationsApi = {
     apiJson('POST', ORGANIZATIONS_API_PATH, OrganizationSummarySchema, body),
   update: (id: string, body: UpdateOrganizationRequest) =>
     apiJson('PATCH', organizationPath(id), OrganizationSummarySchema, body),
-  delete: (id: string) => apiVoid('DELETE', organizationPath(id)),
   select: (organizationId: string) =>
     apiJson('PUT', CURRENT_ORGANIZATION_PATH, MeSchema, { organizationId }),
   members: (id: string, signal?: AbortSignal) =>

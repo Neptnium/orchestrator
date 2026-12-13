@@ -148,6 +148,9 @@ export class BlobCleanupService {
   private async drain(): Promise<void> {
     while (this.timer !== null) {
       const processed = await this.db.transaction().execute(async (tx) => {
+        const claim = await sql<{ locked: boolean }>`select pg_try_advisory_xact_lock(
+          hashtext('orch.blob_cleanup')) as locked`.execute(tx);
+        if (!claim.rows[0]?.locked) return false;
         let due = tx
           .selectFrom('blob_deletions')
           .select('prefix')

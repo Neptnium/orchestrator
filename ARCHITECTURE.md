@@ -621,6 +621,29 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
   Postgres on use. The model gateway tracks the requests
   this server relays, ending them through bus signals and a 15 s re-check.
 
+## Data lifecycle
+
+Postgres holds organization retention periods, erasure deadlines and
+single-use export state. Background workers serialize lifecycle mutations
+with a transaction lock and claim external cleanup intents with row
+locks. Session erasure uses the sandbox and runner-token lock order,
+removes the session and its event log as a unit, then deletes the
+unreferenced sandbox row. Another worker can retry compute and volume
+removal after that transaction commits. The event bus carries only
+invalidation and sandbox-end signals.
+
+Postgres tracks which sessions reference each composer attachment. File
+deletion requires an unreferenced row. Deleting the row records a durable
+blob deletion intent. The archive job reads a repeatable snapshot and
+coordinates with the blob sweep while streaming bytes. Its compressed
+chunks and completion state commit together in Postgres. Redemption
+spends the signed link under a row lock before streaming, so any server
+can handle the download and only one can start it.
+
+The erasure transaction reduces affected audit events to their action
+envelopes through a restricted update path. Periods, ownership rules
+and surviving fields are described in [Data lifecycle](docs/protocol.md#data-lifecycle).
+
 ## Observability
 
 Details, the metric list and a dashboard: docs/observability.md.
@@ -1093,12 +1116,12 @@ An append-only record of who did what, readable by admins
 (`/settings/audit-log`; routes and event shape in docs/protocol.md, "Audit
 log"; where each action is recorded in apps/server/README.md).
 
-- **One table, append-only.** `audit_events` rows are never changed: a
-  trigger refuses updates and truncation, and deletes outside the
-  retention job's transaction (`orch.audit_prune`). Ids, timestamps and the
-  event's columns come from Postgres. Actor, target and organization ids
-  are not foreign keys: an event outlives the account, project or sandbox it
-  names. `organization_id` scopes project and organization actions. It is
+- **One table, protected history.** A trigger allows deletion only in the
+  retention transaction (`orch.audit_prune`) and restricts updates to
+  clearing identifying fields during erasure (`orch.audit_anonymize`).
+  Actor, target and organization IDs outlive the account, project or sandbox
+  they name, subject to erasure and retention.
+  The organization ID scopes project and organization actions. It is
   null for instance-wide actions and objects outside an organization.
 - **Recorded where the outcome is known.** Mostly in the controllers,
   around the service call (`AuditService.audited`: `success`, or `denied`
@@ -1127,9 +1150,9 @@ log"; where each action is recorded in apps/server/README.md).
   a refused setup), from Postgres: no state in memory. Login attempts are
   already bounded by their quotas, and callbacks without a known flow are
   not recorded.
-- **Retention.** `ORCH_AUDIT_RETENTION_DAYS` (0 keeps every event, the
-  default); the hourly `audit.retain` job deletes older events in batches
-  and records an `audit.prune` event with each.
+- **Retention.** The hourly `audit.retain` job applies the instance maximum
+  (`ORCH_AUDIT_RETENTION_DAYS`, unlimited when 0) and each organization's
+  shorter period. It records an `audit.prune` event with each batch.
 - **Export.** CSV or JSON lines of what the filters select, streamed newest
   first, with a CSV cell a spreadsheet would run as a formula neutralised
   (user agents and emails come from whoever made the request).

@@ -424,12 +424,12 @@ its use (`referenced_at`). The `attachments.retain` job runs every 5 minutes
 minutes (a crash between the row and the bytes), ready rows no prompt used
 within `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS`, and, only when
 `ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` is set (it is 0, off, by default), rows
-whose last use is older than that. The owner deletes a row no prompt named
-with `DELETE /api/attachments/:id` (409 `in_use` once a prompt named it: the
-prompt's use mark and the delete serialize on the row). Deleting a user deletes
-their rows (`on delete cascade`). A trigger queues the blob of every deleted
-row in `blob_deletions` in the same transaction, and `BlobCleanupService`
-removes the bytes.
+whose last use is older than that and whose session references have gone.
+The owner deletes a row no prompt named with `DELETE /api/attachments/:id`
+(409 `in_use` once a prompt named it). Account erasure deletes its unreferenced
+attachments and clears ownership of files still referenced. A trigger queues
+the blob of every deleted row in `blob_deletions` in the same transaction.
+`BlobCleanupService` removes the bytes.
 
 The inbound limits close nothing (SEC-02). The server handles a runner's
 messages one at a time. While the frames waiting for their turn reach a
@@ -559,10 +559,11 @@ Where each action is recorded:
 | `attachment.delete`           | `AttachmentsController.delete`                                                                                                                                              |
 | `audit.export`, `audit.prune` | `AuditController.export`, `AuditService.prune`                                                                                                                              |
 
-A trigger makes the table append-only: updates and truncation always fail,
-and a delete fails unless its transaction set `orch.audit_prune` to `on`,
-which only `AuditService.prune` does. The `audit.retain` job runs hourly
-(minute 29) and does nothing while `ORCH_AUDIT_RETENTION_DAYS` is 0.
+A trigger allows deletion only in the audit retention transaction.
+Erasure can clear identifying fields while keeping the event envelope.
+The hourly `audit.retain` job applies the instance maximum
+(`ORCH_AUDIT_RETENTION_DAYS`, unlimited when 0) and any shorter organization
+period.
 The address bucket is the login quota's (`clientAddressBucket`: an IPv4
 address, or an IPv6 /64), so a caller cannot get a new key by changing an
 email or an address within its prefix. Metadata goes through

@@ -1,4 +1,6 @@
 import {
+  ACCOUNT_DATA_SETTINGS_PATH,
+  ORGANIZATION_DATA_SETTINGS_PATH,
   AGENT_ACCOUNTS_SETTINGS_PAGE_PATH,
   AUDIT_LOG_SETTINGS_PAGE_PATH,
   MODEL_ROUTING_SETTINGS_PAGE_PATH,
@@ -74,6 +76,7 @@ export function SettingsNav() {
       <SectionLink to={AGENT_ACCOUNTS_SETTINGS_PAGE_PATH} icon="key" label="Agent accounts" />
       <SectionLink to={PERSONAL_TOKENS_SETTINGS_PAGE_PATH} icon="terminal" label="Tokens" />
       <SectionLink to="/settings/notifications" icon="bell" label="Notifications" />
+      <SectionLink to={ACCOUNT_DATA_SETTINGS_PATH} icon="file" label="Data" />
       {current != null && access('organization.read') === null && (
         <>
           <div className="px-2.5 pt-4 pb-2 text-meta text-ink-3 [overflow-wrap:anywhere] mobile:hidden">
@@ -91,6 +94,9 @@ export function SettingsNav() {
           <SectionLink to="/settings/organization/policies" icon="shield" label="Policies" />
           {access('provisioning.manage') === null && (
             <SectionLink to="/settings/organization/provisioning" icon="key" label="Provisioning" />
+          )}
+          {access('organization.data.read') === null && (
+            <SectionLink to={ORGANIZATION_DATA_SETTINGS_PATH} icon="file" label="Data" />
           )}
           {!globalAudit && access('audit_log.read') === null && (
             <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
