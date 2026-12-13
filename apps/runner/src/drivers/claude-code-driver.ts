@@ -897,7 +897,8 @@ class ClaudeCodeSession implements AgentSession {
 }
 
 /** Translates ACP updates of one turn into protocol events. */
-type AcpTool = acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string });
+/** ACP tool call or update carrying the agent's tool call ID. */
+export type AcpTool = acp.ToolCallUpdate | (acp.ToolCall & { toolCallId: string });
 type ToolDetails = Pick<
   EventPayload<'tool.updated'>,
   'title' | 'input' | 'command' | 'description' | 'paths'
