@@ -162,3 +162,30 @@ export function errorBackoffMs(
       );
   }
 }
+
+/**
+ * First wait before the sync looks again at a repository no source control
+ * connection served, in milliseconds. Looking again asks no provider
+ * anything: only the connections are read.
+ */
+export const UNSERVED_RETRY_BASE_MS = 60_000;
+
+/** Longest wait before the sync looks again at a repository no connection served. */
+export const UNSERVED_RETRY_MAX_MS = 60 * 60_000;
+
+/**
+ * Tells how long the sync waits before it looks again at a repository no
+ * connection served: {@link UNSERVED_RETRY_BASE_MS}, doubling with each
+ * look, up to {@link UNSERVED_RETRY_MAX_MS}. A dispatcher pass also makes
+ * such a row due as soon as a connection serves it; this bound covers
+ * whatever that pass could miss.
+ *
+ * @param looks - Consecutive looks that found no connection, the latest included.
+ * @returns The wait in milliseconds.
+ */
+export function unservedRetryMs(looks: number): number {
+  return Math.min(
+    UNSERVED_RETRY_BASE_MS * 2 ** Math.min(Math.max(looks, 1) - 1, 16),
+    UNSERVED_RETRY_MAX_MS,
+  );
+}

@@ -58,7 +58,7 @@ import {
   toPullRequestCopy,
   UnusablePullRequestError,
 } from './pull-request-mapping.js';
-import { errorBackoffMs, syncPeriodMs } from './pull-request-schedule.js';
+import { errorBackoffMs, syncPeriodMs, unservedRetryMs } from './pull-request-schedule.js';
 import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
 import {
   checksFailedNotificationKey,
@@ -287,8 +287,9 @@ interface SyncOutcome {
  * exists (no `ORCH_GITHUB_*` App and none from the settings). Each sync
  * reads through the connection that serves the session's repository now
  * (`SourceControlRegistry.useRepository`); a repository no connection
- * serves is recorded `unsupported` and not read, until a dispatcher pass
- * finds a connection that serves it.
+ * serves is recorded `unsupported`, looked at again after a backed-off wait
+ * (1 min doubling to 1 h, no provider asked), and read at the dispatcher
+ * pass that finds a connection serving it.
  */
 @Injectable()
 export class PullRequestSyncService {
@@ -435,7 +436,9 @@ export class PullRequestSyncService {
   /**
    * Makes due the rows no connection served at their last read, when one
    * serves them now: the head of the ranking for the session's repository
-   * follows change requests.
+   * follows change requests. So a connection created, changed or checked is
+   * used at the next pass, and their backed-off look (`unservedRetryMs`)
+   * only bounds what a pass could miss.
    *
    * @remarks
    * The repository is matched against the connections visible now, never
@@ -451,7 +454,7 @@ export class PullRequestSyncService {
       .where('pr.sync_error_kind', '=', 'unsupported')
       .where('pr.sync_error', '=', UNSERVED_MESSAGE)
       .where('pr.repo_owner', 'is not', null)
-      .where('pr.next_sync_at', 'is', null)
+      .where('pr.next_sync_at', '>', sql<Date>`now()`)
       .where('s.archived_at', 'is', null)
       .orderBy('pr.sync_error_at')
       .limit(UNSERVED_BATCH)
@@ -468,7 +471,7 @@ export class PullRequestSyncService {
       set next_sync_at = greatest(now(), coalesce(not_before, now()))
       where session_id in (${sql.join(served)})
         and sync_error_kind = 'unsupported'
-        and next_sync_at is null
+        and next_sync_at > now()
     `.execute(this.db);
   }
 
@@ -801,12 +804,18 @@ export class PullRequestSyncService {
     } else if (before === null || read === null || before.row.number !== row.number) {
       // The session or the link changed while the git host was read: read again.
       next = now;
+    } else if (read.kind === 'unsupported' && read.unserved) {
+      // No connection serves it now: looked at again, later and later (no
+      // provider is asked), and at once when a connection serves it.
+      const looks = row.sync_failures + 1;
+      next = after(unservedRetryMs(looks));
+      Object.assign(patch, failure('unsupported', UNSERVED_MESSAGE, now), {
+        sync_failures: looks,
+      });
     } else if (read.kind === 'unsupported') {
+      // The host places it elsewhere: not read again.
       next = null;
-      Object.assign(
-        patch,
-        failure('unsupported', read.unserved ? UNSERVED_MESSAGE : ELSEWHERE_MESSAGE, now),
-      );
+      Object.assign(patch, failure('unsupported', ELSEWHERE_MESSAGE, now));
     } else if (read.kind === 'error') {
       const failures = row.sync_failures + 1;
       const wait = errorBackoffMs(read.error, failures, read.retryAt, now);

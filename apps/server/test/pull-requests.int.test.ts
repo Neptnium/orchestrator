@@ -39,6 +39,7 @@ import {
   ACCESS_BACKOFF_MS,
   ERROR_BACKOFF_BASE_MS,
   SYNC_PERIODS_MS,
+  UNSERVED_RETRY_BASE_MS,
 } from '../src/pull-requests/pull-request-schedule.js';
 import { GIT_HOST_PROVIDER, type GitHostProvider } from '../src/git-host/git-host-provider.js';
 import type { RunningServer } from '../src/server.js';
@@ -137,6 +138,11 @@ function rowOf(sessionId: string): Promise<PullRequestRow | undefined> {
     .selectAll()
     .where('session_id', '=', sessionId)
     .executeTakeFirst();
+}
+
+/** How long after its last write a row is due again, in milliseconds. */
+function retryIn(row: PullRequestRow): number {
+  return (row.next_sync_at?.getTime() ?? 0) - row.updated_at.getTime();
 }
 
 async function existingRow(sessionId: string): Promise<PullRequestRow> {
@@ -905,13 +911,24 @@ describe('discovery and the stored copy', () => {
     // The same owner, name and branch exist on the configured host.
     openPull(other.branch ?? '');
 
+    const asked = fake.requests.length;
     const row = await syncNow(other.id);
     expect(row).toMatchObject({
       number: null,
-      next_sync_at: null,
       sync_error_kind: 'unsupported',
       sync_error: 'The repository is not on the configured git host',
+      sync_failures: 1,
     });
+    // Nothing asked of any host; looked at again after a minute (no
+    // connection serves it now; one may later).
+    expect(fake.requests).toHaveLength(asked);
+    expect(retryIn(row)).toBeGreaterThanOrEqual(UNSERVED_RETRY_BASE_MS - 1_000);
+    expect(retryIn(row)).toBeLessThanOrEqual(UNSERVED_RETRY_BASE_MS + 1_000);
+    // Doubling with each look, up to an hour.
+    const again = await syncNow(other.id);
+    expect(again).toMatchObject({ sync_error_kind: 'unsupported', sync_failures: 2 });
+    expect(retryIn(again)).toBeGreaterThanOrEqual(2 * UNSERVED_RETRY_BASE_MS - 1_000);
+    expect(retryIn(again)).toBeLessThanOrEqual(2 * UNSERVED_RETRY_BASE_MS + 1_000);
     expect((await sessionOf(other.id)).pullRequest).toBeNull();
     expect(await rowOf(reviewer.id)).toBeUndefined();
     expect(await rowOf(chat.id)).toBeUndefined();
@@ -922,7 +939,7 @@ describe('discovery and the stored copy', () => {
     });
   });
 
-  it('reads a repository again once a connection serves it, however old its change', async () => {
+  it('syncs a repository whose connection committed after a sync found none', async () => {
     const late = await stack.api.json<Project>('POST', '/api/projects', {
       name: 'late host',
       repoUrl: 'https://late.example.org/acme/tool',
@@ -931,10 +948,61 @@ describe('discovery and the stored copy', () => {
       name: 'late host',
       projectId: late.id,
     });
-    const row = await syncNow(session.id);
-    expect(row).toMatchObject({ next_sync_at: null, sync_error_kind: 'unsupported' });
-    // A connection for that host, changed long before the result (a transaction
-    // that waited, then committed after the sync read the connections).
+    const connectionId = randomUUID();
+    const values = {
+      id: connectionId,
+      provider: 'github',
+      vcs: 'git',
+      base_url: 'https://late.example.org',
+      display_name: 'late',
+      status: 'connected' as const,
+      status_reason: null,
+      details: JSON.stringify({}),
+      capabilities: JSON.stringify(['change_requests']),
+      limitations: JSON.stringify([]),
+      reach: null,
+    };
+    // The connection's transaction begins, waits (as for the connections
+    // lock), and commits only after a sync found no connection.
+    await stack.db.transaction().execute(async (tx) => {
+      await tx.insertInto('source_control_connections').values(values).execute();
+      const unserved = await syncNow(session.id);
+      expect(unserved).toMatchObject({ sync_error_kind: 'unsupported', sync_failures: 1 });
+      expect(retryIn(unserved)).toBeGreaterThan(30_000);
+    });
+    try {
+      const stored = await stack.db
+        .selectFrom('source_control_connections')
+        .select('updated_at')
+        .where('id', '=', connectionId)
+        .executeTakeFirstOrThrow();
+      // Its change is older than the result it must undo.
+      expect(stored.updated_at.getTime()).toBeLessThan(
+        (await existingRow(session.id)).sync_error_at?.getTime() ?? 0,
+      );
+      // The next dispatcher pass sees it serve the repository and reads it
+      // through it (this connection has no key: its client is refused).
+      await stack.sync.tick();
+      await settle(session.id);
+      expect(await existingRow(session.id)).toMatchObject({ sync_error_kind: 'unauthorized' });
+    } finally {
+      await stack.db
+        .deleteFrom('source_control_connections')
+        .where('id', '=', connectionId)
+        .execute();
+    }
+  });
+
+  it('wakes no repository for a connection that does not follow change requests', async () => {
+    const other = await stack.api.json<Project>('POST', '/api/projects', {
+      name: 'checks only',
+      repoUrl: 'https://checks.example.org/acme/tool',
+    });
+    const session = await stack.api.json<SessionDetail>('POST', '/api/sessions', {
+      name: 'checks only',
+      projectId: other.id,
+    });
+    const before = await syncNow(session.id);
     const connectionId = randomUUID();
     await stack.db
       .insertInto('source_control_connections')
@@ -942,28 +1010,22 @@ describe('discovery and the stored copy', () => {
         id: connectionId,
         provider: 'github',
         vcs: 'git',
-        base_url: 'https://late.example.org',
-        display_name: 'late',
+        base_url: 'https://checks.example.org',
+        display_name: 'checks only',
         status: 'connected',
         status_reason: null,
         details: JSON.stringify({}),
-        capabilities: JSON.stringify([]),
+        capabilities: JSON.stringify(['checks']),
         limitations: JSON.stringify([]),
         reach: null,
-        created_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '2 hours'`,
-        updated_at: sql<Date>`${row.sync_error_at}::timestamptz - interval '2 hours'`,
       })
       .execute();
     try {
-      // It does not follow change requests: nothing to read.
       await stack.sync.tick();
-      expect((await existingRow(session.id)).next_sync_at).toBeNull();
-      await sql`update source_control_connections set capabilities = '["change_requests"]' where id = ${connectionId}`.execute(
-        stack.db,
-      );
-      await stack.sync.tick();
-      expect((await existingRow(session.id)).next_sync_at).not.toBeNull();
-      await settle(session.id);
+      expect(await existingRow(session.id)).toMatchObject({
+        sync_error_kind: 'unsupported',
+        next_sync_at: before.next_sync_at,
+      });
     } finally {
       await stack.db
         .deleteFrom('source_control_connections')

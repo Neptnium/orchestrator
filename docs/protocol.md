@@ -2793,13 +2793,13 @@ Each use then checks the capability it needs: for example, the pull request
 sync never asks for checks on a connection without `checks`. Only a
 repository that matches no connection's host is **not configured**:
 
-| Where                                                 | Without a connection for the repository                                        |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------ |
-| git credential route                                  | `not_configured` (501): git goes on without a credential (public repositories) |
-| `POST /api/sessions/:id/pull-request`, agent          | `not_configured` (501, or `session.fail_pull_request`)                         |
-| `GET /api/sessions/:id/pull-request`                  | the stored copy if any, else 501 `not_configured`                              |
-| pull request sync                                     | not read; a connection created later for the host makes it due                 |
-| `Project.sourceControl`, `SessionSummary.pullRequest` | null                                                                           |
+| Where                                                 | Without a connection for the repository                                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| git credential route                                  | `not_configured` (501): git goes on without a credential (public repositories)                                                              |
+| `POST /api/sessions/:id/pull-request`, agent          | `not_configured` (501, or `session.fail_pull_request`)                                                                                      |
+| `GET /api/sessions/:id/pull-request`                  | the stored copy if any, else 501 `not_configured`                                                                                           |
+| pull request sync                                     | not read; looked at again after 1 min doubling to 1 h (no provider asked), and read at the next dispatcher pass once a connection serves it |
+| `Project.sourceControl`, `SessionSummary.pullRequest` | null                                                                                                                                        |
 
 The choice is made at each use, from Postgres (and the environment's App),
 and never stored in a project. A new installation, a new connection or a

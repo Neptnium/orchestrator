@@ -9,6 +9,9 @@ import {
   SYNC_PERIODS_MS,
   type SyncPeriodInput,
   syncPeriodMs,
+  UNSERVED_RETRY_BASE_MS,
+  UNSERVED_RETRY_MAX_MS,
+  unservedRetryMs,
 } from './pull-request-schedule.js';
 
 const now = new Date('2026-12-12T10:00:00Z');
@@ -127,5 +130,16 @@ describe('errorBackoffMs', () => {
       expect(errorBackoffMs(kind, 1, null, now)).toBe(ACCESS_BACKOFF_MS);
       expect(errorBackoffMs(kind, 9, null, now)).toBe(ACCESS_BACKOFF_MS);
     }
+  });
+});
+
+describe('unservedRetryMs', () => {
+  it('waits a minute, doubling with each look, up to an hour', () => {
+    expect(unservedRetryMs(1)).toBe(UNSERVED_RETRY_BASE_MS);
+    expect(unservedRetryMs(2)).toBe(2 * UNSERVED_RETRY_BASE_MS);
+    expect(unservedRetryMs(6)).toBe(32 * UNSERVED_RETRY_BASE_MS);
+    expect(unservedRetryMs(7)).toBe(UNSERVED_RETRY_MAX_MS);
+    expect(unservedRetryMs(500)).toBe(UNSERVED_RETRY_MAX_MS);
+    expect(unservedRetryMs(0)).toBe(UNSERVED_RETRY_BASE_MS);
   });
 });
