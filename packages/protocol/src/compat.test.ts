@@ -360,6 +360,11 @@ const SANDBOX_IDLE_EVENT_TYPES: readonly SessionEventType[] = [
   'session.sleeping',
   'session.resume_result',
 ];
+const HANDOFF_EVENT_TYPES: readonly SessionEventType[] = [
+  'session.transferred',
+  'session.continued_from',
+  'session.continued_in',
+];
 
 describe("today's events, commands and bodies, before the git, pull request, review and notification additions", () => {
   const logs = [
@@ -384,6 +389,7 @@ describe("today's events, commands and bodies, before the git, pull request, rev
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
       ...RECOVERY_EVENT_TYPES,
       ...SANDBOX_IDLE_EVENT_TYPES,
+      ...HANDOFF_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -620,6 +626,7 @@ describe("today's events, commands and bodies, before the orchestrator agent and
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
       ...RECOVERY_EVENT_TYPES,
       ...SANDBOX_IDLE_EVENT_TYPES,
+      ...HANDOFF_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
@@ -939,6 +946,7 @@ describe("today's events, commands and bodies, before the project settings, auto
       ...ORCHESTRATOR_LIFECYCLE_EVENT_TYPES,
       ...RECOVERY_EVENT_TYPES,
       ...SANDBOX_IDLE_EVENT_TYPES,
+      ...HANDOFF_EVENT_TYPES,
     ];
     for (const type of added) expect(types).not.toContain(type);
     expect([...types].sort()).toEqual(
