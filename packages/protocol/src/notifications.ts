@@ -28,6 +28,7 @@ export const NOTIFICATION_TYPES = [
   'ci_failed',
   'pr_opened',
   'budget_threshold',
+  'session_transferred',
 ] as const;
 
 /** Schema of a notification type. */
@@ -46,6 +47,7 @@ export const NOTIFICATION_TYPE_TONES: Readonly<Record<NotificationType, BoardTon
   ci_failed: 'fixing',
   pr_opened: 'progress',
   budget_threshold: 'attention',
+  session_transferred: 'progress',
 };
 
 /** Longest notification title, in characters. */
@@ -135,6 +137,7 @@ export function notificationTarget(
 
 /** What a notification is about, for {@link notificationText}. */
 export type NotificationSubject =
+  | { type: 'session_transferred' }
   | {
       /** A session waits for the user. */
       type: 'needs_input';
@@ -193,6 +196,8 @@ export function notificationText(subject: NotificationSubject): {
     description: cutToLength(description, MAX_NOTIFICATION_DESCRIPTION_LENGTH),
   });
   switch (subject.type) {
+    case 'session_transferred':
+      return text('Session handed off to you', 'You are now the owner of this session.');
     case 'needs_input':
       return text(
         `${subject.sessionName} needs your input`,

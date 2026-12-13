@@ -1043,6 +1043,7 @@ export class RunnerGateway {
           break;
         case 'session.configure':
         case 'session.cancel_prompt':
+        case 'session.transfer':
           if (
             !supports(command.kind) ||
             (command.kind === 'session.configure' &&
@@ -1170,7 +1171,10 @@ export class RunnerGateway {
               ? 'The runner does not support session recovery. Rebuild the sandbox image.'
               : staleRunner
                 ? STALE_AGENTS_IMAGE_REFUSAL
-                : await this.projectSettings.attachRefusal(command, supports);
+                : command.requireBranch === true &&
+                    (!supports('session.transfer') || !supports('git.branches'))
+                  ? 'The runner image does not support session continuation.'
+                  : await this.projectSettings.attachRefusal(command, supports);
           if (!this.isCurrent(connection)) return;
           if (refusal !== null) {
             this.logger.warn('runner cannot attach the session', {

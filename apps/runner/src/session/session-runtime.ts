@@ -372,11 +372,13 @@ export class SessionRuntime {
     const pending = state.pendingComposerEvent;
     if (pending !== undefined) {
       const written =
-        pending.type === 'session.configured'
-          ? recovered.configuredCommandIds.has(pending.payload.commandId)
-          : pending.type === 'prompt.cancelled'
-            ? recovered.cancelledPromptIds.has(pending.payload.commandId)
-            : recovered.pullRequestCommandIds.has(pending.payload.commandId);
+        pending.type === 'session.transferred'
+          ? recovered.transferredCommandId === pending.payload.commandId
+          : pending.type === 'session.configured'
+            ? recovered.configuredCommandIds.has(pending.payload.commandId)
+            : pending.type === 'prompt.cancelled'
+              ? recovered.cancelledPromptIds.has(pending.payload.commandId)
+              : recovered.pullRequestCommandIds.has(pending.payload.commandId);
       if (!written) await this.emit(pending);
     }
     state.pendingComposerEvent = undefined;
@@ -525,6 +527,34 @@ export class SessionRuntime {
         if (await this.sleep(command.commandId)) reply.ack();
         else reply.reject('The session still has active work');
         return;
+      case 'session.transfer': {
+        await this.ready;
+        if (this.stopped()) {
+          reply.reject('Session is detached');
+          return;
+        }
+        // The current turn can be flushing its final events when the server
+        // sends the transfer. No earlier prompt can still be queued.
+        await this.loop;
+        const { kind: _kind, sessionId: _sessionId, conversationContext, ...payload } = command;
+        await this.closeAgent();
+        this.credentials?.clear();
+        if (conversationContext !== undefined)
+          state.session.conversationContext = conversationContext;
+        else delete state.session.conversationContext;
+        this.contextDelivered = false;
+        await this.commitComposerEvent(
+          command.commandId,
+          { type: 'session.transferred', payload },
+          reply,
+        );
+        this.agentFailure = null;
+        const workdir = state.session.workdir ?? workspaceRoot(this.deps.dataDir);
+        if ((await this.prepareAgentCredential()) && (await this.startAgent(workdir))) {
+          await this.enableModelReports();
+        }
+        return;
+      }
       case 'session.prompt': {
         if (state.detached) {
           reply.reject('Session is detached');
@@ -1036,6 +1066,20 @@ export class SessionRuntime {
     } else {
       await this.prepareGit(workdir, { checkoutBranch: !state.session.recoveredWorkspace });
     }
+    if (state.session.requireBranch === true && this.store.recovered.branchCreated === null) {
+      this.agentFailure =
+        'Could not check out the continuation branch. Push the source branch and try again.';
+      await this.emit({
+        type: 'agent.error',
+        payload: {
+          turnId: null,
+          code: 'continuation_branch_failed',
+          message: this.agentFailure,
+          fatal: true,
+        },
+      });
+      return;
+    }
     if (
       (await this.prepareAgentCredential()) &&
       (await this.runSetup()) &&
@@ -1182,6 +1226,7 @@ export class SessionRuntime {
         branch,
         baseBranch: session.baseBranch ?? null,
         remoteBaseline: state.pushBaseline ?? null,
+        requireNewBranch: session.requireBranch === true,
         // The remote already had the branch: that head is not a push of this
         // session. Saved before the local branch exists, so a retry after a
         // crash in between keeps it.
@@ -2110,7 +2155,7 @@ export class SessionRuntime {
         context === undefined
           ? prompt.text
           : [
-              'The sandbox restarted. The following JSON is recent conversation history for context.',
+              'The following JSON is recent conversation history for context.',
               context,
               'Respond to the current message below.',
               prompt.text,

@@ -1440,6 +1440,60 @@ Bodies extended with the projects, board and composer contracts:
   `GET /api/projects`, `GET /api/sessions`, `GET /api/automations` and
   `GET /api/artifacts` take an `organizationId` query.
 
+### Session handoff
+
+The owner of a project worker or an owner or admin of its organization can
+hand off the session. These endpoints accept a signed-in browser session or
+a personal access token. GET uses `session.handoff.read` and POST uses
+`session.handoff`. A caller outside the
+organization receives 404. Viewers and non-owning members receive 403.
+Session summaries include `ownerId`. `GET /api/sessions?mine=true` filters
+the usual scope to sessions the caller owns. Project lists retain shared
+visibility.
+
+| Method and path (under `/api/sessions/:id/handoff`) | Input and response                                                                                                                            |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /receivers`                                    | `[{ id, email }]` for organization owners, admins, and members eligible to operate the session, excluding its current owner.                  |
+| `POST /transfer`                                    | `{ receiverId, note? }` (optional note up to 4,000 characters). Returns 202 with the command id after the ownership change commits.           |
+| `POST /continuation`                                | No body. Returns 202 with the current draft or requests a new agent turn for a note.                                                          |
+| `GET /continuation`                                 | Returns the current `Continuation`, or null before a note is requested.                                                                       |
+| `POST /continuation/start`                          | `{ draftId, driver, model, effort?, note }`. Pass null for the driver's default model. Returns 202 with the successor id after scheduling it. |
+
+An ownership transfer requires an idle session with no queued prompt. The
+receiver immediately owns the session and gets a `session_transferred`
+notification. The runner records one `session.transferred` event (actor,
+previous and new owner, optional note), then reloads the agent process
+with the receiver's credential and a bounded excerpt of recent conversation.
+The workspace and full timeline remain available. A per-user CLI login
+mount on the source, or a required CLI login mount for the receiver,
+produces 409 with a suggestion to continue in a new session. Older runners
+without the `session.transfer` capability also return 409 for transfer.
+
+A continuation asks for a note in an ordinary turn. The server stores its
+answer as a draft for review. The response has `id`, `status`, `note`,
+`successorId`, and `error`. The last three may be null. The status starts
+at `writing`, then becomes `draft`, `starting`, and `continued`.
+A cancelled, unsuccessful, or empty note turn, or a failed successor
+startup, produces `failed`. For failed startup the edited note can be
+submitted again with the same draft id. Requests for the current note and
+retries of a successful start return the existing draft or successor.
+Requests that would conflict with an open or queued turn return 409.
+
+The successor has the same project and owner. Its own branch is created
+from the pushed tip of the source branch. Push the work you want the new
+agent to have before starting it. The successor attach command sets
+`baseBranch` to the source branch and `requireBranch: true`, so a missing
+base or checkout failure prevents readiness. The successor receives the
+edited note as its first prompt. Once it reports ready, a durable job
+requests the source stop. `session.continued_from` and
+`session.continued_in` each carry the other `sessionId`. The latter
+is appended once the source runner has released its sequence.
+
+Handoff mutations are audited as `session.transfer`,
+`session.continuation_request`, and `session.continuation_start`. Audit
+metadata contains identifiers. The note lives in the session history and
+continuation draft.
+
 ### Session history pages
 
 `GET /api/sessions/:id/events` returns an `EventsPage` with `events`,

@@ -101,6 +101,24 @@ describe('the session branch', () => {
     expect((await agentGit(workdir, 'rev-parse', 'HEAD')).stdout.trim()).toBe(releaseHead);
   });
 
+  it('requires the pushed source branch when attaching a continuation', async () => {
+    const repo = `acme/${randomUUID()}`;
+    await host.createRepo(repo);
+    const sessionId = randomUUID();
+    await h.startRunner();
+    h.server.sendCommand({
+      ...attachCommand(sessionId, {
+        repoUrl: host.url(repo),
+        branch: BRANCH,
+        baseBranch: 'not-pushed',
+      }),
+      requireBranch: true,
+    });
+    const failed = await h.nth(sessionId, 'agent.error', 2);
+    expect(failed.payload).toMatchObject({ fatal: true, code: 'continuation_branch_failed' });
+    expect(h.storage.ofType(sessionId, 'session.ready')).toEqual([]);
+  });
+
   it('takes the branch from the remote when it already exists there (a new sandbox)', async () => {
     const repo = `acme/${randomUUID()}`;
     await host.createRepo(repo, { branches: [BRANCH] });

@@ -41,6 +41,9 @@ const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']
   'POST /api/projects/:id/automations': ['automation.create', 'automation'],
   'PATCH /api/automations/:id': ['automation.update', 'automation'],
   'DELETE /api/automations/:id': ['automation.delete', 'automation'],
+  'POST /api/sessions/:id/handoff/transfer': ['session.transfer', 'session'],
+  'POST /api/sessions/:id/handoff/continuation': ['session.continuation_request', 'session'],
+  'POST /api/sessions/:id/handoff/continuation/start': ['session.continuation_start', 'session'],
   'POST /api/sessions/:id/config': ['session.config_update', 'session'],
   'DELETE /api/source-control/connections/:id': [
     'source_control.connection_remove',

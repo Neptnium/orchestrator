@@ -25,6 +25,7 @@ const icons = {
   ci_failed: 'circle-x',
   pr_opened: 'pull-request',
   budget_threshold: 'bell',
+  session_transferred: 'arrow-right',
 } satisfies Record<Notification['type'], IconName>;
 
 const tone = {

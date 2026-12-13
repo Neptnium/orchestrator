@@ -66,6 +66,7 @@ export * from './automation-events.js';
 export * from './scheduled-automations.js';
 export * from './scripts.js';
 export * from './session-meta.js';
+export * from './session-handoff.js';
 export * from './source-control.js';
 export * from './sso.js';
 export * from './status.js';

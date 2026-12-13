@@ -305,6 +305,7 @@ export class SessionsService {
    * @param request - Validated creation request.
    * @param choice - Agent fields explicitly chosen for the session.
    * @param beforeProvision - Optional check of the resolved agent before writing rows.
+   * @param continuation - Source session and remote branch for a handoff.
    * @returns Ids for after-commit notifications.
    */
   async createIn(
@@ -313,6 +314,7 @@ export class SessionsService {
     request: SessionCreationRequest,
     choice: SessionAgentChoice,
     beforeProvision?: SessionCreationHooks['beforeProvision'],
+    continuation?: { sourceId: string; branch: string },
   ): Promise<{ sessionId: string; sandboxId: string; projectId: string | null }> {
     const sessionId = randomUUID();
     const project =
@@ -394,7 +396,11 @@ export class SessionsService {
       fields,
       scripts,
       role: request.role,
-      branches: attachBranches(branch, project),
+      branches:
+        continuation === undefined
+          ? attachBranches(branch, project)
+          : { ...attachBranches(branch, project), baseBranch: continuation.branch },
+      continuedFrom: continuation?.sourceId,
       restart: false,
     });
     return { sessionId, sandboxId, projectId: request.projectId };
@@ -632,6 +638,7 @@ export class SessionsService {
       branches,
       restart,
       conversationContext,
+      continuedFrom,
     }: {
       sessionId: string;
       sandboxId: string;
@@ -644,6 +651,7 @@ export class SessionsService {
       branches: ReturnType<typeof attachBranches>;
       restart: boolean;
       conversationContext?: string | undefined;
+      continuedFrom?: string | undefined;
     },
   ): Promise<void> {
     const event = await this.eventLog.appendServerEvent(
@@ -660,13 +668,20 @@ export class SessionsService {
           },
     );
     if (event === null) throw new Error('Cannot attach a terminal conversation');
+    if (continuedFrom !== undefined) {
+      await this.eventLog.appendServerEvent(tx, sessionId, {
+        type: 'session.continued_from',
+        payload: { sessionId: continuedFrom },
+      });
+    }
     await this.commands.enqueue(tx, sandboxId, {
       kind: 'session.attach',
       sessionId,
       name,
       driver: agent.driver,
       repoUrl,
-      nextSeq: event.seq + 1,
+      nextSeq: event.seq + (continuedFrom === undefined ? 1 : 2),
+      ...(continuedFrom === undefined ? {} : { requireBranch: true }),
       role,
       ...fields,
       ...branches,
@@ -706,6 +721,7 @@ export class SessionsService {
       query.projectId,
       query.archived,
       selectedOrganization(actor, query.organizationId),
+      query.mine,
     );
   }
 
@@ -1392,12 +1408,14 @@ export class SessionsService {
     scope: ProjectScope | undefined,
     archived: boolean,
     organizationId?: string | null,
+    mine = false,
   ): Promise<SessionSummary[]> {
     let select = selectSessions(db)
       .where(sessionMembership(actor.id, scope === undefined ? organizationId : undefined))
       .where((eb) =>
         eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
       );
+    if (mine) select = select.where('sessions.owner_id', '=', actor.id);
     if (scope === NO_PROJECT) select = select.where('sessions.project_id', 'is', null);
     else if (scope !== undefined) select = select.where('sessions.project_id', '=', scope);
     select = select.where('sessions.archived_at', archived ? 'is not' : 'is', null);

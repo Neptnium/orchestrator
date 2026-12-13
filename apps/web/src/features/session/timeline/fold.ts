@@ -714,6 +714,32 @@ function applyEvent(state: FoldState, event: SessionEvent): void {
       });
       return;
     }
+    case 'session.transferred': {
+      const { fromEmail, toEmail, actorEmail, actorId, fromUserId, note } = event.payload;
+      const actor = actorId === fromUserId ? fromEmail : `${actorEmail} (for ${fromEmail})`;
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'handoff',
+        text: `${actor} handed off this session to ${toEmail}`,
+        detail: note,
+      });
+      return;
+    }
+    case 'session.continued_from':
+    case 'session.continued_in':
+      push(state, {
+        ...base,
+        kind: 'note',
+        noteKind: 'handoff',
+        text:
+          event.type === 'session.continued_from'
+            ? 'Continued from previous session'
+            : 'Continued in new session',
+        detail: null,
+        sessionLink: event.payload.sessionId,
+      });
+      return;
     case 'session.restarted':
       state.terminal = null;
       push(state, {

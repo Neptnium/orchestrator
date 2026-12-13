@@ -29,7 +29,7 @@ interface ItemBase {
 
 /** What a {@link NoteItem} reports, so the view can pick an icon. */
 export type NoteKind =
-  'created' | 'cloning' | 'workspace' | 'ready' | 'detached' | 'history' | 'network';
+  'created' | 'cloning' | 'workspace' | 'ready' | 'detached' | 'history' | 'network' | 'handoff';
 
 /** A short informational line (session created, workspace ready, …). */
 export interface NoteItem extends ItemBase {
@@ -38,6 +38,8 @@ export interface NoteItem extends ItemBase {
   text: string;
   /** Secondary text (path, commit, driver), or null. */
   detail: string | null;
+  /** Session at the other end of a continuation. */
+  sessionLink?: string;
 }
 
 /** A prompt whose turn started, with metadata from its acceptance event. */

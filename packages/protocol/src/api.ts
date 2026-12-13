@@ -197,6 +197,7 @@ export const SessionListQuerySchema = z.object({
   projectId: ProjectScopeSchema.optional(),
   organizationId: IdSchema.optional(),
   archived: z.stringbool().default(false),
+  mine: z.stringbool().optional(),
 });
 
 /** Query of `GET /api/sessions`. */
@@ -256,6 +257,8 @@ export type SandboxSummary = z.infer<typeof SandboxSummarySchema>;
 /** Schema of a session as returned by the API. */
 export const SessionSummarySchema = z.object({
   id: IdSchema,
+  /** Owner of the session, absent from older servers. */
+  ownerId: IdSchema.optional(),
   name: z.string(),
   status: SessionStatusSchema,
   driver: AgentDriverIdSchema,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import {
@@ -142,6 +142,22 @@ export class CommandsService {
     sandboxId: string,
     body: Extract<NewRunnerCommand, { kind: 'session.prompt' }>,
   ): Promise<RunnerCommand | BudgetRefusal> {
+    // Serialize all prompt producers with a handoff, including automation
+    // and the orchestrator's tools. A successor's first prompt is unaffected.
+    await tx
+      .selectFrom('sessions')
+      .select('id')
+      .where('id', '=', body.sessionId)
+      .forUpdate()
+      .executeTakeFirst();
+    const continuation = await tx
+      .selectFrom('session_continuations')
+      .select('source_id')
+      .where('source_id', '=', body.sessionId)
+      .where('status', 'in', ['starting', 'continued'])
+      .executeTakeFirst();
+    if (continuation !== undefined)
+      throw new ConflictException('This session is continuing in a new session');
     const subject = await budgetSubject(tx, body.sessionId);
     const refusal = subject === undefined ? null : await findBudgetRefusal(tx, subject);
     if (refusal !== null) return refusal;

@@ -181,6 +181,7 @@ export async function checkoutSessionBranch(
     branch: string;
     baseBranch: string | null;
     remoteBaseline?: string | null;
+    requireNewBranch?: boolean;
     onRemoteHead?: (head: string) => Promise<void>;
     signal?: AbortSignal;
   },
@@ -241,6 +242,9 @@ export async function checkoutSessionBranch(
       network: true,
     });
     if (remote.code === 0) {
+      if (options.requireNewBranch === true) {
+        throw new Error(`The continuation branch ${branch} already exists on the remote`);
+      }
       await run(
         ['fetch', '--quiet', '--no-tags', ...depth, 'origin', `+${localRef}:${trackingRef}`],
         {
