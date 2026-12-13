@@ -540,21 +540,21 @@ and the retention job deletes and records each batch in one transaction.
 
 Where each action is recorded:
 
-| Action                        | Where                                                                                                     |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `auth.login`, `auth.logout`   | `AuthController` (a throttled login once a minute per address bucket)                                     |
-| `auth.password_reset`         | `resetUserPassword` (the command and `AuthService`), actor `system`                                       |
-| `auth.setup`                  | `SetupController` (refusals once a minute per address bucket and status)                                  |
-| `project.*`                   | `ProjectsController` (`projectChanges`: one event per kind of change)                                     |
-| `session.config_update`       | `SessionsController.configure`                                                                            |
-| `permission.approve`, `.deny` | `SessionsController.answerPermission`                                                                     |
-| `environment.*`               | `EnvironmentController` (names only)                                                                      |
-| `agent_credential.issue`      | `RunnerAgentCredentialController`                                                                         |
-| `source_control.*`            | `SourceControlController.remove`, `GitLabController`, `GitHubAppFlowService` (callbacks that name a flow) |
-| `automation.*`                | `AutomationsController` (field names only)                                                                |
-| `runner.token_refused`        | `SandboxesService.authorizeRunner` (once a minute per address bucket, sandbox, code and scope)            |
-| `attachment.delete`           | `AttachmentsController.delete`                                                                            |
-| `audit.export`, `audit.prune` | `AuditController.export`, `AuditService.prune`                                                            |
+| Action                        | Where                                                                                                                                                                       |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth.login`, `auth.logout`   | `AuthController` (a throttled login once a minute per address bucket)                                                                                                       |
+| `auth.password_reset`         | `resetUserPassword` (the command and `AuthService`), actor `system`                                                                                                         |
+| `auth.setup`                  | `SetupController` (refusals once a minute per address bucket and status)                                                                                                    |
+| `project.*`                   | `ProjectsController` (`projectChanges`: one event per kind of change)                                                                                                       |
+| `session.config_update`       | `SessionsController.configure`                                                                                                                                              |
+| `permission.approve`, `.deny` | `SessionsController.answerPermission`                                                                                                                                       |
+| `environment.*`               | `EnvironmentController` (names only)                                                                                                                                        |
+| `agent_credential.issue`      | `RunnerAgentCredentialController`                                                                                                                                           |
+| `source_control.*`            | `SourceControlController.remove`, `GitLabController`, `GitHubAppFlowService` (callbacks that name a flow; refusals once a minute per address bucket, connection and result) |
+| `automation.*`                | `AutomationsController` (field names only)                                                                                                                                  |
+| `runner.token_refused`        | `SandboxesService.authorizeRunner` (once a minute per address bucket, sandbox, code and scope)                                                                              |
+| `attachment.delete`           | `AttachmentsController.delete`                                                                                                                                              |
+| `audit.export`, `audit.prune` | `AuditController.export`, `AuditService.prune`                                                                                                                              |
 
 A trigger makes the table append-only: updates and truncation always fail,
 and a delete fails unless its transaction set `orch.audit_prune` to `on`,

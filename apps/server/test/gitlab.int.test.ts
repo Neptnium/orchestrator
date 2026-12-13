@@ -259,6 +259,18 @@ describe('authorizing', () => {
     expect(
       (await followCallback(callback, test.other.cookieHeader)).searchParams.get('error'),
     ).toBe('admin_required');
+    // The refused state stays usable, so anyone can repeat the refusal: it is
+    // recorded once a minute per address, connection and result.
+    expect((await followCallback(callback, '')).searchParams.get('error')).toBe('admin_required');
+    const refusals = await test.db
+      .selectFrom('audit_events')
+      .select(['outcome', 'metadata'])
+      .where('action', '=', 'source_control.connection_install')
+      .where('target_id', '=', created.id)
+      .execute();
+    expect(refusals.map((row) => [row.outcome, row.metadata.result])).toEqual([
+      ['denied', 'admin_required'],
+    ]);
     expect(
       (await followCallback(callback, test.api.cookieHeader)).searchParams.get('outcome'),
     ).toBe('authorized');

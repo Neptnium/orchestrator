@@ -6356,7 +6356,9 @@ commit together. Actions anyone can repeat are recorded once a minute for
 the same key, built on the login quota's address bucket (an IPv4 address,
 or an IPv6 /64), never on what the request chose: a throttled login (the
 bucket alone, whatever the email), a refused setup (bucket, status), a
-refused runner token (bucket, sandbox, code, scope). A GitHub or GitLab callback is recorded only when its state names a flow.
+refused runner token (bucket, sandbox, code, scope), a refused GitHub or
+GitLab callback for a known connection (bucket, connection, result: a
+refused state stays usable, and the setup URL is public). A GitHub or GitLab callback is recorded only when its state names a flow.
 
 **Storage.** `audit_events` refuses updates and truncation; a delete
 passes only in the retention job's transaction (`orch.audit_prune`).

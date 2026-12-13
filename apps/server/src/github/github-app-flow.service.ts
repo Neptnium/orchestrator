@@ -20,7 +20,12 @@ import {
   sourceControlSettingsUrl,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { type AuditOrigin, ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
+import {
+  type AuditOrigin,
+  ANONYMOUS_ACTOR,
+  repeatableRefusal,
+  userActor,
+} from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -339,6 +344,10 @@ export class GitHubAppFlowService {
           result === 'created' ? 'success' : result === 'admin_required' ? 'denied' : 'failure',
         origin,
         metadata: { provider: 'github', result, ...metadata },
+        // A refused callback leaves its state usable: anyone holding it can repeat it.
+        ...(result === 'created'
+          ? {}
+          : { dedupe: repeatableRefusal(origin, connectionId, result) }),
       });
     const parsed = GitHubAppCallbackQuerySchema.safeParse(query);
     const record =
@@ -471,6 +480,8 @@ export class GitHubAppFlowService {
         outcome,
         origin,
         metadata: { provider: 'github', result },
+        // The setup URL is public and the connection id known to project owners.
+        ...(outcome === 'success' ? {} : { dedupe: repeatableRefusal(origin, connection, result) }),
       });
     if (user?.admin !== true) {
       await recordInstall('denied', 'admin_required');

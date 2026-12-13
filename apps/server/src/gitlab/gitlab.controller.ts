@@ -28,7 +28,7 @@ import {
   CurrentUser,
   Public,
 } from '../auth/auth.guard.js';
-import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
+import { ANONYMOUS_ACTOR, repeatableRefusal, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { AuthService, SESSION_COOKIE } from '../auth/auth.service.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
@@ -168,6 +168,8 @@ export class GitLabController {
     // A callback that names no flow (a forged or stale state) is not recorded:
     // anyone can call this public route.
     if (target.connection !== undefined) {
+      const origin = this.audit.origin(request);
+      const result = target.outcome ?? target.error ?? 'unknown';
       await this.audit.record({
         action: 'source_control.connection_install',
         actor: user === null ? ANONYMOUS_ACTOR : userActor(user),
@@ -178,8 +180,12 @@ export class GitLabController {
             : target.error === 'admin_required'
               ? 'denied'
               : 'failure',
-        origin: this.audit.origin(request),
-        metadata: { provider: 'gitlab', result: target.outcome ?? target.error },
+        origin,
+        metadata: { provider: 'gitlab', result },
+        // A refused callback leaves its state usable: anyone holding it can repeat it.
+        ...(target.error === undefined
+          ? {}
+          : { dedupe: repeatableRefusal(origin, target.connection, result) }),
       });
     }
     response.setHeader('Cache-Control', 'no-store');

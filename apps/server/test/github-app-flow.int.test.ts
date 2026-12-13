@@ -475,8 +475,9 @@ describe('creating and installing the App', () => {
     ).toEqual([
       [refused.connectionId, 'failure', 'user', 'conversion_failed'],
       [failing.connectionId, 'failure', 'user', 'host_unavailable'],
+      // The second refusal (another account, same address) is coalesced: the
+      // state stays usable, so anyone could repeat it.
       [pending.connectionId, 'denied', 'anonymous', 'admin_required'],
-      [pending.connectionId, 'denied', 'user', 'admin_required'],
       [pending.connectionId, 'success', 'user', 'created'],
     ]);
   });
@@ -555,20 +556,32 @@ describe('creating and installing the App', () => {
       .where('target_id', '=', id)
       .orderBy('id')
       .execute();
-    // The reason recorded is the one the check stored on the connection.
+    // The reason recorded is the one the check stored on the connection; the
+    // second failure, with the same reason from the same address, is
+    // coalesced with the first (a refusal anyone can repeat).
     const stored = SourceControlConnectionSchema.parse(
       await api.json('GET', sourceControlConnectionPath(id)),
     );
-    expect(stored.status).not.toBe('connected');
+    expect(stored).toMatchObject({ status: 'action_required', statusReason: 'install_requested' });
     expect(installs.map((row) => [row.outcome, row.metadata.result])).toEqual([
       ['success', 'install_requested'],
       ['failure', 'install_requested'],
-      ['failure', stored.statusReason],
     ]);
 
     const reads = fake.requestsTo('GET', /^\/app\/installations$/).length;
     const anonymous = await browse(`${gitHubAppSetupPath(id)}?installation_id=42`, null);
     expect(settingsQuery(anonymous.location)).toEqual({ connection: id, error: 'admin_required' });
+    // The setup URL is public and the connection id is known to project
+    // owners: a repeated refusal is recorded once a minute per address.
+    await browse(`${gitHubAppSetupPath(id)}?installation_id=43`, null);
+    const denied = await db
+      .selectFrom('audit_events')
+      .select('id')
+      .where('action', '=', 'source_control.connection_install')
+      .where('target_id', '=', id)
+      .where('outcome', '=', 'denied')
+      .execute();
+    expect(denied).toHaveLength(1);
     expect(fake.requestsTo('GET', /^\/app\/installations$/)).toHaveLength(reads);
     // An unknown connection: the settings page, nothing more.
     expect(settingsQuery((await browse(gitHubAppSetupPath(randomUUID()))).location)).toEqual({});

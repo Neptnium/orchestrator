@@ -18,6 +18,7 @@ import {
 } from '@app/protocol';
 import { type Selectable, sql } from 'kysely';
 import { secrets } from '../common/secrets.js';
+import { clientAddressBucket } from '../common/client-address.js';
 import type { DbOrTx } from '../db/database.js';
 import type { AuditEventsTable } from './audit-tables.js';
 
@@ -78,6 +79,28 @@ export interface AuditEntry {
    * actions anyone can repeat (a refused runner token).
    */
   dedupe?: { key: string; windowSeconds: number };
+}
+
+/** Seconds within which a repeatable refusal with the same key is recorded once. */
+export const REPEATABLE_REFUSAL_WINDOW_SECONDS = 60;
+
+/**
+ * The once-per-window rule of a refusal anyone can repeat (a public
+ * callback, a state that stays usable after a refusal), keyed on the login
+ * quota's address bucket and the fields that tell refusals apart.
+ *
+ * @param origin - Where the request came from.
+ * @param fields - The rest of the key: the connection, the refusal's reason.
+ * @returns The `dedupe` of the entry.
+ */
+export function repeatableRefusal(
+  origin: AuditOrigin | null | undefined,
+  ...fields: (string | null)[]
+): NonNullable<AuditEntry['dedupe']> {
+  return {
+    key: JSON.stringify([clientAddressBucket(origin?.ip ?? 'unknown'), ...fields]),
+    windowSeconds: REPEATABLE_REFUSAL_WINDOW_SECONDS,
+  };
 }
 
 /** An entry before its outcome is known, for `AuditService.audited`. */
