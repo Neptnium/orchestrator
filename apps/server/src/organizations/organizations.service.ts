@@ -1,7 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   mayChangeRole,
-  wouldLeaveNoOwner,
   type Me,
   type OrganizationMember,
   type OrganizationRole,
@@ -184,6 +183,7 @@ export class OrganizationsService {
         .where('membership.role', '=', 'owner')
         .where('membership.user_id', '!=', member.user_id)
         .where('users.delete_at', 'is', null)
+        .where('users.disabled_at', 'is', null)
         .limit(1)
         .executeTakeFirst();
       if (otherOwner === undefined) throw organizationError('last_owner');

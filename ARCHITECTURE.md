@@ -141,11 +141,13 @@ to organization-level features.
 On upgrade from several organizations, the oldest row survives, with
 ties broken by id. Each account keeps its highest role and accounts
 without membership join as members. Projects move by id with their
-sessions, artifacts, and project-level configuration. Configuration
-owned by the discarded organizations is dropped, including pending
-invitations and repository grants. The migration logs discarded
-organization ids and configuration counts. Restore a pre-upgrade backup
-to recover discarded configuration.
+sessions, artifacts, project memberships and project-level limits. Usage
+totals and attachment usage follow the surviving organization. Settings,
+secrets, exports, invitations and repository grants of discarded
+organizations are dropped. Project references to external secrets are cleared
+when their organization namespace changes, and formerly inherited names
+are masked. See the [upgrade guide](docs/upgrade.md#upgrading-to-one-organization-per-deployment)
+for migration logs and recovery.
 
 ## Data flow of a session
 
@@ -673,7 +675,7 @@ compose profile `multi` runs two (docs/docker.md, "Several servers").
 
 ## Data lifecycle
 
-Postgres holds organization retention periods, erasure deadlines and
+Postgres holds organization retention periods, account erasure deadlines and
 single-use export state. Background workers serialize lifecycle mutations
 with a transaction lock and claim external cleanup intents with row
 locks. Session erasure uses the sandbox and runner-token lock order,

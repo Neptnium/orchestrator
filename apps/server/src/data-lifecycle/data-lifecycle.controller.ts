@@ -87,7 +87,7 @@ export class DataLifecycleController {
   @HttpCode(204)
   deleteAccount(@CurrentUser() user: Me, @Body() body: unknown): Promise<void> {
     parseInput(ConfirmDataDeletionSchema, body);
-    return this.deletion.set(user, null, true);
+    return this.deletion.set(user, true);
   }
 
   /**
@@ -99,38 +99,7 @@ export class DataLifecycleController {
   @BodylessMutation()
   @HttpCode(204)
   cancelAccount(@CurrentUser() user: Me): Promise<void> {
-    return this.deletion.set(user, null, false);
-  }
-
-  /**
-   * Schedules organization deletion.
-   * @param user - Authenticated account.
-   * @param id - Target organization id.
-   * @param body - Request body.
-   * @returns A promise that resolves when the deletion is scheduled.
-   */
-  @Put('organizations/:id/data/deletion')
-  @HttpCode(204)
-  deleteOrganization(
-    @CurrentUser() user: Me,
-    @Param('id') id: string,
-    @Body() body: unknown,
-  ): Promise<void> {
-    parseInput(ConfirmDataDeletionSchema, body);
-    return this.deletion.set(user, resourceId(id), true);
-  }
-
-  /**
-   * Cancels scheduled organization deletion.
-   * @param user - Authenticated account.
-   * @param id - Target organization id.
-   * @returns A promise that resolves when the deadline is cleared.
-   */
-  @Delete('organizations/:id/data/deletion')
-  @BodylessMutation()
-  @HttpCode(204)
-  cancelOrganization(@CurrentUser() user: Me, @Param('id') id: string): Promise<void> {
-    return this.deletion.set(user, resourceId(id), false);
+    return this.deletion.set(user, false);
   }
 
   /**

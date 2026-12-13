@@ -1974,8 +1974,8 @@ and `members`. Each selected member entry includes `userId`, `addedBy` and
 `PATCH /api/projects/:id/access` accepts `visibility`, `memberIds` or both.
 `memberIds` replaces the selected list and retains the creator's grant.
 Organization owners, admins and the creator can change either field.
-Leaving the organization removes the user's selected memberships. Each
-access update records its visibility and membership changes in the audit log.
+Account erasure removes the user's selected memberships. Each access
+update records its visibility and membership changes in the audit log.
 
 Direct requests for hidden projects and their resources return 404. Lists
 filter hidden resources. Project and session streams end when the caller
@@ -2473,19 +2473,19 @@ The new routes:
 | `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`       |
 | `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`     |
 | `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`     |
-| `GET /api/auth/me/data`                                   | `personal`         | (own data)                    |
-| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                    |
-| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                    |
-| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                    |
-| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                    |
-| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link)   |
-| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`      |
-| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`    |
-| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`    |
-| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`    |
-| `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`   |
-| `PUT /api/organizations/:id/secrets/:name`                | `organization`     | `organization.secrets.manage` |
-| `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage` |
+| `GET /api/auth/me/data`                                   | `personal`         | (own data)                     |
+| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                     |
+| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                     |
+| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                     |
+| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                     |
+| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link)    |
+| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`       |
+| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`     |
+| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`     |
+| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`     |
+| `GET /api/organizations/:id/secrets`                      | `organization`     | `organization.secrets.read`    |
+| `PUT /api/organizations/:id/secrets/:name`                | `organization`     | `organization.secrets.manage`  |
+| `DELETE /api/organizations/:id/secrets/:name`             | `organization`     | `organization.secrets.manage`  |
 
 `(callback)` marks a `GET` a provider redirects the browser to and that
 changes state (`RouteAccess.callback`): it is checked as a write.
@@ -6904,8 +6904,7 @@ Authorization: Bearer <runner token>
   process or git's credential helper.
 
 A shared variable change commits with its `environment.variable_set` or
-`environment.variable_delete` audit event. When the organization deletion grace period ends, the
-retention worker records all removed variable names in the erasure transaction. Each successful non-empty
+`environment.variable_delete` audit event. Each successful non-empty
 delivery records `environment.delivered` before returning values. Its
 sandbox and session identify the actor, and metadata contains the names
 delivered and the subset inherited. `environment.delivery_failed` records
@@ -7288,8 +7287,7 @@ deleting a session deletes its artifacts.
 The account and organization **Data** settings pages use the schemas in
 `packages/protocol/src/data-lifecycle.ts`. All lifecycle routes require a
 login cookie. An organization owner sets retention and exports its data.
-Owners and instance administrators can schedule or cancel organization
-deletion. Account export and deletion apply to the caller.
+Account exports and scheduled account erasure apply to the caller.
 
 ### Retention
 
@@ -7300,7 +7298,7 @@ inherit the instance policy. A successful update returns 204.
 | Field         | Age measured from      | Effect                                                                                                                                                                                                          |
 | ------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sessions`    | Last activity          | Removes whole terminal sessions and their events, pending commands and session-scoped data. The current project orchestrator and sessions with a live reviewer are kept.                                        |
-| `attachments` | Last use               | Removes expired files after every referencing session is gone. An attachment used in several organizations is eligible when any applicable limit expires and none of its sessions remain.                       |
+| `attachments` | Last use               | Removes expired files after every referencing session is gone. An attachment shared by several sessions is kept until its last reference is removed.                                                            |
 | `artifacts`   | Upload                 | Marks artifacts deleted and removes their bytes. The deletion marker preserves upload identity for duplicate requests and delayed events.                                                                       |
 | `audit`       | Event time             | Removes audit records subject to the shorter of the organization's policy and `ORCH_AUDIT_RETENTION_DAYS`. If that setting is 0, the instance sets no maximum. A larger organization value is refused with 400. |
 | `usage`       | Report or request time | Removes usage snapshots and gateway request records. Their recorded organization survives session pruning. Legacy records whose sessions had already been removed have personal scope.                          |
@@ -7316,13 +7314,14 @@ A file shared with a live session survives a shorter attachment limit.
 Use `/api/auth/me/data` for account data or
 `/api/organizations/:id/data` for organization data. A GET returns
 `deleteAt`, `retention`, `auditMaximumDays` and the caller's recent
-`exports`. POST to `/exports` queues the archive and returns 202 with
+`exports`. `deleteAt` is the account erasure deadline and is null for
+organization data. POST to `/exports` queues the archive and returns 202 with
 its status. A retry in the same scope reuses a pending or ready request.
 The worker writes a gzip-compressed tar archive from a consistent
 Postgres snapshot. A ready archive expires after 24 hours.
 
 The account archive includes its settings, memberships, usage, owned
-sessions in organizations it can still access, personal sessions,
+sessions in projects it can still access, personal sessions,
 attachments and audit records about the account or those sessions.
 Personal archives include actor identities, IP addresses and user agents
 only for the requester's own actions.
@@ -7344,41 +7343,31 @@ download requires a new export. Link issuance and redemption are audited.
 
 ### Deletion
 
-PUT to `/deletion` with `{"confirm":true}` to schedule erasure in seven
-days, or DELETE to cancel before erasure starts. Both return 204. The
-existing `DELETE /api/organizations/:id` also schedules erasure. Accounts
-and organizations remain usable during the grace period. Repeating the
-request preserves its original deadline. Membership changes must leave
-an owner whose account is not scheduled for deletion. Creating an
-organization requires the creator to cancel any scheduled account
-deletion first. The worker rechecks that a departing account leaves
-an active owner in every organization it owns, and an instance
-administrator if other accounts remain. If those conditions
-change, erasure waits for them to be restored.
+PUT to `/api/auth/me/data/deletion` with `{"confirm":true}` to schedule
+account erasure in seven days, or DELETE to cancel before erasure starts.
+Both return 204. The account remains usable during the grace period.
+Repeating the request preserves its original deadline. The worker rechecks
+that the organization retains an active owner and that an instance
+administrator remains if other accounts exist. If those conditions change,
+erasure waits for them to be restored.
 
-Organization erasure removes projects and their sessions, files, usage,
-credentials, repository grants, webhooks, invitations and integration
-connections. Affected accounts fall back to their oldest surviving
-membership. Account erasure removes owned sessions, login and API
-tokens, personal credentials and connections, invitations to the
-account, automation definitions it created and its export archives.
-Shared projects stay with their organization and the oldest surviving
-owner takes over the creator reference. Attachments already contributed
-to a surviving session lose the uploader relationship. Their bytes
-survive until the final reference disappears. Instance-level source
-control connections remain available to their other organizations.
-Sandbox compute, workspace volumes and CLI credential volumes are
-removed through durable cleanup requests. Revocable provider repository
+Account erasure removes owned sessions, login and API tokens, personal
+credentials and connections, invitations to the account, automation
+definitions it created and its export archives. Shared projects stay with
+the organization and the oldest surviving owner takes over the creator
+reference. Attachments already contributed to a surviving session lose
+the uploader relationship. Their bytes survive until the final reference
+disappears. Sandbox compute, workspace volumes and CLI credential volumes
+are removed through durable cleanup requests. Revocable provider repository
 tokens are handed to the existing revocation worker.
 
-Audit rows about a deleted account or organization retain their
-timestamp, action, outcome, target kind, event ID and opaque
-organization ID. Erasure clears actor IDs and labels, target IDs, IP
-addresses, user agents, metadata and deduplication keys on those rows.
-A deletion completion row has no target ID. Organization erasure retains
-its configured audit age limit for these records. Other audit rows
-follow their regular retention policy. Erasure concerns live application
+Audit rows about a deleted account retain their timestamp, action, outcome,
+target kind, event ID and opaque organization ID. Erasure clears actor IDs
+and labels, target IDs, IP addresses, user agents, metadata and deduplication
+keys on those rows. A deletion completion row has no target ID. Audit rows
+follow their applicable retention policy. Erasure concerns live application
 data. Backups and copies already downloaded follow their own retention.
+Removing all organization data requires removing the deployment.
 
 ## Audit log
 
@@ -7435,7 +7424,7 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 | `session.config_update`                 | user               | session                     | `fields`, and the model, effort, approval mode                                                                                                               |
 | `permission.approve`, `permission.deny` | user               | session                     | `requestId`, queued `optionId`, `submitted`, `channel` (`web` or `slack`), and Slack's `channelId`. The action is the decision queued.                       |
 | `environment.variable_set`              | user               | project or organization     | `name`, `created` for project writes                                                                                                                         |
-| `environment.variable_delete`           | user or system     | project or organization     | `name` or `names` for organization deletion                                                                                                                  |
+| `environment.variable_delete`           | user or system     | project or organization     | `name`, or `names` in legacy organization erasure records                                                                                                    |
 | `environment.import`                    | user               | project                     | `names`                                                                                                                                                      |
 | `environment.delivered`                 | runner             | sandbox                     | `names`, `inheritedNames`                                                                                                                                    |
 | `environment.delivery_failed`           | runner             | sandbox                     | `reason`, `name` when known                                                                                                                                  |

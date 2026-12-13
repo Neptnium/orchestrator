@@ -14,8 +14,6 @@ import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
-import { DataDeletion } from '../data-lifecycle/data-deletion.js';
-import { resourceId } from './organization-access.js';
 import { OrganizationsService } from './organizations.service.js';
 
 /** Organization and membership management. */
@@ -24,7 +22,6 @@ export class OrganizationsController {
   constructor(
     @Inject(OrganizationsService) private readonly organizations: OrganizationsService,
     @Inject(AuditService) private readonly audit: AuditService,
-    @Inject(DataDeletion) private readonly deletion: DataDeletion,
   ) {}
 
   /**
@@ -81,3 +78,45 @@ export class OrganizationsController {
   }
 
   /**
+   * Lists the organization's members.
+   *
+   * @param id - Organization id.
+   * @returns The organization’s members.
+   */
+  @Get('organizations/:id/members')
+  members(@Param('id') id: string): Promise<OrganizationMemberList> {
+    return this.organizations.members(id);
+  }
+
+  /**
+   * Changes a member's role.
+   *
+   * @param user - Authenticated caller.
+   * @param id - Organization id.
+   * @param userId - Member account id.
+   * @param body - Request body.
+   * @param request - HTTP request for audit attribution.
+   * @returns The updated membership.
+   */
+  @Patch('organizations/:id/members/:userId')
+  changeRole(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ): Promise<OrganizationMember> {
+    const { role } = parseInput(UpdateMemberRequestSchema, body);
+    return this.audit.audited(
+      {
+        action: 'organization.member_role_update',
+        actor: userActor(user),
+        target: { kind: 'user', id: IdSchema.safeParse(userId).data ?? null },
+        origin: this.audit.origin(request),
+        organizationId: IdSchema.safeParse(id).data ?? null,
+        metadata: { role },
+      },
+      () => this.organizations.changeRole(user, id, userId, role),
+    );
+  }
+}

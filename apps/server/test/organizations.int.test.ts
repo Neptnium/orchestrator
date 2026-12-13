@@ -8,7 +8,6 @@ import {
   type CreatedInvitation,
   type CreatedPersonalToken,
   type Cue,
-  type DataSettings,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
   MAX_PENDING_INVITATIONS,
@@ -532,12 +531,11 @@ it('rechecks the organization role and token revocation on requests and streams'
 });
 
 it('hides private project resources on every project and session route', async () => {
-  const target = await org();
-  const { api } = await member('member', target.id);
+  const { api } = await member('member', defaultOrg);
   const project = await owner.json<Project>('POST', '/api/projects', {
     name: 'Private route sweep',
     repoUrl: 'https://example.test/team/private-repo',
-    organizationId: target.id,
+    organizationId: defaultOrg,
     visibility: 'private',
   });
   const session = await owner.json<SessionDetail>('POST', '/api/sessions', {
@@ -636,7 +634,7 @@ it('hides private project resources on every project and session route', async (
       status = 401;
     } else if (route.action === 'budgets.read' || route.action === 'budgets.manage') {
       path = path
-        .replace(':id', target.id)
+        .replace(':id', defaultOrg)
         .replace(':scopeId', project.id)
         .replace(':scope', 'project');
       status = 403;
@@ -673,17 +671,25 @@ it('hides private project resources on every project and session route', async (
     }
   }
   await error(api.request('GET', `/api/artifacts?sessionId=${session.id}`), 404, 'not_found');
-  for (const path of ['/api/projects', '/api/sessions', '/api/automations']) {
-    expect(await api.json('GET', path), path).toEqual([]);
+  for (const [path, id] of [
+    ['/api/projects', project.id],
+    ['/api/sessions', session.id],
+    ['/api/automations', automation],
+  ] as const) {
+    const records = await api.json<Array<{ id: string }>>('GET', path);
+    expect(
+      records.map((record) => record.id),
+      path,
+    ).not.toContain(id);
   }
-  expect(await api.json('GET', '/api/artifacts')).toEqual({ artifacts: [], hasMore: false });
+  const page = await api.json<ArtifactPage>('GET', '/api/artifacts');
+  expect(page.artifacts.map((record) => record.id)).not.toContain(artifact);
 });
 
 it('keeps admins and the creator in control, revokes selected members, and preserves their work', async () => {
-  const target = await org();
-  const creator = await member('admin', target.id);
-  const admin = await member('admin', target.id);
-  const selected = await member('member', target.id);
+  const creator = await member('admin', defaultOrg);
+  const admin = await member('admin', defaultOrg);
+  const selected = await member('member', defaultOrg);
   const outsider = await member('member', defaultOrg);
   const project = await creator.api.json<Project>('POST', '/api/projects', {
     name: 'Selected project',
@@ -692,7 +698,7 @@ it('keeps admins and the creator in control, revokes selected members, and prese
   expect(project.visibility).toBe('public');
   const path = `/api/projects/${project.id}`;
   const access = `${path}/access`;
-  await owner.json('PATCH', `/api/organizations/${target.id}/members/${creator.me.id}`, {
+  await owner.json('PATCH', `/api/organizations/${defaultOrg}/members/${creator.me.id}`, {
     role: 'member',
   });
   await error(
@@ -704,7 +710,7 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     (
       await creator.api.request('PATCH', access, {
         visibility: 'private',
-        memberIds: [outsider.me.id],
+        memberIds: [randomUUID()],
       })
     ).status,
   ).toBe(400);
@@ -864,21 +870,12 @@ it('keeps admins and the creator in control, revokes selected members, and prese
     });
     const audit = await admin.api.json<AuditEventPage>(
       'GET',
-      `/api/audit/events?organizationId=${target.id}&action=project.access_update`,
+      `/api/audit/events?organizationId=${defaultOrg}&action=project.access_update`,
     );
     expect(audit.events[0]).toMatchObject({
       action: 'project.access_update',
       metadata: { removed: [selected.me.id] },
     });
-    await owner.json(
-      'DELETE',
-      `/api/organizations/${target.id}/members/${creator.me.id}`,
-      undefined,
-      [204],
-    );
-    await error(creator.api.request('GET', path), 404, 'not_found');
-    const rejoin = await invite(target.id, 'member', creator.me.email);
-    await creator.api.json('POST', '/api/invitations/accept', { token: rejoin.token });
     expect(await creator.api.json('GET', access)).toMatchObject({
       canManage: true,
       members: [{ userId: creator.me.id }],

@@ -1870,20 +1870,6 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     'new',
   ),
   route(
-    'PUT',
-    '/api/organizations/:id/data/deletion',
-    'organization',
-    'organization.delete',
-    'new',
-  ),
-  route(
-    'DELETE',
-    '/api/organizations/:id/data/deletion',
-    'organization',
-    'organization.delete',
-    'new',
-  ),
-  route(
     'POST',
     '/api/organizations/:id/data/exports',
     'organization',

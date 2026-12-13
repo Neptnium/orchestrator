@@ -69,14 +69,23 @@ in [Downgrade and recovery](#downgrade-and-recovery).
   wins. Projects and their data move with their existing IDs. Each account
   keeps its highest organization role, and accounts without a membership
   receive the member role. The surviving organization's policy applies to
-  moved projects.
+  moved projects. Private project memberships and project budgets move with
+  the projects, and usage totals are combined. The surviving organization
+  keeps its retention policy. Any scheduled organization erasure is cleared.
 - The migration discards organization-level configuration from the other
   organizations, including invitations, SSO and SCIM configuration,
-  organization tokens, repository grants, webhooks, and settings. The startup
+  organization tokens, repository grants, webhooks, shared variables, exports,
+  and organization and member budget limits. The startup
   log lists the surviving organization ID, discarded organization IDs, and
   affected row counts. Recreate any configuration you still need in the
   surviving organization. Personal access tokens and project webhooks stay
   attached to their account or project.
+- Review the startup log for project IDs and variable names whose secret
+  references were removed. External references use an organization-specific
+  provider namespace. Moved projects get unset entries for those references
+  and formerly inherited variables so a same-named variable in the surviving
+  organization cannot take their place. Reconfigure the variables you want
+  the moved projects to use.
 - Review repository grants for moved projects. Credential issuance records
   move with the projects so later grant removals can revoke matching tokens.
   During the maintenance window, revoke unexpired GitLab tokens covered only
@@ -85,7 +94,9 @@ in [Downgrade and recovery](#downgrade-and-recovery).
 Use **Organization** settings to edit the name and manage members, roles,
 and invitations. API clients can read the deployment organization ID from
 `GET /api/auth/me` and use it in existing organization-scoped routes. Remove
-client calls that create, delete, switch, or leave organizations.
+client calls that create, delete, switch, or leave organizations. Account
+erasure, retention and exports remain available. Removing all organization
+data requires removing the deployment.
 
 ## Sessions on older sandbox images
 

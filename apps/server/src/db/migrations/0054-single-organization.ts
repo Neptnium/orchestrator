@@ -105,20 +105,29 @@ async function consolidate(db: Db, id: string): Promise<void> {
       db.selectFrom('projects').select('id').where('organization_id', '!=', id),
     )
     .executeTakeFirst();
-  await db
-    .updateTable('projects')
-    .set({ organization_id: id })
-    .where('organization_id', '!=', id)
-    .execute();
+  const removedSecretReferences = await clearMovedSecretReferences(db, id);
+  await moveProjectData(db, id);
+  await mergeBudgetUsage(db, id);
 
   // Grant removal looks up outstanding credentials by organization.
   await db
     .updateTable('git_credential_issuances')
     .set({ organization_id: id })
-    .where('organization_id', '!=', id)
+    .where(
+      'organization_id',
+      'in',
+      db.selectFrom('organizations').select('id').where('id', '!=', id),
+    )
     .execute();
 
   const dropped = await discardedConfiguration(db, id);
+  const clearedDeletion = await db
+    .updateTable('organizations')
+    .set({ delete_at: null })
+    .where('id', '=', id)
+    .where('delete_at', 'is not', null)
+    .returning('id')
+    .executeTakeFirst();
   const organizations = await db
     .deleteFrom('organizations')
     .where('id', '!=', id)
@@ -126,14 +135,120 @@ async function consolidate(db: Db, id: string): Promise<void> {
     .execute();
   await db.updateTable('organizations').set({ is_default: true }).where('id', '=', id).execute();
 
-  if (organizations.length > 0) {
+  if (organizations.length > 0 || clearedDeletion !== undefined) {
     console.warn('Single organization migration discarded configuration', {
       keptOrganizationId: id,
       droppedOrganizationIds: organizations.map((organization) => organization.id),
       discardedRows: dropped,
       discardedRepositoryGrantBackfills: Number(backfill.numDeletedRows),
+      removedSecretReferences,
+      clearedDeletionDeadline: clearedDeletion !== undefined,
     });
   }
+}
+
+async function clearMovedSecretReferences(db: Db, id: string) {
+  // External lookups are namespaced by organization. An unset project entry
+  // also masks shared variables after the project changes organizations.
+  const { rows } = await sql<{ projectId: string; name: string }>`
+    with cleared as (
+      update project_environment e set reference = null
+      from projects p where p.id = e.project_id and p.organization_id <> ${id}
+        and e.reference is not null
+      returning e.project_id, e.name
+    ), masked as (
+      insert into project_environment (project_id, name, value_length)
+      select p.id, s.name, 0
+      from projects p join organization_secrets s on s.organization_id = p.organization_id
+      where p.organization_id <> ${id}
+      on conflict (project_id, name) do nothing
+      returning project_id, name
+    )
+    select project_id as "projectId", name from cleared
+    union all select project_id, name from masked
+    order by "projectId", name
+  `.execute(db);
+  return rows;
+}
+
+async function moveProjectData(db: Db, id: string): Promise<void> {
+  const organizationId = sql`${sql.lit(id)}::uuid`;
+  const discardedOrganizations = sql`select id from organizations where id <> ${organizationId}`;
+  await sql`
+    -- Check the project-membership composite foreign key after both rows move.
+    with moved as (
+      update projects set organization_id = ${organizationId}
+      where organization_id <> ${organizationId} returning id
+    )
+    update project_members m set organization_id = ${organizationId}
+    from moved where m.project_id = moved.id;
+
+    insert into project_members (project_id, organization_id, user_id, added_by)
+    select id, organization_id, owner_id, null from projects
+    on conflict do nothing;
+
+    update sandboxes set organization_id = ${organizationId}
+    where organization_id <> ${organizationId};
+    update budget_limits set organization_id = ${organizationId}
+    where organization_id <> ${organizationId} and scope = 'project';
+    update usage_reports set organization_id = ${organizationId}
+    where organization_id in (${discardedOrganizations});
+    update usage_model_requests set organization_id = ${organizationId}
+    where organization_id in (${discardedOrganizations});
+
+    with moved as (
+      delete from attachment_organization_usage where organization_id <> ${organizationId}
+      returning attachment_id, last_used_at
+    )
+    insert into attachment_organization_usage (attachment_id, organization_id, last_used_at)
+    select attachment_id, ${organizationId}, max(last_used_at) from moved group by attachment_id
+    on conflict (attachment_id, organization_id) do update set
+      last_used_at = greatest(attachment_organization_usage.last_used_at, excluded.last_used_at);
+  `.execute(db);
+}
+
+async function mergeBudgetUsage(db: Db, id: string): Promise<void> {
+  const organizationId = sql`${sql.lit(id)}::uuid`;
+  const discardedOrganizations = sql`select id from organizations where id <> ${organizationId}`;
+  // Leave personal usage and previously erased organizations out of the merge.
+  await sql`
+    with moved as (
+      delete from budget_usage_daily where organization_id in (${discardedOrganizations})
+      returning day, project_id, user_id, input_tokens, output_tokens, turns, requests
+    )
+    insert into budget_usage_daily
+    select day, ${organizationId}, project_id, user_id,
+      sum(input_tokens), sum(output_tokens), sum(turns), sum(requests)
+    from moved group by day, project_id, user_id
+    on conflict (organization_id, day, project_id, user_id) do update set
+      input_tokens = budget_usage_daily.input_tokens + excluded.input_tokens,
+      output_tokens = budget_usage_daily.output_tokens + excluded.output_tokens,
+      turns = budget_usage_daily.turns + excluded.turns,
+      requests = budget_usage_daily.requests + excluded.requests;
+
+    with moved as (
+      delete from budget_usage_rollups where organization_id in (${discardedOrganizations})
+      returning period, start_date, scope,
+        case when scope = 'organization' then ${organizationId} else scope_id end as scope_id,
+        input_tokens, output_tokens, turns, requests
+    )
+    insert into budget_usage_rollups
+    select period, start_date, ${organizationId}, scope, scope_id,
+      sum(input_tokens), sum(output_tokens), sum(turns), sum(requests)
+    from moved group by period, start_date, scope, scope_id
+    on conflict (organization_id, period, start_date, scope, scope_id) do update set
+      input_tokens = budget_usage_rollups.input_tokens + excluded.input_tokens,
+      output_tokens = budget_usage_rollups.output_tokens + excluded.output_tokens,
+      turns = budget_usage_rollups.turns + excluded.turns,
+      requests = budget_usage_rollups.requests + excluded.requests;
+
+    with moved as (
+      delete from budget_usage_pending where organization_id in (${discardedOrganizations}) returning month
+    )
+    insert into budget_usage_pending (month, organization_id)
+    select distinct month, ${organizationId} from moved
+    on conflict do nothing;
+  `.execute(db);
 }
 
 async function discardedConfiguration(db: Db, id: string): Promise<Record<string, number>> {

@@ -15,7 +15,6 @@ import {
   MAX_ENV_VARIABLES,
   type Me,
   organizationSecretsPath,
-  type OrganizationSummary,
   type Project,
   RunnerEnvironmentErrorSchema,
   type RunnerEnvironmentResponse,
@@ -27,7 +26,6 @@ import {
 } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { secrets } from '../src/common/secrets.js';
-import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { AwsSecretsProvider } from '../src/environment/aws-secrets-provider.js';
 import { VaultSecretsProvider } from '../src/environment/vault-secrets-provider.js';
 import { parseEnvironmentKey, sealValue } from '../src/environment/environment-cipher.js';
@@ -1026,18 +1024,16 @@ describe('organization and external variables', () => {
     expect(
       EnvironmentVariableListSchema.parse(await shared.json()).map(({ name }) => name),
     ).toEqual(['FROM_VAULT', 'MASK', 'OVERRIDE', 'SHARED']);
-    expect((await test.other.request('GET', organizationSecretsPath(organizationId))).status).toBe(
+    expect((await test.other.request('GET', organizationSecretsPath(randomUUID()))).status).toBe(
       404,
     );
 
     const other = await test.other.json<Me>('GET', '/api/auth/me');
     await test.db
-      .insertInto('organization_members')
-      .values({
-        organization_id: organizationId,
-        user_id: other.id,
-        role: 'viewer',
-      })
+      .updateTable('organization_members')
+      .set({ role: 'viewer' })
+      .where('organization_id', '=', organizationId)
+      .where('user_id', '=', other.id)
       .execute();
     expect((await test.other.request('GET', organizationSecretsPath(organizationId))).status).toBe(
       403,
@@ -1158,13 +1154,6 @@ describe('organization and external variables', () => {
     expect(JSON.stringify(audits)).not.toContain(LONG);
     expect(JSON.stringify(audits)).not.toContain('apps/build');
 
-    const separate = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-      name: `Separate ${randomUUID()}`,
-    });
-    const separateProject = await createProject(test.api, { organizationId: separate.id });
-    const separateSession = await createSession(test.api, { projectId: separateProject.id });
-    await waitForSandboxStart(test.api, separateSession.id);
-    expect(await runnerVariables(test, separateSession)).toEqual([]);
     const unscoped = await createSession(test.api);
     await waitForSandboxStart(test.api, unscoped.id);
     expect(await runnerVariables(test, unscoped)).toEqual([]);
@@ -1188,10 +1177,7 @@ describe('organization and external variables', () => {
   });
 
   it('delivers an inherited secret with policy-approved MCP and refuses both after a policy change', async () => {
-    const organization = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-      name: `Policy and secrets ${randomUUID()}`,
-    });
-    const policyPath = `/api/organizations/${organization.id}/policies`;
+    const policyPath = `/api/organizations/${organizationId}/policies`;
     const mcpServers = [
       {
         name: 'approved-mcp',
@@ -1200,56 +1186,66 @@ describe('organization and external variables', () => {
         headers: [{ name: 'Authorization', from: 'MCP_AUTH' }],
       },
     ];
-    await test.api.json('PUT', policyPath, { allowedMcpServers: mcpServers });
-    await test.api.json('PUT', organizationSecretsPath(organization.id, 'MCP_AUTH'), {
-      value: LONG,
-    });
-    const project = await createProject(test.api, { organizationId: organization.id });
-    await test.api.json('PATCH', `/api/projects/${project.id}`, { settings: { mcpServers } });
-    const session = await createSession(test.api, { projectId: project.id });
-    await waitForSandboxStart(test.api, session.id);
-    const token = test.provider.tokenOf(session.sandboxId ?? '');
-    const requestId = randomUUID();
-    const allowed = await runnerRequest(test, session.id, token, { requestId, includeMcp: true });
-    expect(allowed.status).toBe(200);
-    expect(RunnerProjectEnvironmentResponseSchema.parse(await allowed.json())).toEqual({
-      requestId,
-      variables: [{ name: 'MCP_AUTH', value: LONG }],
-      mcpServers,
-    });
+    try {
+      await test.api.json('PUT', policyPath, { allowedMcpServers: mcpServers });
+      await test.api.json('PUT', organizationSecretsPath(organizationId, 'MCP_AUTH'), {
+        value: LONG,
+      });
+      const project = await createProject(test.api, { organizationId: organizationId });
+      for (const name of ['SHARED', 'MASK']) {
+        expect((await put(test.api, project.id, name, '')).status).toBe(201);
+      }
+      await test.api.json('PATCH', `/api/projects/${project.id}`, { settings: { mcpServers } });
+      const session = await createSession(test.api, { projectId: project.id });
+      await waitForSandboxStart(test.api, session.id);
+      const token = test.provider.tokenOf(session.sandboxId ?? '');
+      const requestId = randomUUID();
+      const allowed = await runnerRequest(test, session.id, token, { requestId, includeMcp: true });
+      expect(allowed.status).toBe(200);
+      expect(RunnerProjectEnvironmentResponseSchema.parse(await allowed.json())).toEqual({
+        requestId,
+        variables: [{ name: 'MCP_AUTH', value: LONG }],
+        mcpServers,
+      });
 
-    await test.api.json('PUT', policyPath, { allowedMcpServers: [] });
-    await test.api.json('PUT', organizationSecretsPath(organization.id, 'UNREACHABLE'), {
-      reference: { provider: 'vault', path: 'missing', key: 'field' },
-    });
-    const vaultCalls = vault.mock.calls.length;
-    const deniedId = randomUUID();
-    const denied = await runnerRequest(test, session.id, token, {
-      requestId: deniedId,
-      includeMcp: true,
-    });
-    expect(denied.status).toBe(403);
-    const error: unknown = await denied.json();
-    expect(RunnerEnvironmentErrorSchema.parse(error)).toMatchObject({
-      code: 'policy_violation',
-      requestId: deniedId,
-      message:
-        'MCP server approved-mcp and its configuration are outside the organization policy allowlist.',
-    });
-    expect(error).not.toHaveProperty('variables');
-    expect(error).not.toHaveProperty('mcpServers');
-    expect(vault).toHaveBeenCalledTimes(vaultCalls);
-    const deliveries = await test.db
-      .selectFrom('audit_events')
-      .select(['action', 'outcome'])
-      .where('actor_session_id', '=', session.id)
-      .where('action', 'in', ['environment.delivered', 'environment.delivery_failed'])
-      .orderBy('id')
-      .execute();
-    expect(deliveries).toEqual([
-      { action: 'environment.delivered', outcome: 'success' },
-      { action: 'environment.delivery_failed', outcome: 'failure' },
-    ]);
+      await test.api.json('PUT', policyPath, { allowedMcpServers: [] });
+      await test.api.json('PUT', organizationSecretsPath(organizationId, 'UNREACHABLE'), {
+        reference: { provider: 'vault', path: 'missing', key: 'field' },
+      });
+      const vaultCalls = vault.mock.calls.length;
+      const deniedId = randomUUID();
+      const denied = await runnerRequest(test, session.id, token, {
+        requestId: deniedId,
+        includeMcp: true,
+      });
+      expect(denied.status).toBe(403);
+      const error: unknown = await denied.json();
+      expect(RunnerEnvironmentErrorSchema.parse(error)).toMatchObject({
+        code: 'policy_violation',
+        requestId: deniedId,
+        message:
+          'MCP server approved-mcp and its configuration are outside the organization policy allowlist.',
+      });
+      expect(error).not.toHaveProperty('variables');
+      expect(error).not.toHaveProperty('mcpServers');
+      expect(vault).toHaveBeenCalledTimes(vaultCalls);
+      const deliveries = await test.db
+        .selectFrom('audit_events')
+        .select(['action', 'outcome'])
+        .where('actor_session_id', '=', session.id)
+        .where('action', 'in', ['environment.delivered', 'environment.delivery_failed'])
+        .orderBy('id')
+        .execute();
+      expect(deliveries).toEqual([
+        { action: 'environment.delivered', outcome: 'success' },
+        { action: 'environment.delivery_failed', outcome: 'failure' },
+      ]);
+    } finally {
+      await test.api.json('PUT', policyPath, {});
+      for (const name of ['MCP_AUTH', 'UNREACHABLE']) {
+        await test.api.request('DELETE', organizationSecretsPath(organizationId, name));
+      }
+    }
   });
 
   it('refuses an older runner and reports a failed provider read without serving any values', async () => {
@@ -1324,40 +1320,6 @@ describe('organization and external variables', () => {
     expect(RunnerEnvironmentErrorSchema.parse(await response.json())).toMatchObject({
       code: 'environment_limit',
     });
-  });
-
-  it('audits shared variable removal at the end of the organization deletion grace period', async () => {
-    const { id } = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
-      name: `Temporary ${randomUUID()}`,
-    });
-    expect(
-      (await test.api.request('PUT', organizationSecretsPath(id, 'SHARED'), { value: LONG }))
-        .status,
-    ).toBe(200);
-    expect((await test.api.request('DELETE', `/api/organizations/${id}`)).status).toBe(204);
-    const variables = () =>
-      test.db
-        .selectFrom('organization_secrets')
-        .select('name')
-        .where('organization_id', '=', id)
-        .execute();
-    const worker = test.server.app.get(DataRetentionWorker);
-    await worker.sweep();
-    expect(await variables()).toEqual([{ name: 'SHARED' }]);
-    await test.db
-      .updateTable('organizations')
-      .set({ delete_at: new Date(0) })
-      .where('id', '=', id)
-      .execute();
-    await worker.sweep();
-    expect(await variables()).toEqual([]);
-    const audit = await test.db
-      .selectFrom('audit_events')
-      .select(['actor_kind', 'metadata'])
-      .where('organization_id', '=', id)
-      .where('action', '=', 'environment.variable_delete')
-      .executeTakeFirstOrThrow();
-    expect(audit).toEqual({ actor_kind: 'system', metadata: { names: ['SHARED'] } });
   });
 
   it('rotates shared ciphertext so it can be delivered after dropping the former key', async () => {

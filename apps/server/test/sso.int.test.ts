@@ -13,11 +13,9 @@ import {
   type SsoProvider,
   ssoStartPath,
 } from '@app/protocol';
-import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
-import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import { FakeOidcProvider } from './fake-oidc.js';

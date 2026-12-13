@@ -6,13 +6,12 @@ import {
   type CommandAccepted,
   type Me,
   NotificationListSchema,
-  type OrganizationSummary,
   type SessionDetail,
   turnAdmissionPath,
   type UpdateBudget,
 } from '@app/protocol';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addBudgetUsage } from '../src/budgets/budget-accounting.js';
 import { BudgetRollups } from '../src/budgets/budget-rollups.service.js';
 import { chatMessage } from '../src/notifications/chat-messages.js';
@@ -46,7 +45,7 @@ let owner: Me;
 let member: Me;
 const cleanups: (() => Promise<void>)[] = [];
 
-beforeAll(async () => {
+beforeEach(async () => {
   const config = {
     ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
     ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
@@ -61,26 +60,14 @@ beforeAll(async () => {
   cleanups.push(() => stopSettingsServer(secondary, true));
   owner = await primary.api.json('GET', '/api/auth/me');
   member = await primary.other.json('GET', '/api/auth/me');
+  const current = owner.currentOrganization;
+  if (current == null) throw new Error('Missing fixture organization');
+  organization = current.id;
+  organizationLabel = current.name;
 });
 
-beforeEach(async ({ task }) => {
-  const org = await primary.api.json<OrganizationSummary>('POST', '/api/organizations', {
-    name: task.name.slice(0, 60),
-  });
-  organization = org.id;
-  organizationLabel = org.name;
-  await primary.db
-    .insertInto('organization_members')
-    .values({
-      organization_id: organization,
-      user_id: member.id,
-      role: 'member',
-    })
-    .execute();
-});
-
-afterAll(async () => {
-  for (const cleanup of cleanups.reverse()) await cleanup();
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.restoreAllMocks();
 });
 

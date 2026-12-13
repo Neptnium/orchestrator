@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  ACCOUNT_DATA_SETTINGS_PATH,
   BUDGETS_SETTINGS_PAGE_PATH,
   budgetUsagePath,
   INVITATION_ACCEPT_PATH,
@@ -7,6 +8,7 @@ import {
   INVITATION_REGISTER_PATH,
   MODEL_ROUTING_SETTINGS_PATH,
   ORGANIZATIONS_API_PATH,
+  ORGANIZATION_DATA_SETTINGS_PATH,
   SAML_PROVIDERS_PATH,
   SSO_OPTIONS_PATH,
   SSO_PROVIDERS_PATH,
@@ -19,7 +21,7 @@ import {
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
-import { button, cleanup, click } from '../../../test/dom';
+import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { workerBySlug } from '../../../test/fixtures/v2';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import {
@@ -127,6 +129,68 @@ describe('organization settings', () => {
       body: { name: 'Release Engineering' },
     });
     expect(app.requests.some(({ path }) => path === ORGANIZATIONS_API_PATH)).toBe(false);
+  });
+
+  it('retains the account erasure confirmation, grace period and cancellation', async () => {
+    let deleteAt: string | null = null;
+    const dataPath = '/api/auth/me/data';
+    const app = await renderApp({
+      route: ACCOUNT_DATA_SETTINGS_PATH,
+      mock: { organizationAccount: organizationAccount() },
+      respond: ({ method, pathname }) => {
+        if (method === 'GET' && pathname === dataPath) {
+          return json(200, { deleteAt, retention: null, auditMaximumDays: null, exports: [] });
+        }
+        if (pathname !== `${dataPath}/deletion`) return undefined;
+        deleteAt = method === 'PUT' ? '2026-12-20T12:00:00.000Z' : null;
+        return noContent();
+      },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Schedule deletion')));
+    expect(focused()).toBe(button('Cancel'));
+    press(button('Cancel'), 'Escape');
+    expect(app.requests.some(({ path }) => path === `${dataPath}/deletion`)).toBe(false);
+    click(button('Schedule deletion'));
+    click(
+      await waitFor(() => named<HTMLButtonElement>('[role="dialog"] button', 'Schedule deletion')),
+    );
+    await waitFor(() => hasText('Deletion scheduled for'));
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path: `${dataPath}/deletion`,
+      body: { confirm: true },
+    });
+    click(button('Cancel deletion'));
+    await waitFor(() => named('button', 'Schedule deletion') !== null);
+    expect(app.requests).toContainEqual({
+      method: 'DELETE',
+      path: `${dataPath}/deletion`,
+      body: {},
+    });
+  });
+
+  it('keeps retention and exports available in Organization Data settings', async () => {
+    await renderApp({
+      route: ORGANIZATION_DATA_SETTINGS_PATH,
+      mock: { organizationAccount: organizationAccount('owner', true) },
+      respond: ({ method, pathname }) =>
+        method === 'GET' && pathname === `${organizationPath(team.id)}/data`
+          ? json(200, {
+              deleteAt: null,
+              retention: {
+                sessions: null,
+                attachments: null,
+                artifacts: null,
+                audit: null,
+                usage: null,
+              },
+              auditMaximumDays: null,
+              exports: [],
+            })
+          : undefined,
+    });
+    await waitFor(() => hasText('Retention') && hasText('Export data'));
+    expect(named('button', 'Schedule deletion')).toBeNull();
   });
 
   it('offers the deployment organization as the only scoped SAML provider option', async () => {
