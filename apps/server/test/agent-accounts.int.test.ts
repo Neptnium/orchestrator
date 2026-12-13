@@ -26,6 +26,7 @@ import {
   AgentCredentialResponseSchema,
   type DriverInfo,
   RUNNER_WS_PATH,
+  type OrganizationSummary,
   type SessionDetail,
 } from '@app/protocol';
 import { sql } from 'kysely';
@@ -808,6 +809,99 @@ describe('organization account access', () => {
       ]),
     );
     await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
+  });
+
+  it('keeps personal defaults usable across organizations and isolates grants and shared defaults', async () => {
+    const second = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+      name: 'Additional account scope',
+    });
+    await test.db
+      .insertInto('organization_members')
+      .values({ organization_id: second.id, user_id: memberId, role: 'member' })
+      .execute();
+    const secondBase = `/api/organizations/${second.id}/agent-accounts`;
+    await call(test.other, 'PUT', '/api/agent-accounts/default', {
+      agent: 'codex',
+      accountId: null,
+    });
+    const first = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    await test.other.json('PUT', '/api/auth/me/organization', { organizationId: second.id });
+    const secondKey = await call<AgentAccount>(test.other, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    expect(secondKey.isDefault).toBe(false);
+    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(first.id);
+
+    await test.api.json('PUT', '/api/auth/me/organization', { organizationId });
+    const shared = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    const grant = { everyone: false, memberIds: [memberId] };
+    const firstSharing = `${base()}/${shared.id}/sharing`;
+    const secondSharing = `${secondBase}/${shared.id}/sharing`;
+    await call(test.api, 'PUT', firstSharing, grant);
+    expect(await test.api.json('GET', secondSharing)).toEqual({ everyone: false, memberIds: [] });
+    await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: shared.id });
+    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(secondKey.id);
+    await call(test.api, 'PUT', secondSharing, grant);
+    await call(test.api, 'PUT', secondSharing, { everyone: false, memberIds: [] });
+    expect(await test.api.json('GET', firstSharing)).toEqual(grant);
+    await test.other.json('PUT', '/api/auth/me/organization', { organizationId });
+    expect((await createSession(test.other, { driver: 'codex' })).accountId).toBe(shared.id);
+  });
+
+  it('keeps organization sign-in volumes discoverable until cleanup and preserves personal accounts', async () => {
+    const org = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+      name: 'Account cleanup',
+    });
+    const orgPath = `/api/organizations/${org.id}`;
+    const orgAccounts = `${orgPath}/agent-accounts`;
+    await test.api.json('PUT', '/api/auth/me/organization', { organizationId: org.id });
+    const personal = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+    });
+    await call(test.api, 'PUT', `${orgAccounts}/policy`, { allowSandboxSharing: true });
+    const login = await call<AgentLogin>(test.api, 'POST', `${orgAccounts}/logins`, {
+      agent: 'codex',
+    });
+    expect(
+      (
+        await runnerCall(test, login.id, 'prompt', {
+          url: 'https://auth.openai.com/codex/device',
+          userCode: 'ABCD-12345',
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
+    const accountId = login.accountId ?? '';
+
+    async function expectDeletionRefused(): Promise<void> {
+      const response = await test.api.request('DELETE', orgPath);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'organization_has_agent_accounts' });
+    }
+
+    await expectDeletionRefused();
+    test.provider.failRemoveHomeWith = new Error('test volume still in use');
+    try {
+      await call(test.api, 'DELETE', `${orgAccounts}/${accountId}?owner=organization`);
+      await test.server.app.get(AgentLoginsService).tick();
+      await expectDeletionRefused();
+    } finally {
+      test.provider.failRemoveHomeWith = null;
+    }
+    await test.server.app.get(AgentLoginsService).tick();
+    expect(test.provider.removedHomes).toContain(accountId);
+    await test.api.json('DELETE', orgPath, undefined, [204]);
+    expect((await list(test)).accounts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: personal.id })]),
+    );
   });
 });
 

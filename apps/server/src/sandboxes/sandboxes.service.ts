@@ -37,6 +37,7 @@ import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
 import {
   lockAccountPolicy,
+  lockActiveAgentAccount,
   resolveSessionAgentAccount,
 } from '../agent-accounts/agent-account-access.js';
 import { AgentLoginsService } from '../agent-accounts/agent-logins.service.js';
@@ -534,14 +535,7 @@ export class SandboxesService {
     const { account } = await resolveSessionAgentAccount(tx, session);
     if (account?.kind !== 'cli_login' || !account.signed_in) return null;
     // Keep the credential volume from being retired during provisioning.
-    const mounted = await tx
-      .selectFrom('agent_accounts')
-      .select('id')
-      .where('id', '=', account.id)
-      .where('removing', '=', false)
-      .forShare()
-      .executeTakeFirst();
-    if (mounted === undefined) return null;
+    if (!(await lockActiveAgentAccount(tx, account.id))) return null;
     if (account.user_id === session.owner_id) return { accountId: account.id };
     const sharedFile = account.agent === 'claude-code' ? '.credentials.json' : 'auth.json';
     return { accountId: account.id, sharedFile };

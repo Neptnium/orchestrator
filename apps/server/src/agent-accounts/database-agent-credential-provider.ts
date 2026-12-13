@@ -7,7 +7,11 @@ import {
 } from '../agent-credentials/agent-credential-provider.js';
 import type { Db } from '../db/database.js';
 import { SealedValueError } from '../environment/environment-cipher.js';
-import { lockAccountPolicy, resolveSessionAgentAccount } from './agent-account-access.js';
+import {
+  lockAccountPolicy,
+  lockActiveAgentAccount,
+  resolveSessionAgentAccount,
+} from './agent-account-access.js';
 import type { AgentAccountsService } from './agent-accounts.service.js';
 
 /** Resolves a session's selected account afresh for credential and gateway requests. */
@@ -65,6 +69,7 @@ export class DatabaseAgentCredentialProvider implements AgentCredentialProvider 
           subject.driver,
           'Start a sandbox with the selected sign-in account',
         );
+      if (!(await lockActiveAgentAccount(tx, account.id))) throw this.unavailable(subject);
       const variables: AgentCredentialVariable[] =
         account.kind === 'cli_login'
           ? []

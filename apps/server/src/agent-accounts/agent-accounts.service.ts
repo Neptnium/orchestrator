@@ -45,6 +45,7 @@ import {
   type AgentAccountScope,
   accountScope,
   lockAccountPolicy,
+  lockActiveAgentAccount,
   mayShareAgentAccount,
   resolveAgentAccount,
   usableAgentAccounts,
@@ -165,16 +166,7 @@ export class AgentAccountsService {
       ? accounts
           .where('user_id', 'is', null)
           .where('organization_id', '=', this.organizationId(organizationId))
-      : accounts
-          .where('user_id', '=', userId)
-          .where((eb) =>
-            organizationId === null
-              ? eb('organization_id', 'is', null)
-              : eb.or([
-                  eb('organization_id', '=', organizationId),
-                  eb('organization_id', 'is', null),
-                ]),
-          );
+      : accounts.where('user_id', '=', userId);
     const rows = await accounts.orderBy('created_at').orderBy('id').execute();
     const available = await usableAgentAccounts(this.db, { userId, organizationId });
     const defaults = available.filter((row) => row.is_default);
@@ -281,15 +273,18 @@ export class AgentAccountsService {
       await lockAccountPolicy(tx, ownerScope.organizationId, true);
       await this.lockUser(tx, userId);
       if (organizationOwned) await this.requireShareable(tx, ownerScope, format.kind);
-      const hasDefault = await resolveAgentAccount(tx, ownerScope, request.agent);
       const makeDefault =
-        !organizationOwned && (request.makeDefault === true || hasDefault === undefined);
+        !organizationOwned &&
+        (request.makeDefault === true ||
+          (await this.preference(tx, userId, request.agent)) === undefined);
       const row = await tx
         .insertInto('agent_accounts')
         .values({
           id,
           user_id: organizationOwned ? null : userId,
-          organization_id: ownerScope.organizationId,
+          organization_id: organizationOwned
+            ? this.organizationId(ownerScope.organizationId)
+            : null,
           agent: request.agent,
           kind: format.kind,
           label,
@@ -346,12 +341,6 @@ export class AgentAccountsService {
       await this.lockUser(tx, userId);
       const row = await this.managed(tx, ownerScope, accountId, organizationOwned);
       const preferred = await this.preference(tx, userId, row.agent);
-      await tx.deleteFrom('agent_account_defaults').where('account_id', '=', row.id).execute();
-      await tx
-        .updateTable('agent_account_deliveries')
-        .set({ revoked: true })
-        .where('account_id', '=', row.id)
-        .execute();
       if (row.kind === 'cli_login') {
         await tx
           .updateTable('agent_logins')
@@ -370,9 +359,15 @@ export class AgentAccountsService {
           .set({ removing: true, updated_at: sql<Date>`now()` })
           .where('id', '=', row.id)
           .execute();
+        await tx.deleteFrom('agent_account_defaults').where('account_id', '=', row.id).execute();
       } else {
         await tx.deleteFrom('agent_accounts').where('id', '=', row.id).execute();
       }
+      await tx
+        .updateTable('agent_account_deliveries')
+        .set({ revoked: true })
+        .where('account_id', '=', row.id)
+        .execute();
       if (!organizationOwned && preferred === accountId) {
         const candidates = await usableAgentAccounts(tx, ownerScope);
         const next = candidates.findLast((entry) => entry.agent === row.agent && this.ready(entry));
@@ -407,7 +402,8 @@ export class AgentAccountsService {
           .execute();
       } else {
         const row = await resolveAgentAccount(tx, ownerScope, request.agent, request.accountId);
-        if (row === undefined) throw agentAccountError('not_found', 'No such usable agent account');
+        if (row === undefined || !(await lockActiveAgentAccount(tx, row.id)))
+          throw agentAccountError('not_found', 'No such usable agent account');
         if (!this.ready(row)) throw agentAccountError('not_ready', 'This account is not ready');
         await this.writeDefault(tx, userId, request.agent, row.id);
       }
@@ -444,16 +440,7 @@ export class AgentAccountsService {
       ? query
           .where('user_id', 'is', null)
           .where('organization_id', '=', this.organizationId(organizationId))
-      : query
-          .where('user_id', '=', userId)
-          .where((eb) =>
-            organizationId === null
-              ? eb('organization_id', 'is', null)
-              : eb.or([
-                  eb('organization_id', '=', organizationId),
-                  eb('organization_id', 'is', null),
-                ]),
-          );
+      : query.where('user_id', '=', userId);
     const row = await query.executeTakeFirst();
     if (row === undefined) throw agentAccountError('not_found', 'No such agent account');
     return row;
@@ -497,7 +484,7 @@ export class AgentAccountsService {
     organizationOwned: boolean,
   ): Promise<AgentAccountSharing> {
     const row = await this.managed(this.db, scope, accountId, organizationOwned);
-    return this.grants(this.db, row);
+    return this.grants(this.db, row, this.organizationId(scope.organizationId));
   }
 
   /**
@@ -523,7 +510,9 @@ export class AgentAccountsService {
     return this.db.transaction().execute(async (tx) => {
       await lockAccountPolicy(tx, organizationId, true);
       const row = await this.managed(tx, scope, accountId, organizationOwned);
-      const previous = await this.grants(tx, row);
+      if (!(await lockActiveAgentAccount(tx, accountId)))
+        throw agentAccountError('not_found', 'No such agent account');
+      const previous = await this.grants(tx, row, organizationId);
       const added = memberIds.filter((id) => !previous.memberIds.includes(id));
       const removed = previous.memberIds.filter((id) => !memberIds.includes(id));
       if ((input.everyone && !previous.everyone) || added.length > 0) {
@@ -542,15 +531,18 @@ export class AgentAccountsService {
       }
       if (added.length === 0 && removed.length === 0 && input.everyone === previous.everyone)
         return previous;
-      await tx
-        .updateTable('agent_accounts')
-        .set({ available_to_all: input.everyone, organization_id: organizationId })
-        .where('id', '=', accountId)
-        .execute();
+      if (input.everyone !== previous.everyone) {
+        await tx
+          .updateTable('agent_accounts')
+          .set({ available_to_all: input.everyone })
+          .where('id', '=', accountId)
+          .execute();
+      }
       if (removed.length > 0) {
         await tx
           .deleteFrom('agent_account_grants')
           .where('account_id', '=', accountId)
+          .where('organization_id', '=', organizationId)
           .where('user_id', 'in', removed)
           .execute();
       }
@@ -567,7 +559,10 @@ export class AgentAccountsService {
           .execute();
       }
       if (row.kind !== 'api_key' && !input.everyone && (previous.everyone || removed.length > 0)) {
-        let affected = tx.selectFrom('sessions').select('id');
+        let affected = tx
+          .selectFrom('sessions')
+          .select('id')
+          .where('agent_account_organization_id', '=', organizationId);
         if (row.user_id !== null) affected = affected.where('owner_id', '!=', row.user_id);
         if (previous.everyone) {
           if (memberIds.length > 0) affected = affected.where('owner_id', 'not in', memberIds);
@@ -637,7 +632,7 @@ export class AgentAccountsService {
           update agent_account_deliveries d set revoked = true
           from agent_accounts a, sessions s
           where a.id = d.account_id and s.id = d.session_id
-            and a.organization_id = ${scope.organizationId}
+            and s.agent_account_organization_id = ${scope.organizationId}
             and a.kind <> 'api_key' and a.user_id is distinct from s.owner_id
         `.execute(tx);
       }
@@ -723,11 +718,16 @@ export class AgentAccountsService {
     return id;
   }
 
-  private async grants(db: DbOrTx, row: AgentAccountRow): Promise<AgentAccountSharing> {
+  private async grants(
+    db: DbOrTx,
+    row: AgentAccountRow,
+    organizationId: string,
+  ): Promise<AgentAccountSharing> {
     const grants = await db
       .selectFrom('agent_account_grants')
       .select('user_id')
       .where('account_id', '=', row.id)
+      .where('organization_id', '=', organizationId)
       .orderBy('user_id')
       .execute();
     return { everyone: row.available_to_all, memberIds: grants.map(({ user_id }) => user_id) };

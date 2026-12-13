@@ -1,7 +1,7 @@
 import { type Kysely, sql } from 'kysely';
 
 /**
- * Gives existing account IDs organization scope and adds account grants,
+ * Adds organization accounts, scoped grants,
  * member defaults, session selection and usage attribution.
  * @param db - Database to migrate.
  */
@@ -9,18 +9,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
     alter table organizations add column allow_sandbox_account_sharing boolean not null default false;
     alter table agent_accounts
-      add column organization_id uuid references organizations(id) on delete cascade,
+      add column organization_id uuid references organizations(id) on delete restrict,
       add column available_to_all boolean not null default false,
       alter column user_id drop not null;
-    update agent_accounts a set organization_id = (
-      select m.organization_id
-      from organization_members m join users u on u.id = m.user_id
-      where m.user_id = a.user_id
-      order by (m.organization_id = u.current_organization_id) desc nulls last, m.created_at, m.organization_id
-      limit 1
-    );
     alter table agent_accounts
-      add constraint agent_account_has_owner check (user_id is not null or organization_id is not null),
+      add constraint agent_account_has_owner check ((user_id is not null) <> (organization_id is not null)),
       add constraint agent_account_everyone check (not available_to_all or user_id is null);
     drop index agent_accounts_one_cli_login;
     create index agent_accounts_organization on agent_accounts (organization_id, agent) where not removing;
@@ -30,7 +23,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       user_id uuid not null,
       foreign key (organization_id, user_id)
         references organization_members(organization_id, user_id) on delete cascade,
-      primary key (account_id, user_id)
+      primary key (account_id, organization_id, user_id)
     );
     create table agent_account_defaults (
       user_id uuid not null references users(id) on delete cascade,
@@ -45,7 +38,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     drop index agent_accounts_one_default;
     alter table agent_accounts drop column is_default;
     alter table sessions
-      add column agent_account_organization_id uuid references organizations(id) on delete set null,
+      add column agent_account_organization_id uuid,
       add column agent_account_id uuid,
       add column agent_account_selected_by uuid,
       add column agent_account_selection_seq integer not null default 0;

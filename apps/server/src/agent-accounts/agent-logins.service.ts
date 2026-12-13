@@ -170,7 +170,7 @@ export class AgentLoginsService {
           .values({
             id: accountId,
             user_id: organizationOwned ? null : userId,
-            organization_id: scope.organizationId,
+            organization_id: organizationOwned ? scope.organizationId : null,
             agent,
             kind: 'cli_login',
             label: options.label ?? AgentAccountsService.cliLoginLabel(agent),

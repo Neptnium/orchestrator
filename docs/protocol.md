@@ -4972,8 +4972,11 @@ or reach another route.
 ## Agent accounts
 
 An agent account belongs to a user or an organization. Both can add several
-accounts for the same agent. Each user can set one default per agent, including
-an account shared with them or available through the organization. Account IDs
+accounts for the same agent. Owners can use their personal accounts across
+organizations. Each user can set one default per agent, including an account
+shared with them or available through the organization. If that preference is
+unavailable in the session's organization, the newest usable personal account
+is preselected when one exists. Account IDs
 survive migration, as do sealed keys and sign-in volumes. Rolling back to
 the personal account schema requires personal owners and at most one active
 CLI account per owner and agent. Rollback removes account grants, saved
@@ -4998,7 +5001,7 @@ The personal routes keep `GET` and `POST /api/agent-accounts`,
 `PUT /api/agent-accounts/default`, `DELETE /api/agent-accounts/:id`, and the
 sign-in routes below. Add accepts `{ agent, secret, label?, makeDefault? }`.
 Default accepts `{ agent, accountId }`; null clears the preference. The first
-ready personal account becomes the default if the user has no usable preference.
+ready personal account becomes the default if the user has no preference.
 
 Organization routes are relative to `/api/organizations/:id/agent-accounts`.
 
@@ -5016,10 +5019,15 @@ Organization routes are relative to `/api/organizations/:id/agent-accounts`.
 
 Account-specific routes act on the caller's personal accounts unless
 `?owner=organization` is supplied by an owner or admin. Personal grants name
-selected organization members. Organization accounts also support `everyone`
+selected members and apply within the organization where they were made.
+Organization accounts also support `everyone`
 for all members. Only the owner (or organization owners and admins for
 organization accounts) can manage access. The API never replies with an
 unmasked key, token or CLI credential.
+
+When scheduled organization deletion takes effect, it removes the organization's
+accounts and grants and queues cleanup of its sign-in volumes. Members keep
+their personal accounts.
 
 **Session selection.** Session creation, orchestrator startup and manual
 review requests accept optional `accountId`. Automation definitions can set

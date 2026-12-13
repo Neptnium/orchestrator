@@ -361,6 +361,7 @@ export interface SessionsTable {
   agent_account_id: Generated<string | null>;
   agent_account_selected_by: Generated<string | null>;
   agent_account_selection_seq: Generated<number>;
+  /** Retains the original grant scope even when that organization is deleted. */
   agent_account_organization_id: Generated<string | null>;
   repo_url: string | null;
   model: Generated<string | null>;
@@ -734,7 +735,7 @@ export interface AgentAccountsTable {
   last_sign_in_at: NullableTimestamp;
 }
 
-/** Account access for a current member of the owning organization. */
+/** Account access granted to a member within an organization. */
 export interface AgentAccountGrantsTable {
   account_id: string;
   organization_id: string;

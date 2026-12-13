@@ -1,5 +1,4 @@
 import { isAgentAccountAgent, type AgentAccountAgent, type AgentAccountKind } from '@app/protocol';
-import { sql } from 'kysely';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { AgentAccountRow, SessionRow } from '../db/schema.js';
 
@@ -54,6 +53,23 @@ export async function lockAccountPolicy(
 }
 
 /**
+ * Keeps a credential-bearing account live for the duration of a delivery transaction.
+ * @param tx - Delivery transaction.
+ * @param accountId - Account chosen for delivery.
+ * @returns Whether the account is still active after taking the lock.
+ */
+export async function lockActiveAgentAccount(tx: Tx, accountId: string): Promise<boolean> {
+  const row = await tx
+    .selectFrom('agent_accounts')
+    .select('id')
+    .where('id', '=', accountId)
+    .where('removing', '=', false)
+    .forShare()
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+/**
  * Reads the available accounts, including independent per-user default flags.
  * @param db - Database or transaction.
  * @param scope - Membership and organization for the operation.
@@ -78,26 +94,21 @@ export async function usableAgentAccounts(
   let query = db
     .selectFrom('agent_accounts as account')
     .leftJoin('agent_account_defaults as preference', (join) =>
-      join.onRef('preference.account_id', '=', 'account.id').on('preference.user_id', '=', userId),
+      join.onRef('preference.agent', '=', 'account.agent').on('preference.user_id', '=', userId),
     )
     .selectAll('account')
-    .select(sql<boolean>`preference.account_id is not null`.as('is_default'))
+    .select('preference.account_id as preferred_account_id')
     .where('account.removing', '=', false)
     .where((eb) => {
-      const owned = eb.and([
-        eb('account.user_id', '=', userId),
-        organizationId === null || membership === undefined
-          ? eb('account.organization_id', 'is', null)
-          : eb.or([
-              eb('account.organization_id', '=', organizationId),
-              eb('account.organization_id', 'is', null),
-            ]),
-      ]);
+      const owned = eb('account.user_id', '=', userId);
       if (membership === undefined || organizationId === null) return owned;
       return eb.or([
         owned,
         eb.and([
-          eb('account.organization_id', '=', organizationId),
+          eb.or([
+            eb('account.organization_id', '=', organizationId),
+            eb('account.user_id', 'is not', null),
+          ]),
           eb.or([
             eb('account.available_to_all', '=', true),
             eb.exists(
@@ -116,14 +127,27 @@ export async function usableAgentAccounts(
     query =
       'id' in filter
         ? query.where('account.id', '=', filter.id)
-        : query.where('preference.agent', '=', filter.defaultFor);
+        : query.where('account.agent', '=', filter.defaultFor);
   }
-  const rows = await query.orderBy('account.created_at').orderBy('account.id').execute();
-  return rows.filter(
+  const available = (
+    await query.orderBy('account.created_at').orderBy('account.id').execute()
+  ).filter(
     (row) =>
       row.user_id === userId ||
       mayShareAgentAccount(row.kind, membership?.allow_sandbox_account_sharing === true),
   );
+  const ids = new Set(available.map(({ id }) => id));
+  const fallback = new Map(
+    available
+      .filter((row) => row.user_id === userId && (row.kind !== 'cli_login' || row.signed_in))
+      .map((row) => [row.agent, row.id]),
+  );
+  return available.map(({ preferred_account_id: preferred, ...row }) => ({
+    ...row,
+    is_default:
+      preferred === row.id ||
+      (preferred !== null && !ids.has(preferred) && fallback.get(row.agent) === row.id),
+  }));
 }
 
 /**
@@ -141,12 +165,14 @@ export async function resolveAgentAccount(
   accountId?: string,
 ): Promise<AgentAccountRow | undefined> {
   if (!isAgentAccountAgent(driver)) return undefined;
-  const [account] = await usableAgentAccounts(
+  const accounts = await usableAgentAccounts(
     db,
     scope,
     accountId === undefined ? { defaultFor: driver } : { id: accountId },
   );
-  return account?.agent === driver ? account : undefined;
+  return accounts.find(
+    (account) => account.agent === driver && (accountId !== undefined || account.is_default),
+  );
 }
 
 /**
