@@ -559,6 +559,8 @@ export class PullRequestsService {
             head_sha: copy.head_sha,
             checks_state: copy.checks_state,
             checksPending: null,
+            checksKey: null,
+            updatedAt: copy.host_updated_at.toISOString(),
             reviews: [],
           },
           pull: {

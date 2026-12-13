@@ -56,6 +56,10 @@ export const AUTOMATION_FIRING_PRUNE_LIMIT = 10_000;
 /** Receipts deleted per statement, so no statement holds many row locks for long. */
 const FIRING_PRUNE_BATCH = 1_000;
 
+/** Message of an event run whose prompt renders empty: its session is not created. */
+export const EMPTY_PROMPT_MESSAGE =
+  'The prompt is empty once the event fills in its variables; no session was created.';
+
 /** Window of the event rate limit (`maxRunsPerHour`), in milliseconds. */
 const RATE_WINDOW_MS = 60 * 60_000;
 
@@ -258,8 +262,9 @@ export class AutomationRunsService {
   }
 
   /**
-   * Offers an observed event to every enabled event automation of its
-   * project, in id order (the order every delivery locks them in).
+   * Offers an observed event to the automations that listened when it was
+   * recorded, in id order (the order every delivery locks them in); each is
+   * checked again under its lock.
    * @param tx - The job's transaction.
    * @param projectId - The event's project.
    * @param eventId - The event (`automation_events.id`).
@@ -273,16 +278,10 @@ export class AutomationRunsService {
       .executeTakeFirst();
     if (row === undefined) return;
     const event = { id: row.id, chain: row.chain, detail: AutomationEventSchema.parse(row.detail) };
-    const candidates = await tx
-      .selectFrom('automations')
-      .select('id')
-      .where('project_id', '=', row.project_id)
-      .where('enabled', '=', true)
-      .where('event_trigger', 'is not', null)
-      .orderBy('id')
-      .execute();
     const occurredAt = new Date(event.detail.occurredAt);
-    for (const { id } of candidates) await this.reserve(tx, id, 'event', occurredAt, { event });
+    for (const id of [...row.listeners].sort()) {
+      await this.reserve(tx, id, 'event', occurredAt, { event });
+    }
   }
 
   private async reserve(
@@ -346,8 +345,20 @@ export class AutomationRunsService {
     let reason: AutomationRunReason | null;
     let recentStarts: string[] = [];
     if (trigger === 'event') {
-      // Event runs may overlap: the rate limit bounds them, over the
-      // admitted starts of the last hour.
+      // Event runs may overlap each other, never a manual or scheduled run:
+      // the rate limit bounds them, over the admitted starts of the last hour.
+      const exclusive = await tx
+        .selectFrom('automation_runs')
+        .selectAll()
+        .where('automation_id', '=', automationId)
+        .where('status', 'in', ACTIVE)
+        .where('trigger', '<>', 'event')
+        .forUpdate()
+        .execute();
+      let exclusiveActive = false;
+      for (const run of exclusive) {
+        if (await this.previousRunIsActive(tx, run)) exclusiveActive = true;
+      }
       recentStarts = automation.recent_event_starts.filter(
         (start) => started.getTime() - Date.parse(start) < RATE_WINDOW_MS,
       );
@@ -355,9 +366,11 @@ export class AutomationRunsService {
       reason =
         automation.archived_at !== null
           ? 'project_archived'
-          : recentStarts.length >= limit
-            ? 'rate_limited'
-            : null;
+          : exclusiveActive
+            ? 'previous_run_active'
+            : recentStarts.length >= limit
+              ? 'rate_limited'
+              : null;
     } else {
       const active = await tx
         .selectFrom('automation_runs')
@@ -488,6 +501,19 @@ export class AutomationRunsService {
         await this.db.transaction().execute((tx) => this.jobs.complete(tx, job, signal));
         return;
       }
+      const text =
+        run.event === null
+          ? run.prompt
+          : renderAutomationPrompt(run.prompt, run.event, MAX_PROMPT_LENGTH);
+      // A prompt of variables the event has no value for renders empty: a
+      // runner refuses an empty prompt, and the turn would never start.
+      if (text.trim() === '') {
+        await this.db.transaction().execute(async (tx) => {
+          await this.failLaunch(tx, runId, EMPTY_PROMPT_MESSAGE);
+          await this.jobs.complete(tx, job, signal);
+        });
+        return;
+      }
       const request = CreateSessionRequestSchema.parse({
         name: sessionSlug(run.name),
         title: run.name,
@@ -509,10 +535,7 @@ export class AutomationRunsService {
           const prompt = await this.commands.enqueue(tx, sandboxId, {
             kind: 'session.prompt',
             sessionId,
-            text:
-              run.event === null
-                ? run.prompt
-                : renderAutomationPrompt(run.prompt, run.event, MAX_PROMPT_LENGTH),
+            text,
             source: { kind: 'automation', automationId: run.automation_id, runId, name: run.name },
           });
           const updated = await tx
@@ -531,23 +554,29 @@ export class AutomationRunsService {
       await this.db.transaction().execute(async (tx) => {
         if (error instanceof HttpException) {
           const message = secrets.redact(error.message).slice(0, MAX_AUTOMATION_RUN_MESSAGE_LENGTH);
-          const failed = await tx
-            .updateTable('automation_runs')
-            .set({
-              status: 'failed',
-              reason: 'session_not_created',
-              message,
-              finished_at: this.now(),
-            })
-            .where('id', '=', runId)
-            .where('status', '=', 'starting')
-            .returning('id')
-            .executeTakeFirst();
-          if (failed !== undefined) await this.events.recordRunFailed(tx, runId);
+          await this.failLaunch(tx, runId, message);
         }
         await this.jobs.complete(tx, job, signal);
       });
     }
+  }
+
+  /**
+   * Fails a run whose session was not created, if it is still `starting`,
+   * and records the failure for event automations.
+   * @param tx - Transaction of the launch job.
+   * @param runId - The run.
+   * @param message - Why, for the user.
+   */
+  private async failLaunch(tx: Tx, runId: string, message: string): Promise<void> {
+    const failed = await tx
+      .updateTable('automation_runs')
+      .set({ status: 'failed', reason: 'session_not_created', message, finished_at: this.now() })
+      .where('id', '=', runId)
+      .where('status', '=', 'starting')
+      .returning('id')
+      .executeTakeFirst();
+    if (failed !== undefined) await this.events.recordRunFailed(tx, runId);
   }
 
   private async track(): Promise<void> {

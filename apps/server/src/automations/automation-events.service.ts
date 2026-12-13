@@ -112,7 +112,8 @@ type EventSession = Pick<SessionRow, 'id' | 'project_id' | 'title' | 'branch' | 
  * its kind; its row is unique by project and id, so the same event recorded
  * again does nothing (two projects on one repository each keep theirs), and
  * a new row queues one `automation.event` job that offers it to the
- * project's automations (`AutomationRunsService`). Recording never fails the caller:
+ * automations that listened when it was recorded (`AutomationRunsService`):
+ * one created while the delivery was queued does not get it. Recording never fails the caller:
  * an event the protocol cannot carry is logged and dropped.
  */
 @Injectable()
@@ -309,7 +310,7 @@ export class AutomationEventsService {
       return;
     }
     // An archived project's automations rest, as its schedules do.
-    const listener = await tx
+    const listeners = await tx
       .selectFrom('automations')
       .innerJoin('projects', 'projects.id', 'automations.project_id')
       .select('automations.id')
@@ -318,9 +319,9 @@ export class AutomationEventsService {
       .where('automations.enabled', '=', true)
       .where('automations.event_trigger', 'is not', null)
       .where(sql<boolean>`automations.event_trigger -> 'events' ? ${event.kind}`)
-      .limit(1)
-      .executeTakeFirst();
-    if (listener === undefined) return;
+      .orderBy('automations.id')
+      .execute();
+    if (listeners.length === 0) return;
     const inserted = await tx
       .insertInto('automation_events')
       .values({
@@ -328,6 +329,7 @@ export class AutomationEventsService {
         project_id: projectId,
         kind: event.kind,
         chain: JSON.stringify(chain),
+        listeners: JSON.stringify(listeners.map(({ id }) => id)),
         detail: JSON.stringify(parsed.data),
       })
       .onConflict((conflict) => conflict.columns(['project_id', 'id']).doNothing())

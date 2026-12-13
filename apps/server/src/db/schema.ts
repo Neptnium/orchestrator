@@ -626,6 +626,8 @@ export interface AutomationEventsTable {
   kind: AutomationEventKind;
   /** Automations whose runs led to the event: they never get it. */
   chain: ColumnType<string[], string | undefined, string>;
+  /** Automations that listened when the event was recorded: only they are offered it. */
+  listeners: ColumnType<string[], string, string>;
   detail: ColumnType<AutomationEvent, string, string>;
   created_at: GeneratedTimestamp;
 }

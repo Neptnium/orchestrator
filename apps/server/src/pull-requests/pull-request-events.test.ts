@@ -1,6 +1,8 @@
 import type { PullRequestCheck, PullRequestReview } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
+import type { CheckRun, CombinedStatus } from '../git-host/git-host-provider.js';
 import {
+  checksOccurrence,
   type PullRequestEventsAfter,
   type PullRequestEventsBefore,
   pullRequestEvents,
@@ -8,6 +10,7 @@ import {
 
 const HEAD = 'a'.repeat(40);
 const NEXT = 'b'.repeat(40);
+const UPDATED = '2026-12-12T09:00:00.000Z';
 
 const nothing: PullRequestEventsBefore = {
   number: null,
@@ -24,6 +27,8 @@ const open: PullRequestEventsAfter = {
   head_sha: HEAD,
   checks_state: 'pending',
   checksPending: true,
+  checksKey: 'first',
+  updatedAt: UPDATED,
   reviews: [],
 };
 
@@ -31,7 +36,11 @@ function check(state: PullRequestCheck['state']): PullRequestCheck {
   return { name: 'build', state, url: null };
 }
 
-function review(id: string, state: PullRequestReview['state']): PullRequestReview {
+function review(
+  id: string,
+  state: PullRequestReview['state'],
+  submittedAt = '2026-12-12T09:00:00.000Z',
+): PullRequestReview {
   return {
     id,
     source: 'host',
@@ -39,7 +48,7 @@ function review(id: string, state: PullRequestReview['state']): PullRequestRevie
     state,
     summary: '',
     commitSha: null,
-    submittedAt: '2026-12-12T09:00:00.000Z',
+    submittedAt,
   } as PullRequestReview;
 }
 
@@ -65,7 +74,7 @@ describe('pullRequestEvents', () => {
   it('shows a pull request linked open as opened and ready for review', () => {
     expect(kinds(nothing, open)).toEqual([
       'pull_request.opened:',
-      `pull_request.review_requested:${HEAD}`,
+      `pull_request.review_requested:${HEAD}:${UPDATED}`,
     ]);
     expect(kinds(nothing, { ...open, state: 'draft' })).toEqual(['pull_request.opened:']);
     expect(kinds(stored(open, [check('pending')]), open)).toEqual([]);
@@ -73,23 +82,35 @@ describe('pullRequestEvents', () => {
 
   it('shows a draft marked ready as a review request', () => {
     const draft = { ...open, state: 'draft' as const };
-    expect(kinds(stored(draft, []), open)).toEqual([`pull_request.review_requested:${HEAD}`]);
+    expect(kinds(stored(draft, []), open)).toEqual([
+      `pull_request.review_requested:${HEAD}:${UPDATED}`,
+    ]);
   });
 
   it('waits for every check of the head commit, then shows failed or passed once', () => {
     const failingEarly = { ...open, checks_state: 'failing' as const, checksPending: true };
     expect(kinds(stored(open, [check('pending')]), failingEarly)).toEqual([]);
     const failed = { ...open, checks_state: 'failing' as const, checksPending: false };
-    expect(kinds(stored(failingEarly, [check('pending')]), failed)).toEqual([`ci.failed:${HEAD}`]);
+    expect(kinds(stored(failingEarly, [check('pending')]), failed)).toEqual([
+      `ci.failed:${HEAD}:first`,
+    ]);
     // The same reading again (a resync, a redelivered webhook) shows nothing.
     expect(kinds(stored(failed, [check('failing')]), failed)).toEqual([]);
     // A rerun that passes on the same head commit.
-    const passed = { ...open, checks_state: 'passing' as const, checksPending: false };
-    expect(kinds(stored(failed, [check('failing')]), passed)).toEqual([`ci.passed:${HEAD}`]);
+    const passed = {
+      ...open,
+      checks_state: 'passing' as const,
+      checksPending: false,
+      checksKey: 'second',
+    };
+    expect(kinds(stored(failed, [check('failing')]), passed)).toEqual([`ci.passed:${HEAD}:second`]);
     expect(kinds(stored(passed, [check('passing')]), passed)).toEqual([]);
+    // Another rerun fails on the same head commit: another occurrence.
+    const again = { ...failed, checksKey: 'third' };
+    expect(kinds(stored(passed, [check('passing')]), again)).toEqual([`ci.failed:${HEAD}:third`]);
     // A push: the new head commit fails too.
     const pushed = { ...failed, head_sha: NEXT };
-    expect(kinds(stored(failed, [check('failing')]), pushed)).toEqual([`ci.failed:${NEXT}`]);
+    expect(kinds(stored(failed, [check('failing')]), pushed)).toEqual([`ci.failed:${NEXT}:first`]);
   });
 
   it('shows nothing about checks it did not read', () => {
@@ -113,13 +134,32 @@ describe('pullRequestEvents', () => {
     expect(pullRequestEvents(before, after)).toEqual([
       {
         kind: 'pull_request.changes_requested',
-        key: '3',
+        key: `3@${UPDATED}`,
         review: { id: '3', author: 'octocat' },
       },
     ]);
     const pending = stored({ ...open, reviews: [review('4', 'pending')] }, []);
     expect(kinds(pending, { ...open, reviews: [review('4', 'changes_requested')] })).toEqual([
-      'pull_request.changes_requested:4',
+      `pull_request.changes_requested:4@${UPDATED}`,
+    ]);
+  });
+
+  it('shows a reviewer who requests changes again, after an approval, as another event', () => {
+    // GitLab keeps one review per reviewer; each state is dated when first seen.
+    const first = review('9', 'changes_requested', '2026-12-12T09:00:00.000Z');
+    const approved = review('9', 'approved', '2026-12-12T10:00:00.000Z');
+    const second = review('9', 'changes_requested', '2026-12-12T11:00:00.000Z');
+    const keys = [
+      kinds(stored(open, []), { ...open, reviews: [first] }),
+      kinds(stored({ ...open, reviews: [first] }, []), { ...open, reviews: [approved] }),
+      kinds(stored({ ...open, reviews: [approved] }, []), { ...open, reviews: [second] }),
+      kinds(stored({ ...open, reviews: [second] }, []), { ...open, reviews: [second] }),
+    ];
+    expect(keys).toEqual([
+      ['pull_request.changes_requested:9@2026-12-12T09:00:00.000Z'],
+      [],
+      ['pull_request.changes_requested:9@2026-12-12T11:00:00.000Z'],
+      [],
     ]);
   });
 
@@ -131,11 +171,48 @@ describe('pullRequestEvents', () => {
     expect(kinds(stored(open, []), { ...open, state: 'closed' })).toEqual([]);
   });
 
+  it('names the checks of a reading, the same when read again and another after a rerun', () => {
+    const run = (id: string): CheckRun =>
+      ({
+        id,
+        name: 'build',
+        headSha: HEAD,
+        status: 'completed',
+        conclusion: 'failure',
+      }) as CheckRun;
+    const status: CombinedStatus = {
+      sha: HEAD,
+      state: 'failure',
+      statuses: [
+        {
+          context: 'ci/lint',
+          state: 'failure',
+          description: null,
+          targetUrl: null,
+          updatedAt: UPDATED,
+        },
+      ],
+    };
+    const key = checksOccurrence([run('1'), run('2')], status);
+    expect(checksOccurrence([run('2'), run('1')], status)).toBe(key);
+    expect(checksOccurrence([run('1'), run('3')], status)).not.toBe(key);
+    expect(
+      checksOccurrence([run('1'), run('2')], {
+        ...status,
+        statuses: status.statuses.map((item) => ({
+          ...item,
+          updatedAt: '2026-12-12T10:00:00.000Z',
+        })),
+      }),
+    ).not.toBe(key);
+    expect(checksOccurrence(null, null)).toMatch(/^[0-9a-f]{16}$/);
+  });
+
   it('compares another pull request with nothing', () => {
     const other = stored({ ...open, number: 6, state: 'merged' }, []);
     expect(kinds(other, open)).toEqual([
       'pull_request.opened:',
-      `pull_request.review_requested:${HEAD}`,
+      `pull_request.review_requested:${HEAD}:${UPDATED}`,
     ]);
   });
 });

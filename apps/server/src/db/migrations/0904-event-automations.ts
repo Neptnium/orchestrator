@@ -16,6 +16,8 @@ import { type Kysely, sql } from 'kysely';
  *   project and event id: inserting one twice does nothing, so a
  *   redelivered webhook or a resync never offers it again. Two projects on
  *   one repository each get the events of a pull request both follow.
+ *   `listeners` are the automations that listened when it was recorded:
+ *   only they get it, not one created while its delivery was queued.
  * - `automation_event_deliveries`: one receipt per automation and event, so
  *   an event never starts an automation twice.
  * - `automation_sessions`: the chain of each session an automation run
@@ -52,6 +54,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       id text not null,
       kind text not null,
       chain jsonb not null default '[]',
+      listeners jsonb not null,
       detail jsonb not null,
       created_at timestamptz not null default now(),
       primary key (project_id, id)

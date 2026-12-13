@@ -59,6 +59,7 @@ import {
   toPullRequestCopy,
   UnusablePullRequestError,
 } from './pull-request-mapping.js';
+import { checksOccurrence } from './pull-request-events.js';
 import { errorBackoffMs, syncPeriodMs, unservedRetryMs } from './pull-request-schedule.js';
 import type { PullRequestPart, PullRequestRow, PullRequestsTable } from './pull-request-tables.js';
 import {
@@ -1035,6 +1036,8 @@ export class PullRequestSyncService {
         head_sha: copy.head_sha,
         checks_state: copy.checks_state,
         checksPending: pr.checks.pending,
+        checksKey: checksOccurrence(snapshot.checkRuns, snapshot.status),
+        updatedAt: copy.host_updated_at.toISOString(),
         reviews: copy.reviews,
       },
       pull: { url: copy.url, title: copy.title, headRef: copy.head_ref, baseRef: copy.base_ref },

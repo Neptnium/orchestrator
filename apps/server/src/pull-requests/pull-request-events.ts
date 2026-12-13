@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   AutomationEventKind,
   ChecksState,
@@ -5,6 +6,7 @@ import type {
   PullRequestReview,
   PullRequestState,
 } from '@app/protocol';
+import type { CheckRun, CombinedStatus } from '../git-host/git-host-provider.js';
 
 /*
  * The automation events a reading of a session's pull request shows
@@ -42,6 +44,10 @@ export interface PullRequestEventsAfter {
   checks_state: ChecksState;
   /** Whether some check of the head commit has not finished; null when checks were not read. */
   checksPending: boolean | null;
+  /** Names the checks as read ({@link checksOccurrence}); null when checks were not read. */
+  checksKey: string | null;
+  /** Last change on the host (ISO 8601), or null. */
+  updatedAt: string | null;
   /** Its reviews. */
   reviews: readonly PullRequestReview[];
 }
@@ -51,13 +57,39 @@ export interface PullRequestEventSpec {
   /** Its kind. */
   kind: AutomationEventKind;
   /**
-   * What names it within the pull request: the head commit of CI and review
-   * requests, the review of a change request; empty for events a pull
+   * What names this occurrence within the pull request, the same at every
+   * reading of it: the head commit and the checks that ran of CI events, the
+   * head commit and the host's update time of a review request, the review
+   * and its submission time of a change request; empty for events a pull
    * request has once (opened, merged).
    */
   key: string;
   /** The review that requested changes, for `pull_request.changes_requested`. */
   review: { id: string; author: string | null } | null;
+}
+
+/**
+ * Names the checks of a head commit as read: a digest of the check runs'
+ * ids and of each commit status's context and report time.
+ *
+ * @remarks
+ * The same checks read again give the same name; a rerun (new check runs,
+ * a new pipeline's jobs, a status reported again) gives another, so the
+ * same head commit can fail, pass and fail again as three events.
+ *
+ * @param checkRuns - The check runs read, or null.
+ * @param status - The combined commit status read, or null.
+ * @returns 16 hexadecimal characters.
+ */
+export function checksOccurrence(
+  checkRuns: readonly CheckRun[] | null,
+  status: CombinedStatus | null,
+): string {
+  const parts = [
+    ...(checkRuns ?? []).map((run) => `run:${run.id}`),
+    ...(status?.statuses ?? []).map((item) => `status:${item.context}@${item.updatedAt}`),
+  ].sort();
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 }
 
 /**
@@ -69,7 +101,8 @@ export interface PullRequestEventSpec {
  * the head commit finished, and are shown again only for another head
  * commit or after the checks changed state on it (a rerun that passed).
  * `pull_request.changes_requested` is shown once per review that requests
- * changes.
+ * changes, and again when the same reviewer requests changes again (GitLab
+ * keeps one review per reviewer: a new request has a new first-seen time).
  *
  * @param before - The stored row.
  * @param after - The reading.
@@ -91,26 +124,26 @@ export function pullRequestEvents(
     const wasComplete = !before.checks.some((check) => check.state === 'pending');
     const settled = (state: ChecksState) =>
       sameHead && before.checks_state === state && wasComplete;
-    if (after.checks_state === 'failing' && !settled('failing')) event('ci.failed', head);
-    if (after.checks_state === 'passing' && !settled('passing')) event('ci.passed', head);
+    const checks = `${head}:${after.checksKey ?? ''}`;
+    if (after.checks_state === 'failing' && !settled('failing')) event('ci.failed', checks);
+    if (after.checks_state === 'passing' && !settled('passing')) event('ci.passed', checks);
   }
   const open = after.state === 'open' || after.state === 'draft';
   if (linked && open) event('pull_request.opened', '');
   if (after.state === 'open' && (linked || before.state === 'draft')) {
-    event('pull_request.review_requested', head);
+    event('pull_request.review_requested', `${head}:${after.updatedAt ?? ''}`);
   }
+  const occurrence = (review: PullRequestReview) => `${review.id}@${review.submittedAt ?? ''}`;
   const requested = new Set(
     linked
       ? []
-      : before.reviews
-          .filter((review) => review.state === 'changes_requested')
-          .map((review) => review.id),
+      : before.reviews.filter((review) => review.state === 'changes_requested').map(occurrence),
   );
   for (const review of after.reviews) {
-    if (review.state === 'changes_requested' && !requested.has(review.id)) {
+    if (review.state === 'changes_requested' && !requested.has(occurrence(review))) {
       events.push({
         kind: 'pull_request.changes_requested',
-        key: review.id,
+        key: occurrence(review),
         review: { id: review.id, author: review.author },
       });
     }

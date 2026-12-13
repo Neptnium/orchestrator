@@ -21,6 +21,7 @@ import {
 import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AutomationEventsService } from '../src/automations/automation-events.service.js';
+import { EMPTY_PROMPT_MESSAGE } from '../src/automations/automation-runs.service.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EventLogService } from '../src/events/event-log.service.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
@@ -267,6 +268,16 @@ async function manual(automationId: string): Promise<AutomationRun> {
   );
 }
 
+/** Writes the end of a session, as its stop job does. */
+async function stopSession(sessionId: string): Promise<void> {
+  await db.transaction().execute(async (tx) => {
+    await server.app.get(EventLogService).appendServerEvent(tx, sessionId, {
+      type: 'session.stopped',
+      payload: { reason: 'user' },
+    });
+  });
+}
+
 async function promptOf(run: AutomationRun): Promise<string> {
   const sessionId = run.sessionId ?? '';
   const row = await db
@@ -409,6 +420,10 @@ describe('event triggers', () => {
 
     build.conclusion = 'success';
     await syncNow(session.id);
+    // A rerun on the same head commit fails again: another occurrence.
+    fake.addCheckRun(widgets, pull.head.sha, { name: 'build', conclusion: 'failure' });
+    await syncNow(session.id);
+    await syncNow(session.id);
     fake.addReview(pull, { user: 'reviewer', state: 'CHANGES_REQUESTED', body: 'Please fix' });
     await syncNow(session.id);
     merge(pull);
@@ -422,6 +437,7 @@ describe('event triggers', () => {
       'pull_request.review_requested',
       'ci.failed',
       'ci.passed',
+      'ci.failed',
       'pull_request.changes_requested',
       'pull_request.merged',
     ]);
@@ -436,7 +452,7 @@ describe('event triggers', () => {
     }
     const failed = runs[2];
     expect(failed?.event).toMatchObject({ failingChecks: ['build'] });
-    expect(runs[4]?.event?.review).toMatchObject({ author: 'reviewer' });
+    expect(runs[5]?.event?.review).toMatchObject({ author: 'reviewer' });
     expect(new Set(runs.map((run) => run.event?.id)).size).toBe(runs.length);
 
     const started = await waitFor(async () => {
@@ -539,6 +555,80 @@ describe('event triggers', () => {
         ['session.finished', stopped.id, stopped.branch],
       ].sort(),
     );
+  });
+
+  it('fail a run whose prompt the event leaves empty, before creating a session', async () => {
+    const project = await newProject();
+    const automation = await createAutomation(
+      project.id,
+      { events: ['session.finished'] },
+      { prompt: '{{ pullRequest.url }}' },
+    );
+    const session = await createSession(project.id, 'no-pull-request');
+    await stopSession(session.id);
+    await quiesce();
+    expect(await eventRunsOf(automation.id)).toEqual([
+      expect.objectContaining({
+        status: 'failed',
+        reason: 'session_not_created',
+        message: EMPTY_PROMPT_MESSAGE,
+        sessionId: null,
+      }),
+    ]);
+  });
+
+  it('never run an event beside an active manual run, but beside other event runs', async () => {
+    const project = await newProject();
+    const automation = await createAutomation(project.id, {
+      events: ['session.finished'],
+      maxRunsPerHour: 20,
+    });
+    const run = await manual(automation.id);
+    await waitFor(async () => {
+      const found = (await runsOf(automation.id)).find((r) => r.id === run.id);
+      return found?.status === 'running' ? true : undefined;
+    }, 'the manual run to start');
+    await stopSession((await createSession(project.id, 'during-manual')).id);
+    await quiesce();
+    expect(await eventRunsOf(automation.id)).toEqual([
+      expect.objectContaining({ status: 'skipped', reason: 'previous_run_active' }),
+    ]);
+  });
+
+  it('offer an event only to the automations that listened when it was recorded', async () => {
+    const project = await newProject();
+    const listening = await createAutomation(project.id, { events: ['session.finished'] });
+    const session = await createSession(project.id, 'before-creation');
+    const later = randomUUID();
+    await db.transaction().execute(async (tx) => {
+      await server.app.get(EventLogService).appendServerEvent(tx, session.id, {
+        type: 'session.stopped',
+        payload: { reason: 'user' },
+      });
+      // Created after the event, before its delivery could run.
+      await tx
+        .insertInto('automations')
+        .values({
+          id: later,
+          project_id: project.id,
+          name: 'Created later',
+          prompt: 'Too late',
+          cron: null,
+          time_zone: null,
+          event_trigger: JSON.stringify({
+            events: ['session.finished'],
+            branchPattern: null,
+            providers: [],
+            maxRunsPerHour: 4,
+          }),
+          agent: JSON.stringify({ driver: 'fake' }),
+          enabled: true,
+        })
+        .execute();
+    });
+    await quiesce();
+    expect(await eventRunsOf(listening.id)).toHaveLength(1);
+    expect(await runsOf(later)).toEqual([]);
   });
 
   it('rest while their project is archived, as schedules do', async () => {
