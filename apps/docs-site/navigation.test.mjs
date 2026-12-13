@@ -17,6 +17,7 @@ test('all documentation source files are built and listed in the sidebar', async
   const sources = [
     'README.md',
     'ARCHITECTURE.md',
+    'CHANGELOG.md',
     'DECISIONS.md',
     ...globSync('docs/**/*.md', { cwd, exclude: ['docs/api/**'] }),
   ].sort();

@@ -13,6 +13,7 @@ const pagesPrefix = 'apps/docs-site/pages/';
 const rootPages = new Set([
   'README.md',
   'ARCHITECTURE.md',
+  'CHANGELOG.md',
   'DECISIONS.md',
   'CONTRIBUTING.md',
   'PROGRESS.md',
@@ -116,6 +117,7 @@ export default defineConfig({
           { text: 'Docker Compose', link: '/docs/install.html#docker-compose' },
           { text: 'Kubernetes with Helm', link: '/docs/install.html#kubernetes-with-helm' },
           { text: 'Releases', link: `${repository}/releases` },
+          { text: 'Changelog', link: '/CHANGELOG.html' },
         ],
       },
       {
@@ -150,8 +152,8 @@ export default defineConfig({
         text: 'Operate',
         collapsed: false,
         items: [
-          { text: 'Backups', link: '/operate.html#backups' },
-          { text: 'Upgrades', link: '/operate.html#upgrades' },
+          { text: 'Backups', link: '/docs/backup-recovery.html' },
+          { text: 'Upgrades', link: '/docs/upgrade.html' },
           { text: 'Observability', link: '/docs/observability.html' },
           { text: 'Scaling', link: '/operate.html#scaling' },
         ],
