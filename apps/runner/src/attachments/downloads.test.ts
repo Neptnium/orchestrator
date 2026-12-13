@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -111,6 +111,23 @@ describe('AttachmentDownloads', () => {
     expect(await readFile(file!.path, 'utf8')).toBe('original');
     expect(requested).toEqual([ref.id, ref.id]);
   });
+
+  // Root reads the file whatever its mode, so the case cannot happen there.
+  it.skipIf(process.getuid?.() === 0)(
+    'downloads again a staged file it can no longer read (review: unreadable cache)',
+    async () => {
+      const downloads = new AttachmentDownloads(url, 'token');
+      const ref = attachment('readable');
+      const signal = new AbortController().signal;
+      const [file] = await downloads.prepare(randomUUID(), sessionDir, [ref], signal);
+      // Same size, no read permission: an agent ran chmod on the linked file.
+      await chmod(file!.path, 0o000);
+      const [again] = await downloads.prepare(randomUUID(), sessionDir, [ref], signal);
+      expect(again?.path).toBe(file!.path);
+      expect(await readFile(file!.path, 'utf8')).toBe('readable');
+      expect(requested).toEqual([ref.id, ref.id]);
+    },
+  );
 
   it('keeps every file of a prompt larger than the bound', async () => {
     const downloads = new AttachmentDownloads(url, 'token', { maxStagedBytes: 6 });
