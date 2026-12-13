@@ -16,8 +16,10 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
   const dropped = randomUUID();
   const erased = randomUUID();
   const owner = randomUUID();
+  const droppedOwner = randomUUID();
   const upgraded = randomUUID();
   const detached = randomUUID();
+  const discardedErasureDeadline = new Date('2026-12-20T12:00:00Z');
   const project = randomUUID();
   const sandbox = randomUUID();
   const session = randomUUID();
@@ -28,6 +30,7 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
   const retainedExport = randomUUID();
   const discardedExport = randomUUID();
   const personalExport = randomUUID();
+  const keptSamlProviders = [randomUUID(), randomUUID()].sort();
   const webhook = randomUUID();
   const issuance = randomUUID();
   try {
@@ -46,11 +49,12 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
         (${kept}, 'Oldest', 'oldest', false, now() - interval '1 day', '{"maxApprovalMode":"approve_for_me"}',
          '{"sessions":30}', now()),
         (${dropped}, 'Newer', 'newer', true, now(), '{"requireRestrictedEgress":true}',
-         '{"sessions":7}', now())
+         '{"sessions":7}', ${discardedErasureDeadline})
     `.execute(db);
     await sql`
       insert into users (id, email, current_organization_id) values
         (${owner}, 'owner@example.test', ${kept}),
+        (${droppedOwner}, 'other-owner@example.test', ${dropped}),
         (${upgraded}, 'admin@example.test', ${dropped}),
         (${detached}, 'detached@example.test', null)
     `.execute(db);
@@ -61,6 +65,7 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
         { organization_id: kept, user_id: upgraded, role: 'viewer' },
         { organization_id: dropped, user_id: upgraded, role: 'admin' },
         { organization_id: dropped, user_id: owner, role: 'member' },
+        { organization_id: dropped, user_id: droppedOwner, role: 'owner' },
       ])
       .execute();
     await db
@@ -144,6 +149,26 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
       )
     `.execute(db);
     await sql`insert into fixture_organization_settings values (${kept}), (${dropped})`.execute(db);
+    await db
+      .insertInto('saml_providers')
+      .values(
+        [
+          ...keptSamlProviders.map((id) => ({ id, organization_id: kept })),
+          { id: randomUUID(), organization_id: dropped },
+          { id: randomUUID(), organization_id: null },
+        ].map((provider) => ({
+          ...provider,
+          slug: provider.id,
+          display_name: 'Fixture provider',
+          issuer: 'https://identity.example.test',
+          entry_point: 'https://identity.example.test/saml',
+          certificates: [],
+          allowed_domains: [],
+          email_attribute: 'email',
+          revision: randomUUID(),
+        })),
+      )
+      .execute();
     await sql`insert into organization_secrets (organization_id, name, value_length, reference) values
       (${kept}, 'SHARED', 0, '{"provider":"vault","path":"survivor","key":"field"}'),
       (${dropped}, 'SHARED', 0, '{"provider":"vault","path":"original","key":"field"}')`.execute(
@@ -237,6 +262,7 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
     ).toEqual(
       expect.arrayContaining([
         { organization_id: kept, user_id: owner, role: 'owner' },
+        { organization_id: kept, user_id: droppedOwner, role: 'owner' },
         { organization_id: kept, user_id: upgraded, role: 'admin' },
         { organization_id: kept, user_id: detached, role: 'member' },
       ]),
@@ -442,6 +468,7 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
         fixture_organization_settings: 1,
         organization_secrets: 1,
         repository_grants: 1,
+        saml_providers: 1,
       },
       discardedRepositoryGrantBackfills: 1,
       removedSecretReferences: [
@@ -449,7 +476,14 @@ it('keeps the oldest organization, preserves project data, and enforces membersh
         { projectId: project, name: 'SHARED' },
       ],
       clearedDeletionDeadline: true,
+      discardedErasureDeadlines: [
+        { organizationId: dropped, deadline: discardedErasureDeadline.toISOString() },
+      ],
     });
+    expect(warning).toHaveBeenCalledWith(
+      'Single organization migration expands scoped SAML sign-in access',
+      { organizationId: kept, providerIds: keptSamlProviders, addedMemberCount: 2 },
+    );
 
     await expect(
       db

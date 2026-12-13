@@ -72,6 +72,32 @@ export async function up(db: Db): Promise<void> {
 }
 
 async function consolidate(db: Db, id: string): Promise<void> {
+  const scopedProviders = await db
+    .selectFrom('saml_providers')
+    .select('id')
+    .where('organization_id', '=', id)
+    .where((eb) => eb.exists(eb.selectFrom('organizations').select('id').where('id', '!=', id)))
+    .orderBy('id')
+    .execute();
+  const addedMembers =
+    scopedProviders.length === 0
+      ? undefined
+      : await db
+          .selectFrom('users')
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom('organization_members')
+                  .select('user_id')
+                  .where('organization_id', '=', id)
+                  .whereRef('user_id', '=', 'users.id'),
+              ),
+            ),
+          )
+          .executeTakeFirstOrThrow();
+
   await sql`
     insert into organization_members (organization_id, user_id, role, created_at)
     select ${sql.lit(id)}, users.id,
@@ -131,10 +157,17 @@ async function consolidate(db: Db, id: string): Promise<void> {
   const organizations = await db
     .deleteFrom('organizations')
     .where('id', '!=', id)
-    .returning('id')
+    .returning(['id', 'delete_at'])
     .execute();
   await db.updateTable('organizations').set({ is_default: true }).where('id', '=', id).execute();
 
+  if (addedMembers !== undefined) {
+    console.warn('Single organization migration expands scoped SAML sign-in access', {
+      organizationId: id,
+      providerIds: scopedProviders.map((provider) => provider.id),
+      addedMemberCount: Number(addedMembers.count),
+    });
+  }
   if (organizations.length > 0 || clearedDeletion !== undefined) {
     console.warn('Single organization migration discarded configuration', {
       keptOrganizationId: id,
@@ -143,6 +176,9 @@ async function consolidate(db: Db, id: string): Promise<void> {
       discardedRepositoryGrantBackfills: Number(backfill.numDeletedRows),
       removedSecretReferences,
       clearedDeletionDeadline: clearedDeletion !== undefined,
+      discardedErasureDeadlines: organizations.flatMap(({ id: organizationId, delete_at }) =>
+        delete_at === null ? [] : [{ organizationId, deadline: delete_at.toISOString() }],
+      ),
     });
   }
 }

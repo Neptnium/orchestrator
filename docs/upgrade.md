@@ -65,6 +65,14 @@ server consolidates organizations during startup. To recover the previous
 organization data, restore the backup with the previous release as described
 in [Downgrade and recovery](#downgrade-and-recovery).
 
+Before merging several organizations, review the SAML providers scoped to
+the oldest organization. After consolidation, a retained scoped provider can
+link and sign in any enabled account other than an instance administrator,
+including owners from the other organizations. SAML domain allowlists apply
+to new account provisioning. Remove any scoped provider you would only trust
+to authenticate members of the original organization. The migration logs the
+IDs of the retained scoped providers and the number of newly enrolled accounts.
+
 - The oldest organization survives. If creation times match, the lowest UUID
   wins. Projects and their data move with their existing IDs. Each account
   keeps its highest organization role, and accounts without a membership
@@ -75,11 +83,12 @@ in [Downgrade and recovery](#downgrade-and-recovery).
 - The migration discards organization-level configuration from the other
   organizations, including invitations, SSO and SCIM configuration,
   organization tokens, repository grants, webhooks, shared variables, exports,
-  and organization and member budget limits. The startup
-  log lists the surviving organization ID, discarded organization IDs, and
-  affected row counts. Recreate any configuration you still need in the
-  surviving organization. Personal access tokens and project webhooks stay
-  attached to their account or project.
+  and organization and member budget limits. The startup log lists the
+  surviving organization ID, the IDs and affected row counts of discarded
+  organizations, and any scheduled erasure deadlines for those organizations.
+  Recreate any configuration you still need in the surviving organization.
+  Personal access tokens and project webhooks stay attached to their account
+  or project.
 - Review the startup log for project IDs and variable names whose secret
   references were removed. External references use an organization-specific
   provider namespace. Moved projects get unset entries for those references
