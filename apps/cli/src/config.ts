@@ -27,7 +27,7 @@ export function configDirectory(env: NodeJS.ProcessEnv): string {
 const filename = 'credentials.json';
 
 /**
- * Reads CLI credentials, using each environment override when provided.
+ * Reads CLI credentials, keeping saved tokens tied to their server URL.
  * @param env - CLI environment.
  * @returns The effective server URL and token, or any provided subset.
  */
@@ -54,7 +54,10 @@ export async function readCredentials(env: NodeJS.ProcessEnv): Promise<Partial<C
       ) {
         throw new Error('Invalid credentials file');
       }
-      return { url: env.ORCH_URL ?? value.url, token: env.ORCH_TOKEN ?? value.token };
+      if (env.ORCH_URL !== undefined && env.ORCH_URL !== value.url) {
+        return { url: env.ORCH_URL };
+      }
+      return { url: value.url, token: env.ORCH_TOKEN ?? value.token };
     } finally {
       await file.close();
     }

@@ -184,13 +184,14 @@ it('logs in, stores credentials at mode 0600, applies environment overrides and 
 it('prefers the explicit login URL to ORCH_URL and uses the environment as a fallback', async () => {
   const url = await serve({ json: me });
   const fallback = await serve({ json: { ...me, email: 'fallback@example.com' } });
-  const env = { ORCH_URL: fallback };
+  const env = { ORCH_URL: fallback, ORCH_TOKEN: 'fallback-credential' };
 
   expect(await invoke(['login', url], env)).toEqual({
     exit: 0,
     stdout: 'cli@example.com\n',
     stderr: '',
   });
+  expect(requests).toEqual([request('GET', '/api/auth/me')]);
   const file = join(temp, APP_SLUG, 'credentials.json');
   expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ url, token });
   expect(await invoke(['login'], env)).toEqual({
@@ -198,6 +199,20 @@ it('prefers the explicit login URL to ORCH_URL and uses the environment as a fal
     stdout: 'fallback@example.com\n',
     stderr: '',
   });
+  expect(requests.at(-1)?.authorization).toBe(`Bearer ${env.ORCH_TOKEN}`);
+});
+
+it('keeps the saved login token on its own server when only ORCH_URL is set', async () => {
+  const url = await serve({ json: me }, { json: me });
+  const alternate = await serve({ json: { ...me, email: 'alternate@example.com' } });
+
+  expect((await invoke(['login', url])).exit).toBe(0);
+  expect((await invoke(['whoami'], { ORCH_URL: url })).exit).toBe(0);
+  expect(await invoke(['whoami'], { ORCH_URL: alternate })).toMatchObject({
+    exit: 3,
+    stdout: '',
+  });
+  expect(requests).toEqual([request('GET', '/api/auth/me'), request('GET', '/api/auth/me')]);
 });
 
 it('rejects expired login without replacing saved credentials and reports HTTP errors', async () => {

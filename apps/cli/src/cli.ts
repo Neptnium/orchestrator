@@ -233,7 +233,9 @@ export async function runCli(args: string[], context: CliContext): Promise<numbe
     if (command === 'login') {
       const url = first || env.ORCH_URL;
       if (!url) throw new UsageError('Provide the server URL as an argument or set ORCH_URL.');
-      token = env.ORCH_TOKEN ?? (await context.readToken());
+      const environmentToken =
+        env.ORCH_URL === undefined || env.ORCH_URL === url ? env.ORCH_TOKEN : undefined;
+      token = environmentToken ?? (await context.readToken());
       const me = await new ApiClient({ url, token }).whoami(signal);
       await saveCredentials(env, { url, token });
       await output(me, me.email);
