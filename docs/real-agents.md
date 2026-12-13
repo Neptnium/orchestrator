@@ -3,11 +3,11 @@
 Sessions choose a driver when they are created (`driver` in
 `POST /api/sessions`, or the "Agent" select in the web app):
 
-| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                                                                                              |
-| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                                    |
-| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | the owner's Anthropic API key through the model gateway; else the Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, in the server environment, fetched by the runner at agent start |
-| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | the owner's OpenAI API key through the model gateway; else ChatGPT subscription, device-code login inside the sandbox                                                                   |
+| Driver           | Agent                                                           | Protocol                                              | Credential                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fake` (default) | scripted demo                                                   | none                                                  | none                                                                                                                                                                           |
+| `claude-code`    | Claude Code via `@agentclientprotocol/claude-agent-acp` 0.117.0 | ACP v1 over stdio (`@agentclientprotocol/sdk` 2.14.0) | an Anthropic API key through the model gateway; else the Claude subscription token, `CLAUDE_CODE_OAUTH_TOKEN`, in the server environment, fetched by the runner at agent start |
+| `codex`          | OpenAI Codex CLI 0.176.0                                        | `codex app-server` (JSON-RPC over stdio, v2 methods)  | an OpenAI API key through the model gateway; else ChatGPT subscription, device-code login inside the sandbox                                                                   |
 
 Real drivers run in the **agents image** (`images/sandbox/Dockerfile`, target
 `agents`, tag `orch-sandbox-agents:local`), which adds both CLIs at pinned
@@ -226,30 +226,23 @@ An approval for a different thread or turn is cancelled.
 
 ## API keys through the model gateway
 
-A session whose owner has an API key for its driver's API (Anthropic for
-Claude Code, OpenAI for Codex) does not get a credential: its agent gets the
-URL of the server's model gateway and a short-lived token, and the server
-relays its model requests to the vendor with the key (docs/protocol.md,
-"Model gateway"). The key never enters the sandbox, so the agent and the
-commands it runs cannot read it, unlike a subscription token (SEC-01).
+A session whose agent account is an API key (Anthropic for Claude Code,
+OpenAI for Codex) does not get a credential: its agent gets the URL of the
+server's model gateway and a short-lived token, and the server relays its
+model requests to the vendor with the key (docs/protocol.md, "Model
+gateway"). The key never enters the sandbox, so the agent and the commands
+it runs cannot read it, unlike a subscription token (SEC-01).
 
-1. Set `ORCH_ENVIRONMENT_KEY` in the secrets file (keys are sealed with it,
-   as project environment values are; see `deploy/compose/.env.example`).
-2. As the admin, store a key for a user (the agent accounts page will
-   replace this, one set of keys per user). For example, with your login
-   cookie:
-
-   ```sh
-   curl -X PUT http://localhost:3000/api/admin/users/<user id>/model-api-keys/anthropic      -H 'content-type: application/json' -H "cookie: <session cookie>"      -d '{"apiKey": "<the Anthropic API key>"}'
-   ```
-
-   `openai` stores an OpenAI key; `GET .../model-api-keys` lists which keys a
-   user has (never their values); `DELETE .../model-api-keys/<api>` removes
-   one. The user's own id is in `GET /api/auth/me`.
-
-3. Rebuild the agents image from the same version as the server (its runner
+1. Put the key in the secrets file the server loads (`.env.secrets`, see
+   `deploy/compose/.env.example`): `ANTHROPIC_API_KEY=...` for Claude Code,
+   `OPENAI_API_KEY=...` for Codex. Today such a key serves every user and
+   takes precedence over `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code; the
+   agent accounts page (Q2) will store keys per user, through the same
+   `AgentCredentialProvider.apiKeyFor`.
+2. Rebuild the agents image from the same version as the server (its runner
    must announce `model_gateway`; an older one makes such a session fail
-   with a reason that says so), and start a session as usual.
+   with a reason that says so), restart the server, and start a session as
+   usual.
 
 What the agent process gets:
 
@@ -267,13 +260,14 @@ sandbox's address, and revoked when the session stops or ends, the sandbox
 stops, crashes or is provisioned again, or the runner restarts the agent (a
 new token replaces it). It also expires after
 `ORCH_MODEL_GATEWAY_TOKEN_IDLE_SECONDS` (24 hours) without a request: a
-session left idle longer fails its next model request; restart it. Removing a
-user's key stops their sessions' model requests (`key_not_configured`).
+session left idle longer fails its next model request; restart it. When the key
+goes away (or the account becomes a subscription), the next model request of
+its sessions is refused (`key_not_configured`).
 
 Each request is recorded with the tokens the vendor reported
 (`usage_model_requests`), for budgets. Subscriptions never go through the
 gateway: Anthropic's terms forbid relaying Claude.ai credentials (see "Terms
-of use"), so a session whose owner has no API key keeps today's delivery.
+of use"), so a session without an API key keeps today's delivery.
 
 ## What was verified tonight against the real Claude Code
 

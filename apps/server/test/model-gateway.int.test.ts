@@ -1,4 +1,5 @@
-// The model gateway (E3): a session whose owner has an API key gets a
+// The model gateway (E3): a session whose agent account is an API key
+// (AgentCredentialProvider.apiKeyFor; here the server's environment) gets a
 // short-lived gateway token instead of a credential; the server relays its
 // agent's model requests to the vendor (a fake here, never a real API) with
 // the key, streaming the answer as it comes, and records the tokens used.
@@ -12,10 +13,6 @@ import {
   type AgentCredentialPayload,
   AgentCredentialPayloadSchema,
   AgentCredentialResponseSchema,
-  adminModelApiKeyPath,
-  adminModelApiKeysPath,
-  ModelApiKeyErrorSchema,
-  ModelApiKeyListSchema,
   ModelGatewayAnthropicErrorSchema,
   ModelGatewayOpenAiErrorSchema,
   type SessionDetail,
@@ -23,9 +20,9 @@ import {
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ModelGatewayService } from '../src/model-gateway/model-gateway.service.js';
-import { STALE_RUNNER_FOR_GATEWAY } from '../src/model-gateway/model-gateway-credential-provider.js';
+import { STALE_RUNNER_FOR_GATEWAY } from '../src/agent-credentials/agent-credentials.service.js';
 import { anthropicStream, FakeModelApi, openAiStream } from './fake-model-api.js';
-import { type ApiClient, FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
+import { waitFor, waitForSandboxStart } from './harness.js';
 import { openAgentCredential } from './open-agent-credential.js';
 import {
   attach,
@@ -44,7 +41,6 @@ const CAPABILITIES = ['agent_credential.fetch', 'model_gateway'];
 const ANTHROPIC_KEY = `dummy-anthropic-key-${randomUUID()}`;
 const OPENAI_KEY = `dummy-openai-key-${randomUUID()}`;
 const SUBSCRIPTION = `dummy-claude-token-${randomUUID()}`;
-const ENVIRONMENT_KEY = randomBytes(32).toString('base64');
 
 /** Everything the server writes to stdout and stderr. */
 const output: string[] = [];
@@ -67,7 +63,8 @@ beforeAll(async () => {
   test = await startSettingsServer({
     CLAUDE_CODE_OAUTH_TOKEN: SUBSCRIPTION,
     ORCH_SANDBOX_AGENTS_IMAGE: 'agents-image:test',
-    ORCH_ENVIRONMENT_KEY: ENVIRONMENT_KEY,
+    ANTHROPIC_API_KEY: ANTHROPIC_KEY,
+    OPENAI_API_KEY: OPENAI_KEY,
     ORCH_MODEL_GATEWAY_ANTHROPIC_URL: fake.url,
     ORCH_MODEL_GATEWAY_OPENAI_URL: `${fake.url}/`,
     ORCH_LOG_LEVEL: 'debug',
@@ -97,13 +94,24 @@ afterAll(async () => {
   for (const line of gatewayLines) expect(line).not.toContain('[redacted]');
 });
 
-/** Stores a key for a user through the admin route. */
-async function putKey(api: 'anthropic' | 'openai', value: string, userId = adminId): Promise<void> {
-  const response = await test.api.request('PUT', adminModelApiKeyPath(userId, api), {
-    apiKey: value,
-  });
-  expect(response.status).toBe(200);
-  expect(await response.text()).not.toContain(value);
+/**
+ * Runs `body` with the server's API key of one vendor removed, as when an
+ * agent account changes: the provider reads the configuration it was given
+ * at each call.
+ */
+async function withoutKey(
+  vendor: 'anthropic' | 'openai',
+  body: () => Promise<void>,
+): Promise<void> {
+  const credentials = test.config.agentCredentials;
+  const field = vendor === 'anthropic' ? 'anthropicApiKey' : 'openaiApiKey';
+  const saved = credentials[field];
+  credentials[field] = null;
+  try {
+    await body();
+  } finally {
+    credentials[field] = saved;
+  }
 }
 
 /**
@@ -158,16 +166,6 @@ async function gatewaySession(
   expect(variable?.name).toBe(driver === 'claude-code' ? 'ANTHROPIC_AUTH_TOKEN' : 'OPENAI_API_KEY');
   expect(variable?.value).toMatch(/^mgw_[A-Za-z0-9_-]{43}$/);
   return { session, token: variable?.value ?? '' };
-}
-
-/** Connects a runner to a session of another user and waits for its attach command. */
-async function attachAs(api: ApiClient, session: SessionDetail): Promise<void> {
-  const sandboxId = session.sandboxId ?? '';
-  await waitForSandboxStart(api, session.id);
-  const runner = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
-  test.cleanups.push(() => runner.close());
-  await runner.connect([], CAPABILITIES);
-  await runner.nextCommand('session.attach');
 }
 
 /** Sends a request to the gateway as an agent CLI does. */
@@ -244,89 +242,28 @@ async function databaseHolds(value: string): Promise<boolean> {
   return false;
 }
 
-describe('API keys (admin)', () => {
-  it('stores keys write-only, for an admin only', async () => {
-    const empty = ModelApiKeyListSchema.parse(
-      await test.api.json('GET', adminModelApiKeysPath(adminId)),
-    );
-    expect(empty).toEqual({ userId: adminId, keys: [] });
-
-    await putKey('anthropic', ANTHROPIC_KEY);
-    await putKey('openai', OPENAI_KEY);
-    const listed = await test.api.request('GET', adminModelApiKeysPath(adminId));
-    expect(listed.headers.get('cache-control')).toBe('no-store');
-    const text = await listed.text();
-    expect(text).not.toContain(ANTHROPIC_KEY);
-    expect(text).not.toContain(OPENAI_KEY);
-    expect(ModelApiKeyListSchema.parse(JSON.parse(text)).keys.map(({ api }) => api)).toEqual([
-      'anthropic',
-      'openai',
-    ]);
-    // Sealed at rest: no row holds a key in clear.
-    expect(await databaseHolds(ANTHROPIC_KEY)).toBe(false);
-    expect(await databaseHolds(OPENAI_KEY)).toBe(false);
-
-    const refusal = async (response: Response, status: number, code: string): Promise<void> => {
-      expect(response.status).toBe(status);
-      expect(ModelApiKeyErrorSchema.parse(await response.json()).code).toBe(code);
-    };
-    await refusal(
-      await test.other.request('GET', adminModelApiKeysPath(adminId)),
-      403,
-      'admin_required',
-    );
-    await refusal(
-      await test.other.request('PUT', adminModelApiKeyPath(adminId, 'anthropic'), {
-        apiKey: 'dummy-other-key',
-      }),
-      403,
-      'admin_required',
-    );
-    await refusal(
-      await test.api.request('GET', adminModelApiKeysPath(randomUUID())),
-      404,
-      'not_found',
-    );
-    await refusal(
-      await test.api.request('PUT', `${adminModelApiKeysPath(adminId)}/mistral`, {
-        apiKey: 'dummy-key-123',
-      }),
-      400,
-      'invalid_request',
-    );
-    await refusal(
-      await test.api.request('PUT', adminModelApiKeyPath(adminId, 'anthropic'), {
-        apiKey: 'short',
-      }),
-      400,
-      'invalid_request',
-    );
-    await refusal(
-      await test.api.request('DELETE', adminModelApiKeyPath(randomUUID(), 'openai')),
-      404,
-      'not_found',
-    );
-  });
-});
-
 describe('which sessions use the gateway', () => {
-  it('gives a gateway token to a session whose owner has a key, and keeps subscriptions out of it', async () => {
+  it('gives a gateway token to a session with an API key, and keeps subscriptions out of it', async () => {
     const { session } = await gatewaySession('claude-code');
     // The container and the attach command never held a key or the subscription.
     const spec = JSON.stringify(test.provider.specs.get(session.sandboxId ?? ''));
     for (const secret of [ANTHROPIC_KEY, OPENAI_KEY, SUBSCRIPTION])
       expect(spec).not.toContain(secret);
 
-    // Another user without keys: the subscription token as before, for
-    // Claude Code; nothing for Codex (it logs in inside its sandbox).
-    const claude = await createSession(test.other, { driver: 'claude-code' });
-    await attachAs(test.other, claude);
-    expect(await credentialOf(claude)).toEqual({
-      variables: [{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SUBSCRIPTION }],
+    // Without an API key: the subscription token as before, for Claude
+    // Code; nothing for Codex (it logs in inside its sandbox).
+    await withoutKey('anthropic', async () => {
+      const claude = await createSession(test.api, { driver: 'claude-code' });
+      await attach(test, claude, CAPABILITIES);
+      expect(await credentialOf(claude)).toEqual({
+        variables: [{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SUBSCRIPTION }],
+      });
     });
-    const codex = await createSession(test.other, { driver: 'codex' });
-    await attachAs(test.other, codex);
-    expect(await credentialOf(codex)).toBeNull();
+    await withoutKey('openai', async () => {
+      const codex = await createSession(test.api, { driver: 'codex' });
+      await attach(test, codex, CAPABILITIES);
+      expect(await credentialOf(codex)).toBeNull();
+    });
   });
 
   it('fails rather than hand a gateway token to a runner that would send it to the vendor', async () => {
@@ -404,6 +341,7 @@ describe('relaying', () => {
     const [row] = await usageOf(session.id, 1);
     expect(row).toMatchObject({
       user_id: adminId,
+      account_id: null,
       api: 'anthropic',
       operation: 'messages',
       model: 'claude-test-hold',
@@ -632,18 +570,14 @@ describe('tokens', () => {
 
   it('stops answering once the key is removed', async () => {
     const { token } = await gatewaySession('claude-code');
-    expect(
-      (await test.api.request('DELETE', adminModelApiKeyPath(adminId, 'anthropic'))).status,
-    ).toBe(204);
-    try {
+    // The key is read at each request: the account changed, the next one is refused.
+    await withoutKey('anthropic', async () => {
       await anthropicRefusal(
         await gateway('/anthropic/v1/messages', token, { model: 'json' }),
         409,
         'key_not_configured',
       );
-    } finally {
-      await putKey('anthropic', ANTHROPIC_KEY);
-    }
+    });
     expect((await gateway('/anthropic/v1/messages', token, { model: 'json' })).status).toBe(200);
   });
 });
@@ -740,6 +674,7 @@ describe('retention and secrecy', () => {
       .values({
         user_id: adminId,
         session_id: session.id,
+        account_id: null,
         api: 'anthropic',
         operation: 'messages',
         model: null,

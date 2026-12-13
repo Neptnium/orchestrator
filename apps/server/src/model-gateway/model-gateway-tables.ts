@@ -2,24 +2,6 @@ import type { ModelGatewayApi } from '@app/protocol';
 import type { GeneratedTimestamp, NullableTimestamp, Timestamp } from '../db/schema.js';
 
 /**
- * Table `model_api_keys`: one user's API key for one vendor API, sealed
- * (`environment-cipher.ts`, purpose `model_api_keys`, additional data
- * `<user id>\0<api>`). Never read back in clear except to relay a request.
- */
-export interface ModelApiKeysTable {
-  /** The key's owner. */
-  user_id: string;
-  /** The vendor API. */
-  api: ModelGatewayApi;
-  /** The sealed envelope. */
-  sealed: Buffer;
-  /** Id of the server key that sealed it. */
-  key_id: string;
-  created_at: GeneratedTimestamp;
-  updated_at: GeneratedTimestamp;
-}
-
-/**
  * Table `model_gateway_tokens`: every gateway token issued, by hash. The
  * token itself only exists in the agent process's environment.
  */

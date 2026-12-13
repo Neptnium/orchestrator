@@ -1,6 +1,8 @@
 import { BlockList, isIP } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  type AgentDriverId,
+  AgentDriverIdSchema,
   MODEL_GATEWAY_TOKEN_PREFIX,
   type ModelGatewayApi,
   ModelGatewayTokenSchema,
@@ -35,6 +37,8 @@ export interface ModelGatewayAccess {
   sessionId: string;
   /** The session's owner, whose API key the request uses. */
   userId: string;
+  /** The session's driver, which says whose key (`AgentCredentialProvider.apiKeyFor`). */
+  driver: AgentDriverId;
   /** The vendor API. */
   api: ModelGatewayApi;
   /** The session's sandbox. */
@@ -120,9 +124,11 @@ export class ModelGatewayTokensService {
     }
     const tokenHash = hashToken(token);
     const row = await validTokens(this.db, [tokenHash])
-      .select(['t.peer_address', 's.owner_id', 't.session_id', 't.api', 't.sandbox_id'])
+      .select(['t.peer_address', 's.owner_id', 's.driver', 't.session_id', 't.api', 't.sandbox_id'])
       .executeTakeFirst();
     if (row?.api !== api || !samePeer(row.peer_address, remoteAddress)) return null;
+    const driver = AgentDriverIdSchema.safeParse(row.driver);
+    if (!driver.success) return null;
     // At most one write a minute per token.
     await this.db
       .updateTable('model_gateway_tokens')
@@ -139,6 +145,7 @@ export class ModelGatewayTokensService {
       tokenHash,
       sessionId: row.session_id,
       userId: row.owner_id,
+      driver: driver.data,
       api: row.api,
       sandboxId: row.sandbox_id,
     };

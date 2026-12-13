@@ -27,13 +27,17 @@ import {
   type ModelGatewayOutcome,
   type ModelGatewayRoute,
 } from '@app/protocol';
+import {
+  AGENT_CREDENTIAL_PROVIDER,
+  type AgentApiKey,
+  type AgentCredentialProvider,
+} from '../agent-credentials/agent-credential-provider.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE, type Db } from '../db/database.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { pruneModelRequests, recordModelRequest } from '../usage/usage-model-requests.js';
-import { ModelApiKeysService } from './model-api-keys.service.js';
 import {
   type ModelGatewayAccess,
   ModelGatewayTokensService,
@@ -47,7 +51,7 @@ const MESSAGES: Readonly<Record<ModelGatewayErrorCode, string>> = {
   payload_too_large: 'The request body is too large',
   request_timeout: 'The request body did not arrive in time',
   too_many_requests: 'Too many model requests in flight for this session',
-  key_not_configured: 'No API key is configured for this API; ask an admin to set one',
+  key_not_configured: "The session's agent account has no API key for this API any more",
   upstream_unavailable: 'The model API could not be reached',
   upstream_timeout: 'The model API did not answer in time',
   internal: 'The model gateway failed',
@@ -170,7 +174,7 @@ export class ModelGatewayService implements OnModuleDestroy {
     @Inject(DATABASE) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(ModelGatewayTokensService) private readonly tokens: ModelGatewayTokensService,
-    @Inject(ModelApiKeysService) private readonly keys: ModelApiKeysService,
+    @Inject(AGENT_CREDENTIAL_PROVIDER) private readonly credentials: AgentCredentialProvider,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(LOGGER) logger: JsonLogger,
@@ -294,15 +298,20 @@ export class ModelGatewayService implements OnModuleDestroy {
       refuse(req, res, shape, 'payload_too_large');
       return;
     }
-    let apiKey: string | null;
+    let apiKey: AgentApiKey | null;
     try {
-      apiKey = await this.keys.open(access.userId, route.api);
+      apiKey = await this.credentials.apiKeyFor({
+        sessionId: access.sessionId,
+        driver: access.driver,
+      });
     } catch (error) {
       this.logger.error('model gateway key lookup failed', { error: errorText(error) });
       refuse(req, res, shape, 'internal');
       return;
     }
-    if (apiKey === null) {
+    // Read at each request: a key changed, removed or turned into a
+    // subscription takes effect at once.
+    if (apiKey?.vendor !== route.api) {
       refuse(req, res, shape, 'key_not_configured');
       return;
     }
@@ -318,7 +327,7 @@ export class ModelGatewayService implements OnModuleDestroy {
    * @param route - The route.
    * @param search - The query string, relayed as it is.
    * @param access - What the token allows.
-   * @param apiKey - The owner's API key.
+   * @param apiKey - The owner's API key, and its account.
    * @param startedAt - When the request arrived.
    */
   private async relay(
@@ -327,7 +336,7 @@ export class ModelGatewayService implements OnModuleDestroy {
     route: ModelGatewayRoute,
     search: string,
     access: ModelGatewayAccess,
-    apiKey: string,
+    apiKey: AgentApiKey,
     startedAt: Date,
   ): Promise<void> {
     // Checked and taken with no `await` in between, so the limit is exact.
@@ -393,7 +402,7 @@ export class ModelGatewayService implements OnModuleDestroy {
       const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
       const upstream = send(target, {
         method: route.method,
-        headers: upstreamHeaders(req.headers, route.api, apiKey),
+        headers: upstreamHeaders(req.headers, route.api, apiKey.value),
         signal: controller.signal,
       });
       upstream.on('error', ignore);
@@ -480,7 +489,7 @@ export class ModelGatewayService implements OnModuleDestroy {
         outcome = 'cancelled';
       }
       const usage = observer?.finish() ?? null;
-      await this.record(access, route, status, outcome, usage, startedAt, reason);
+      await this.record(access, apiKey.accountId, route, status, outcome, usage, startedAt, reason);
     }
   }
 
@@ -488,6 +497,7 @@ export class ModelGatewayService implements OnModuleDestroy {
    * Records and logs a relayed request; never throws.
    *
    * @param access - What the token allowed.
+   * @param accountId - The agent account of the key; null for the server's environment.
    * @param route - The route.
    * @param status - The vendor's status, or null when it never answered.
    * @param outcome - How the request ended.
@@ -497,6 +507,7 @@ export class ModelGatewayService implements OnModuleDestroy {
    */
   private async record(
     access: ModelGatewayAccess,
+    accountId: string | null,
     route: ModelGatewayRoute,
     status: number | null,
     outcome: ModelGatewayOutcome,
@@ -526,6 +537,7 @@ export class ModelGatewayService implements OnModuleDestroy {
       await recordModelRequest(this.db, {
         userId: access.userId,
         sessionId: access.sessionId,
+        accountId,
         api: route.api,
         operation: route.operation,
         model: usage?.model ?? null,

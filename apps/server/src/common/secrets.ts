@@ -347,6 +347,8 @@ export function registerConfigSecrets(config: AppConfig): void {
   secrets.addFormat(RUNNER_TOKEN_FORMAT);
   secrets.addFormat(MODEL_GATEWAY_TOKEN_FORMAT);
   secrets.add(config.agentCredentials.claudeCodeOauthToken);
+  secrets.add(config.agentCredentials.anthropicApiKey);
+  secrets.add(config.agentCredentials.openaiApiKey);
   secrets.add(config.admin?.password);
   secrets.add(config.push.encryptionKey);
   for (const key of config.environmentKeys.texts) secrets.add(key);

@@ -4,11 +4,6 @@ import { type Kysely, sql } from 'kysely';
  * E3: the model gateway (docs/protocol.md, "Model gateway").
  *
  * @remarks
- * - `model_api_keys`: one user's API key for one vendor API (`anthropic`,
- *   `openai`), sealed (`environment-cipher.ts`, purpose `model_api_keys`,
- *   additional data `<user id>\0<api>`), with the id of the key that sealed
- *   it. A session uses the gateway when its owner has a key for its driver's
- *   API.
  * - `model_gateway_tokens`: every gateway token issued, by hash (SHA-256,
  *   hex); the token itself only exists in the agent process's environment.
  *   Bound to one session, one API, one sandbox at one generation and the
@@ -19,23 +14,16 @@ import { type Kysely, sql } from 'kysely';
  *   job once it no longer holds.
  * - `usage_model_requests`: one row per request the gateway relayed, with
  *   the tokens in and out the vendor reported (null when it reported none),
- *   for budgets. The session id has no foreign key, so usage outlives a
- *   deleted session, like `usage_reports`; the user's rows go with the user.
+ *   for budgets, and the agent account whose key was used (null for the
+ *   server's environment). The session and account ids have no foreign key,
+ *   so usage outlives them, like `usage_reports`; the user's rows go with the
+ *   user. The keys themselves are not stored here: they come from
+ *   `AgentCredentialProvider.apiKeyFor`.
  *
  * @param db - Database to migrate.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
-    create table model_api_keys (
-      user_id uuid not null references users (id) on delete cascade,
-      api text not null check (api in ('anthropic', 'openai')),
-      sealed bytea not null,
-      key_id text not null,
-      created_at timestamptz not null default now(),
-      updated_at timestamptz not null default now(),
-      primary key (user_id, api)
-    );
-
     create table model_gateway_tokens (
       token_hash text primary key,
       session_id uuid not null references sessions (id) on delete cascade,
@@ -55,6 +43,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       id bigint generated always as identity primary key,
       user_id uuid not null references users (id) on delete cascade,
       session_id uuid not null,
+      account_id text,
       api text not null check (api in ('anthropic', 'openai')),
       operation text not null,
       model text,
@@ -81,6 +70,5 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
     drop table usage_model_requests;
     drop table model_gateway_tokens;
-    drop table model_api_keys;
   `.execute(db);
 }

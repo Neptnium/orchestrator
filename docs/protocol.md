@@ -3350,8 +3350,8 @@ What the server adds to these rules (`apps/server/src/git-credentials/`, see
 ## Agent credential
 
 What an agent CLI needs to reach its model (the Claude subscription token
-of `claude-code` sessions, or a model gateway token when the session's owner
-has an API key, see "Model gateway") never goes into a sandbox's environment, a
+of `claude-code` sessions, or a model gateway token when the session's agent
+account is an API key, see "Model gateway") never goes into a sandbox's environment, a
 runner command, a WebSocket frame or an event, and never crosses the network
 in clear. The runner asks the server for it before each agent start, and
 gives it to the agent process only (`packages/protocol/src/agent-credential.ts`).
@@ -3495,53 +3495,57 @@ variables in its CLI's environment, over every other variable (a token in
 the runner's own environment is dropped); git, the credential helper, Setup
 and Cleanup scripts, command cues and the browser never receive them. On
 the server the credential comes from an `AgentCredentialProvider` at each
-request (a gateway token when the session's owner has an API key for the
-driver's API, else the server's own environment) and is registered for
+request (a gateway token when `apiKeyFor` answers a key for the session,
+else the server's own environment) and is registered for
 redaction; it is never written to Postgres (a gateway token only as its
 hash), a log line (only the request id, session, driver, variable names and
 gateway API) or an event.
 
 ## Model gateway
 
-A session whose owner has an API key for its driver's API reaches its
-model through the server: the agent process gets the gateway's URL and a
-short-lived token, never the key, and the server relays each request to the
-vendor with the key (`packages/protocol/src/model-gateway.ts`,
-`apps/server/src/model-gateway/`). Subscription logins never go through it:
-Anthropic's terms forbid a third party to route requests through Claude.ai
-credentials (DECISIONS.md, "Q2"), so a `claude-code` session whose owner has
-no Anthropic API key gets `CLAUDE_CODE_OAUTH_TOKEN` as before (see "Agent
-credential"), and a `codex` one without an OpenAI key logs in with a device
-code inside its sandbox.
+A session whose agent account is an API key reaches its model through the
+server: the agent process gets the gateway's URL and a short-lived token,
+never the key, and the server relays each request to the vendor with the key
+(`packages/protocol/src/model-gateway.ts`, `apps/server/src/model-gateway/`).
+Subscription logins never go through it: Anthropic's terms forbid a third
+party to route requests through Claude.ai credentials (DECISIONS.md, "Q2"),
+so a `claude-code` session without an Anthropic API key gets
+`CLAUDE_CODE_OAUTH_TOKEN` as before (see "Agent credential"), and a `codex`
+one without an OpenAI key logs in with a device code inside its sandbox.
 
 | Driver        | API                    | Token variable         | Points the CLI at the gateway with                                                               |
 | ------------- | ---------------------- | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | `claude-code` | `anthropic` (Messages) | `ANTHROPIC_AUTH_TOKEN` | `ANTHROPIC_BASE_URL=<server>/api/model-gateway/anthropic`                                        |
 | `codex`       | `openai` (Responses)   | `OPENAI_API_KEY`       | `codex -c model_provider="model_gateway" -c model_providers.model_gateway.base_url=… app-server` |
 
-**API keys.** One key per user and API, stored by an admin (the agent
-accounts page will let each user manage their own, ARCHITECTURE.md,
-"Planned next"). Write-only: no answer holds a key.
+**Where the key comes from.** The server stores no key of its own: it asks
+the `AgentCredentialProvider` (`apps/server/src/agent-credentials/`), the
+interface that also serves the agent credential:
 
-| Method and path                                       | Body               | Response                                 |
-| ----------------------------------------------------- | ------------------ | ---------------------------------------- |
-| `GET /api/admin/users/:userId/model-api-keys`         |                    | `ModelApiKeyList` (APIs and `updatedAt`) |
-| `PUT /api/admin/users/:userId/model-api-keys/:api`    | `ModelApiKeyInput` | `ModelApiKey`                            |
-| `DELETE /api/admin/users/:userId/model-api-keys/:api` |                    | 204                                      |
+```ts
+interface AgentApiKey {
+  vendor: 'anthropic' | 'openai';
+  value: string; // a secret
+  accountId: string | null; // null: from the server's environment
+}
+apiKeyFor(subject: { sessionId: string; driver: AgentDriverId }): Promise<AgentApiKey | null>;
+```
 
-`:api` is `anthropic` or `openai`. A key has 8 to 4,096 printable ASCII
-characters without spaces. Errors are `ModelApiKeyError` bodies:
-`admin_required` 403, `not_found` 404 (no such user, or no key to delete),
-`encryption_key_missing` 409 (no `ORCH_ENVIRONMENT_KEY`) and
-`invalid_request` 400. Keys are sealed like the source control secrets (see
-"Secrets at rest"): AES-256-GCM under a key derived from
-`ORCH_ENVIRONMENT_KEY` with its own HKDF info (`model-api-keys-v1`), the user
-id and the API as additional data (`model_api_keys`). Each key is registered
-with the redactor when it is stored, at start and whenever it is opened.
+It answers the key of the session owner's default account for the driver
+(`claude-code`: Anthropic, `codex`: OpenAI) when that account is an API key,
+and null when it is a subscription (a pasted `claude setup-token`, a CLI
+sign-in) or there is none; the value is registered with the redactor before
+it is returned. The server asks when the runner starts the agent (a key: a
+gateway token, and `credentialFor` is not asked) and again at each request
+the gateway relays (no key, or one of another vendor: `key_not_configured`),
+so a changed or removed key takes effect at once. Today's implementation,
+`EnvAgentCredentialProvider`, answers the server's `ANTHROPIC_API_KEY` and
+`OPENAI_API_KEY` for every user (registered for redaction at start). The
+agent accounts store (Q2) implements it for each user's accounts.
 
 **The gateway token.** When the runner asks for the agent credential (see
-"Agent credential") of a session whose owner has a key for the driver's
-API, the server issues a token, `mgw_` then 32 random bytes in base64url,
+"Agent credential") of a session the provider has a key for, the server
+issues a token, `mgw_` then 32 random bytes in base64url,
 and answers it sealed, with `modelGateway`. It stores only the SHA-256
 (`model_gateway_tokens`) with what the token is bound to: the session, the
 API, the sandbox and its generation (of the runner token that asked), and

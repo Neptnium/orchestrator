@@ -511,12 +511,6 @@ describe('with a key', () => {
       if (path.startsWith('/api/source-control')) return ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID;
       throw new Error(`No id for ${path}`);
     };
-    // The first account is the admin.
-    const admin = await test.db
-      .selectFrom('users')
-      .select('id')
-      .orderBy('created_at')
-      .executeTakeFirstOrThrow();
     const params: Record<string, (path: string) => string> = {
       id: idFor,
       scope: idFor,
@@ -524,7 +518,6 @@ describe('with a key', () => {
       attachmentId: () => randomUUID(),
       seq: () => String(seq),
       name: () => 'TOKEN',
-      userId: () => admin.id,
     };
     for (const route of gets) {
       const url = route.path.replace(/:(\w+)/g, (_, name: string) => {

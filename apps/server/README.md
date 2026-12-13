@@ -38,7 +38,7 @@ through the socket proxy.
 | `src/gitlab/`            | GitLab: OAuth application and refresh, REST client, provider, sandbox tokens and their revocation                |
 | `src/git-credentials/`   | Git credentials for sandboxes: the runner route, rules, limit, record                                            |
 | `src/agent-credentials/` | `AgentCredentialProvider` interface, server-environment implementation, sealing to the sandbox key, runner route |
-| `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, sealed API keys and their admin routes                  |
+| `src/model-gateway/`     | Model gateway: relay to the vendor APIs, gateway tokens, retention                                               |
 | `test/`                  | Integration harness: test Postgres, stub provider, scripted runner,                                              |
 |                          | fake GitHub server (`fake-github.ts`)                                                                            |
 
@@ -312,12 +312,7 @@ stay in the `projects.settings` JSON (docs/protocol.md, "Project settings").
 - **Rotating the key**: set the new key in `ORCH_ENVIRONMENT_KEY` and the old
   one in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` (comma-separated), restart: the
   server seals every value again with the new key at start (it logs how
-  many), and so it does the source control secrets and the model API keys.
-  Then remove the old key and restart again.
-- **Model API keys** (`src/model-gateway/`) use the same key, through their
-  own derived AES key (HKDF info `model-api-keys-v1`), with the user id and
-  the API as authenticated data. A key that cannot be opened is reported at
-  start and makes the gateway answer `key_not_configured`; store it again.
+  many). Then remove the old key and restart again.
 - **A lost key** cannot be recovered: values sealed with it stay listed as
   set, the runner route answers `internal` for their projects (the runner
   then fails the session with `environment_unavailable`), and the server logs

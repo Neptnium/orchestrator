@@ -109,6 +109,8 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_AGENTS_IMAGE: z.string().default('orch-sandbox-agents:local'),
   ORCH_ORCHESTRATOR_PROMPT_RUNNER_IMAGES: z.string().default(''),
   CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  OPENAI_API_KEY: z.string().min(1).optional(),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
@@ -324,7 +326,17 @@ export interface AppConfig {
    * credential"); never in a container's environment, never logged, never
    * stored in the database.
    */
-  agentCredentials: { claudeCodeOauthToken: string | null };
+  agentCredentials: {
+    claudeCodeOauthToken: string | null;
+    /**
+     * Anthropic API key for every user (`ANTHROPIC_API_KEY`): `claude-code`
+     * sessions then use the model gateway. The agent accounts store (Q2)
+     * replaces it with per-user keys.
+     */
+    anthropicApiKey: string | null;
+    /** OpenAI API key for every user (`OPENAI_API_KEY`): `codex` sessions then use the model gateway. */
+    openaiApiKey: string | null;
+  };
   /** Event bus implementation. */
   eventBus: 'memory';
   /** Byte limits for stored session history and each page sent to a reader. */
@@ -500,7 +512,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       monitorIntervalMs: c.ORCH_MONITOR_INTERVAL_MS,
       runnerConnectTimeoutSeconds: c.ORCH_RUNNER_CONNECT_TIMEOUT_SECONDS,
     },
-    agentCredentials: { claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null },
+    agentCredentials: {
+      claudeCodeOauthToken: c.CLAUDE_CODE_OAUTH_TOKEN ?? null,
+      anthropicApiKey: c.ANTHROPIC_API_KEY ?? null,
+      openaiApiKey: c.OPENAI_API_KEY ?? null,
+    },
     eventBus: c.ORCH_EVENT_BUS,
     history: {
       maxSessionBytes: c.ORCH_SESSION_HISTORY_MAX_BYTES,

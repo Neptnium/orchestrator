@@ -12,10 +12,9 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
  * ciphertext`, next to the id of the key that sealed it.
  *
  * The same configured key also seals the secrets of source control
- * connections (docs/protocol.md, "Secrets at rest") and the users' model API
- * keys (docs/protocol.md, "Model gateway"), each through a key derived with
- * its own HKDF info string: the purposes never share an AES key, so a value
- * of one cannot be opened as a value of another.
+ * connections (docs/protocol.md, "Secrets at rest"), through a key derived
+ * with its own HKDF info string: the two purposes never share an AES key, so
+ * a value of one cannot be opened as a value of the other.
  */
 
 /** Variable holding the key that seals new values. */
@@ -45,19 +44,15 @@ const ENVIRONMENT_VALUES_INFO = 'environment-values-v1';
 /** HKDF info string of the key that seals the secrets of source control connections. */
 const SOURCE_CONTROL_SECRETS_INFO = 'source-control-secrets-v1';
 
-/** HKDF info string of the key that seals the users' model API keys. */
-const MODEL_API_KEYS_INFO = 'model-api-keys-v1';
-
 /**
  * What a sealed value is for: each purpose has its own derived key.
  *
  * @remarks
  * `environment`: project environment values. `source_control`: the secrets
  * of source control connections (a GitHub App's private key, a GitLab
- * application secret and tokens). `model_api_keys`: the users' API keys of
- * the model gateway.
+ * application secret and tokens).
  */
-export type SealPurpose = 'environment' | 'source_control' | 'model_api_keys';
+export type SealPurpose = 'environment' | 'source_control';
 
 /** A key that seals or opens environment values and source control secrets. */
 export interface EnvironmentKey {
@@ -67,8 +62,6 @@ export interface EnvironmentKey {
   readonly aesKey: Buffer;
   /** The AES-256 key of source control secrets, derived from the configured one. */
   readonly sourceControlKey: Buffer;
-  /** The AES-256 key of model API keys, derived from the configured one. */
-  readonly modelApiKeysKey: Buffer;
 }
 
 /** The keys of a server: one that seals, and every one that may open. */
@@ -110,9 +103,8 @@ export function parseEnvironmentKey(text: string): EnvironmentKey {
     Buffer.from(hkdfSync('sha256', raw, Buffer.alloc(0), info, ENVIRONMENT_KEY_BYTES));
   const aesKey = derive(ENVIRONMENT_VALUES_INFO);
   const sourceControlKey = derive(SOURCE_CONTROL_SECRETS_INFO);
-  const modelApiKeysKey = derive(MODEL_API_KEYS_INFO);
   raw.fill(0);
-  return { id, aesKey, sourceControlKey, modelApiKeysKey };
+  return { id, aesKey, sourceControlKey };
 }
 
 /**
@@ -179,14 +171,7 @@ function rowData(projectId: string, name: string): string {
  * @returns The derived AES-256 key.
  */
 function purposeKey(key: EnvironmentKey, purpose: SealPurpose): Buffer {
-  switch (purpose) {
-    case 'environment':
-      return key.aesKey;
-    case 'source_control':
-      return key.sourceControlKey;
-    case 'model_api_keys':
-      return key.modelApiKeysKey;
-  }
+  return purpose === 'environment' ? key.aesKey : key.sourceControlKey;
 }
 
 /**

@@ -23,6 +23,8 @@ export interface UsageModelRequestsTable {
   user_id: string;
   /** Session whose agent made the request; kept after the session is deleted. */
   session_id: string;
+  /** Agent account whose key was used (`AgentApiKey.accountId`); null for the server's environment. */
+  account_id: string | null;
   api: ModelGatewayApi;
   operation: ModelGatewayOperation;
   /** Model the vendor answered with, else the one asked for; null when unknown. */
@@ -54,6 +56,7 @@ export interface ModelRequestTokens {
 export interface ModelRequestRecord extends ModelRequestTokens {
   userId: string;
   sessionId: string;
+  accountId: string | null;
   api: ModelGatewayApi;
   operation: ModelGatewayOperation;
   model: string | null;
@@ -79,6 +82,7 @@ export async function recordModelRequest(db: DbOrTx, record: ModelRequestRecord)
     .values({
       user_id: record.userId,
       session_id: record.sessionId,
+      account_id: record.accountId,
       api: record.api,
       operation: record.operation,
       model: record.model === null ? null : record.model.slice(0, MAX_MODEL_LENGTH),

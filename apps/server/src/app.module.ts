@@ -3,12 +3,6 @@ import { APP_GUARD } from '@nestjs/core';
 import { AGENT_CREDENTIAL_PROVIDER } from './agent-credentials/agent-credential-provider.js';
 import { AgentCredentialsService } from './agent-credentials/agent-credentials.service.js';
 import { EnvAgentCredentialProvider } from './agent-credentials/env-agent-credential-provider.js';
-import { ModelApiKeysController } from './model-gateway/model-api-keys.controller.js';
-import { ModelApiKeysService } from './model-gateway/model-api-keys.service.js';
-import {
-  FALLBACK_AGENT_CREDENTIAL_PROVIDER,
-  ModelGatewayCredentialProvider,
-} from './model-gateway/model-gateway-credential-provider.js';
 import { ModelGatewayTokensService } from './model-gateway/model-gateway-tokens.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { RunnerAgentCredentialController } from './agent-credentials/runner-agent-credential.controller.js';
@@ -173,7 +167,6 @@ export class AppModule {
         CuesController,
         SourceControlController,
         GitHubAppController,
-        ModelApiKeysController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -228,13 +221,10 @@ export class AppModule {
         SandboxesService,
         GitCredentialsService,
         {
-          provide: FALLBACK_AGENT_CREDENTIAL_PROVIDER,
+          provide: AGENT_CREDENTIAL_PROVIDER,
           useFactory: () => new EnvAgentCredentialProvider(config.agentCredentials),
         },
-        ModelApiKeysService,
         ModelGatewayTokensService,
-        ModelGatewayCredentialProvider,
-        { provide: AGENT_CREDENTIAL_PROVIDER, useExisting: ModelGatewayCredentialProvider },
         ModelGatewayService,
         AgentCredentialsService,
         SessionsService,

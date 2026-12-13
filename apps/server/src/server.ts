@@ -25,7 +25,6 @@ import { EnvironmentService } from './environment/environment.service.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
-import { ModelApiKeysService } from './model-gateway/model-api-keys.service.js';
 import { ModelGatewayService } from './model-gateway/model-gateway.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { PushService } from './notifications/push.service.js';
@@ -135,7 +134,6 @@ export async function startServer(
   await app.get(SetupService).prepare();
   await app.get(EnvironmentService).start();
   await app.get(SourceControlSecrets).start();
-  await app.get(ModelApiKeysService).start();
   const jobs = app.get(JobsService);
   await jobs.start();
   await modelGateway.start();

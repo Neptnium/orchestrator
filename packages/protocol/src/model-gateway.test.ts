@@ -1,12 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  adminModelApiKeyPath,
-  adminModelApiKeysPath,
   AGENT_CREDENTIAL_ENV_NAMES,
   AgentCredentialPayloadSchema,
   findModelGatewayRoute,
-  MODEL_API_KEY_ERROR_CODES,
-  MODEL_API_KEY_HTTP_STATUS,
   MODEL_GATEWAY_ANTHROPIC_ERROR_TYPES,
   MODEL_GATEWAY_API_OF_DRIVER,
   MODEL_GATEWAY_APIS,
@@ -14,7 +10,6 @@ import {
   MODEL_GATEWAY_HTTP_STATUS,
   MODEL_GATEWAY_ROUTES,
   MODEL_GATEWAY_TOKEN_ENV,
-  ModelApiKeyInputSchema,
   ModelGatewayTokenSchema,
   modelGatewayBasePath,
   modelGatewayBaseUrl,
@@ -22,7 +17,6 @@ import {
   SECRET_ENV_NAMES,
 } from './index.js';
 
-const ID = '0190c6b2-7e3a-7cc1-9d3e-3b4f6a1d2ec1';
 // Dummy values: real credentials never appear in tests.
 const TOKEN = `mgw_${'A'.repeat(43)}`;
 
@@ -67,9 +61,6 @@ describe('model gateway routes', () => {
       expect(MODEL_GATEWAY_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
       expect(MODEL_GATEWAY_ANTHROPIC_ERROR_TYPES[code]).toMatch(/_error$|^request_too_large$/);
     }
-    for (const code of MODEL_API_KEY_ERROR_CODES) {
-      expect(MODEL_API_KEY_HTTP_STATUS[code]).toBeGreaterThanOrEqual(400);
-    }
   });
 });
 
@@ -110,20 +101,5 @@ describe('gateway token', () => {
         variables: [{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN }],
       }),
     ).toEqual({ variables: [{ name: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN }] });
-  });
-});
-
-describe('API key routes', () => {
-  it('has a path per user and API, and refuses an id that is not a UUID', () => {
-    expect(adminModelApiKeysPath(ID)).toBe(`/api/admin/users/${ID}/model-api-keys`);
-    expect(adminModelApiKeyPath(ID, 'openai')).toBe(`/api/admin/users/${ID}/model-api-keys/openai`);
-    expect(() => adminModelApiKeysPath('../setup')).toThrow();
-  });
-
-  it('accepts a key the redactor can catch, without spaces or control characters', () => {
-    expect(ModelApiKeyInputSchema.safeParse({ apiKey: 'dummy-key-123' }).success).toBe(true);
-    expect(ModelApiKeyInputSchema.safeParse({ apiKey: 'short' }).success).toBe(false);
-    expect(ModelApiKeyInputSchema.safeParse({ apiKey: 'dummy key 123' }).success).toBe(false);
-    expect(ModelApiKeyInputSchema.safeParse({ apiKey: 'dummy-key\n123' }).success).toBe(false);
   });
 });

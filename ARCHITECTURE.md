@@ -506,14 +506,13 @@ session and eight requests waiting per runner connection.
     who can inspect the container can also read it.
   - `sudo` inside the sandbox defeats `no-new-privileges`; see future work.
 - **Model gateway (API keys never enter the sandbox)**: a session whose
-  owner has an API key for its driver's API (Anthropic for `claude-code`,
-  OpenAI for `codex`) reaches its model through the server. The keys are
-  stored per user by an admin (`/api/admin/users/:userId/model-api-keys`,
-  write-only), sealed with AES-256-GCM under a key derived from
-  `ORCH_ENVIRONMENT_KEY` (HKDF info `model-api-keys-v1`, the user and API as
-  additional data), and registered for redaction. The agent process gets
-  only the gateway's URL (`ANTHROPIC_BASE_URL`, or a Codex provider given on
-  its command line) and a gateway token (`mgw_…`, 256 bits), delivered as the
+  agent account is an API key (Anthropic for `claude-code`, OpenAI for
+  `codex`) reaches its model through the server. The server keeps no key of
+  its own: `AgentCredentialProvider.apiKeyFor` answers it (today the
+  server's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` for every user; the
+  agent accounts store, Q2, per user), registered for redaction. The agent
+  process gets only the gateway's URL (`ANTHROPIC_BASE_URL`, or a Codex
+  provider given on its command line) and a gateway token (`mgw_…`, 256 bits), delivered as the
   agent credential below. The server stores the token's SHA-256, bound to the
   session, its API, the sandbox's generation and the address the runner
   asked from; issuing one revokes the session's older ones. The gateway
@@ -535,9 +534,8 @@ session and eight requests waiting per runner connection.
   comes from the server's environment (compose loads `.env.secrets`) and is
   never in a container's environment (`docker inspect` does not show it).
   The server serves it on demand behind one interface
-  (`AgentCredentialProvider`: `ModelGatewayCredentialProvider` issues a
-  gateway token when the owner has an API key, else defers to
-  `EnvAgentCredentialProvider`): before
+  (`AgentCredentialProvider`, today `EnvAgentCredentialProvider`; when its
+  `apiKeyFor` answers a key, a gateway token is served instead): before
   the runner runs Setup and starts the agent of a `claude-code` session, it
   asks the agent credential route with its runner token, for a session
   attached to its sandbox. The answer is sealed (X25519, HKDF-SHA256,
@@ -785,7 +783,8 @@ Findings of the first review (`REVIEW.md`) not fixed yet, one line each:
 - Model gateway follow-ups: budgets on the recorded usage (E13), refreshing
   the gateway token without restarting the agent (Claude Code's
   `apiKeyHelper`, Codex's provider `auth.command`) so it can be shorter-lived,
-  and the agent accounts page for the keys (Q2).
+  and per-user keys from the agent accounts store (Q2, implementing
+  `apiKeyFor`).
 - Event-triggered automations, session handoff, dev-server preview, team
   features (audit log, budgets, policies), Redis EventBus for several server
   instances, S3 BlobStore, Kubernetes SandboxProvider.
