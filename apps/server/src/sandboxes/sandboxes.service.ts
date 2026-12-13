@@ -807,7 +807,8 @@ export class SandboxesService {
   async stopForSession(data: JobPayloads['sandbox.stop'], job?: Job<unknown>): Promise<void> {
     const { sandboxId, sessionId, reason } = data;
     // Ingest already failed the session: nothing to drain.
-    const failed = reason !== 'user' && reason !== 'driver_failed';
+    const failed =
+      reason !== 'user' && reason !== 'driver_failed' && reason !== AGENT_ACCOUNT_REVOKED;
     const attempt =
       job === undefined ? undefined : { job, signal: await this.jobs.attemptSignal(this.db, job) };
     const drained = failed || (await this.waitForDetach(sandboxId, sessionId, attempt?.signal));

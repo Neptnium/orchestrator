@@ -794,6 +794,18 @@ describe('organization account access', () => {
     ).toMatchObject({
       command: { reason: 'agent_account_revoked' },
     });
+    await waitFor(async () => {
+      const current = await test.other.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+      return current.sandbox?.status === 'stopped' ? true : undefined;
+    }, 'revoked sandbox stopped');
+    expect(await history(test.other, session.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'session.stopped',
+          payload: { reason: 'agent_account_revoked' },
+        }),
+      ]),
+    );
     await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
   });
 });

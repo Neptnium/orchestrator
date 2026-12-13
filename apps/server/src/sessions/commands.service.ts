@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
-import type { RunnerCommand } from '@app/protocol';
+import { AGENT_ACCOUNT_REVOKED, type RunnerCommand } from '@app/protocol';
 import { sql } from 'kysely';
 import {
   type BudgetRefusal,
@@ -97,7 +97,10 @@ export class CommandsService {
     tx: Tx,
     sandboxId: string,
     sessionId: string,
-    reason: Extract<JobPayloads['sandbox.stop']['reason'], 'user' | 'driver_failed'>,
+    reason: Extract<
+      JobPayloads['sandbox.stop']['reason'],
+      'user' | 'driver_failed' | typeof AGENT_ACCOUNT_REVOKED
+    >,
   ): Promise<boolean> {
     if ((await this.findDetach(tx, sessionId)) !== undefined) return false;
     await this.enqueue(tx, sandboxId, {
@@ -105,7 +108,8 @@ export class CommandsService {
       sessionId,
       reason: reason === 'user' ? 'stop_requested' : reason,
     });
-    const cleanupMs = await cleanupAllowanceMs(tx, sessionId);
+    const cleanupMs =
+      reason === AGENT_ACCOUNT_REVOKED ? 0 : await cleanupAllowanceMs(tx, sessionId);
     await this.jobs.send(
       'sandbox.stop',
       { sandboxId, sessionId, reason },
