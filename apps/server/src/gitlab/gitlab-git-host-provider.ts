@@ -74,7 +74,7 @@ const DEVELOPER_ACCESS_LEVEL = 30;
 /** How long a sandbox token is announced to live (`expiresAt`), in milliseconds; revoked then. */
 export const GITLAB_SANDBOX_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
 
-/** Least time between issuance and the token's own GitLab expiry (00:00 UTC of its date). */
+/** Least time between issuance and a GitLab project access token's UTC expiry date. */
 const GITLAB_EXPIRY_DATE_MARGIN_MS = 2 * 60 * 60 * 1000;
 
 /** One day, in milliseconds. */
@@ -145,10 +145,8 @@ export interface GitLabGitHostProviderOptions {
 }
 
 /**
- * Computes the GitLab expiry of a new sandbox token: GitLab only takes a
- * date, and a token expires at 00:00 UTC on it. The first date whose
- * midnight is at least two hours away, so the token outlives its announced
- * hour; the revocation at that hour is what ends it.
+ * Computes the first UTC expiry date at least two hours from issuance of a
+ * project access token. The revocation job enforces its advertised hour.
  *
  * @param now - Current time, milliseconds since the epoch.
  * @returns The date as GitLab takes it (`YYYY-MM-DD`) and its midnight.
@@ -268,37 +266,45 @@ export class GitLabGitHostProvider implements GitHostProvider {
       await this.read(`/projects/${projectPath(request.repository)}`, signal),
       'project',
     );
-    const repository = repositoryRefOf(project.path_with_namespace);
-    request.authorizeRepository?.(repository);
-    const expiry = gitLabTokenExpiry(this.now());
-    const expiresAt = new Date(this.now() + GITLAB_SANDBOX_TOKEN_LIFETIME_MS);
     const projectId = String(project.id);
+    if (request.repository.id !== undefined && request.repository.id !== projectId) {
+      throw new GitHostError(
+        'not_configured',
+        'The resolved repository changed before credential issuance',
+      );
+    }
+    const repository = { ...repositoryRefOf(project.path_with_namespace), id: projectId };
+    request.authorizeRepository?.(repository);
+    const now = this.now();
+    const expiresAt = new Date(now + GITLAB_SANDBOX_TOKEN_LIFETIME_MS);
     if (contents === 'read') {
       const created = parseGitLab(
         DeployTokenSchema,
         await this.write('POST', `/projects/${projectId}/deploy_tokens`, signal, {
           name: tokenName(),
           scopes: ['read_repository'],
-          expires_at: expiry.date,
+          expires_at: expiresAt.toISOString(),
         }),
         'deploy token',
       );
-      this.registerSecret(created.token, expiry.expiresAt);
+      const providerExpiry = new Date(created.expires_at);
+      this.registerSecret(created.token, providerExpiry);
       return {
         username: created.username,
         token: created.token,
-        expiresAt,
+        expiresAt: new Date(Math.min(expiresAt.getTime(), providerExpiry.getTime())),
         repository,
         permissions: { contents: 'read' },
         providerToken: {
           kind: 'deploy_token',
           projectId,
           tokenId: String(created.id),
-          expiresAt: expiry.expiresAt,
+          expiresAt: providerExpiry,
         },
       };
     }
 
+    const expiry = gitLabTokenExpiry(now);
     let issued: z.output<typeof ProjectAccessTokenSchema> | null = null;
     let rotated = false;
     if (request.rotate !== undefined && request.rotate.kind === 'project_access_token') {

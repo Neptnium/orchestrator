@@ -616,7 +616,7 @@ export class ReviewsService {
           role: 'reviewer',
           projectId: worker.project_id,
           parentSessionId: worker.id,
-          repoUrl: worker.repo_url,
+          repoUrl: worker.project_id === null ? worker.repo_url : null,
         }),
         {
           ...reviewRunChoice(options.agent ?? (worker.project_id === null ? agent : null)),

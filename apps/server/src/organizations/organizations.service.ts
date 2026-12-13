@@ -1,5 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
+import {
   mayChangeRole,
   type Me,
   type OrganizationMember,
@@ -40,6 +44,7 @@ export class OrganizationsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
   ) {}
 
   /**
@@ -149,6 +154,7 @@ export class OrganizationsService {
         .where('organization_id', '=', id)
         .where('user_id', '=', userId)
         .execute();
+      await this.gitTokens.revokeOutstanding(tx, { organizationId: id, ownerId: userId });
       return toMember({ ...member, role });
     });
     this.bus.publish('project.access_changed', { projectId: null });

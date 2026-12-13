@@ -265,10 +265,11 @@ enforced by the server; a runner is not trusted to apply any of them.
 1. **Who.** Only a runner token opens the route (a login cookie does not).
    The session must be attached to the sandbox of that token. Another
    sandbox's session, an unknown one and a malformed id get the same answer.
-2. **Which repository.** The one of the session row, which is its project's.
-   The repository the request names is only compared with it. And only when
-   a connection serves that URL ([protocol.md](protocol.md), "Which
-   connection serves a repository"): its host is the App's.
+2. **Which repository.** The server reads it from the session's project
+   row. The runner's URL is used for comparison, and another host or path
+   is refused and audited. Reviewers and orchestrators follow the same
+   rule. A project-less session can clone a public repository without
+   managed credentials. A connection must serve the project's URL.
 3. **Which access.** One permission, on the repository's content: read to
    fetch; write to push, for a worker session that has a branch. Never a
    permission on pull requests, workflows or settings. The answer of the git
@@ -293,10 +294,10 @@ enforced by the server; a runner is not trusted to apply any of them.
 6. **Recorded.** A row of `git_credential_issuances` is written before
    GitHub is asked: sandbox, session, owner, project, repository, operation,
    access, `fresh`, the runner's request id, then the outcome and the
-   token's expiry. A row left `pending` means the outcome is not known (the
+   token's SHA-256 and expiry. A row left `pending` means the outcome is not known (the
    server stopped in between). The same rows are what the limit counts, so
-   both hold across restarts and server instances. The table has no column
-   for a token, nor for anything derived from one.
+   both hold across restarts and server instances. The audit log records
+   issuance and refusals with their request ID, operation and outcome.
 7. **Nowhere else.** The token is registered for redaction when GitHub
    issues it, and leaves the server in the answer only: it is not written to
    Postgres, to a log line or to an event. In the server it lives in one
@@ -307,14 +308,13 @@ enforced by the server; a runner is not trusted to apply any of them.
    said about a failure goes to the server's log; the sandbox gets one fixed
    sentence per error code.
 
-**Ending a session** ends issuance at once (`session_closed`, then
-`unauthorized` once its sandbox is gone). It does not revoke what the
-session already holds: nothing records which tokens a session received (the
-redaction registry holds values, not their owners). Those tokens stop
-working when they expire, within the hour. Because every token belongs to
-one session, a later change can revoke them without touching any other
-session (by remembering them per session until they expire, or by having
-the runner revoke its own at detach).
+**Revocation limit.** Session end or deletion, sleep, handoff, loss of project
+access and connection removal invalidate pending issuance under the old
+access. GitHub's installation-token revocation endpoint authenticates with
+the exact token it revokes. The server persists only its hash, so a durable
+job cannot revoke a token already handed out. GitHub expires it within one
+hour of issuance. Managed GitHub credentials are App installation tokens.
+[GitHub installation-token revocation](https://docs.github.com/en/rest/apps/installations#revoke-an-installation-access-token)
 
 **What GitHub does not limit.** A token is bound to a repository, not to a
 branch: a worker's write token can push to any branch its repository lets
@@ -676,9 +676,6 @@ GitHub and scripted runners.
   fix review comments" sends every review comment it has not sent yet.
 - One sync job runs at a time per server instance: a few dozen pull requests
   with running checks are fine, hundreds would queue.
-- Tokens are not revoked when a session ends; they expire after an hour.
-- The record of issued credentials has no API, and its rows are never
-  removed.
 - Pull request requests are handled one at a time per server instance.
 - The end-to-end test does not run the fake GitHub: git credentials and pull
   requests are covered by integration tests only.

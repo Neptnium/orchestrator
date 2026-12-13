@@ -4,7 +4,7 @@ import { grantTestRepository } from './repository-grant-fixtures.js';
 // keeps a credential where it belongs: who may ask, for which repository,
 // with which access, how often, and that the token exists nowhere but in the
 // answer.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
@@ -188,12 +188,12 @@ describe('git credentials on a server without a git host', () => {
     // Nothing was asked of any host, so nothing is recorded.
     expect(await query(database.url, 'select id from git_credential_issuances')).toEqual([]);
 
-    // The rules that need no git host still answer first.
+    // A project-less session cannot use any connection.
     const other = await ask(server.url, runnerToken, session.id, {
       operation: 'fetch',
       repoUrl: GADGETS_URL,
     });
-    expect(other.body).toMatchObject({ statusCode: 403, code: 'repository_mismatch' });
+    expect(other.body).toMatchObject({ statusCode: 501, code: 'not_configured' });
     expect((await ask(server.url, 'not-a-runner-token', session.id, {})).status).toBe(401);
 
     // The runner attaches and clones its public repository without a credential, as today.
@@ -350,6 +350,13 @@ describe('git credentials on a server with a GitHub App', () => {
     expect(Date.parse(issued.expiresAt)).toBe(Math.floor((onHost?.expiresAt ?? 0) / 1000) * 1000);
     expect(Date.parse(issued.expiresAt) - before).toBeGreaterThan(59 * 60_000);
     expect(Date.parse(issued.expiresAt) - before).toBeLessThanOrEqual(60 * 60_000 + 1000);
+    expect(
+      await query(
+        database.url,
+        'select token_sha256 from git_credential_issuances where request_id = $1',
+        [requestId],
+      ),
+    ).toEqual([{ token_sha256: createHash('sha256').update(issued.token).digest('hex') }]);
 
     // What a sandbox can do with it.
     fake.addBranch(widgets, branch);
@@ -397,14 +404,20 @@ describe('git credentials on a server with a GitHub App', () => {
       code: 'not_configured',
     });
     expect((await credential(loose, { operation: 'push' })).body).toMatchObject({
-      code: 'forbidden',
+      code: 'not_configured',
     });
   });
 
   it('refuses a credential for another repository, whatever names it', async () => {
     const from = await worker('other repositories');
+    // A previous session snapshot cannot select another repository, even
+    // when the same App installation can serve that repository.
+    await query(database.url, 'update sessions set repo_url = $1 where id = $2', [
+      GADGETS_URL,
+      from.session.id,
+    ]);
     const issuedBefore = fake.tokens.length;
-    for (const repoUrl of [
+    const mismatches = [
       // Another repository of the same installation.
       GADGETS_URL,
       // The same owner and name on another host: git would send the token there.
@@ -417,7 +430,8 @@ describe('git credentials on a server with a GitHub App', () => {
       'https://127.0.0.1/acme/widgets.git',
       'ssh://git@github.example/acme/widgets.git',
       '',
-    ]) {
+    ];
+    for (const repoUrl of mismatches) {
       for (const operation of ['fetch', 'push']) {
         const answer = await credential(from, { operation, repoUrl });
         expect(GitCredentialErrorSchema.parse(answer.body), repoUrl).toMatchObject({
@@ -431,6 +445,18 @@ describe('git credentials on a server with a GitHub App', () => {
     // Nothing was asked of the host, and nothing is recorded as issued.
     expect(fake.tokens).toHaveLength(issuedBefore);
     expect(await issuances(from.session.id)).toEqual([]);
+    expect(
+      await query(
+        database.url,
+        "select outcome, metadata->>'code' as code from audit_events where action = 'git_credential.issue' and target_id = $1",
+        [from.session.id],
+      ),
+    ).toEqual(
+      Array.from({ length: mismatches.length * 2 }, () => ({
+        outcome: 'denied',
+        code: 'repository_mismatch',
+      })),
+    );
 
     // The same repository under another spelling is the session's own.
     const same = await credential(from, { repoUrl: 'https://GitHub.Example/Acme/Widgets' });
@@ -787,10 +813,12 @@ describe('git credentials on a server with a GitHub App', () => {
       'provider_token_kind',
       'repository',
       'request_id',
+      'revocation_reason',
       'revocation_settled_at',
       'sandbox_id',
       'session_id',
       'token_expires_at',
+      'token_sha256',
     ]);
     // Issued by the environment's App.
     expect(rows[0]?.connection_id).toBe(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);

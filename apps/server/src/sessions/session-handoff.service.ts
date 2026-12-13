@@ -1,3 +1,7 @@
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
@@ -64,6 +68,7 @@ export class SessionHandoffService {
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(EventLogService) private readonly events: EventLogService,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(SessionsService) private readonly sessions: SessionsService,
   ) {}
@@ -246,6 +251,7 @@ export class SessionHandoffService {
         .set({ owner_id: receiver.id })
         .where('id', '=', source.sandbox_id)
         .execute();
+      await this.gitTokens.revokeOutstanding(tx, { sessionId, reason: 'session_transferred' });
       // A draft belongs to the source conversation. Invalidate an unused
       // draft so a new owner can request a current note.
       await tx

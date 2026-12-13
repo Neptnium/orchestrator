@@ -297,6 +297,7 @@ export class SessionRuntime {
     this.reviews = new ReviewTurns({
       emit: (body) => this.emit(body),
       gitDir: () => this.gitDir,
+      repoUrl: () => session.repoUrl,
       hasBranch: () => session.branch !== undefined,
       submittedTurnIds: deps.store.recovered.reviewSubmittedTurnIds,
       // What can be delivered and what fits the event log, whichever is

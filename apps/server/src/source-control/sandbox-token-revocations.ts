@@ -1,4 +1,4 @@
-import type { DbOrTx, Tx } from '../db/database.js';
+import type { Tx } from '../db/database.js';
 import type { ProviderTokenRef, RepositoryCredential } from '../git-host/git-host-provider.js';
 
 /**
@@ -7,6 +7,14 @@ import type { ProviderTokenRef, RepositoryCredential } from '../git-host/git-hos
  * deploy tokens and project access tokens).
  */
 export const SANDBOX_TOKEN_REVOCATIONS = Symbol('SANDBOX_TOKEN_REVOCATIONS');
+
+/** A lifecycle change that invalidates a set of sandbox git credentials. */
+export type SandboxTokenRevocationScope =
+  | { sessionId: string; reason?: 'session_ended' | 'session_deleted' | 'session_transferred' }
+  | { sandboxId: string }
+  | { projectId: string }
+  | { organizationId: string; ownerId?: string }
+  | { connectionId: string };
 
 /**
  * The life of the sandbox tokens a provider can revoke by id
@@ -23,8 +31,8 @@ export const SANDBOX_TOKEN_REVOCATIONS = Symbol('SANDBOX_TOKEN_REVOCATIONS');
  * transaction that marks its issuance row issued if it was not already. A
  * token that is not handed out (its connection was removed, or its session
  * ended, while it was issued) is revoked at once
- * ({@link SandboxTokenRevocations.revokeIssuedNow}). Ending a session revokes
- * its tokens at once, and so does removing their connection.
+ * ({@link SandboxTokenRevocations.revokeIssuedNow}). Lifecycle changes record
+ * revocation intent and queue outstanding tokens in the same transaction.
  */
 export interface SandboxTokenRevocations {
   /**
@@ -78,7 +86,7 @@ export interface SandboxTokenRevocations {
    */
   recordIssued(
     tx: Tx,
-    input: { issuanceId: string; credential: RepositoryCredential },
+    input: { issuanceId: string; credential: RepositoryCredential; connectionId?: string },
   ): Promise<void>;
 
   /**
@@ -91,14 +99,11 @@ export interface SandboxTokenRevocations {
   revokeIssuedNow(tx: Tx, issuanceId: string): Promise<void>;
 
   /**
-   * Revokes at once every outstanding token of a session (it ended) or of a
-   * connection (it was removed).
+   * Invalidates outstanding and pending credentials at a lifecycle change
+   * and queues revocation of any provider tokens already recorded.
    *
-   * @param db - Connection or transaction.
-   * @param scope - The session or the connection.
+   * @param tx - The lifecycle change's transaction.
+   * @param scope - The resource whose access ended.
    */
-  revokeOutstanding(
-    db: DbOrTx,
-    scope: { sessionId: string } | { connectionId: string },
-  ): Promise<void>;
+  revokeOutstanding(tx: Tx, scope: SandboxTokenRevocationScope): Promise<void>;
 }

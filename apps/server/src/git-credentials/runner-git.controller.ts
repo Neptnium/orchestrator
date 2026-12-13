@@ -20,6 +20,7 @@ import {
 } from '@app/protocol';
 import type { Response } from 'express';
 import { z } from 'zod';
+import { AuditService } from '../audit/audit.service.js';
 import { Public } from '../auth/auth.guard.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { SandboxesService } from '../sandboxes/sandboxes.service.js';
@@ -54,6 +55,7 @@ export class RunnerGitController {
   constructor(
     @Inject(SandboxesService) private readonly sandboxes: SandboxesService,
     @Inject(GitCredentialsService) private readonly credentials: GitCredentialsService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
   ) {
     this.logger = logger.child('runner-git');
@@ -95,26 +97,43 @@ export class RunnerGitController {
     const { sandbox } = auth;
 
     const session = IdSchema.safeParse(sessionId);
-    if (!session.success) throw fail('not_found');
     const request = RequestSchema.safeParse(body);
-    if (!request.success) {
-      throw new HttpException(
-        { statusCode: 400, error: STATUS_CODES[400], message: 'Invalid git credential request' },
-        400,
-      );
-    }
-    try {
-      return await this.credentials.issue(sandbox.id, session.data, request.data);
-    } catch (error) {
-      if (error instanceof GitCredentialRefusal)
-        throw fail(error.code, error.retryAt, error.message);
-      this.logger.error('git credential request failed', {
-        requestId: request.data.requestId,
-        sandboxId: sandbox.id,
-        error: error instanceof Error ? error.message : 'unknown error',
-      });
-      throw fail('internal');
-    }
+    return this.audit.audited(
+      {
+        action: 'git_credential.issue',
+        actor: { kind: 'runner', sandboxId: sandbox.id, sessionId: session.data ?? null },
+        target: { kind: 'session', id: session.data ?? null },
+        organizationId: sandbox.organization_id,
+        origin: this.audit.origin(incoming),
+        metadata: { requestId: requestId.data, operation: request.data?.operation },
+      },
+      async () => {
+        if (!session.success) throw fail('not_found');
+        if (!request.success) {
+          throw new HttpException(
+            {
+              statusCode: 400,
+              error: STATUS_CODES[400],
+              message: 'Invalid git credential request',
+            },
+            400,
+          );
+        }
+        try {
+          return await this.credentials.issue(auth.grant, session.data, request.data);
+        } catch (error) {
+          if (error instanceof GitCredentialRefusal)
+            throw fail(error.code, error.retryAt, error.message);
+          this.logger.error('git credential request failed', {
+            requestId: request.data.requestId,
+            sandboxId: sandbox.id,
+            error: error instanceof Error ? error.message : 'unknown error',
+          });
+          throw fail('internal');
+        }
+      },
+      ({ expiresAt }) => ({ metadata: { expiresAt } }),
+    );
   }
 }
 

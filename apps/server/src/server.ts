@@ -246,8 +246,7 @@ export async function startServer(
   await app.get(AuditService).start();
   await app.get(DataExports).start();
   await app.get(DataRetentionWorker).start();
-  const sandboxTokens = app.get(GitLabTokenRevocations);
-  await sandboxTokens.start();
+  await app.get(GitLabTokenRevocations).start();
   await app.get(AutomationSchedules).reconcile();
   const automationRuns = app.get(AutomationRunsService);
   await automationRuns.start();
@@ -314,7 +313,6 @@ export async function startServer(
         await reviews.stop();
         pullRequests.stop();
         await issueComments.stop();
-        sandboxTokens.stop();
         await automationRuns.stop();
         await jobs.stop();
         await servers.stop();

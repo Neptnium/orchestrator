@@ -1,3 +1,7 @@
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import { randomUUID } from 'node:crypto';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
@@ -130,6 +134,7 @@ export class SandboxesService {
     @Inject(EventLogService) private readonly eventLog: EventLogService,
     @Inject(CommandsService) private readonly commands: CommandsService,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ProjectSandboxImages) private readonly images: ProjectSandboxImages,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
@@ -1135,6 +1140,7 @@ export class SandboxesService {
         })
         .where('id', '=', sandboxId)
         .execute();
+      await this.gitTokens.revokeOutstanding(tx, { sandboxId });
       await this.commands.settle(sandboxId, commandId, null, tx);
       await this.audit.recordIn(tx, {
         action: 'sandbox.idle_stop',

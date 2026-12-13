@@ -151,7 +151,8 @@ session's project, for reads too.
 
 - **`fetch`:** a **deploy token** of the project, `read_repository`, one per
   answer. It works on every tier, gitlab.com Free included. A deploy token
-  is not a user: its permissions apply only to its project.
+  has permissions on its project only. The API accepts a timestamp, so GitLab
+  enforces the one-hour expiry itself. [Deploy tokens API](https://docs.gitlab.com/api/deploy_tokens/)
 - **`push`:** a **project access token** (`write_repository`, Developer),
   only under a confinement verified at the connection's check. Such a
   token's bot is an internal user, which can clone every Internal project of
@@ -182,16 +183,20 @@ session's project, for reads too.
     External flag that does not stick, which triggers a connection check
     instead.
   - **An outage** is not a refusal.
-- **Revocation:** each answer says `expiresAt` one hour ahead, and the
-  server revokes every token at that time (a job scheduled when it is
-  issued), and every token of a session when the session ends. GitLab's own
-  expiry is a date (00:00 UTC) and only a backstop. A push request after the
+- **Revocation:** the server schedules a revocation job at the announced
+  expiry. Session end or deletion, sandbox sleep, ownership transfer, loss
+  of project access and connection removal schedule immediate revocation
+  in the same transaction. An issuance already in flight is withheld and
+  its token goes to the same queue. Postgres stores a hash, the provider
+  token ID and expiry. The job retries, serializes with token rotation and
+  audits the settlement. A push request after the
   revocation gets a fresh token; one before it rotates the session's token.
   A 404 to the revocation counts only when the server then sees the project
   but not the token (or sees it revoked). A user who lost the project gets
   the same 404, and the token may still work, so the revocation stays
   pending, and the connection keeps its grant for it, until it is confirmed
-  or the token's date passes.
+  or the token's provider expiry passes. The OAuth credentials used for these
+  calls stay on the server.
 
 **What this does not give**, compared with GitHub:
 
@@ -206,8 +211,11 @@ session's project, for reads too.
   tokens there. The worker still clones and fetches: GitLab's refusal of the
   push token is answered with a deploy token. The refusal is remembered for
   that project for an hour and shown on it ("push_refused").
-- **Expiry is a day, not an hour.** If every revocation attempt fails, a
-  token lives until its date: at most about 26 hours.
+- **Provider-enforced push expiry.** Project access tokens take a UTC expiry
+  date. The job enforces the advertised one-hour cutoff through revocation.
+  If the server cannot reach GitLab or loses permission to revoke the token,
+  GitLab's own cutoff is at most about 26 hours from issuance.
+  [Project access tokens API](https://docs.gitlab.com/api/project_access_tokens/)
 - **A Maintainer must connect:** both token kinds need the Maintainer or
   Owner role on the project.
 - **Bot users:** each pushing session leaves a bot member on the project,
@@ -296,8 +304,6 @@ with scripted faults and rate limits.
     one included (the docs say its "permissions apply only to the project",
     and a deploy token is not a user);
   - that gitlab.com has no Internal projects left from before;
-  - what an `expires_at` of tomorrow means exactly (the docs: "the token
-    expires at midnight UTC on that date");
   - approvals carry `approved_at` (`GET …/approvals`, documented); the
     reviewer states other than `unreviewed` and `reviewed` appear in no
     example of the docs. A review without a time is dated when the server

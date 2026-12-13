@@ -6,8 +6,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { SessionDetail } from '@app/protocol';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { EVENT_BUS, type EventBus } from '../src/bus/event-bus.js';
 import type { Tx } from '../src/db/database.js';
+import { EventLogService } from '../src/events/event-log.service.js';
 import { settleIssuance } from '../src/git-credentials/git-credentials.service.js';
 import type { ProviderTokenRef, RepositoryCredential } from '../src/git-host/git-host-provider.js';
 import {
@@ -127,6 +127,12 @@ async function settled(id: string): Promise<void> {
   );
 }
 
+async function revokeConnection(): Promise<void> {
+  await test.db
+    .transaction()
+    .execute((tx) => revocations.revokeOutstanding(tx, { connectionId: connected.connection.id }));
+}
+
 describe('revoking GitLab sandbox tokens', () => {
   it('schedules the revocation at the announced expiry and records the id, never the value', async () => {
     await setUp();
@@ -161,7 +167,7 @@ describe('revoking GitLab sandbox tokens', () => {
     });
     const id = await record(credential);
     expect(fake.tokenWorks(credential.token)).toBe(true);
-    await revocations.revokeOutstanding(test.db, { connectionId: connected.connection.id });
+    await revokeConnection();
     await settled(id);
     expect(fake.tokenWorks(credential.token)).toBe(false);
   });
@@ -173,16 +179,14 @@ describe('revoking GitLab sandbox tokens', () => {
       permissions: { contents: 'read' },
     });
     const id = await record(credential);
-    // A signal for a live session changes nothing.
-    test.server.app.get<EventBus>(EVENT_BUS).publish('session.changed', { sessionId: session.id });
-    await new Promise((resolve) => setTimeout(resolve, 1500));
     expect((await issuance(id)).revocation_settled_at).toBeNull();
-    await test.db
-      .updateTable('sessions')
-      .set({ status: 'stopped', ended_at: new Date() })
-      .where('id', '=', session.id)
-      .execute();
-    test.server.app.get<EventBus>(EVENT_BUS).publish('session.changed', { sessionId: session.id });
+    const events = test.server.app.get(EventLogService);
+    await test.db.transaction().execute((tx) =>
+      events.appendServerEvent(tx, session.id, {
+        type: 'session.stopped',
+        payload: { reason: 'user' },
+      }),
+    );
     await settled(id);
     expect(fake.tokenWorks(credential.token)).toBe(false);
   });
@@ -197,7 +201,7 @@ describe('revoking GitLab sandbox tokens', () => {
     // The connection's user lost the project: GitLab answers 404 to the
     // revocation and to the project, and the token still works.
     project.members.delete(user.id);
-    await revocations.revokeOutstanding(test.db, { connectionId: connected.connection.id });
+    await revokeConnection();
     await waitFor(
       () =>
         fake.requestsTo('DELETE', /\/deploy_tokens\/\d+$/).length > 0 &&
@@ -224,7 +228,7 @@ describe('revoking GitLab sandbox tokens', () => {
       .where('id', '=', id)
       .execute();
     const deletes = fake.requestsTo('DELETE', /./).length;
-    await revocations.revokeOutstanding(test.db, { connectionId: connected.connection.id });
+    await revokeConnection();
     await settled(id);
     expect(fake.requestsTo('DELETE', /./).length).toBe(deletes);
   });

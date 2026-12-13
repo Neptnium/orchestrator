@@ -105,7 +105,7 @@ export interface ProviderTokenRef {
 
 /** A token the host can revoke, as {@link RepositoryCredential.providerToken} reports it. */
 export interface ProviderToken extends ProviderTokenRef {
-  /** When the host itself stops accepting the token (GitLab: 00:00 UTC of its date). */
+  /** When the host stops accepting the token, including GitLab's date-based expiry for push. */
   expiresAt: Date;
 }
 

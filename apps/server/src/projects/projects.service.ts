@@ -1,3 +1,7 @@
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
 import {
   mcpPolicyViolations,
@@ -73,6 +77,7 @@ export class ProjectsService {
     @Inject(ProjectSettingsService) private readonly settings: ProjectSettingsService,
     @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -240,6 +245,7 @@ export class ProjectsService {
           .set({ visibility, updated_at: sql<Date>`now()` })
           .where('id', '=', projectId)
           .execute();
+        await this.gitTokens.revokeOutstanding(tx, { projectId });
         const pageSize = MAX_AUDIT_METADATA_LIST_LENGTH;
         const total = Math.max(added.length, removed.length, 1);
         for (let offset = 0; offset < total; offset += pageSize) {

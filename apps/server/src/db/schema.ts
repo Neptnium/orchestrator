@@ -467,8 +467,8 @@ export interface BlobDeletionsTable {
  *
  * @remarks
  * The audit record and the ledger of the per-session rate limit. It never
- * holds the token, nor anything derived from it. No foreign key: a row
- * outlives the session and the sandbox it names.
+ * holds the token itself. No foreign key: a row outlives the session and
+ * the sandbox it names.
  */
 export interface GitCredentialIssuancesTable {
   id: string;
@@ -495,6 +495,10 @@ export interface GitCredentialIssuancesTable {
   error_code: string | null;
   /** When the issued token expires. */
   token_expires_at: NullableTimestamp;
+  /** SHA-256 of the issued token, when its value was known. */
+  token_sha256: Generated<string | null>;
+  /** First lifecycle change that invalidated this issuance, including pending requests. */
+  revocation_reason: Generated<string | null>;
   created_at: GeneratedTimestamp;
   completed_at: NullableTimestamp;
   /** Source control connection that issued the token; null before `0023` or without one. */
@@ -505,9 +509,9 @@ export interface GitCredentialIssuancesTable {
   provider_token_kind: ColumnType<string | null, string | null | undefined, string | null>;
   /** The provider's project the token belongs to, with `provider_token_id`. */
   provider_project_id: ColumnType<string | null, string | null | undefined, string | null>;
-  /** When the provider itself stops accepting the token, when it differs from `token_expires_at`. */
   organization_id: Generated<string | null>;
   canonical_repository: Generated<string | null>;
+  /** The provider-enforced expiry of a token it can revoke by ID. */
   provider_expires_at: ColumnType<
     Date | null,
     Date | string | null | undefined,

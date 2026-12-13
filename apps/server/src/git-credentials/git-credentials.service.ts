@@ -20,9 +20,11 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
+import { hashToken } from '../common/crypto.js';
 import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import { Metrics } from '../observability/metrics.js';
+import { grantRefusal, type RunnerGrant } from '../sandboxes/runner-tokens.js';
 import {
   GitHostError,
   type ProviderTokenRef,
@@ -82,6 +84,9 @@ const MESSAGES: Readonly<Record<GitCredentialErrorCode, string>> = {
   host_unavailable: 'The git host failed or did not answer',
   internal: 'The server could not issue a git credential',
 };
+
+/** Longest lifetime that a runner may be offered, in milliseconds. */
+const MAX_GIT_CREDENTIAL_LIFETIME_MS = 60 * 60 * 1000;
 
 /**
  * A git credential request the server refuses or could not serve.
@@ -170,7 +175,7 @@ interface IssuedCredential {
  * - the session must be attached to the sandbox of the runner token;
  * - `decideGitCredential` says whether it may have a credential and with
  *   which access (read to fetch; write to push, for a worker with a branch);
- * - the credential is for the repository of the session row, and only from
+ * - the credential is for the repository of the session's project, and only from
  *   a source control connection on that URL's host
  *   (`SourceControlRegistry.forRepository`): git sends a credential to the
  *   host of the URL it asked about. The next connection of the host is
@@ -185,16 +190,16 @@ interface IssuedCredential {
  * - a row is written in `git_credential_issuances` before the git host is
  *   asked, and the rows of the session are its rate limit, so both hold
  *   across restarts and server instances;
- * - the token is registered for redaction, and is neither written to
- *   Postgres nor logged: it leaves the server in the answer only. (The
+ * - the token is registered for redaction and only its hash is stored in
+ *   Postgres. The token leaves the server in the answer only. (The
  *   redaction registry holds its value in memory, to replace it by
  *   `[redacted]`, until a day after it expires; a server that restarts has
  *   lost it, and then redacts the token by its format, see `SecretFormat`.)
  *
  * Ending a session ends issuance at once (`session_closed`). A token the
  * provider can revoke by id (GitLab's) is recorded by its id, never its
- * value, and revoked at its announced expiry, when the session ends and when
- * its connection is removed (`SandboxTokenRevocations`). A GitHub token
+ * value, and revoked at its announced expiry or when its access ends
+ * (`SandboxTokenRevocations`). A GitHub token
  * cannot be revoked by id: it stops working when it expires, an hour after
  * issuance.
  */
@@ -217,20 +222,20 @@ export class GitCredentialsService {
    * Answers a runner's credential request, and counts its outcome
    * (`orch_git_credential_issuances_total`).
    *
-   * @param sandboxId - Sandbox of the runner token (authenticated).
+   * @param runner - The authenticated runner grant for this sandbox generation.
    * @param sessionId - Session git works for, as the request names it.
    * @param request - The request; `repoUrl` is only compared, never used.
    * @returns The credential, valid for more than a minute.
    * @throws GitCredentialRefusal with the code to answer.
    */
   async issue(
-    sandboxId: string,
+    runner: RunnerGrant,
     sessionId: string,
     request: GitCredentialRequest,
   ): Promise<GitCredentialResponse> {
     const { operation } = request;
     try {
-      const answer = await this.answer(sandboxId, sessionId, request);
+      const answer = await this.answer(runner, sessionId, request);
       this.metrics.gitCredentialIssuances.inc({ operation, outcome: 'issued' });
       return answer;
     } catch (error) {
@@ -241,34 +246,32 @@ export class GitCredentialsService {
   }
 
   private async answer(
-    sandboxId: string,
+    runner: RunnerGrant,
     sessionId: string,
     request: GitCredentialRequest,
   ): Promise<GitCredentialResponse> {
     const fields = {
       requestId: request.requestId,
-      sandboxId,
+      sandboxId: runner.sandboxId,
       sessionId,
       operation: request.operation,
       fresh: request.fresh,
     };
     let prepared: PreparedIssuance;
     try {
-      prepared = await this.prepare(sandboxId, sessionId, request);
+      prepared = await this.prepare(runner, sessionId, request);
     } catch (error) {
       if (!(error instanceof GitCredentialRefusal)) throw error;
       this.logger.warn('git credential refused', { ...fields, code: error.code });
       throw error;
     }
     const repository = `${prepared.repository.owner}/${prepared.repository.name}`;
-    let answer: GitCredentialResponse;
     let served: IssuedCredential & { connectionId: string; identity: string | null };
     try {
       const issued = await this.issueFromConnections(prepared, request, fields);
       // Before anything else can see it. The provider registers it too: a
       // provider that forgot would otherwise leave it readable in events.
       secrets.addExpiring(issued.credential.token, issued.credential.expiresAt);
-      answer = this.checked(request.requestId, issued.credential, issued.access);
       served = issued;
     } catch (error) {
       const refusal = error instanceof GitCredentialRefusal ? error : refusalOfGitHostError(error);
@@ -291,6 +294,25 @@ export class GitCredentialsService {
       });
       throw refusal;
     }
+    let answer: GitCredentialResponse;
+    try {
+      answer = this.checked(request.requestId, served.credential, served.access);
+    } catch (error) {
+      const refusal = error instanceof GitCredentialRefusal ? error : refusalOfGitHostError(error);
+      await this.db.transaction().execute(async (tx) => {
+        await settleIn(tx, this.revocations, prepared.issuanceId, {
+          outcome: 'failed',
+          errorCode: refusal.code,
+        });
+        await this.revocations.recordIssued(tx, {
+          issuanceId: prepared.issuanceId,
+          credential: served.credential,
+          connectionId: served.connectionId,
+        });
+        await this.revocations.revokeIssuedNow(tx, prepared.issuanceId);
+      });
+      throw refusal;
+    }
     // Recorded before it is handed out: a token whose record could not be
     // completed is not answered (it is never used and expires).
     const handed = await settleIssuance(this.db, this.revocations, prepared.issuanceId, {
@@ -300,6 +322,7 @@ export class GitCredentialsService {
       sessionId: prepared.sessionId,
       access: served.access,
       credential: served.credential,
+      runner,
       grant: {
         organizationId: prepared.organizationId,
         identity: served.identity,
@@ -308,10 +331,9 @@ export class GitCredentialsService {
     });
     if (handed !== 'handed') {
       // Its connection was removed, or its session ended, while the provider
-      // issued it (recorded and revoked at once), or a newer request of the
-      // session rotated it, or a rotation still held the session's lock at
-      // the deadline: never handed out. The last two get a transient answer,
-      // so git asks again.
+      // issued it, or it was invalidated before settlement. Any token the
+      // provider can revoke by id is queued for cleanup. A rotation or
+      // other invalidation gets a transient answer so git can ask again.
       this.logger.warn('git credential not handed out', {
         ...fields,
         repository,
@@ -321,6 +343,7 @@ export class GitCredentialsService {
       const code: Record<typeof handed, GitCredentialErrorCode> = {
         hidden: 'not_found',
         ended: 'session_closed',
+        invalidated: 'host_unavailable',
         removed: 'not_configured',
         ungranted: 'not_configured',
         superseded: 'host_unavailable',
@@ -496,7 +519,7 @@ export class GitCredentialsService {
    * Decides whether the request is served, applies the rate limits and
    * records the request, in one transaction.
    *
-   * @param sandboxId - Sandbox of the runner token.
+   * @param runner - The authenticated runner grant for this sandbox generation.
    * @param sessionId - Session named by the request.
    * @param request - The request.
    * @returns What to ask the git host, and the row that records it.
@@ -504,18 +527,19 @@ export class GitCredentialsService {
    *   recorded then.
    */
   private async prepare(
-    sandboxId: string,
+    runner: RunnerGrant,
     sessionId: string,
     request: GitCredentialRequest,
   ): Promise<PreparedIssuance> {
     // The connections are read before the transaction: reading them inside
     // it would hold one pooled connection while waiting for another, and a
-    // burst of requests could exhaust the pool. A session's repository never
-    // changes, and the transaction checks it is still the one ranked here.
+    // burst of requests could exhaust the pool. The transaction checks the
+    // project still authorizes the repository ranked here.
+    const { sandboxId } = runner;
     const known = await this.db
       .selectFrom('sessions')
       .leftJoin('projects', 'projects.id', 'sessions.project_id')
-      .select(['sessions.repo_url', 'projects.organization_id'])
+      .select(['projects.repo_url', 'projects.organization_id', 'sessions.project_id'])
       .where('sessions.id', '=', sessionId)
       .where('sessions.sandbox_id', '=', sandboxId)
       .where((eb) =>
@@ -527,17 +551,42 @@ export class GitCredentialsService {
         ? []
         : await this.registry.forRepository(known.repo_url, known.organization_id);
     return this.db.transaction().execute(async (tx) => {
+      if (known?.organization_id != null) {
+        // The visibility and organization-member writers lock this row before
+        // invalidating credentials. They either see our issuance or we see
+        // the new access before admitting it.
+        await tx
+          .selectFrom('organizations')
+          .select('id')
+          .where('id', '=', known.organization_id)
+          .forShare()
+          .executeTakeFirst();
+      }
+      const refusal = await lockRunnerSandbox(tx, runner);
+      if (refusal !== null) throw new GitCredentialRefusal(refusal);
       const session = await tx
         .selectFrom('sessions')
-        .select(['id', 'owner_id', 'project_id', 'status', 'role', 'repo_url', 'branch'])
-        .where('id', '=', sessionId)
-        .where('sandbox_id', '=', sandboxId)
+        .leftJoin('projects', 'projects.id', 'sessions.project_id')
+        .select([
+          'sessions.id',
+          'sessions.owner_id',
+          'sessions.project_id',
+          'sessions.status',
+          'sessions.role',
+          'sessions.branch',
+          'projects.repo_url',
+          'projects.organization_id',
+        ])
+        .where('sessions.id', '=', sessionId)
+        .where('sessions.sandbox_id', '=', sandboxId)
         .where((eb) =>
           projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
         )
+        .forShare('sessions')
         .executeTakeFirst();
       // One answer for "no such session" and "another sandbox's session".
       if (session === undefined) throw new GitCredentialRefusal('not_found');
+      if (session.project_id === null) throw new GitCredentialRefusal('not_configured');
       const decision = decideGitCredential(
         {
           status: session.status,
@@ -548,10 +597,15 @@ export class GitCredentialsService {
         request,
       );
       if (!decision.allowed) throw new GitCredentialRefusal(decision.code);
-      // The repository of the session row, and only from a connection on its
+      // The repository of the project row, and only from a connection on its
       // URL's host: never what the request names.
-      const head = session.repo_url === known?.repo_url ? servings[0] : undefined;
-      if (head === undefined || known?.organization_id == null)
+      const head =
+        session.project_id === known?.project_id &&
+        session.repo_url === known.repo_url &&
+        session.organization_id === known.organization_id
+          ? servings[0]
+          : undefined;
+      if (head === undefined || session.organization_id === null)
         throw new GitCredentialRefusal('not_configured');
       const repository = { owner: head.repository.owner, name: head.repository.name };
 
@@ -608,7 +662,7 @@ export class GitCredentialsService {
           sandbox_id: sandboxId,
           owner_id: session.owner_id,
           project_id: session.project_id,
-          organization_id: known.organization_id,
+          organization_id: session.organization_id,
           git_host: head.provider.provider,
           connection_id: head.provider.connectionId,
           repository: `${repository.owner}/${repository.name}`,
@@ -623,7 +677,7 @@ export class GitCredentialsService {
       return {
         issuanceId,
         sessionId: session.id,
-        organizationId: known.organization_id,
+        organizationId: session.organization_id,
         repository,
         access: decision.access,
         servings,
@@ -658,7 +712,14 @@ export class GitCredentialsService {
     const expiry = credential.expiresAt.getTime();
     // More than the margin at which a runner stops using a credential, or
     // it would ask again at once.
-    if (Number.isNaN(expiry) || expiry - Date.now() <= GIT_CREDENTIAL_MIN_VALIDITY_MS) {
+    const remaining = expiry - Date.now();
+    const providerToken = credential.providerToken;
+    if (
+      !Number.isFinite(remaining) ||
+      remaining <= GIT_CREDENTIAL_MIN_VALIDITY_MS ||
+      remaining > MAX_GIT_CREDENTIAL_LIFETIME_MS ||
+      (providerToken?.kind === 'deploy_token' && providerToken.expiresAt.getTime() > expiry)
+    ) {
       throw new GitCredentialRefusal('host_unavailable');
     }
     const answer = GitCredentialResponseSchema.safeParse({
@@ -677,7 +738,7 @@ export const GIT_CREDENTIAL_SETTLE_TIMEOUT_MS = 5000;
 
 /** What the settlement of an issued credential decided. */
 export type IssuanceSettlement =
-  'handed' | 'removed' | 'ended' | 'superseded' | 'busy' | 'ungranted' | 'hidden';
+  'handed' | 'removed' | 'ended' | 'superseded' | 'busy' | 'ungranted' | 'hidden' | 'invalidated';
 
 /** How a credential request ended, as {@link settleIssuance} records it. */
 export type IssuanceResult =
@@ -688,6 +749,7 @@ export type IssuanceResult =
       sessionId: string;
       access: 'read' | 'write';
       credential: RepositoryCredential;
+      runner?: RunnerGrant;
       grant?: { organizationId: string; identity: string | null; registry: SourceControlRegistry };
     }
   | { outcome: 'failed'; errorCode: GitCredentialErrorCode };
@@ -710,7 +772,8 @@ export type IssuanceResult =
  *   row), either committed before, and the token is not handed out, or
  *   waits for this transaction and then finds the token recorded among the
  *   outstanding ones. The environment's App has no row and is never removed;
- * - the session owner's project membership is rechecked before delivery;
+ * - the runner generation, project membership and any lifecycle revocation
+ *   recorded after admission are rechecked before delivery;
  * - the issuance's own row is locked: a newer request of the session that
  *   rotated this token settled it, and the token is not handed out;
  * - its provider token is recorded and its revocation scheduled
@@ -727,7 +790,8 @@ export type IssuanceResult =
  *   is not handed out: `removed` (its connection was removed meanwhile),
  *   `ended` (its session ended meanwhile), `superseded` (a newer request of
  *   the session rotated it), `busy` (the session's lock was not free in time),
- *   `ungranted` (the repository grant ended) or `hidden` (project access ended).
+ *   `ungranted` (the repository grant ended), `hidden` (project access ended)
+ *   or `invalidated` (a lifecycle change invalidated the request).
  */
 export async function settleIssuance(
   db: Db,
@@ -801,9 +865,11 @@ async function settleIn(
           ));
       }
     }
+    const runner = result.runner;
+    const validRunner = runner === undefined || (await lockRunnerSandbox(tx, runner)) === null;
     const session = await tx
       .selectFrom('sessions')
-      .select('status')
+      .select(['status', 'sandbox_id'])
       .select((eb) =>
         projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')).as(
           'visible',
@@ -816,15 +882,18 @@ async function settleIn(
     // settles it, and then this token no longer works.
     const own = await tx
       .selectFrom('git_credential_issuances')
-      .select('revocation_settled_at')
+      .select(['revocation_settled_at', 'revocation_reason'])
       .where('id', '=', issuanceId)
       .forUpdate()
       .executeTakeFirst();
     if (session?.visible === false) handed = 'hidden';
     else if (!live) handed = 'removed';
     else if (session === undefined || isTerminalSessionStatus(session.status)) handed = 'ended';
+    else if (!validRunner || (runner !== undefined && session.sandbox_id !== runner.sandboxId))
+      handed = 'ended';
     else if (!covered) handed = 'ungranted';
     else if (own?.revocation_settled_at != null) handed = 'superseded';
+    else if (own?.revocation_reason != null) handed = 'invalidated';
   }
   await tx
     .updateTable('git_credential_issuances')
@@ -837,6 +906,7 @@ async function settleIn(
         ? {
             connection_id: result.connectionId,
             access: result.access,
+            token_sha256: hashToken(result.credential.token),
             canonical_repository: exactGrantPattern(result.credential.repository),
           }
         : {}),
@@ -844,10 +914,31 @@ async function settleIn(
     .where('id', '=', issuanceId)
     .execute();
   if (result.outcome === 'issued') {
-    await revocations.recordIssued(tx, { issuanceId, credential: result.credential });
+    await revocations.recordIssued(tx, {
+      issuanceId,
+      credential: result.credential,
+      connectionId: result.connectionId,
+    });
     if (handed !== 'handed') await revocations.revokeIssuedNow(tx, issuanceId);
   }
   return handed;
+}
+
+/**
+ * Shares the sandbox lock with issuance until its database step commits.
+ *
+ * @param tx - Open issuance transaction.
+ * @param runner - The originally authenticated runner.
+ * @returns Why this generation can no longer issue, or null.
+ */
+async function lockRunnerSandbox(tx: Tx, runner: RunnerGrant) {
+  const sandbox = await tx
+    .selectFrom('sandboxes')
+    .select(['generation', 'status'])
+    .where('id', '=', runner.sandboxId)
+    .forShare()
+    .executeTakeFirst();
+  return grantRefusal(sandbox, runner);
 }
 
 /**

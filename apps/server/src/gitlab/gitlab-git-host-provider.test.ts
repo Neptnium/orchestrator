@@ -371,7 +371,7 @@ describe('reviews and review comments', () => {
 });
 
 describe('sandbox credentials', () => {
-  it('issues a deploy token to read, one per answer, with a date at least two hours away', async () => {
+  it('issues a fresh deploy token for read access, expiring at the requested timestamp', async () => {
     const registered: string[] = [];
     const gitlab = provider({ registerSecret: (token) => registered.push(token) });
     const before = Date.now();
@@ -395,8 +395,8 @@ describe('sandbox credentials', () => {
       tokenId: String(token?.id),
     });
     const providerExpiry = credential.providerToken?.expiresAt.getTime() ?? 0;
-    expect(providerExpiry - before).toBeGreaterThanOrEqual(2 * HOUR);
-    expect(providerExpiry - before).toBeLessThanOrEqual(26 * HOUR);
+    expect(providerExpiry).toBe(credential.expiresAt.getTime());
+    expect(token?.expiresAt).toBe(credential.expiresAt.toISOString());
     const second = await gitlab.issueRepositoryCredential({
       repository: repo,
       permissions: { contents: 'read' },

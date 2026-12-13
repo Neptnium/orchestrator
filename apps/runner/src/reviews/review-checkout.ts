@@ -1,4 +1,4 @@
-import { isSafeGitRefName } from '@app/protocol';
+import { isSafeGitRefName, sameRepository } from '@app/protocol';
 import { GIT_NETWORK_TIMEOUT_MS, runGit } from '../git/git-command.js';
 import { commitOf } from '../git/repository.js';
 
@@ -44,6 +44,7 @@ export const REVIEW_CHECKOUT_TIMEOUT_MS = 5 * 60 * 1000;
  *
  * @param dir - The reviewer's clone.
  * @param commit - The commit to review (a full id).
+ * @param repoUrl - The repository assigned to the reviewer by the server.
  * @param signal - Aborts the git commands.
  * @throws Error when the commit cannot be found on the remote; GitCommandError
  *   when git fails (fetch refused, deadline).
@@ -51,10 +52,16 @@ export const REVIEW_CHECKOUT_TIMEOUT_MS = 5 * 60 * 1000;
 export async function checkoutReviewCommit(
   dir: string,
   commit: string,
+  repoUrl: string,
   signal?: AbortSignal,
 ): Promise<void> {
   const deadline = AbortSignal.timeout(REVIEW_CHECKOUT_TIMEOUT_MS);
   const bounded = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+  const origin = await runGit(['remote', 'get-url', 'origin'], { cwd: dir, signal: bounded });
+  const remote = origin.stdout.trim();
+  if (remote !== repoUrl && !sameRepository(repoUrl, remote)) {
+    throw new Error('Review checkout remote differs from the session repository');
+  }
   if ((await commitOf(dir, commit, bounded)) === null) {
     const depth = (await isShallow(dir, bounded)) ? [`--depth=${String(REVIEW_FETCH_DEPTH)}`] : [];
     await fetchFromOrigin(dir, [...depth, 'origin', commit], bounded);

@@ -189,6 +189,7 @@ export const DeployTokenSchema = z.object({
   id: IdSchema,
   username: z.string().min(1),
   token: z.string().min(1),
+  expires_at: z.iso.datetime({ offset: true }),
 });
 
 /** `GET /projects/:id/deploy_tokens/:token_id`. */

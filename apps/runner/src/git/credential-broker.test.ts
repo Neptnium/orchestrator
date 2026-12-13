@@ -346,6 +346,34 @@ describe('GitCredentialBroker', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('keeps new requests coalesced when a pre-transfer request returns late', async () => {
+    const requests: Array<() => void> = [];
+    const { broker } = setup(undefined, {
+      fetch: async (_url, init) => {
+        const index = requests.length + 1;
+        const body = JSON.parse(init?.body as string) as { requestId: string };
+        await new Promise<void>((resolve) => requests.push(resolve));
+        return Response.json({
+          requestId: body.requestId,
+          username: 'u',
+          token: `token-transfer-${String(index)}`,
+          expiresAt: '2026-12-12T11:00:00.000Z',
+        });
+      },
+    });
+    const previous = broker.answer('get', INPUT);
+    broker.clear();
+    const current = broker.answer('get', INPUT);
+    requests[0]?.();
+    expect(await previous).toBe('');
+    const concurrent = broker.answer('get', INPUT);
+    expect(requests).toHaveLength(2);
+    requests[1]?.();
+    const expected = await current;
+    expect(expected).toContain('password=token-transfer-2');
+    expect(await concurrent).toBe(expected);
+  });
+
   it('never answers without a repository of its own', async () => {
     const { broker, calls } = setup(undefined, { repoUrl: null });
     expect(await broker.answer('get', INPUT)).toBe('');

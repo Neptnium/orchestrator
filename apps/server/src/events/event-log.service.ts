@@ -1,3 +1,7 @@
+import {
+  SANDBOX_TOKEN_REVOCATIONS,
+  type SandboxTokenRevocations,
+} from '../source-control/sandbox-token-revocations.js';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -109,6 +113,7 @@ export class EventLogService {
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly gitTokens: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(ReviewProjection) private readonly reviews: ReviewProjection,
     @Inject(CommandsService) private readonly commands: CommandsService,
@@ -889,6 +894,7 @@ export class EventLogService {
       .where('id', '=', session.id)
       .execute();
     if (!isTerminalSessionStatus(session.status) && isTerminalSessionStatus(status)) {
+      await this.gitTokens.revokeOutstanding(tx, { sessionId: session.id });
       await this.automationEvents.recordSessionEnd(tx, session, status);
     }
   }
