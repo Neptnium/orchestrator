@@ -610,7 +610,6 @@ describe('CLI sign-in', () => {
     const handed = await runnerCall(test, login.id, 'code');
     expect(handed.headers.get('cache-control')).toBe('no-store');
     expect(await handed.json()).toEqual({ state: 'code', code: CODE });
-    expect(await (await runnerCall(test, login.id, 'code')).json()).toEqual({ state: 'waiting' });
     const row = await test.db
       .selectFrom('agent_logins')
       .select(['code_sealed', 'code_sent'])
@@ -661,6 +660,23 @@ describe('CLI sign-in', () => {
     expect(await credentialOf(test, before)).toEqual({
       refused: expect.stringContaining('restart the session') as string,
     });
+  });
+
+  it('ends the sign-in when the runner asks again after the code went out: its delivery was lost', async () => {
+    const login = await start();
+    await runnerCall(test, login.id, 'prompt', { url: CLAUDE_URL, userCode: null });
+    await call(test.api, 'POST', `/api/agent-accounts/logins/${login.id}/code`, { code: CODE });
+    expect(await (await runnerCall(test, login.id, 'code')).json()).toEqual({
+      state: 'code',
+      code: CODE,
+    });
+    // The answer was lost; the runner's retry never gets the code again.
+    expect(await (await runnerCall(test, login.id, 'code')).json()).toEqual({ state: 'closed' });
+    const failed = await read(login.id);
+    expect(failed).toMatchObject({ status: 'failed', failure: { code: 'code_lost' } });
+    expect(failed.failure?.message).toContain('did not reach Claude Code');
+    // The user starts again at once.
+    expect((await start()).status).toBe('starting');
   });
 
   it('fails on a code the CLI refuses; the account stays signed out', async () => {

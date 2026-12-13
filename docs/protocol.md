@@ -4368,7 +4368,9 @@ mount.
    `lastSignInAt`) and becomes the agent's default when it has none.
    Failures (`AGENT_LOGIN_FAILURE_CODES`): `cli_unavailable`,
    `no_login_url`, `code_rejected` (the CLI failed, or did not end within
-   60 s, after it got the code), `cli_failed`, `sandbox_failed`.
+   60 s, after it got the code), `cli_failed`, `sandbox_failed`, `code_lost` (the
+   runner asked for the code again after it went out: the answer was lost,
+   and the code is handed out once only).
 
 6. The server's background pass (every `ORCH_MONITOR_INTERVAL_MS`) expires
    sign-ins past their deadline, fails those whose container stopped,

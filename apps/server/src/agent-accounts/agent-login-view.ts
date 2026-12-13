@@ -21,6 +21,8 @@ const FAILURE_MESSAGES: Readonly<
       ? 'Codex ended the sign-in with an error: the code expired, was refused, or device code sign-in is not enabled for your ChatGPT account'
       : 'Claude Code ended the sign-in with an error. Start again',
   sandbox_failed: () => 'The sign-in sandbox could not start or stopped. Start again',
+  code_lost: (agent) =>
+    `The code did not reach ${cliName(agent)} (the connection dropped). Start again and paste the new code`,
 };
 
 /**

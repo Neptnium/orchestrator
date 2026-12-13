@@ -345,12 +345,21 @@ export class AgentLoginsService {
    * Hands the user's code to the runner, once, and erases it.
    *
    * @param login - The authorized sign-in.
-   * @returns The code, `waiting` while there is none, or `closed`.
+   * @returns The code, `waiting` while there is none, or `closed` (also
+   *   when the code was already handed out: the runner did not get it,
+   *   and the sign-in fails with `code_lost`).
    */
   async runnerCode(login: AgentLoginRow): Promise<RunnerAgentLoginCodeResponse> {
     return this.db.transaction().execute(async (tx): Promise<RunnerAgentLoginCodeResponse> => {
       const row = await this.lockLogin(tx, login.id);
       if (row === undefined || !isActive(row)) return { state: 'closed' };
+      if (row.code_sent) {
+        // A runner stops asking once it has the code: asking again means the
+        // answer was lost. The code went out once and is gone, so the
+        // sign-in ends and the user can start again at once.
+        await this.finish(tx, { loginId: row.id }, 'failed', 'code_lost');
+        return { state: 'closed' };
+      }
       if (row.code_sealed === null || row.code_key_id === null) return { state: 'waiting' };
       let code: string;
       try {

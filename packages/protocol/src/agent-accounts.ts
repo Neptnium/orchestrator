@@ -293,6 +293,9 @@ export function isFinishedAgentLogin(status: AgentLoginStatus): boolean {
  * - `cli_failed`: the CLI ended with an error before a code was sent (for
  *   Codex: the device code expired or was refused).
  * - `sandbox_failed`: the sign-in's sandbox could not start or stopped.
+ * - `code_lost`: the code was handed to the runner but never reached it
+ *   (the runner asked again); it is handed out once only, so the user
+ *   starts again.
  */
 export const AGENT_LOGIN_FAILURE_CODES = [
   'cli_unavailable',
@@ -300,6 +303,7 @@ export const AGENT_LOGIN_FAILURE_CODES = [
   'code_rejected',
   'cli_failed',
   'sandbox_failed',
+  'code_lost',
 ] as const;
 
 /** Schema of a sign-in failure code. */
