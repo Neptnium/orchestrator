@@ -76,6 +76,45 @@ In every case the placeholder warning stays until you reset the password.
 Outside compose, setting only one of the two variables stops the server with
 a configuration error naming the missing one.
 
+### Encryption key
+
+Project environment values and source control connections (GitHub, GitLab)
+are stored encrypted with `ORCH_ENVIRONMENT_KEY`. Without it the server
+starts, logs a warning and stores neither. On a new installation, set it
+before connecting GitHub or GitLab, from the repository root. The file is
+made readable by you only first, and each step runs only if the one before
+it succeeded:
+
+```bash
+touch .env.secrets && chmod 600 .env.secrets &&
+  key="$(openssl rand -base64 32)" &&
+  printf '\nORCH_ENVIRONMENT_KEY=%s\n' "$key" >> .env.secrets &&
+  docker compose -f deploy/compose/docker-compose.yml up -d
+```
+
+The key starts on a line of its own, even when the file's last line has no
+line break.
+
+- **An installation that already stored values or connections** and lost
+  the key from its configuration needs the same key back, not a new one: a
+  new key cannot read what the old one sealed. Put the former key in the
+  secrets file and recreate the server. To replace a key that works, rotate
+  it (link below).
+
+- **Where.** In the secrets file (`ORCH_SECRETS_FILE` in
+  `deploy/compose/.env`, default `.env.secrets` at the repository root),
+  which compose loads into the server as it is. A key written in
+  `deploy/compose/.env` never reaches the server: compose only passes on the
+  variables its file lists.
+- **What.** The base64 of 32 random bytes. Any other value (`test`, a
+  password) stops the server with a configuration error.
+- **Recreate.** `up -d` recreates the server with the new file;
+  `docker compose restart` keeps the old environment.
+- **Back it up** with the database: a lost key cannot be recovered, and
+  every environment value and connection must then be entered again.
+
+Rotation and details: [apps/server/README.md, "Encryption key"](apps/server/README.md#encryption-key).
+
 ### Real agents
 
 Sessions can use Claude Code (with a Claude subscription token) or Codex

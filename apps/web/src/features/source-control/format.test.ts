@@ -6,6 +6,11 @@ import {
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  ENCRYPTION_KEY_FIX_TEXT,
+  ENCRYPTION_KEY_ROTATION_TEXT,
+  RECREATE_SERVER_COMMAND,
+} from '../project-settings/encryption-key';
+import {
   GITHUB_APP_ID,
   GITHUB_PENDING_ID,
   GITLAB_CONNECTED_ID,
@@ -130,6 +135,50 @@ describe('status reasons', () => {
     expect(texts[SOURCE_CONTROL_STATUS_REASONS.indexOf('credentials_rejected')]).toContain(
       'the App was deleted',
     );
+    expect(texts[SOURCE_CONTROL_STATUS_REASONS.indexOf('key_unavailable')]).toContain(
+      ENCRYPTION_KEY_FIX_TEXT,
+    );
+  });
+
+  it('sends a wrong key to rotation and a missing one to restoring it', () => {
+    const unreadable = SourceControlConnectionSchema.parse({
+      ...sample(GITHUB_APP_ID),
+      status: 'error',
+      statusReason: 'key_unavailable',
+    });
+    // The server has a key now. The status is the last check's: the key may
+    // have been put back since, so check again before rotating anything.
+    const wrongKey = statusReasonText(unreadable, true);
+    expect(wrongKey).toMatch(
+      /^At the last check, the server did not have the key that sealed the stored secrets \(ORCH_ENVIRONMENT_KEY\)\. If you put that key back since, use Check now\. If the check fails again, add the key that sealed them to ORCH_ENVIRONMENT_PREVIOUS_KEYS/,
+    );
+    expect(wrongKey).toContain(ENCRYPTION_KEY_ROTATION_TEXT);
+    expect(wrongKey).toContain('Without that key, remove this connection and connect it again.');
+    // The right key, a damaged secret: check again, then connect again; no rotation.
+    const damaged = statusReasonText(
+      SourceControlConnectionSchema.parse({ ...unreadable, statusReason: 'secret_damaged' }),
+      true,
+    );
+    expect(damaged).toBe(
+      'At the last check, a stored secret did not open with the server’s key: it is damaged or does not belong to this connection. Use Check now to try again; if it fails again, remove this connection and connect it again.',
+    );
+    expect(damaged).not.toContain('ORCH_ENVIRONMENT_PREVIOUS_KEYS');
+    expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain('ORCH_ENVIRONMENT_PREVIOUS_KEYS');
+    expect(ENCRYPTION_KEY_ROTATION_TEXT).toContain(RECREATE_SERVER_COMMAND);
+    // No key (or not known yet): put the former key back before making a new one.
+    for (const available of [false, undefined]) {
+      const missing = statusReasonText(unreadable, available);
+      expect(missing).toMatch(/^At the last check, the server could not open the stored secrets/);
+      expect(missing).toContain(ENCRYPTION_KEY_FIX_TEXT);
+      expect(missing).toMatch(/ Then use Check now\.$/);
+    }
+    expect(ENCRYPTION_KEY_FIX_TEXT).toMatch(
+      /^If this server stored values or connections before, put back the key it used/,
+    );
+    expect(ENCRYPTION_KEY_FIX_TEXT).toContain(RECREATE_SERVER_COMMAND);
+    expect(RECREATE_SERVER_COMMAND).toBe(
+      'docker compose -f deploy/compose/docker-compose.yml up -d',
+    );
   });
 
   it('shows the server’s message for a reason it does not know', () => {
@@ -185,6 +234,7 @@ describe('callback messages', () => {
     );
     expect(callbackErrorText('state_used')).toContain('already used');
     expect(callbackErrorText('conversion_failed')).toContain('delete it on GitHub');
+    expect(callbackErrorText('encryption_key_missing')).toContain(ENCRYPTION_KEY_FIX_TEXT);
   });
 
   it('names the connection an outcome is about, and says when it is not connected yet', () => {

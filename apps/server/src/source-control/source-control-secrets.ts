@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { SourceControlStatusReason } from '@app/protocol';
 import { sql } from 'kysely';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -70,6 +71,34 @@ export function openConnectionSecret(
   stored: SealedValue,
 ): string {
   return openFor('source_control', keys, secretData(connectionId, name), stored);
+}
+
+/**
+ * The status of a connection whose stored secrets do not open.
+ *
+ * @remarks
+ * Another key (or none) is `key_unavailable`: putting that key back, or
+ * giving it in `ORCH_ENVIRONMENT_PREVIOUS_KEYS`, opens the secrets again. A
+ * secret the right key does not authenticate is `secret_damaged`: no key
+ * helps, the connection must be made again.
+ *
+ * @param error - Why the secret does not open.
+ * @returns The status reason and its message, which names no secret.
+ */
+export function unreadableSecretStatus(error: SealedValueError): {
+  reason: Extract<SourceControlStatusReason, 'key_unavailable' | 'secret_damaged'>;
+  message: string;
+} {
+  return error.reason === 'damaged'
+    ? {
+        reason: 'secret_damaged',
+        message: 'A stored secret is damaged or does not belong to this connection',
+      }
+    : {
+        reason: 'key_unavailable',
+        message:
+          'The stored secrets were sealed with a key this server does not have (ORCH_ENVIRONMENT_KEY)',
+      };
 }
 
 /**
@@ -208,7 +237,7 @@ export class SourceControlSecrets {
    * Prepares the stored secrets at server start: seals again with the
    * current key what a former key sealed, then registers every secret that
    * opens with the redactor. A secret no key opens is reported by count and
-   * left as it is: its connection reports `key_unavailable`.
+   * left as it is: its connection reports `key_unavailable` (or `secret_damaged`).
    */
   async start(): Promise<void> {
     const rows = await this.db

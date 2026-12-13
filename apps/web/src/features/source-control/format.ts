@@ -19,6 +19,10 @@ import {
   type StartGitHubAppRequest,
 } from '@app/protocol';
 import type { StatusTone } from '../../ui/tone';
+import {
+  ENCRYPTION_KEY_FIX_TEXT,
+  ENCRYPTION_KEY_ROTATION_TEXT,
+} from '../project-settings/encryption-key';
 
 /*
  * Words of the source control page (docs/protocol.md, "Source control"):
@@ -59,10 +63,20 @@ export const STATUS_TONES: Readonly<Record<SourceControlConnectionStatus, Status
  * Explains why a connection is not connected, and what the admin does.
  *
  * @param connection - The connection.
+ * @param encryptionAvailable - Whether the server has an encryption key
+ *   (`SourceControlOptions.encryptionAvailable`), undefined when not known.
+ *   `key_unavailable` (sealed with a key the server does not have) is the
+ *   last check's: with a key now, the key may have been put back since, so
+ *   the text asks for a check first and offers rotation if it fails again.
+ *   Without a key, the former key goes back. A damaged secret
+ *   (`secret_damaged`) gets the check and connecting again, never rotation.
  * @returns The sentence for a reason this client knows; else the server's
  *   message; null when the connection is connected.
  */
-export function statusReasonText(connection: SourceControlConnection): string | null {
+export function statusReasonText(
+  connection: SourceControlConnection,
+  encryptionAvailable?: boolean,
+): string | null {
   if (connection.statusReason === null) return null;
   const label = providerLabel(connection.provider);
   switch (connection.statusReason) {
@@ -79,7 +93,11 @@ export function statusReasonText(connection: SourceControlConnection): string | 
     case 'authorization_revoked':
       return `${label} refused to renew the authorization: it was revoked. Authorize again.`;
     case 'key_unavailable':
-      return 'The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them.';
+      return encryptionAvailable === true
+        ? `At the last check, the server did not have the key that sealed the stored secrets (ORCH_ENVIRONMENT_KEY). If you put that key back since, use Check now. If the check fails again, ${ENCRYPTION_KEY_ROTATION_TEXT} Without that key, remove this connection and connect it again. See apps/server/README.md, “Encryption key”.`
+        : `At the last check, the server could not open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT} Then use Check now.`;
+    case 'secret_damaged':
+      return 'At the last check, a stored secret did not open with the server’s key: it is damaged or does not belong to this connection. Use Check now to try again; if it fails again, remove this connection and connect it again.';
     case 'host_unavailable':
       return `${label} did not answer at the last check. The next successful check clears this.`;
     default:
@@ -103,6 +121,7 @@ export function reasonIsServerMessage(connection: SourceControlConnection): bool
     case 'credentials_rejected':
     case 'authorization_revoked':
     case 'key_unavailable':
+    case 'secret_damaged':
     case 'host_unavailable':
       return false;
     default:
@@ -237,7 +256,7 @@ export function callbackErrorText(code: SourceControlCallbackErrorCode): string 
     case 'token_exchange_failed':
       return 'GitLab refused the authorization: check the application ID, the secret and the redirect URI of the application, then authorize again.';
     case 'encryption_key_missing':
-      return 'The server lost its encryption key (ORCH_ENVIRONMENT_KEY), so it stored nothing. Set the key, restart the server, then start again.';
+      return `The server lost its encryption key (ORCH_ENVIRONMENT_KEY), so it stored nothing. ${ENCRYPTION_KEY_FIX_TEXT} Then start again.`;
     case 'host_unavailable':
       return 'The provider did not answer. Try again in a moment.';
     case 'internal':

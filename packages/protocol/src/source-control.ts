@@ -586,9 +586,11 @@ export type SourceControlConnectionStatus = z.infer<typeof SourceControlConnecti
  *   was deleted or its secret renewed). Connect again.
  * - `authorization_revoked`: GitLab refused the refresh token (the user
  *   revoked the authorization, or a refresh was lost). Authorize again.
- * - `key_unavailable`: the server cannot open the stored secrets: the
- *   encryption key (`ORCH_ENVIRONMENT_KEY`) is missing or is not the one
- *   that sealed them.
+ * - `key_unavailable`: the server cannot open the stored secrets: no key it
+ *   has (`ORCH_ENVIRONMENT_KEY`, `ORCH_ENVIRONMENT_PREVIOUS_KEYS`) is the one
+ *   that sealed them. Put that key back, or give it as a former key.
+ * - `secret_damaged`: the key that sealed a stored secret does not open it:
+ *   the secret is damaged or was moved. No key helps; connect again.
  * - `host_unavailable`: the provider failed or did not answer at the last
  *   check; the next successful check clears it.
  */
@@ -599,6 +601,7 @@ export const SOURCE_CONTROL_STATUS_REASONS = [
   'credentials_rejected',
   'authorization_revoked',
   'key_unavailable',
+  'secret_damaged',
   'host_unavailable',
 ] as const;
 

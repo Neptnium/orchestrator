@@ -6,6 +6,7 @@ import {
 } from '@app/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '../../lib/http';
+import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
 import {
   ADMIN_REQUIRED_TEXT,
   browserNavigation,
@@ -73,6 +74,9 @@ describe('errors', () => {
     );
     expect(sourceControlErrorText(refused('encryption_key_missing'))).toContain(
       'ORCH_ENVIRONMENT_KEY',
+    );
+    expect(sourceControlErrorText(refused('encryption_key_missing'))).toContain(
+      ENCRYPTION_KEY_FIX_TEXT,
     );
     expect(sourceControlErrorText(refused('internal', 'Boom'))).toBe('Boom');
     expect(sourceControlErrorText(new ApiRequestError('Not implemented', 501))).toBe(

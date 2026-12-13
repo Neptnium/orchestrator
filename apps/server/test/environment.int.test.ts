@@ -662,13 +662,20 @@ describe('keys: none, wrong, former', () => {
   });
 
   it('without a key, refuses to store a value but lists, deletes and stores unset variables', async () => {
+    const logged = output.length;
     const test = await restart({});
     try {
+      // The start said what is off and where the key goes.
+      expect(output.slice(logged).join('')).toContain(
+        'no ORCH_ENVIRONMENT_KEY: project environment values and source control connections',
+      );
       const putValue = randomUUID();
       const importValue = randomUUID();
       const refused = await put(test.api, project.id, 'OTHER', putValue);
       expect(refused.status).toBe(409);
-      expect(await refused.text()).toContain('ORCH_ENVIRONMENT_KEY');
+      const refusal = EnvironmentApiErrorSchema.parse(await refused.json());
+      expect(refusal.code).toBe('encryption_key_missing');
+      expect(refusal.message).toContain('ORCH_ENVIRONMENT_KEY');
       expect
         .soft(secrets.redact(putValue) === putValue, 'refused PUT stays unregistered')
         .toBe(true);
@@ -683,6 +690,9 @@ describe('keys: none, wrong, former', () => {
         },
       );
       expect(imported.status).toBe(409);
+      expect(EnvironmentApiErrorSchema.parse(await imported.json()).code).toBe(
+        'encryption_key_missing',
+      );
       expect
         .soft(secrets.redact(importValue) === importValue, 'refused import stays unregistered')
         .toBe(true);

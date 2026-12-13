@@ -190,8 +190,10 @@ export type ImportEnvironmentRequest = z.infer<typeof ImportEnvironmentRequestSc
  * `limit_reached`: the change would leave the project with more than
  * {@link MAX_ENV_VARIABLES} variables or {@link MAX_ENV_TOTAL_LENGTH}
  * characters. The message names which; it never quotes a value.
+ * `encryption_key_missing`: the server has no `ORCH_ENVIRONMENT_KEY`, so it
+ * stores no value (it still lists, deletes and stores empty variables).
  */
-export const ENVIRONMENT_ERROR_CODES = ['limit_reached'] as const;
+export const ENVIRONMENT_ERROR_CODES = ['limit_reached', 'encryption_key_missing'] as const;
 
 /** Schema of an environment error code. */
 export const EnvironmentErrorCodeSchema = z.enum(ENVIRONMENT_ERROR_CODES);

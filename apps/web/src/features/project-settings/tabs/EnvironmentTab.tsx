@@ -18,6 +18,7 @@ import {
 } from '../api';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { PencilButton } from '../controls';
+import { EncryptionKeyHelp } from '../EncryptionKeyHelp';
 import { newNameProblem, readPaste, valueNote, valueProblem } from '../environment-form';
 import { FieldMessage, TabScroll } from '../layout';
 import { environmentQuery, settingsKeys } from '../queries';
@@ -43,11 +44,23 @@ const VALUE_FIELD =
  * @returns What to show (the server's messages never quote a value).
  */
 function environmentMessage(error: unknown): string {
-  if (environmentErrorCode(error) === 'limit_reached') {
-    return `Limit reached: ${errorMessage(error)}`;
+  const code = environmentErrorCode(error);
+  if (code === 'limit_reached') return `Limit reached: ${errorMessage(error)}`;
+  if (code === 'encryption_key_missing') {
+    return 'This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store values.';
   }
   if (isMissingRoute(error)) return 'This server does not store environment variables yet.';
   return errorMessage(error);
+}
+
+/**
+ * Tells whether a refused change means the server has no encryption key.
+ *
+ * @param error - The error.
+ * @returns True for `encryption_key_missing`: the form then shows how to set the key.
+ */
+function isKeyMissing(error: unknown): boolean {
+  return environmentErrorCode(error) === 'encryption_key_missing';
 }
 
 /**
@@ -106,6 +119,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
   const [value, setValue] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [keyMissing, setKeyMissing] = useState(false);
   const [pending, setPending] = useState(false);
   const valueId = useId();
   const noteId = useId();
@@ -122,6 +136,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
     setNameError(problem);
     const invalid = valueProblem(value);
     setError(invalid);
+    setKeyMissing(false);
     if (problem !== null || invalid !== null) return;
     const sent = value;
     // The value leaves the form's state now: whatever the answer, it is not kept.
@@ -130,7 +145,11 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
     try {
       onSaved(await putEnvironmentVariable(projectId, name, sent));
     } catch (caught) {
-      setError(`${environmentMessage(caught)} Type the value again to retry.`);
+      const noKey = isKeyMissing(caught);
+      setKeyMissing(noKey);
+      setError(
+        `${environmentMessage(caught)} ${noKey ? 'Type the value again once the key is set.' : 'Type the value again to retry.'}`,
+      );
     } finally {
       setPending(false);
     }
@@ -189,6 +208,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
           onChange={(event) => {
             setValue(event.target.value);
             setError(null);
+            setKeyMissing(false);
           }}
           className={cx(VALUE_FIELD, error === null ? 'border-line-strong' : 'border-red')}
         />
@@ -196,6 +216,7 @@ function ValueForm({ projectId, replacing, existing, onSaved, onCancel }: ValueF
           {error !== null && <FieldMessage>{error}</FieldMessage>}
           {note !== null && <FieldMessage tone={note.tone}>{note.text}</FieldMessage>}
         </div>
+        {keyMissing && <EncryptionKeyHelp className="text-meta text-ink-2" />}
       </div>
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel} disabled={pending} className="h-[34px] mobile:h-10">
@@ -233,6 +254,7 @@ interface PastePanelProps {
 function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [keyMissing, setKeyMissing] = useState(false);
   const [pending, setPending] = useState(false);
   const fieldId = useId();
   const summaryId = useId();
@@ -248,7 +270,11 @@ function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelPro
     try {
       onImported(await importEnvironment(projectId, sent), sent.length);
     } catch (caught) {
-      setError(`${environmentMessage(caught)} Paste the file again to retry.`);
+      const noKey = isKeyMissing(caught);
+      setKeyMissing(noKey);
+      setError(
+        `${environmentMessage(caught)} ${noKey ? 'Paste the file again once the key is set.' : 'Paste the file again to retry.'}`,
+      );
     } finally {
       setPending(false);
     }
@@ -322,6 +348,7 @@ function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelPro
           onChange={(event) => {
             setText(event.target.value);
             setError(null);
+            setKeyMissing(false);
           }}
           className={cx(VALUE_FIELD, 'border-line-strong')}
         />
@@ -329,6 +356,7 @@ function PastePanel({ projectId, existing, onImported, onCancel }: PastePanelPro
           {lines}
           {error !== null && <FieldMessage>{error}</FieldMessage>}
         </div>
+        {keyMissing && <EncryptionKeyHelp className="text-meta text-ink-2" />}
       </div>
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel} disabled={pending} className="h-[34px] mobile:h-10">

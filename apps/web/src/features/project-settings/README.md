@@ -47,7 +47,10 @@ settings"): General, Agents, Scripts, Environment and Cues.
   value is sent with a plain request (not as mutation variables, which the
   query client keeps), cleared as soon as it is sent, and never put in the
   URL, storage or a log. "Paste .env" reads the text with `parseDotEnv` and
-  reports skipped lines by number only.
+  reports skipped lines by number only. A server without an encryption key
+  answers 409 `encryption_key_missing`; the form then shows how to set the
+  key (`EncryptionKeyHelp`, also used by the Source control page; the
+  plain-text version for request errors is in `encryption-key.ts`).
 - Cues: list, create, edit and delete; the row's play button sends the cue
   to a live session of the project.
 - Routes a server does not have yet (404) show "This server does not … yet"

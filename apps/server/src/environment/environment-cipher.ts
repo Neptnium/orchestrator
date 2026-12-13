@@ -233,9 +233,11 @@ export class SealedValueError extends Error {
   /**
    * Builds the error.
    *
-   * @param reason - Why: unknown key, or a damaged or moved envelope.
+   * @param reason - Why: no key of the server has the id that sealed it
+   *   (`unknown_key`), or the key that sealed it does not authenticate it
+   *   (`damaged`: a damaged or moved envelope).
    */
-  constructor(reason: 'unknown_key' | 'damaged') {
+  constructor(readonly reason: 'unknown_key' | 'damaged') {
     super(
       reason === 'unknown_key'
         ? 'The value was sealed with a key this server does not have'

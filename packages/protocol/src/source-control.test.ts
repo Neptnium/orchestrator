@@ -487,6 +487,7 @@ describe('source control connections', () => {
         .success,
     ).toBe(true);
     expect(SOURCE_CONTROL_STATUS_REASONS).toContain('authorization_required');
+    expect(SOURCE_CONTROL_STATUS_REASONS).toContain('secret_damaged');
   });
 
   it('answer every error code with an HTTP status in an error body', () => {

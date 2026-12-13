@@ -310,9 +310,13 @@ stay in the `projects.settings` JSON (docs/protocol.md, "Project settings").
   with a live session are registered again. A malformed JSON body is answered
   with a fixed message (`src/common/json-body.ts`), never quoted or logged.
 - **Rotating the key**: set the new key in `ORCH_ENVIRONMENT_KEY` and the old
-  one in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` (comma-separated), restart: the
-  server seals every value again with the new key at start (it logs how
-  many). Then remove the old key and restart again.
+  one in `ORCH_ENVIRONMENT_PREVIOUS_KEYS` (comma-separated), then restart the
+  server: the server seals every value again with the new key at start (it
+  logs how many). Then remove the old key and restart it again, so the
+  running server no longer holds it. With compose, each restart is a
+  recreation, from the repository root:
+  `docker compose -f deploy/compose/docker-compose.yml up -d`
+  (`docker compose restart` keeps the old environment).
 - **A lost key** cannot be recovered: values sealed with it stay listed as
   set, the runner route answers `internal` for their projects (the runner
   then fails the session with `environment_unavailable`), and the server logs
@@ -679,6 +683,34 @@ the stream closes within about two seconds of a logout, a revocation or an
 expiry. Until `ws` takes over, the raw socket of an upgrade has an `error`
 listener, added before the first `await`.
 
+## Encryption key
+
+`ORCH_ENVIRONMENT_KEY` (the base64 of 32 random bytes:
+`openssl rand -base64 32`) seals project environment values and the secrets
+of source control connections, each under its own key derived with HKDF
+(`src/environment/environment-cipher.ts`). It is optional. Without it the
+server starts and logs one warning naming what is off and where the key goes
+(`src/environment/environment-key-notice.ts`); it then stores no value (409
+`encryption_key_missing`) and offers no connection (`encryptionAvailable:
+false`), and the web app shows the steps below. A value that is not 32 bytes
+of base64 stops the server with a configuration error that never quotes it.
+
+Generate one only for a new installation, before connecting GitHub or
+GitLab. An installation that already stored values or connections needs the
+key it used: a new key enables new writes but cannot open what the former
+one sealed (the values stay listed as set, the connections go to `error`
+with `key_unavailable`). Put the former key back as `ORCH_ENVIRONMENT_KEY`,
+or, to keep a new key, give the former one in
+`ORCH_ENVIRONMENT_PREVIOUS_KEYS` (rotation: the server seals everything again
+at start). With compose, put it in the secrets file (`ORCH_SECRETS_FILE`,
+default `.env.secrets` at the repository root, mode `0600`), not in
+`deploy/compose/.env`: the server only gets the variables the compose file
+lists, plus the secrets file as it is. Then recreate the server with
+`docker compose -f deploy/compose/docker-compose.yml up -d`
+(`docker compose restart` does not read env files again). Back the key up
+with the database. Rotating it and losing it: "Project settings, environment
+and cues" above.
+
 ## Running outside Docker
 
 Run the server on the Docker Engine's Linux host for this recipe. Runner
@@ -687,7 +719,8 @@ network IP. Use the Compose stack with Docker Desktop, where routing from a
 sandbox to the host can rewrite its source IP.
 
 Leave out the two `ORCH_ADMIN_*` variables to try the first-run setup page
-instead (the token is printed at start).
+instead (the token is printed at start). Add `ORCH_ENVIRONMENT_KEY` (see
+"Encryption key") to store environment values and source control connections.
 
 ```bash
 docker run -d --name orch-dev-pg --label orch.managed=dev -e POSTGRES_PASSWORD=orch -p 127.0.0.1:5432:5432 postgres:17.12-alpine3.25
