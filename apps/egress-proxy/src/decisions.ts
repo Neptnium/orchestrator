@@ -11,9 +11,6 @@ export type Decide = (request: EgressDecisionRequest) => Promise<EgressDecision>
 /** Longest wait for the server's answer, in milliseconds. */
 export const DECISION_TIMEOUT_MS = 5_000;
 
-/** Most answers the cache keeps. */
-const MAX_CACHED_DECISIONS = 10_000;
-
 /**
  * Asks the server's decision route (`EGRESS_DECISION_PATH`).
  *
@@ -52,75 +49,19 @@ export function serverDecide(
 }
 
 /**
- * Shares one question between concurrent connections, and keeps an answer
- * for the time it allows (`ttlSeconds`): none with today's server, which
- * answers 0 because an address can change hands.
+ * The proxy's decisions, what `main.ts` uses: one question to the server for
+ * each connection, nothing kept or shared.
  *
  * @remarks
- * A package manager opens dozens of connections to the same host: one
- * question per client, host and port every few seconds. A failed question
- * is not cached. Memory only and bounded; the server stays the only place
- * the policy lives.
+ * An answer is about the sandbox that had the client's address when the
+ * server looked: Docker hands a released address to the next container, so
+ * sharing an answer, even one still on its way, between two connections
+ * from the same address could give one sandbox another's permissions.
+ *
+ * @param url - URL of the decision route.
+ * @param tokenFile - File holding the proxy's credential.
+ * @returns A {@link Decide} function.
  */
-export class DecisionCache {
-  private readonly answers = new Map<string, { decision: EgressDecision; expiresAt: number }>();
-  private readonly pending = new Map<string, Promise<EgressDecision>>();
-
-  /**
-   * Creates the cache.
-   *
-   * @param ask - How to ask the server.
-   * @param now - Clock in milliseconds (tests replace it).
-   */
-  constructor(
-    private readonly ask: Decide,
-    private readonly now: () => number = () => Date.now(),
-  ) {}
-
-  /**
-   * Answers from the cache, or asks the server once for concurrent callers.
-   *
-   * @param request - Client address and normalized destination.
-   * @returns The decision.
-   * @throws Error when the server cannot answer.
-   */
-  readonly decide: Decide = async (request) => {
-    const key = `${request.address}|${request.host}|${String(request.port)}`;
-    const cached = this.answers.get(key);
-    if (cached !== undefined && cached.expiresAt > this.now()) return cached.decision;
-    const asked = this.pending.get(key);
-    if (asked !== undefined) return asked;
-    const question = this.ask(request);
-    this.pending.set(key, question);
-    try {
-      const decision = await question;
-      this.store(key, decision);
-      return decision;
-    } finally {
-      this.pending.delete(key);
-    }
-  };
-
-  /**
-   * Keeps an answer for its time to live, dropping expired ones, then the
-   * oldest, beyond the bound.
-   *
-   * @param key - Client, host and port.
-   * @param decision - The server's answer.
-   */
-  private store(key: string, decision: EgressDecision): void {
-    if (decision.ttlSeconds === 0) return;
-    const now = this.now();
-    this.answers.delete(key);
-    this.answers.set(key, { decision, expiresAt: now + decision.ttlSeconds * 1000 });
-    if (this.answers.size <= MAX_CACHED_DECISIONS) return;
-    for (const [other, entry] of this.answers) {
-      if (entry.expiresAt <= now) this.answers.delete(other);
-    }
-    while (this.answers.size > MAX_CACHED_DECISIONS) {
-      const oldest = this.answers.keys().next().value;
-      if (oldest === undefined) break;
-      this.answers.delete(oldest);
-    }
-  }
+export function proxyDecisions(url: string, tokenFile: string): Decide {
+  return serverDecide(url, tokenFile);
 }

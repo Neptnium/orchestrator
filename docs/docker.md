@@ -217,12 +217,14 @@ own, such as a registry on the LAN: `ORCH_EGRESS_PRIVATE_NETWORKS`
 the next container, so an answer about an address holds only for the
 moment it was given: the server looks the sandbox up for each question
 (one filtered `GET /containers/json` and its row) and answers with
-`ttlSeconds` 0, and the proxy asks for each new connection (concurrent
-identical questions share one answer). Each answer names the sandbox it
-was for (`<id>:<generation>`). An open tunnel is asked about again every
-60 s and closed when the answer refuses it (an allowlist change) or names
-another sandbox; a question that fails keeps the tunnel, so a restarting
-server does not cut transfers in progress. A plain HTTP request is decided
+`ttlSeconds` 0, and the proxy asks once for each new connection, sharing
+no answer between connections, not even one still on its way. Each answer
+names the sandbox it was for (`<id>:<generation>`). An open tunnel is
+asked about again every 60 s and closed when the answer refuses it (an
+allowlist change) or names another sandbox. A question that fails keeps
+the tunnel for at most 90 s from the last answer that allowed it, so a
+restarting server does not cut transfers in progress; past that the tunnel
+is closed. A plain HTTP request is decided
 on its own, even on a kept-alive connection.
 
 Why not a well-known proxy (Squid, tinyproxy): the allowlist is per project

@@ -2704,8 +2704,9 @@ address and its live row (`unknown_sandbox`), then answers `allowed` or
 (`<sandbox id>:<generation>`, opaque; null when none was looked up). The
 server answers `ttlSeconds` 0 and looks the address up for each question:
 Docker hands a released address to the next container. The proxy asks for
-each connection, re-asks every 60 s for an open tunnel and closes it when
-the answer refuses it or names another sandbox, and refuses a new
+each connection (no answer is shared between connections), re-asks every
+60 s for an open tunnel and closes it when the answer refuses it, names
+another sandbox, or no answer allowed it for 90 s, and refuses a new
 connection when the server cannot answer.
 
 **Refusals in the session.** On `not_allowed` the server logs the refusal

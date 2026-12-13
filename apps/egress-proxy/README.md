@@ -13,7 +13,7 @@ only to public addresses (or the operator's `ORCH_EGRESS_PRIVATE_NETWORKS`).
 | `src/main.ts`      | Entry point of the image: configuration, listen, graceful stop         |
 | `src/config.ts`    | `ORCH_EGRESS_*` variables                                              |
 | `src/proxy.ts`     | `CONNECT` tunnels, plain HTTP forwarding, refusals with `Proxy-Status` |
-| `src/decisions.ts` | The server's decision route; sharing of concurrent questions           |
+| `src/decisions.ts` | The server's decision route, asked once per connection                 |
 | `src/addresses.ts` | Which destination addresses may be connected to                        |
 | `src/log.ts`       | JSON log lines                                                         |
 

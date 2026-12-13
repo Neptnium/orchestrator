@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { EgressDecision, EgressDecisionRequest } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
-import { DecisionCache, serverDecide } from './decisions.js';
+import { proxyDecisions, serverDecide } from './decisions.js';
 
 const QUESTION: EgressDecisionRequest = { address: '10.89.0.2', host: 'pypi.org', port: 443 };
 const ALLOWED: EgressDecision = {
@@ -15,54 +15,6 @@ const ALLOWED: EgressDecision = {
   ttlSeconds: 10,
   sandbox: 'sbx-1:1',
 };
-
-describe('DecisionCache', () => {
-  it('reuses an answer for its time to live, per client, host and port', async () => {
-    let now = 0;
-    let questions = 0;
-    const cache = new DecisionCache(
-      () => {
-        questions++;
-        return Promise.resolve(ALLOWED);
-      },
-      () => now,
-    );
-    await cache.decide(QUESTION);
-    now = 9_999;
-    await cache.decide(QUESTION);
-    expect(questions).toBe(1);
-    await cache.decide({ ...QUESTION, port: 80 });
-    await cache.decide({ ...QUESTION, address: '10.89.0.3' });
-    expect(questions).toBe(3);
-    now = 10_000;
-    await cache.decide(QUESTION);
-    expect(questions).toBe(4);
-  });
-
-  it('asks once for concurrent callers, and caches neither failures nor a zero time to live', async () => {
-    let questions = 0;
-    let answer: Promise<EgressDecision> = Promise.reject(new Error('down'));
-    const cache = new DecisionCache(() => {
-      questions++;
-      return answer;
-    });
-    await expect(cache.decide(QUESTION)).rejects.toThrow('down');
-    let release: (decision: EgressDecision) => void = () => undefined;
-    answer = new Promise((resolve) => {
-      release = resolve;
-    });
-    const both = Promise.all([cache.decide(QUESTION), cache.decide(QUESTION)]);
-    release({ ...ALLOWED, ttlSeconds: 0 });
-    expect(await both).toEqual([
-      { ...ALLOWED, ttlSeconds: 0 },
-      { ...ALLOWED, ttlSeconds: 0 },
-    ]);
-    expect(questions).toBe(2);
-    answer = Promise.resolve(ALLOWED);
-    await cache.decide(QUESTION);
-    expect(questions).toBe(3);
-  });
-});
 
 describe('serverDecide', () => {
   it('posts the question with the credential of the file, and checks the answer', async () => {
@@ -109,6 +61,47 @@ describe('serverDecide', () => {
           resolve();
         });
       });
+    }
+  });
+});
+
+describe('proxyDecisions', () => {
+  it('asks the server for each question, concurrent identical ones included', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'orch-egress-proxy-'));
+    const tokenFile = join(directory, 'proxy-token');
+    writeFileSync(tokenFile, 'egress_token\n');
+    let questions = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        // The address changes hands between the two questions: each answer
+        // names the sandbox the server found for its own question.
+        questions++;
+        const sandbox = `sbx-${String(questions)}:1`;
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({ allow: questions === 1, reason: 'allowed', ttlSeconds: 0, sandbox }),
+          );
+        }, 50);
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/api/egress/decisions`;
+    try {
+      const decide = proxyDecisions(url, tokenFile);
+      const answers = await Promise.all([decide(QUESTION), decide(QUESTION)]);
+      expect(questions).toBe(2);
+      expect(new Set(answers.map((answer) => answer.sandbox)).size).toBe(2);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

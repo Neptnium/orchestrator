@@ -431,6 +431,55 @@ describe('open tunnels', () => {
   });
 });
 
+describe('a tunnel the server cannot re-check', () => {
+  it('stays open within the grace period, then closes', async () => {
+    let failing = false;
+    let checks = 0;
+    const graceful = createEgressProxy({
+      decide: () => {
+        checks++;
+        return failing
+          ? Promise.reject(new Error('decision route unreachable'))
+          : Promise.resolve({ allow: true, reason: 'allowed', ttlSeconds: 0, sandbox: 'sbx-a:1' });
+      },
+      canConnect: () => true,
+      resolve: () => Promise.resolve(['127.0.0.1']),
+      log: jsonLogger('error', () => undefined),
+      recheckMs: 40,
+      recheckGraceMs: 300,
+    });
+    graceful.server.listen(0, '127.0.0.1');
+    await once(graceful.server, 'listening');
+    const port = (graceful.server.address() as AddressInfo).port;
+    try {
+      const socket = connect(port, '127.0.0.1');
+      socket.on('error', () => undefined);
+      await once(socket, 'connect');
+      socket.write(`CONNECT allowed.test:${String(echoPort)} HTTP/1.1\r\n\r\n`);
+      await once(socket, 'data');
+      const closed = once(socket, 'close').then(() => Date.now());
+      failing = true;
+      const failedFrom = Date.now();
+      // The first failed re-checks keep it: a server restart is short.
+      await waitUntil(() => checks >= 3);
+      expect(socket.destroyed).toBe(false);
+      // Then, past the grace since the last successful check: closed.
+      const at = await Promise.race([
+        closed,
+        new Promise<number>((resolve) => {
+          setTimeout(() => {
+            resolve(-1);
+          }, 2_000);
+        }),
+      ]);
+      expect(at).toBeGreaterThan(0);
+      expect(at - failedFrom).toBeGreaterThanOrEqual(200);
+    } finally {
+      await graceful.close();
+    }
+  });
+});
+
 describe('parseConnectTarget and forwardedHeaders', () => {
   it('parses host:port and [v6]:port', () => {
     expect(parseConnectTarget('Example.COM:443')).toEqual({ host: 'example.com', port: 443 });
