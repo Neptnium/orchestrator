@@ -31,6 +31,7 @@ import {
 } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { account } from '../../../test/fixtures/v2/auth/account.ts';
+import { missingKeySteps } from '../../../test/fixtures/v2/project-settings/dom.ts';
 import type { MockRequest, MockResponse } from '../../../test/fixtures/v2/contracts.ts';
 import { json } from '../../../test/fixtures/v2/responses.ts';
 import { fixtureId } from '../../../test/fixtures/v2/shared/ids.ts';
@@ -322,9 +323,18 @@ describe('the page states', () => {
     expect(hasText(`Providers send you back to ${SOURCE_CONTROL_ORIGIN}`)).toBe(true);
   });
 
-  it('turns connecting off without an encryption key', async () => {
+  it('turns connecting off without an encryption key, and says where the key goes', async () => {
     await openPage({ mock: { sourceControlEncryption: false } });
-    expect(hasText('This server has no encryption key (ORCH_ENVIRONMENT_KEY)')).toBe(true);
+    expect(
+      hasText(
+        'This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a connection’s secrets: connecting is off.',
+      ),
+    ).toBe(true);
+    const banner = Array.from(document.querySelectorAll('[role="status"]')).find((element) =>
+      element.textContent.includes('ORCH_ENVIRONMENT_KEY'),
+    );
+    expect(banner).toBeDefined();
+    expect(missingKeySteps(banner!)).toEqual([]);
     expect(button('Connect GitHub').disabled).toBe(true);
     expect(button('Connect GitLab').disabled).toBe(true);
   });

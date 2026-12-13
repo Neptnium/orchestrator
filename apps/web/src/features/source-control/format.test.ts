@@ -5,6 +5,7 @@ import {
   type SourceControlConnection,
 } from '@app/protocol';
 import { describe, expect, it } from 'vitest';
+import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
 import {
   GITHUB_APP_ID,
   GITHUB_PENDING_ID,
@@ -130,6 +131,9 @@ describe('status reasons', () => {
     expect(texts[SOURCE_CONTROL_STATUS_REASONS.indexOf('credentials_rejected')]).toContain(
       'the App was deleted',
     );
+    expect(texts[SOURCE_CONTROL_STATUS_REASONS.indexOf('key_unavailable')]).toContain(
+      ENCRYPTION_KEY_FIX_TEXT,
+    );
   });
 
   it('shows the server’s message for a reason it does not know', () => {
@@ -185,6 +189,7 @@ describe('callback messages', () => {
     );
     expect(callbackErrorText('state_used')).toContain('already used');
     expect(callbackErrorText('conversion_failed')).toContain('delete it on GitHub');
+    expect(callbackErrorText('encryption_key_missing')).toContain(ENCRYPTION_KEY_FIX_TEXT);
   });
 
   it('names the connection an outcome is about, and says when it is not connected yet', () => {

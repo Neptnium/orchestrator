@@ -22,6 +22,7 @@ import {
   type StartGitHubAppRequest,
 } from '@app/protocol';
 import { ApiRequestError, apiJson, apiVoid, errorMessage } from '../../lib/http';
+import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
 
 /*
  * Source control routes of the REST API (docs/protocol.md, "Source
@@ -206,7 +207,7 @@ export function sourceControlErrorText(error: unknown): string {
     case 'not_found':
       return 'This connection no longer exists. Reload the page.';
     case 'encryption_key_missing':
-      return 'The server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a connection. Set the key and restart the server.';
+      return `The server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a connection. ${ENCRYPTION_KEY_FIX_TEXT}`;
     case 'already_connected':
       return `Already connected: ${errorMessage(error)}`;
     case 'environment_managed':

@@ -76,6 +76,32 @@ In every case the placeholder warning stays until you reset the password.
 Outside compose, setting only one of the two variables stops the server with
 a configuration error naming the missing one.
 
+### Encryption key
+
+Project environment values and source control connections (GitHub, GitLab)
+are stored encrypted with `ORCH_ENVIRONMENT_KEY`. Without it the server
+starts, logs a warning and stores neither. Set it before connecting GitHub
+or GitLab, from the repository root:
+
+```bash
+echo "ORCH_ENVIRONMENT_KEY=$(openssl rand -base64 32)" >> .env.secrets
+docker compose -f deploy/compose/docker-compose.yml up -d
+```
+
+- **Where.** In the secrets file (`ORCH_SECRETS_FILE` in
+  `deploy/compose/.env`, default `.env.secrets` at the repository root),
+  which compose loads into the server as it is. A key written in
+  `deploy/compose/.env` never reaches the server: compose only passes on the
+  variables its file lists.
+- **What.** The base64 of 32 random bytes. Any other value (`test`, a
+  password) stops the server with a configuration error.
+- **Recreate.** `up -d` recreates the server with the new file;
+  `docker compose restart` keeps the old environment.
+- **Back it up** with the database: a lost key cannot be recovered, and
+  every environment value and connection must then be entered again.
+
+Rotation and details: [apps/server/README.md, "Encryption key"](apps/server/README.md#encryption-key).
+
 ### Real agents
 
 Sessions can use Claude Code (with a Claude subscription token) or Codex

@@ -13,12 +13,14 @@ import {
 } from '../../../test/app';
 import { cleanup, click, press } from '../../../test/dom';
 import {
+  environmentKeyMissing,
   environmentLimit,
   PASTED_ENV,
   settingsUrl,
 } from '../../../test/fixtures/v2/project-settings/data.ts';
 import {
   buttonNamed,
+  missingKeySteps,
   settingsDialog,
   settingsTitle,
 } from '../../../test/fixtures/v2/project-settings/dom.ts';
@@ -204,7 +206,42 @@ describe('Environment tab', () => {
     click(buttonNamed('Save value'));
     await waitFor(() => hasText('Limit reached: A project holds at most 100 variables'));
     expect(hasText('Type the value again to retry.')).toBe(true);
+    expect(hasText('To set it with Docker Compose')).toBe(false);
     expectForgotten(app, SECRET);
+  });
+
+  it('says where the encryption key goes when the server has none', async () => {
+    const app = await openEnvironment({
+      respond: (request) =>
+        request.method === 'PUT' || request.method === 'POST'
+          ? json(409, environmentKeyMissing)
+          : undefined,
+    });
+    click(buttonNamed('Replace GZCTF_TOKEN'));
+    typeInto(formField<HTMLTextAreaElement>('Value'), SECRET);
+    click(buttonNamed('Save value'));
+    await waitFor(() =>
+      hasText(
+        'This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store values. Type the value again once the key is set.',
+      ),
+    );
+    const form = settingsDialog()!.querySelector('form')!;
+    expect(missingKeySteps(form)).toEqual([]);
+    expectForgotten(app, SECRET);
+    // Typing again clears the refusal and its steps.
+    typeInto(formField<HTMLTextAreaElement>('Value'), 'x');
+    expect(hasText('To set it with Docker Compose', form)).toBe(false);
+    click(buttonNamed('Cancel'));
+    await waitFor(() => settingsDialog()!.querySelector('form') === null);
+
+    click(buttonNamed('Paste .env'));
+    typeInto(formField<HTMLTextAreaElement>('Contents of a .env file'), PASTED_ENV);
+    click(buttonNamed('Import 3 variables'));
+    await waitFor(() => hasText('Paste the file again once the key is set.'));
+    expect(
+      missingKeySteps(settingsDialog()!.querySelector('form[aria-label="Paste .env"]')!),
+    ).toEqual([]);
+    expectForgotten(app, 'sk-paste-0123456789');
   });
 
   it('imports a pasted .env, reporting skipped lines by number and never their value', async () => {

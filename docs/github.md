@@ -49,7 +49,7 @@ permissions the server needs, then GitHub's own page installs it.
 
 **What the server needs for it.**
 
-- `ORCH_ENVIRONMENT_KEY` (apps/server/README.md, "Environment values"): the
+- `ORCH_ENVIRONMENT_KEY` (apps/server/README.md, "Encryption key"): the
   App's secrets are sealed with it. Without it the button explains why it is
   disabled, and nothing is created on GitHub.
 - The URLs given to GitHub are on the server's public origin:

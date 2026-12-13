@@ -5027,6 +5027,10 @@ for one. The server keeps values encrypted at rest.
 - **Limits.** 100 variables per project, and 256 Ki characters of names and
   values together (`environmentLength`); a change past them is refused as
   a whole with 409 `EnvironmentApiError` (`limit_reached`).
+- **No key.** A server without `ORCH_ENVIRONMENT_KEY` refuses a change that
+  sets a value with 409 `EnvironmentApiError` (`encryption_key_missing`);
+  it still lists, deletes and stores empty variables. The web app then
+  says how to set the key (README.md, "Encryption key").
 - **Paste .env.** The browser reads the paste with `parseDotEnv` (a
   documented subset: comments, `export`, single and double quotes,
   multi-line double-quoted values, the last of a repeated name wins) and

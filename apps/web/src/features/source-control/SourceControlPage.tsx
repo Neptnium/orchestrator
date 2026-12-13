@@ -19,6 +19,7 @@ import { IconButton } from '../../ui/IconButton';
 import { Spinner } from '../../ui/Spinner';
 import { meQuery } from '../auth/queries';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
+import { EncryptionKeyHelp } from '../project-settings/EncryptionKeyHelp';
 import { FieldMessage } from '../project-settings/layout';
 import {
   ADMIN_REQUIRED_TEXT,
@@ -431,8 +432,11 @@ function Connections({
       )}
       {noKey && (
         <Notice tone="warning">
-          This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a
-          connection’s secrets: connecting is off. Set the key and restart the server.
+          <p className="m-0">
+            This server has no encryption key (ORCH_ENVIRONMENT_KEY), so it cannot store a
+            connection’s secrets: connecting is off.
+          </p>
+          <EncryptionKeyHelp className="mt-2 text-secondary" />
         </Notice>
       )}
       {full && (

@@ -19,6 +19,7 @@ import {
   type StartGitHubAppRequest,
 } from '@app/protocol';
 import type { StatusTone } from '../../ui/tone';
+import { ENCRYPTION_KEY_FIX_TEXT } from '../project-settings/encryption-key';
 
 /*
  * Words of the source control page (docs/protocol.md, "Source control"):
@@ -79,7 +80,7 @@ export function statusReasonText(connection: SourceControlConnection): string | 
     case 'authorization_revoked':
       return `${label} refused to renew the authorization: it was revoked. Authorize again.`;
     case 'key_unavailable':
-      return 'The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them.';
+      return `The server cannot open the stored secrets: its encryption key (ORCH_ENVIRONMENT_KEY) is missing, or is not the one that sealed them. ${ENCRYPTION_KEY_FIX_TEXT}`;
     case 'host_unavailable':
       return `${label} did not answer at the last check. The next successful check clears this.`;
     default:
@@ -237,7 +238,7 @@ export function callbackErrorText(code: SourceControlCallbackErrorCode): string 
     case 'token_exchange_failed':
       return 'GitLab refused the authorization: check the application ID, the secret and the redirect URI of the application, then authorize again.';
     case 'encryption_key_missing':
-      return 'The server lost its encryption key (ORCH_ENVIRONMENT_KEY), so it stored nothing. Set the key, restart the server, then start again.';
+      return `The server lost its encryption key (ORCH_ENVIRONMENT_KEY), so it stored nothing. ${ENCRYPTION_KEY_FIX_TEXT} Then start again.`;
     case 'host_unavailable':
       return 'The provider did not answer. Try again in a moment.';
     case 'internal':

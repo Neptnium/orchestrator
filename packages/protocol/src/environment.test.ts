@@ -158,6 +158,8 @@ describe('environment requests', () => {
       code: 'limit_reached',
     };
     expect(EnvironmentApiErrorSchema.parse(body)).toEqual(body);
+    const noKey = { ...body, message: 'No key', code: 'encryption_key_missing' };
+    expect(EnvironmentApiErrorSchema.parse(noKey)).toEqual(noKey);
     expect(EnvironmentApiErrorSchema.safeParse({ ...body, code: 'other' }).success).toBe(false);
   });
 });

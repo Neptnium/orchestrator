@@ -50,7 +50,8 @@ G3. The facts about GitLab below come from its documentation (December
    connection is "connected" and shows that user.
 
 **What the server needs for it.** `ORCH_ENVIRONMENT_KEY` (secrets are sealed
-with it; without it nothing is stored) and a public origin GitLab can send
+with it; without it nothing is stored; apps/server/README.md, "Encryption
+key") and a public origin GitLab can send
 the browser back to. GitLab does not need to reach the server: the
 redirects go through the browser, and the server polls.
 

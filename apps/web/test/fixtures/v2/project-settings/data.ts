@@ -209,6 +209,14 @@ export const environmentLimit: EnvironmentApiError = EnvironmentApiErrorSchema.p
   code: 'limit_reached',
 });
 
+/** 409 answer of a value sent to a server without an encryption key. */
+export const environmentKeyMissing: EnvironmentApiError = EnvironmentApiErrorSchema.parse({
+  statusCode: 409,
+  error: 'Conflict',
+  message: 'Environment values cannot be stored: the server has no ORCH_ENVIRONMENT_KEY',
+  code: 'encryption_key_missing',
+});
+
 /** 409 answer of a new cue past the limit. */
 export const cueLimit: CueApiError = CueApiErrorSchema.parse({
   statusCode: 409,

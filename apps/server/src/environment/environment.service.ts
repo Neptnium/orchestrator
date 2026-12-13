@@ -25,6 +25,7 @@ import {
   SealedValueError,
   sealValue,
 } from './environment-cipher.js';
+import { warnWithoutEnvironmentKey } from './environment-key-notice.js';
 
 /** A variable's name and the length of its value, which is all the limits need. */
 export interface EnvironmentSize {
@@ -128,9 +129,11 @@ export class EnvironmentService {
    * after this start. Then the values of every project with a session that
    * has not ended are registered with the redactor: their runners may send
    * events quoting them. A value no key opens is reported (by count) and
-   * left as it is: re-entering it replaces it.
+   * left as it is: re-entering it replaces it. A server without
+   * `ORCH_ENVIRONMENT_KEY` says so first, with where the key goes.
    */
   async start(): Promise<void> {
+    warnWithoutEnvironmentKey(this.config.environmentKeys, this.logger);
     await this.reseal();
     const rows = await this.db
       .selectFrom('project_environment')
@@ -371,14 +374,17 @@ export class EnvironmentService {
    * @param tx - The transaction, which holds the project's lock.
    * @param projectId - Project id.
    * @param variables - Names and values.
-   * @throws HttpException 409 when a non-empty value comes and the server has no key.
+   * @throws HttpException 409 `EnvironmentApiError` (`encryption_key_missing`)
+   *   when a non-empty value comes and the server has no key.
    */
   private async write(tx: Tx, projectId: string, variables: readonly EnvVarEntry[]): Promise<void> {
     const key = this.config.environmentKeys.current;
     if (key === null && variables.some((variable) => variable.value !== '')) {
+      const body: Pick<EnvironmentApiError, 'code'> = { code: 'encryption_key_missing' };
       throw apiError(
-        409,
+        ENVIRONMENT_ERROR_HTTP_STATUS,
         `Environment values cannot be stored: the server has no ${ENVIRONMENT_KEY_VARIABLE}`,
+        body,
       );
     }
     for (const variable of variables) {
