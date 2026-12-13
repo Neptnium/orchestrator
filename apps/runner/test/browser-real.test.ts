@@ -8,7 +8,8 @@
 // browser-session.test.ts covers the same rules against a fake DevTools
 // endpoint. ORCH_TEST_BROWSER=none skips it on purpose; another value is the
 // path of the binary to use; ORCH_TEST_BROWSER_NO_SANDBOX=1 starts it without
-// its sandbox (a CI container).
+// its sandbox (a CI container); ORCH_TEST_BROWSER_SLOW_START=1 allows for a
+// machine where Chromium starts slowly (hosted CI, see warmUp).
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -29,7 +30,8 @@ import {
 } from '@app/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager, type BrowserOverrides } from '../src/browser/browser-manager.js';
-import { findBrowserExecutable } from '../src/browser/config.js';
+import { CdpConnection } from '../src/browser/cdp.js';
+import { BROWSER_VIEWPORT, findBrowserExecutable } from '../src/browser/config.js';
 import { launchBrowser, type BrowserProcess } from '../src/browser/launcher.js';
 import { secrets } from '../src/secrets.js';
 import { toolPaths } from '../src/tools/install.js';
@@ -107,6 +109,134 @@ function alive(pid: number): boolean {
   }
 }
 
+// On a hosted CI machine the first Chromium start can take more than 30 s,
+// and Chromium prints its DevTools line before it can finish a DevTools
+// handshake: the runner's own 5 s deadline for that handshake then fails the
+// first test, and the tests after it, which build on its browser (X14).
+// Starts after the first take a few seconds there. Generous budgets with
+// ORCH_TEST_BROWSER_SLOW_START=1, the usual ones elsewhere.
+const slowStart = process.env.ORCH_TEST_BROWSER_SLOW_START === '1';
+// Longest the warm-up browser may take to print its DevTools endpoint.
+const WARM_UP_START_MS = slowStart ? 120_000 : 45_000;
+// Longest a started browser may take to answer on DevTools, and the warm-up
+// page to load and be pictured.
+const DEVTOOLS_READY_MS = slowStart ? 30_000 : 10_000;
+const WARM_UP_HOOK_TIMEOUT_MS = WARM_UP_START_MS + 3 * DEVTOOLS_READY_MS + 10_000;
+const WARM_UP_TEXT = 'Warm-up';
+
+const failure = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * Connects to a browser's DevTools endpoint once it answers: a handshake and
+ * a command, tried again until the deadline.
+ */
+async function devToolsReady(endpoint: string, timeoutMs: number): Promise<CdpConnection> {
+  const deadline = performance.now() + timeoutMs;
+  const left = (): number => Math.max(1, deadline - performance.now());
+  for (;;) {
+    let cdp: CdpConnection | null = null;
+    try {
+      cdp = await CdpConnection.connect(endpoint, left());
+      await cdp.send('Browser.getVersion', {}, undefined, left());
+      return cdp;
+    } catch (error) {
+      cdp?.close();
+      if (performance.now() >= deadline) {
+        throw new Error(
+          `DevTools did not answer on ${endpoint} within ${timeoutMs} ms: ${failure(error)}`,
+          { cause: error },
+        );
+      }
+      await delay(200);
+    }
+  }
+}
+
+let warming: Promise<void> | undefined;
+
+/**
+ * Starts Chromium once, shows a page of text, takes its picture and stops it,
+ * before the first test of the file: whatever the first start of a fresh
+ * machine costs (a binary read from a cold disk, per-user caches created in
+ * HOME) is paid here, under its own budget, and not inside a test. Every
+ * suite awaits the same start; when Chromium does not start at all, they all
+ * fail with the launcher's message.
+ */
+function warmUp(): Promise<void> {
+  warming ??= (async () => {
+    if (executable === null) throw new Error('No Chromium to warm up');
+    const begin = performance.now();
+    const profileRoot = await mkdtemp(join(tmpdir(), 'orch-browser-warm-up-'));
+    let browser: BrowserProcess | null = null;
+    let cdp: CdpConnection | null = null;
+    try {
+      browser = await launchBrowser({
+        executable,
+        noSandbox,
+        viewport: BROWSER_VIEWPORT,
+        profileRoot,
+        log: testLog,
+        startTimeoutMs: WARM_UP_START_MS,
+      }).catch((error: unknown) => {
+        throw new Error(`Chromium (${executable}) did not start: ${failure(error)}`, {
+          cause: error,
+        });
+      });
+      const printed = performance.now();
+      const live = await devToolsReady(browser.endpoint, DEVTOOLS_READY_MS);
+      cdp = live;
+      const ready = performance.now();
+      // A renderer, its fonts and a JPEG: what the first test's page needs.
+      const { targetId } = await live.send<{ targetId: string }>('Target.createTarget', {
+        url: 'about:blank',
+      });
+      const { sessionId } = await live.send<{ sessionId: string }>('Target.attachToTarget', {
+        targetId,
+        flatten: true,
+      });
+      const html = `<!doctype html><p style="font-family:sans-serif">${WARM_UP_TEXT}</p>`;
+      await live.send(
+        'Page.navigate',
+        { url: `data:text/html,${encodeURIComponent(html)}` },
+        sessionId,
+        DEVTOOLS_READY_MS,
+      );
+      await waitFor(
+        async () => {
+          const value = await live
+            .send<{ result: { value?: unknown } }>(
+              'Runtime.evaluate',
+              {
+                expression: `document.readyState === 'complete' && document.body.innerText`,
+                returnByValue: true,
+              },
+              sessionId,
+            )
+            .then(
+              ({ result }) => result.value,
+              // While the page commits, its context may be gone for a moment.
+              () => undefined,
+            );
+          return value === WARM_UP_TEXT;
+        },
+        'the warm-up page',
+        DEVTOOLS_READY_MS,
+      );
+      await live.send('Page.captureScreenshot', { format: 'jpeg' }, sessionId, DEVTOOLS_READY_MS);
+      const ms = (from: number, to: number): string => `${Math.round(to - from)} ms`;
+      console.info(
+        `Chromium warm-up: DevTools line after ${ms(begin, printed)}, answered ${ms(printed, ready)} later, first picture ${ms(ready, performance.now())} later`,
+      );
+    } finally {
+      cdp?.close();
+      await browser?.stop();
+      await rm(profileRoot, { recursive: true, force: true });
+    }
+  })();
+  return warming;
+}
+
 // Generous timeouts: starting a browser and spawning the command take seconds
 // on a machine that runs other test suites at the same time.
 const REAL_BROWSER_TEST_TIMEOUT_MS = 120_000;
@@ -129,6 +259,15 @@ describe.skipIf(executable === null)(
       launcher: async (options) => {
         const browser = await launchBrowser({ ...options, startTimeoutMs: 45_000 });
         started.push(browser);
+        // Hosted CI: the runner's 5 s handshake starts once DevTools answers.
+        if (slowStart) {
+          try {
+            (await devToolsReady(browser.endpoint, DEVTOOLS_READY_MS)).close();
+          } catch (error) {
+            await browser.stop();
+            throw error;
+          }
+        }
         return browser;
       },
       // The indicator's delay is long: on a busy machine two tool calls of one
@@ -149,6 +288,8 @@ describe.skipIf(executable === null)(
     // Generous: the first command of a session also starts the browser.
     const navigate = (path: string, id = sessionId) =>
       h.server.browser(id, { op: 'navigate', url: `${origin}${path}` }, 60_000);
+
+    beforeAll(() => warmUp(), WARM_UP_HOOK_TIMEOUT_MS);
 
     beforeAll(async () => {
       secrets.add(SECRET);
@@ -446,6 +587,8 @@ describe.skipIf(executable === null)(
   'a link that stalls',
   { timeout: REAL_BROWSER_TEST_TIMEOUT_MS },
   () => {
+    beforeAll(() => warmUp(), WARM_UP_HOOK_TIMEOUT_MS);
+
     it('holds one picture, does not freeze the browser, and shows the latest when the link frees', async () => {
       const pages = await servePages();
       const origin = `http://127.0.0.1:${(pages.address() as AddressInfo).port}`;
@@ -520,6 +663,8 @@ describe.skipIf(executable === null)(
     let h: Harness;
     let bundles: Bundles;
     let child: ChildProcess | null = null;
+
+    beforeAll(() => warmUp(), WARM_UP_HOOK_TIMEOUT_MS);
 
     beforeAll(async () => {
       bundles = await buildBundles();
