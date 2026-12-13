@@ -41,6 +41,9 @@ export async function idleCandidates(db: DbOrTx, defaultMinutes: number, sandbox
         select 1 from runner_commands c where c.sandbox_id = b.id and c.status = 'pending'
       )
       and not exists (
+        select 1 from resource_requests r where r.sandbox_id = b.id and r.state in ('pending', 'applying')
+      )
+      and not exists (
         select 1 from runner_commands c where c.sandbox_id = b.id and c.kind = 'session.detach'
       )
       and not exists (

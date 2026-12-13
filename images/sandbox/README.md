@@ -79,6 +79,7 @@ Only one font family is installed: a page in a script it does not cover
 | Runner tools      | `/opt/runner/tools.mjs`, owned by root, mode 0644 (git credential helper, `orch-pr`)      |
 | Browser           | `/usr/lib/chromium/chromium-headless-shell` 156.0.8078.129 (no setuid sandbox helper)     |
 | `orch-browser`    | `/usr/local/bin/orch-browser`: how an agent drives the browser (`orch-browser --help`)    |
+| `orch-resources`  | `/usr/local/bin/orch-resources`: view or request sandbox CPU and memory limits            |
 | Working directory | `/data/workspace`                                                                         |
 | Environment       | `ORCH_DATA_DIR=/data`, `NODE_ENV=production`, `ORCH_BROWSER_EXECUTABLE`,                  |
 |                   | `ORCH_BROWSER_NO_SANDBOX=1`                                                               |

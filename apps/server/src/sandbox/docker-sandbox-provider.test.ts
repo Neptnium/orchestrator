@@ -182,6 +182,35 @@ describe('daemon startup prerequisites', () => {
   });
 });
 
+describe('live resource changes', () => {
+  it('sets only CPU and memory constraints on the owned sandbox', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, { status: 200, json: inspectBody(ownLabels) });
+    route('POST', `/containers/${CONTAINER}/update`, { status: 200, json: { Warnings: [] } });
+    const limits = { cpus: 3.125, memoryBytes: 4 * 1024 ** 3 };
+    await expect(provider.resize(SANDBOX_ID, limits)).resolves.toBe('applied');
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([
+      ['GET', `/containers/${CONTAINER}/json`],
+      ['POST', `/containers/${CONTAINER}/update`],
+    ]);
+    expect(JSON.parse(requests[1]!.body)).toEqual({
+      NanoCpus: 3_125_000_000,
+      Memory: limits.memoryBytes,
+      MemorySwap: limits.memoryBytes,
+    });
+  });
+
+  it('refuses a sandbox belonging to another installation before updating it', async () => {
+    route('GET', `/containers/${CONTAINER}/json`, {
+      status: 200,
+      json: inspectBody({ ...ownLabels, 'orch.instance': 'other-instance' }),
+    });
+    await expect(
+      provider.resize(SANDBOX_ID, { cpus: 3, memoryBytes: 4 * 1024 ** 3 }),
+    ).rejects.toThrow();
+    expect(requests.map(({ method }) => method)).toEqual(['GET']);
+  });
+});
+
 describe('runner image compatibility', () => {
   it('lets provisioning retry when Docker cannot inspect the image', async () => {
     route('GET', '/images/test:current/json', {

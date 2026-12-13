@@ -45,3 +45,6 @@ If the workspace survives but the runner loses its buffer, the replacement
 runner can receive the recovery attach during wake. The recovery marker stays
 visible in the timeline, and the runner starts a fresh conversation from the
 retained workspace. See [Backup and recovery](backup-recovery.md).
+
+A sandbox that received [new CPU or memory limits](sandbox-resources.md)
+retains the grant when it wakes on the workspace volume.

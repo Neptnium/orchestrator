@@ -158,6 +158,7 @@ export default defineConfig({
           { text: 'Observability', link: '/docs/observability.html' },
           { text: 'Scaling', link: '/operate.html#scaling' },
           { text: 'Idle sandboxes', link: '/docs/sandbox-idle.html' },
+          { text: 'Sandbox resource requests', link: '/docs/sandbox-resources.html' },
         ],
       },
       {

@@ -13,6 +13,7 @@ interface Received {
   method: string | undefined;
   kind: Kind;
   name: string | undefined;
+  subresource: string | undefined;
   namespace: string;
   query: URLSearchParams;
 }
@@ -46,10 +47,10 @@ export async function startFakeKubernetes() {
   async function dispatch(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const match =
-      /^\/(?:api\/v1|apis\/networking.k8s.io\/v1)\/namespaces\/([^/]+)\/(pods|persistentvolumeclaims|networkpolicies)(?:\/([^/]+))?$/.exec(
+      /^\/(?:api\/v1|apis\/networking.k8s.io\/v1)\/namespaces\/([^/]+)\/(pods|persistentvolumeclaims|networkpolicies)(?:\/([^/]+)(?:\/(resize))?)?$/.exec(
         url.pathname,
       );
-    const [, namespace, kind, name] = match ?? [];
+    const [, namespace, kind, name, subresource] = match ?? [];
     if (
       namespace === undefined ||
       (kind !== 'pods' && kind !== 'persistentvolumeclaims' && kind !== 'networkpolicies')
@@ -59,6 +60,7 @@ export async function startFakeKubernetes() {
       method: request.method,
       kind,
       name,
+      subresource,
       namespace,
       query: url.searchParams,
     };
@@ -113,6 +115,32 @@ export async function startFakeKubernetes() {
       const pod = resource as V1Pod;
       if (request.headers['content-type'] !== 'application/json-patch+json') {
         return send(response, 415, {});
+      }
+      if (subresource === 'resize') {
+        const [uid, ...updates] = (await readBody(request)) as {
+          op: string;
+          path: string;
+          value: string;
+        }[];
+        if (uid?.op !== 'test' || uid.path !== '/metadata/uid' || uid.value !== pod.metadata?.uid) {
+          return send(response, 409, {});
+        }
+        for (const { op, path, value } of updates) {
+          const field =
+            /^\/spec\/containers\/(\d+)\/resources\/(requests|limits)\/(cpu|memory)$/.exec(path);
+          const resources = pod.spec?.containers[Number(field?.[1])]?.resources;
+          const values = field?.[2] === 'requests' ? resources?.requests : resources?.limits;
+          if (
+            op !== 'replace' ||
+            values === undefined ||
+            field?.[3] === undefined ||
+            !(field[3] in values)
+          ) {
+            return send(response, 422, {});
+          }
+          values[field[3]] = value;
+        }
+        return send(response, 200, pod);
       }
       const [uid, version, gate] = (await readBody(request)) as {
         op: string;

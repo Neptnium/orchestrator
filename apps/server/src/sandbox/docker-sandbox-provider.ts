@@ -1,3 +1,5 @@
+import { type SandboxComputeLimits } from '@app/protocol';
+import { SandboxResizeRefused } from './sandbox-provider.js';
 import { createHash } from 'node:crypto';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
@@ -249,6 +251,7 @@ const MISSING_STATE: SandboxState = {
  *   `orch-home-<account id>`, mounted at `/agent-home` when the spec asks)
  * - `POST /containers/create`, `GET /containers/{name}/json`,
  *   `POST /containers/{name}/start`, `POST /containers/{name}/stop`,
+ *   `POST /containers/{name}/update`,
  *   `DELETE /containers/{name}`, `GET /containers/json`
  * - `GET /_ping` ({@link DockerSandboxProvider.ping})
  *
@@ -821,6 +824,43 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       throw wrapError('start', sandboxId, error, []);
     }
+  }
+
+  /**
+   * Changes Docker's CPU quota and memory (with swap disabled) in place.
+   * @param sandboxId - Sandbox to resize.
+   * @param limits - CPU cores and memory bytes to assign.
+   * @param signal - Cancellation signal of the owning attempt.
+   * @returns The applied resize outcome.
+   */
+  async resize(
+    sandboxId: string,
+    limits: SandboxComputeLimits,
+    signal?: AbortSignal,
+  ): Promise<'applied'> {
+    validateSandboxId('resize', sandboxId);
+    const existing = await this.inspectOwned('resize', sandboxId, signal);
+    if (existing?.State.Running !== true)
+      throw new SandboxResizeRefused('The sandbox is not running.');
+    try {
+      await this.request(
+        (abortSignal) =>
+          this.docker.getContainer(sandboxContainerName(sandboxId)).update({
+            NanoCpus: Math.round(limits.cpus * 1e9),
+            Memory: limits.memoryBytes,
+            MemorySwap: limits.memoryBytes,
+            abortSignal,
+          }),
+        signal,
+      );
+    } catch (error) {
+      const status = statusCodeOf(error);
+      if (status !== null && status >= 400 && status < 500) {
+        throw new SandboxResizeRefused('Docker refused the live resource change.');
+      }
+      throw wrapError('resize', sandboxId, error, []);
+    }
+    return 'applied';
   }
 
   private async verifyRunner(sandboxId: string, signal?: AbortSignal): Promise<void> {

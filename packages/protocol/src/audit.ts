@@ -168,6 +168,9 @@ export const AUDIT_ACTIONS = [
   'sandbox.idle_stop',
   'sandbox.wake',
   ...GIT_TOKEN_AUDIT_ACTIONS,
+  'sandbox.resources.request',
+  'sandbox.resources.decide',
+  'sandbox.resources.apply',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */

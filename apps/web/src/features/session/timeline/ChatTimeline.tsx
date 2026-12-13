@@ -1,4 +1,5 @@
-import type { SessionStatus } from '@app/protocol';
+import { ResourceRequestCard } from './ResourceRequestCard';
+import type { ResourceRequest, SessionStatus } from '@app/protocol';
 import { useCallback, useMemo, useState } from 'react';
 import { formatDuration } from '../../../lib/format';
 import { useNow } from '../../../lib/use-now';
@@ -93,6 +94,25 @@ function visibleRows(
   return rows;
 }
 
+function insertResourceRequests(
+  rows: VisibleRow[],
+  requests: readonly ResourceRequest[],
+): (VisibleRow | { request: ResourceRequest })[] {
+  const combined: (VisibleRow | { request: ResourceRequest })[] = [];
+  let index = 0;
+  let next = requests[index];
+  for (const row of rows) {
+    while (next !== undefined && next.afterSeq < row.item.seq) {
+      combined.push({ request: next });
+      index++;
+      next = requests[index];
+    }
+    combined.push(row);
+  }
+  for (const request of requests.slice(index)) combined.push({ request });
+  return combined;
+}
+
 /** Props of {@link ChatTimeline}. */
 export interface ChatTimelineProps {
   /** Session id, for permission answers and output links. */
@@ -103,6 +123,10 @@ export interface ChatTimelineProps {
   queued: readonly QueuedPrompt[];
   /** Current session status. */
   status: SessionStatus;
+  /** Persisted resource requests, anchored to the event timeline. */
+  resourceRequests?: readonly ResourceRequest[];
+  /** Whether the viewer is authorized to answer resource requests. */
+  canAnswerResourceRequests?: boolean;
   /** Live stream context, supplied by the session page to skip announcements during replay. */
   live?: Omit<TimelineAnnouncementsProps, 'items'>;
   /** Opens the Review panel from a files card; null (or absent) when there is none. */
@@ -130,6 +154,8 @@ export function ChatTimeline({
   status,
   live,
   onReview = null,
+  resourceRequests = [],
+  canAnswerResourceRequests = false,
 }: ChatTimelineProps) {
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
   const toggleTurn = useCallback((turnId: string) => {
@@ -141,30 +167,47 @@ export function ChatTimeline({
   }, []);
   const folds = useMemo(() => turnFolds(timeline.items), [timeline.items]);
 
-  const rows = visibleRows(timeline.items, folds, openTurns);
+  const rows = insertResourceRequests(
+    visibleRows(timeline.items, folds, openTurns),
+    resourceRequests,
+  );
   return (
     <>
       {live !== undefined && <TimelineAnnouncements {...live} items={timeline.items} />}
       <ol className="m-0 flex list-none flex-col gap-3 p-0 mobile:gap-3.5">
-        {rows.map(({ item, head }, index) => (
-          <li
-            key={item.key}
-            className={cx(
-              'min-w-0',
-              item.kind === 'user-message' && index > 0 && 'pt-3',
-              item.kind === 'tool-group' && 'mobile:-mt-2 mobile:-mb-1.5',
-            )}
-          >
-            <TimelineRow
-              sessionId={sessionId}
-              item={item}
-              steps={head?.steps}
-              expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
-              onToggleTurn={head === undefined ? undefined : toggleTurn}
-              onReview={item.kind === 'files-changed' ? onReview : undefined}
-            />
-          </li>
-        ))}
+        {rows.map((row, index) => {
+          if ('request' in row) {
+            return (
+              <li key={`resource-${row.request.id}`} className="min-w-0">
+                <ResourceRequestCard
+                  sessionId={sessionId}
+                  request={row.request}
+                  canAnswer={canAnswerResourceRequests}
+                />
+              </li>
+            );
+          }
+          const { item, head } = row;
+          return (
+            <li
+              key={item.key}
+              className={cx(
+                'min-w-0',
+                item.kind === 'user-message' && index > 0 && 'pt-3',
+                item.kind === 'tool-group' && 'mobile:-mt-2 mobile:-mb-1.5',
+              )}
+            >
+              <TimelineRow
+                sessionId={sessionId}
+                item={item}
+                steps={head?.steps}
+                expanded={head === undefined ? undefined : openTurns.has(head.turnId)}
+                onToggleTurn={head === undefined ? undefined : toggleTurn}
+                onReview={item.kind === 'files-changed' ? onReview : undefined}
+              />
+            </li>
+          );
+        })}
         {queued.map((prompt) => (
           <li key={prompt.commandId} className="min-w-0 pt-3">
             <QueuedBubble text={prompt.text} />
@@ -173,7 +216,10 @@ export function ChatTimeline({
         {timeline.activeTurnId !== null && (
           <li className="min-w-0 pt-1">
             <TurnActivity
-              waiting={status === 'waiting_permission'}
+              waiting={
+                status === 'waiting_permission' ||
+                resourceRequests.some(({ state }) => state === 'pending')
+              }
               startedAt={timeline.activeTurnStartedAt}
             />
           </li>

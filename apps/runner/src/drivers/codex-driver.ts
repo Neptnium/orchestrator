@@ -523,7 +523,10 @@ class CodexSession implements AgentSession {
         cwd: this.ctx.workdir,
         ...CODEX_THREAD_SETTINGS,
         ...(servers.length === 0 ? {} : { config: { mcp_servers: mcpServers } }),
-        developerInstructions: this.ctx.browserInstructions,
+        developerInstructions:
+          [this.ctx.browserInstructions, this.ctx.resourceInstructions]
+            .filter(Boolean)
+            .join('\n\n') || undefined,
       },
       ThreadStartResult,
     );

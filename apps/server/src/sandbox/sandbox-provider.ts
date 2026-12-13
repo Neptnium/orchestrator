@@ -1,4 +1,8 @@
-import type { SandboxProfile, SandboxRegistryCredential } from '@app/protocol';
+import type {
+  SandboxComputeLimits,
+  SandboxProfile,
+  SandboxRegistryCredential,
+} from '@app/protocol';
 
 /** UID and primary GID of the agent in the official sandbox images. */
 export const SANDBOX_AGENT_ID = 1001;
@@ -137,6 +141,9 @@ export interface SandboxImageBuild {
   onOutput: (line: string) => void;
 }
 
+/** The provider refused the live resize without changing the sandbox. */
+export class SandboxResizeRefused extends Error {}
+
 /**
  * An image could not be prepared or cannot run the official sandbox runner.
  * The message is safe for the session owner and retried only on a new start.
@@ -250,6 +257,17 @@ export interface SandboxProvider {
 
   /** Stops the compute unit, waiting at most `timeoutSeconds` before killing it. No-op if absent. */
   stop(sandboxId: string, timeoutSeconds: number, signal?: AbortSignal): Promise<void>;
+
+  /**
+   * Changes CPU and memory on an owned, running sandbox without restarting it.
+   * @returns Whether the limits are already effective or accepted for asynchronous application.
+   * @throws SandboxResizeRefused when in-place resize is unavailable or refused.
+   */
+  resize(
+    sandboxId: string,
+    limits: SandboxComputeLimits,
+    signal?: AbortSignal,
+  ): Promise<'applied' | 'scheduled'>;
 
   /** Returns the observed state; `missing` if the unit does not exist. */
   inspect(sandboxId: string): Promise<SandboxState>;

@@ -132,6 +132,16 @@ export class StubSandboxProvider implements SandboxProvider {
     return Promise.resolve();
   }
 
+  readonly resizes: { sandboxId: string; cpus: number; memoryBytes: number }[] = [];
+
+  resize(
+    sandboxId: string,
+    limits: Pick<SandboxSpec['resources'], 'cpus' | 'memoryBytes'>,
+  ): Promise<'applied'> {
+    this.resizes.push({ sandboxId, ...limits });
+    return Promise.resolve('applied');
+  }
+
   inspect(sandboxId: string): Promise<SandboxState> {
     return Promise.resolve(this.states.get(sandboxId) ?? state('missing'));
   }

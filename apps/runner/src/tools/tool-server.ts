@@ -1,7 +1,7 @@
 import { chmod, mkdir, rm } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
-import { IdSchema } from '@app/protocol';
+import { IdSchema, ResourceRequestInputSchema } from '@app/protocol';
 import { z } from 'zod';
 import { errorMessage, type Logger } from '../log.js';
 import { GIT_CREDENTIAL_ACTIONS } from '../git/credential-broker.js';
@@ -56,6 +56,12 @@ export const ToolRequestSchema = z.discriminatedUnion('tool', [
     sessionId: IdSchema,
     requestId: z.string().max(100),
     request: z.unknown(),
+  }),
+  z.object({
+    v: z.literal(TOOL_PROTOCOL_VERSION),
+    tool: z.literal('resources'),
+    sessionId: IdSchema,
+    input: ResourceRequestInputSchema.optional(),
   }),
   z.object({
     v: z.literal(TOOL_PROTOCOL_VERSION),

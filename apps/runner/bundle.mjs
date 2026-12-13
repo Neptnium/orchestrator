@@ -55,16 +55,22 @@ report(`${outdir}/runner.mjs`);
 
 // CommonJS with a shebang: installed without an extension, and Node reads an
 // extensionless file as CommonJS. It only uses Node built-ins.
-await build({
-  entryPoints: ['src/browser/cli-main.ts'],
-  outfile: `${outdir}/orch-browser.cjs`,
-  bundle: true,
-  platform: 'node',
-  target: 'node24',
-  format: 'cjs',
-  banner: { js: '#!/usr/bin/env node' },
-  sourcemap: false,
-  legalComments: 'none',
-  logLevel: 'warning',
-});
-report(`${outdir}/orch-browser.cjs`);
+for (const [command, entry] of [
+  ['orch-browser', 'src/browser/cli-main.ts'],
+  ['orch-resources', 'src/resources/cli-main.ts'],
+]) {
+  const outfile = `${outdir}/${command}.cjs`;
+  await build({
+    entryPoints: [entry],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'cjs',
+    banner: { js: '#!/usr/bin/env node' },
+    sourcemap: false,
+    legalComments: 'none',
+    logLevel: 'warning',
+  });
+  report(outfile);
+}

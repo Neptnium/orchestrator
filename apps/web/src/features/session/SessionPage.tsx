@@ -285,8 +285,8 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
   // none, such as task progress) and the thinking row. Queued prompts are in
   // the composer's strip, outside the scroll area.
   const conversation = useMemo(
-    () => [shown.items, timeline.activeTurnId] as const,
-    [shown.items, timeline.activeTurnId],
+    () => [shown.items, timeline.activeTurnId, session?.resourceRequests] as const,
+    [shown.items, timeline.activeTurnId, session?.resourceRequests],
   );
   const { unseen, jumpToLatest } = useStickToBottom(scrollRef, conversation, timeline.tasks.length);
   const onReview = useReviewTarget();
@@ -394,6 +394,12 @@ export function SessionPage({ sessionId, headerActions, notice }: SessionPagePro
                   status={status}
                   live={{ events, replayThrough }}
                   onReview={onReview}
+                  resourceRequests={session?.resourceRequests}
+                  canAnswerResourceRequests={
+                    user?.id !== undefined &&
+                    user.id === session?.ownerId &&
+                    access('session.approve_permission') === null
+                  }
                 />
               </div>
             </div>

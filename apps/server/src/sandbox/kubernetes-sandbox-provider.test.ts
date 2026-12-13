@@ -44,6 +44,37 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     closeApi = undefined;
   });
 
+  it('patches CPU and memory in place using the owned Pod resize subresource', async () => {
+    const { providerRef } = await provider.create(spec);
+    const pod = api.store(namespace).pods.get(providerRef) as V1Pod;
+    pod.status = { phase: 'Running' };
+    const limits = { cpus: 2.5, memoryBytes: 1024 ** 3 };
+    await expect(provider.resize(sandboxId, limits)).resolves.toBe('scheduled');
+    expect(api.calls.filter(({ method }) => method === 'PATCH')).toMatchObject([
+      { name: providerRef, subresource: 'resize' },
+    ]);
+    const quantity = { cpu: '2500m', memory: String(limits.memoryBytes) };
+    expect(pod.spec?.containers[0]?.resources).toEqual({ requests: quantity, limits: quantity });
+    expect(api.calls.some(({ method }) => method === 'DELETE')).toBe(false);
+  });
+
+  it('keeps the existing Pod and its limits when in-place resize is unavailable', async () => {
+    const { providerRef } = await provider.create(spec);
+    const pod = api.store(namespace).pods.get(providerRef) as V1Pod;
+    pod.status = { phase: 'Running' };
+    api.intercept(({ subresource }, response) => {
+      if (subresource !== 'resize') return false;
+      response.writeHead(404, { 'content-type': 'application/json' }).end('{}');
+      return true;
+    });
+    await expect(provider.resize(sandboxId, { cpus: 3, memoryBytes: 1024 ** 3 })).rejects.toThrow(
+      'Kubernetes refused the in-place resize',
+    );
+    expect(api.store(namespace).pods.get(providerRef)).toBe(pod);
+    expect(pod.spec?.containers[0]?.resources?.limits?.['cpu']).toBe('1250m');
+    expect(api.calls.some(({ method }) => method === 'DELETE')).toBe(false);
+  });
+
   it('mounts a credential claim per account and keeps it across sandbox removal', async () => {
     const accountId = 'c0ffee00-0000-4000-8000-000000000022';
     const claimName = `orch-home-${accountId}`;

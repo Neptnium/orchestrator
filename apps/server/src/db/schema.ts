@@ -1,3 +1,4 @@
+import type { ResourceRequestState } from '@app/protocol';
 import type { DataExport, DataRetention } from '@app/protocol';
 import type { AuditEventsTable } from '../audit/audit-tables.js';
 import type {
@@ -275,6 +276,22 @@ export interface BlobReservationsTable {
   expires_at: Timestamp;
 }
 
+/** Table `resource_requests`. */
+export interface ResourceRequestsTable {
+  id: string;
+  session_id: string;
+  sandbox_id: string;
+  generation: number;
+  cpus: number;
+  memory_bytes: ColumnType<string, number, never>;
+  reason: string | null;
+  state: ResourceRequestState;
+  message: string | null;
+  after_seq: number;
+  created_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+}
+
 /** Table `sandboxes`. */
 export interface SandboxesTable {
   id: string;
@@ -296,6 +313,9 @@ export interface SandboxesTable {
   >;
   /** Bounded output of the final image build attempt. */
   image_build_log: ColumnType<SandboxBuildLog | null, undefined, string>;
+  resource_cpus: Generated<number | null>;
+  resource_memory_bytes: ColumnType<string | null, undefined, number | null>;
+  resources_resized: Generated<boolean>;
   provider_ref: string | null;
   volume_ref: string | null;
   /**
@@ -1192,6 +1212,7 @@ export interface Database extends NotificationTables {
   setup_tokens: SetupTokensTable;
   egress_denial_notices: EgressDenialNoticesTable;
   sandboxes: SandboxesTable;
+  resource_requests: ResourceRequestsTable;
   runner_tokens: RunnerTokensTable;
   sessions: SessionsTable;
   session_continuations: SessionContinuationsTable;

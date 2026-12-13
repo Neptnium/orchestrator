@@ -1,0 +1,626 @@
+import { AuditService } from '../audit/audit.service.js';
+import {
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  isTerminalSessionStatus,
+  ProjectSettingsSchema,
+  RESOURCE_REQUEST_EXPIRY_SECONDS,
+  RUNNER_AUTH_HTTP_STATUS,
+  type Me,
+  type ResourceDecision,
+  type ResourceRequest,
+  type ResourceRequestInput,
+  type ResourceRequestState,
+  type RunnerResourceStatus,
+  type SandboxComputeLimits,
+} from '@app/protocol';
+import { sql, type Selectable } from 'kysely';
+import type { JobWithMetadata } from 'pg-boss';
+import {
+  SYSTEM_ACTOR,
+  userActor,
+  type AuditEntry,
+  type AuditOrigin,
+} from '../audit/audit-record.js';
+import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { secrets } from '../common/secrets.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DATABASE, type Db, type DbOrTx, type Tx } from '../db/database.js';
+import type { ResourceRequestsTable, SandboxRow } from '../db/schema.js';
+import { JobsService, type JobPayloads } from '../jobs/jobs.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { resourceApprovalCeiling } from '../organizations/policy-checks.js';
+import {
+  projectReferenceMembership,
+  sessionMembership,
+} from '../organizations/resource-membership.js';
+import {
+  SANDBOX_PROVIDER,
+  SandboxResizeRefused,
+  type SandboxProvider,
+} from '../sandbox/sandbox-provider.js';
+import { checkRunnerGrant, type RunnerGrant } from './runner-tokens.js';
+
+type RequestRow = Selectable<ResourceRequestsTable>;
+type ResizeJob = JobPayloads['sandbox.resources'];
+
+const OPEN = ['pending', 'applying'] as const;
+const RECOVER_AFTER_SECONDS = 300;
+
+/**
+ * Reads the persisted CPU and memory of a sandbox.
+ * @param sandbox - Sandbox row, or undefined when it no longer exists.
+ * @returns The last granted limits, or null until known.
+ */
+export function grantedComputeLimits(sandbox: SandboxRow | undefined): SandboxComputeLimits | null {
+  if (sandbox?.resource_cpus == null || sandbox.resource_memory_bytes === null) return null;
+  return { cpus: sandbox.resource_cpus, memoryBytes: Number(sandbox.resource_memory_bytes) };
+}
+
+function requestView(row: RequestRow): ResourceRequest {
+  return {
+    id: row.id,
+    limits: { cpus: row.cpus, memoryBytes: Number(row.memory_bytes) },
+    reason: row.reason,
+    state: row.state,
+    message: row.message,
+    afterSeq: row.after_seq,
+    createdAt: row.created_at.toISOString(),
+    expiresAt: row.expires_at.toISOString(),
+  };
+}
+
+function exceeds(limits: SandboxComputeLimits, ceiling: SandboxComputeLimits): boolean {
+  return limits.cpus > ceiling.cpus || limits.memoryBytes > ceiling.memoryBytes;
+}
+
+/**
+ * Reads resize cards for a session whose visibility has already been checked.
+ * @param db - Connection or transaction.
+ * @param sessionId - Session that requested the resizes.
+ * @returns Recent requests in timeline order.
+ */
+export async function listResourceRequests(
+  db: DbOrTx,
+  sessionId: string,
+): Promise<ResourceRequest[]> {
+  const rows = await db
+    .selectFrom('resource_requests')
+    .selectAll()
+    .where('session_id', '=', sessionId)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(50)
+    .execute();
+  return rows.reverse().map(requestView);
+}
+
+/**
+ * Decides and applies sandbox resize requests, with lifecycle operations and
+ * provider calls serialized by the same sandbox row lock on every replica.
+ */
+@Injectable()
+export class ResourceRequestsService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
+    @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(EVENT_BUS) private readonly bus: EventBus,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
+  ) {}
+
+  /** Registers the durable expiry, application and recovery worker. */
+  async start(): Promise<void> {
+    await this.jobs.work('sandbox.resources', (data, job) => this.work(data, job), 4);
+  }
+
+  /**
+   * Records an idempotent runner request, queues the job, and alerts the owner if needed.
+   * @param grant - Authenticated runner's current grant.
+   * @param sessionId - Requesting session.
+   * @param input - Desired limits and correlation ID.
+   * @param origin - Request audit context.
+   * @returns Current limits and the request receipt.
+   */
+  async submit(
+    grant: RunnerGrant,
+    sessionId: string,
+    input: ResourceRequestInput,
+    origin: AuditOrigin,
+  ): Promise<RunnerResourceStatus> {
+    const result = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockSandbox(tx, grant.sandboxId);
+      const session = await this.runnerSession(tx, grant, sessionId, true);
+      const existing = await this.find(tx, sessionId, input.id);
+      if (existing !== undefined) {
+        if (
+          existing.sandbox_id !== grant.sandboxId ||
+          existing.cpus !== input.cpus ||
+          Number(existing.memory_bytes) !== input.memoryBytes ||
+          existing.reason !== (input.reason === undefined ? null : secrets.redact(input.reason))
+        ) {
+          throw new ConflictException('This resource request ID already has a different request.');
+        }
+        return {
+          limits: grantedComputeLimits(sandbox),
+          request: requestView(existing),
+          changed: false,
+        };
+      }
+      if (
+        sandbox?.status !== 'running' ||
+        session.status === 'stopping' ||
+        isTerminalSessionStatus(session.status)
+      ) {
+        throw new ConflictException('Resource requests require a running sandbox and session.');
+      }
+      const open = await tx
+        .selectFrom('resource_requests')
+        .select('id')
+        .where('sandbox_id', '=', sandbox.id)
+        .where('state', 'in', OPEN)
+        .executeTakeFirst();
+      if (open !== undefined)
+        throw new ConflictException('A resource request is already in progress.');
+      const recent = await tx
+        .selectFrom('resource_requests')
+        .select('id')
+        .where('session_id', '=', sessionId)
+        .where('created_at', '>', sql<Date>`clock_timestamp() - interval '1 minute'`)
+        .limit(10)
+        .execute();
+      if (recent.length === 10)
+        throw new HttpException('Too many resource requests. Retry in a minute.', 429);
+
+      const layers = await this.policies.layers(tx, session.organization_id, true);
+      const settings =
+        session.settings === null ? null : ProjectSettingsSchema.parse(session.settings);
+      const ceiling = resourceApprovalCeiling(layers, settings?.sandboxResources, this.config);
+      const overMaximum = exceeds(input, this.config.sandbox.resourceMax);
+      const state = overMaximum ? 'denied' : exceeds(input, ceiling) ? 'pending' : 'applying';
+      const row = await tx
+        .insertInto('resource_requests')
+        .values({
+          id: input.id,
+          session_id: session.id,
+          sandbox_id: sandbox.id,
+          generation: grant.generation,
+          cpus: input.cpus,
+          memory_bytes: input.memoryBytes,
+          reason: input.reason === undefined ? null : secrets.redact(input.reason),
+          after_seq: session.last_seq,
+          expires_at: sql<Date>`clock_timestamp() + make_interval(secs => ${RESOURCE_REQUEST_EXPIRY_SECONDS})`,
+          state,
+          message: overMaximum ? 'The request exceeds the hard instance maximum.' : null,
+        })
+        .onConflict((conflict) => conflict.column('id').doNothing())
+        .returningAll()
+        .executeTakeFirst();
+      if (row === undefined)
+        throw new ConflictException('This resource request ID is already in use.');
+      const actor = { kind: 'runner', sandboxId: sandbox.id, sessionId: session.id } as const;
+      await this.writeAudit(
+        tx,
+        sandbox,
+        row,
+        {
+          action: 'sandbox.resources.request',
+          actor,
+          origin,
+          outcome: 'success',
+        },
+        { ceilingCpu: ceiling.cpus, ceilingMemoryBytes: ceiling.memoryBytes },
+      );
+      if (state === 'pending') {
+        await this.notifications.raise(
+          {
+            sessionId: session.id,
+            dedupeKey: row.id,
+            subject: {
+              type: 'resource_requested',
+              cpus: input.cpus,
+              memoryBytes: input.memoryBytes,
+            },
+          },
+          tx,
+        );
+        await this.jobs.send(
+          'sandbox.resources',
+          {
+            requestId: row.id,
+            sandboxId: sandbox.id,
+            stage: 'expire',
+          },
+          { db: tx, startAfter: row.expires_at },
+        );
+      } else {
+        await this.writeAudit(
+          tx,
+          sandbox,
+          row,
+          {
+            action: 'sandbox.resources.decide',
+            actor: SYSTEM_ACTOR,
+            outcome: overMaximum ? 'denied' : 'success',
+          },
+          { decision: overMaximum ? 'hard_maximum' : 'auto_approve' },
+        );
+        if (state === 'applying') await this.queueApply(tx, row);
+      }
+      return { limits: grantedComputeLimits(sandbox), request: requestView(row), changed: true };
+    });
+    if (result.changed) await this.signal(sessionId);
+    return { limits: result.limits, request: result.request };
+  }
+
+  /**
+   * Reads the sandbox's granted limits and optionally a request of this session.
+   * @param grant - Authenticated runner grant.
+   * @param sessionId - Session in that sandbox.
+   * @param requestId - Request to poll, if any.
+   * @returns The latest persisted status.
+   */
+  async status(
+    grant: RunnerGrant,
+    sessionId: string,
+    requestId?: string,
+  ): Promise<RunnerResourceStatus> {
+    return this.db.transaction().execute(async (tx) => {
+      await this.runnerSession(tx, grant, sessionId, false);
+      const sandbox = await tx
+        .selectFrom('sandboxes')
+        .selectAll()
+        .where('id', '=', grant.sandboxId)
+        .executeTakeFirst();
+      const request =
+        requestId === undefined ? undefined : await this.find(tx, sessionId, requestId);
+      if (requestId !== undefined && request?.sandbox_id !== grant.sandboxId)
+        throw new NotFoundException();
+      return {
+        limits: grantedComputeLimits(sandbox),
+        request: request === undefined ? null : requestView(request),
+      };
+    });
+  }
+
+  /**
+   * Accepts the current session owner's approval or denial.
+   * @param user - Signed-in owner.
+   * @param sessionId - Session in which the request appeared.
+   * @param requestId - Request to decide.
+   * @param answer - Approval or denial.
+   * @param origin - Request audit context.
+   * @returns The resulting request state.
+   */
+  async decide(
+    user: Me,
+    sessionId: string,
+    requestId: string,
+    answer: ResourceDecision,
+    origin: AuditOrigin,
+  ): Promise<ResourceRequest> {
+    const row = await this.db.transaction().execute(async (tx) => {
+      const original = await this.find(tx, sessionId, requestId);
+      if (original === undefined) throw new NotFoundException();
+      const sandbox = await this.lockSandbox(tx, original.sandbox_id);
+      const session = await tx
+        .selectFrom('sessions')
+        .select(['owner_id', 'status', 'sandbox_id'])
+        .where('id', '=', sessionId)
+        .where(sessionMembership(user.id))
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (session === undefined || sandbox === undefined || session.sandbox_id !== sandbox.id) {
+        throw new NotFoundException();
+      }
+      if (session.owner_id !== user.id)
+        throw new ForbiddenException('Only the session owner can decide.');
+      const current = await this.find(tx, sessionId, requestId);
+      if (current === undefined) throw new NotFoundException();
+      if (current.state !== 'pending') return current;
+      if (await this.expired(tx, current.id)) return this.expire(tx, sandbox, current);
+      if (answer.decision === 'deny') {
+        return this.settle(
+          tx,
+          sandbox,
+          current,
+          'denied',
+          'The session owner denied this request.',
+          {
+            action: 'sandbox.resources.decide',
+            outcome: 'denied',
+            actor: userActor(user),
+            origin,
+          },
+        );
+      }
+      const active =
+        sandbox.status === 'running' &&
+        sandbox.generation === current.generation &&
+        session.status !== 'stopping' &&
+        !isTerminalSessionStatus(session.status);
+      const withinMax = !exceeds(requestView(current).limits, this.config.sandbox.resourceMax);
+      if (!active || !withinMax) {
+        return this.settle(
+          tx,
+          sandbox,
+          current,
+          'denied',
+          active
+            ? 'The request exceeds the hard instance maximum.'
+            : 'The requesting sandbox is no longer running.',
+          {
+            action: 'sandbox.resources.decide',
+            outcome: 'denied',
+            actor: userActor(user),
+            origin,
+          },
+        );
+      }
+      const updated = await this.settle(tx, sandbox, current, 'applying', null, {
+        action: 'sandbox.resources.decide',
+        outcome: 'success',
+        actor: userActor(user),
+        origin,
+      });
+      await this.queueApply(tx, current);
+      return updated;
+    });
+    await this.signal(sessionId);
+    return requestView(row);
+  }
+
+  private async runnerSession(tx: Tx, grant: RunnerGrant, sessionId: string, write: boolean) {
+    const refusal = await checkRunnerGrant(tx, grant, true);
+    if (refusal !== null) {
+      throw new HttpException(
+        'Runner credential is no longer valid.',
+        refusal === 'replaced' ? 401 : RUNNER_AUTH_HTTP_STATUS[refusal],
+      );
+    }
+    const session = tx
+      .selectFrom('sessions')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select([
+        'sessions.id',
+        'sessions.last_seq',
+        'sessions.status',
+        'projects.settings',
+        'projects.organization_id',
+      ])
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.sandbox_id', '=', grant.sandboxId)
+      .where((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+      );
+    const row = await (write ? session.forNoKeyUpdate('sessions') : session).executeTakeFirst();
+    if (row === undefined) throw new NotFoundException();
+    return row;
+  }
+
+  private lockSandbox(tx: Tx, sandboxId: string) {
+    return tx
+      .selectFrom('sandboxes')
+      .selectAll()
+      .where('id', '=', sandboxId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+  }
+
+  private find(db: DbOrTx, sessionId: string, requestId: string) {
+    return db
+      .selectFrom('resource_requests')
+      .selectAll()
+      .where('id', '=', requestId)
+      .where('session_id', '=', sessionId)
+      .executeTakeFirst();
+  }
+
+  private async expired(tx: Tx, id: string): Promise<boolean> {
+    const row = await tx
+      .selectFrom('resource_requests')
+      .where('id', '=', id)
+      .select(sql<boolean>`expires_at <= clock_timestamp()`.as('expired'))
+      .executeTakeFirstOrThrow();
+    return row.expired;
+  }
+
+  private async queueApply(tx: Tx, { id, sandbox_id }: RequestRow): Promise<void> {
+    await this.jobs.send(
+      'sandbox.resources',
+      { requestId: id, sandboxId: sandbox_id, stage: 'apply' },
+      { db: tx },
+    );
+    await this.jobs.send(
+      'sandbox.resources',
+      { requestId: id, sandboxId: sandbox_id, stage: 'recover' },
+      { db: tx, startAfter: RECOVER_AFTER_SECONDS },
+    );
+  }
+
+  private async work(data: ResizeJob, job: JobWithMetadata<ResizeJob>): Promise<void> {
+    const signal = await this.jobs.attemptSignal(this.db, job);
+    const changed = await this.db.transaction().execute(async (tx) => {
+      const sandbox = await this.lockSandbox(tx, data.sandboxId);
+      const row = await tx
+        .selectFrom('resource_requests')
+        .selectAll()
+        .where('id', '=', data.requestId)
+        .where('sandbox_id', '=', data.sandboxId)
+        .executeTakeFirst();
+      if (sandbox === undefined || row === undefined) return;
+      await this.jobs.assertActive(tx, job, signal);
+      let result: RequestRow | undefined;
+      if (data.stage === 'expire' && row.state === 'pending') {
+        // The queue and the expiry use Postgres time. Requeue a job claimed before the deadline.
+        if (await this.expired(tx, row.id)) result = await this.expire(tx, sandbox, row);
+        else
+          await this.jobs.send('sandbox.resources', data, { db: tx, startAfter: row.expires_at });
+      }
+      if (data.stage !== 'expire' && row.state === 'applying') {
+        result = await this.apply(tx, sandbox, row, job, signal);
+      }
+      await this.jobs.complete(tx, job, signal);
+      return result?.session_id;
+    });
+    if (changed !== undefined) await this.signal(changed);
+  }
+
+  private async apply(
+    tx: Tx,
+    sandbox: SandboxRow,
+    row: RequestRow,
+    job: JobWithMetadata<ResizeJob>,
+    signal: AbortSignal,
+  ): Promise<RequestRow> {
+    const limits = requestView(row).limits;
+    const actor = { action: 'sandbox.resources.apply', actor: SYSTEM_ACTOR } as const;
+    const session = await tx
+      .selectFrom('sessions')
+      .select(['sessions.status', 'sessions.sandbox_id'])
+      .where('sessions.id', '=', row.session_id)
+      .where((eb) =>
+        projectReferenceMembership(eb.ref('sessions.owner_id'), eb.ref('sessions.project_id')),
+      )
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (
+      sandbox.status !== 'running' ||
+      sandbox.generation !== row.generation ||
+      session?.sandbox_id !== sandbox.id ||
+      session.status === 'stopping' ||
+      isTerminalSessionStatus(session.status)
+    ) {
+      return this.settle(
+        tx,
+        sandbox,
+        row,
+        'failed',
+        'The requesting sandbox is no longer running.',
+        { ...actor, outcome: 'failure' },
+      );
+    }
+    if (exceeds(limits, this.config.sandbox.resourceMax)) {
+      return this.settle(
+        tx,
+        sandbox,
+        row,
+        'denied',
+        'The request exceeds the hard instance maximum.',
+        { ...actor, outcome: 'denied' },
+      );
+    }
+    let resize: Awaited<ReturnType<SandboxProvider['resize']>>;
+    try {
+      resize = await this.provider.resize(sandbox.id, limits, signal);
+    } catch (error) {
+      await this.jobs.assertActive(tx, job, signal);
+      if (!(error instanceof SandboxResizeRefused) && job.retryCount < job.retryLimit) throw error;
+      return this.settle(
+        tx,
+        sandbox,
+        row,
+        'failed',
+        error instanceof SandboxResizeRefused
+          ? error.message
+          : 'The provider could not confirm the resource change.',
+        { ...actor, outcome: 'failure' },
+      );
+    }
+    await this.jobs.assertActive(tx, job, signal);
+    await tx
+      .updateTable('sandboxes')
+      .where('id', '=', sandbox.id)
+      .set({
+        resource_cpus: limits.cpus,
+        resource_memory_bytes: limits.memoryBytes,
+        resources_resized: true,
+        updated_at: sql<Date>`clock_timestamp()`,
+      })
+      .execute();
+    return this.settle(
+      tx,
+      sandbox,
+      row,
+      'approved',
+      resize === 'scheduled'
+        ? 'Kubernetes accepted the resize. The node may still be applying the limits.'
+        : 'The sandbox limits were updated.',
+      { ...actor, outcome: 'success' },
+    );
+  }
+
+  private expire(tx: Tx, sandbox: SandboxRow, row: RequestRow) {
+    return this.settle(tx, sandbox, row, 'expired', 'The approval window expired.', {
+      action: 'sandbox.resources.decide',
+      actor: SYSTEM_ACTOR,
+      outcome: 'denied',
+    });
+  }
+
+  private async settle(
+    tx: Tx,
+    sandbox: SandboxRow,
+    row: RequestRow,
+    state: ResourceRequestState,
+    message: string | null,
+    entry: Pick<AuditEntry, 'action' | 'actor' | 'origin' | 'outcome'>,
+  ): Promise<RequestRow> {
+    const updated = await tx
+      .updateTable('resource_requests')
+      .where('id', '=', row.id)
+      .set({ state, message })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    if (row.state === 'pending') {
+      await tx
+        .updateTable('notifications')
+        .where('session_id', '=', row.session_id)
+        .where('type', '=', 'resource_requested')
+        .where('dedupe_key', '=', row.id)
+        .where('read_at', 'is', null)
+        .set({ read_at: sql<Date>`clock_timestamp()` })
+        .execute();
+    }
+    await this.writeAudit(tx, sandbox, updated, entry);
+    return updated;
+  }
+
+  private async writeAudit(
+    tx: Tx,
+    sandbox: SandboxRow,
+    row: RequestRow,
+    entry: Pick<AuditEntry, 'action' | 'actor' | 'origin' | 'outcome'>,
+    extra?: Record<string, unknown>,
+  ): Promise<void> {
+    await this.audit.recordIn(tx, {
+      ...entry,
+      organizationId: sandbox.organization_id,
+      target: { kind: 'sandbox', id: sandbox.id },
+      metadata: {
+        sessionId: row.session_id,
+        requestId: row.id,
+        state: row.state,
+        cpus: row.cpus,
+        memoryBytes: Number(row.memory_bytes),
+        message: row.message,
+        ...extra,
+      },
+    });
+  }
+
+  private async signal(sessionId: string): Promise<void> {
+    this.bus.publish('session.changed', { sessionId });
+    await this.notifications.signalSession(sessionId);
+  }
+}

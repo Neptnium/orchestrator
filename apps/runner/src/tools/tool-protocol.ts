@@ -1,3 +1,5 @@
+import type { ResourceRequestInput } from '@app/protocol';
+
 /*
  * The line protocol between the runner's tools and the runner over a Unix socket.
  * One JSON request line, one JSON response line, then the connection
@@ -55,6 +57,9 @@ export const MAX_TOOL_LINE_BYTES = Math.max(
 
 /** Most bytes of git's input the credential helper forwards. */
 export const MAX_CREDENTIAL_INPUT_BYTES = 64 * 1024;
+
+/** Upper bound for an approval window and provider retries, in milliseconds. */
+export const RESOURCE_TOOL_WAIT_MS = 11 * 60_000;
 
 /** Exit code of a tool when its command line is wrong. */
 export const TOOL_EXIT_USAGE = 2;
@@ -145,6 +150,12 @@ export type ToolRequest =
       requestId: string;
       /** Operation and arguments, validated by the runner. */
       request: unknown;
+    }
+  | {
+      v: typeof TOOL_PROTOCOL_VERSION;
+      tool: 'resources';
+      sessionId: string;
+      input: ResourceRequestInput | undefined;
     }
   | {
       /** Protocol version, {@link TOOL_PROTOCOL_VERSION}. */

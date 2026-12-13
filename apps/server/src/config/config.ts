@@ -15,6 +15,8 @@ import {
   SandboxProfileSchema,
   type SandboxProfile,
   SandboxRegistrySchema,
+  SandboxComputeLimitsSchema,
+  type SandboxComputeLimits,
 } from '@app/protocol';
 import { z } from 'zod';
 import {
@@ -250,6 +252,7 @@ const ConfigSchema = z.object({
   ORCH_SANDBOX_IDLE_STOP_MINUTES: z.coerce.number().min(0).max(525600).default(0),
   ORCH_SANDBOX_CPUS: z.coerce.number().positive().default(2),
   ORCH_SANDBOX_MEMORY_MB: z.coerce.number().int().min(64).default(2048),
+  ORCH_SANDBOX_RESOURCE_MAX: z.string().optional(),
   ORCH_SANDBOX_PIDS_LIMIT: z.coerce.number().int().min(16).default(512),
   ORCH_MAX_SANDBOXES: z.coerce.number().int().min(1).default(5),
   ORCH_RUNNER_SERVER_URL: optional(z.string()),
@@ -541,6 +544,8 @@ export interface AppConfig {
     orchestratorPromptRunnerImages: ReadonlySet<string>;
     cpus: number;
     memoryBytes: number;
+    /** Hard CPU and memory maximum for live resize requests. */
+    resourceMax: SandboxComputeLimits;
     pidsLimit: number;
     maxActive: number;
     /** Base URL runners dial (as seen from inside a sandbox). */
@@ -727,6 +732,24 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     throw new Error(`Invalid configuration: ${details}`);
   }
   const c = parsed.data;
+  const baseline = {
+    cpus: c.ORCH_SANDBOX_CPUS,
+    memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
+  };
+  const maxSetting = c.ORCH_SANDBOX_RESOURCE_MAX?.trim();
+  let resourceMax = baseline;
+  if (maxSetting) {
+    try {
+      resourceMax = SandboxComputeLimitsSchema.parse(JSON.parse(maxSetting));
+      if (resourceMax.cpus < baseline.cpus || resourceMax.memoryBytes < baseline.memoryBytes) {
+        throw new Error('maximum below sandbox defaults');
+      }
+    } catch {
+      throw new Error(
+        'Invalid configuration: ORCH_SANDBOX_RESOURCE_MAX must be a JSON object with cpus and memoryBytes at least as large as the sandbox defaults',
+      );
+    }
+  }
   const runnerTls = resolveRunnerTls(c);
   const runnerPort = runnerTls?.port ?? c.ORCH_LISTEN_PORT;
   const runnerServerUrl = resolveRunnerUrl(
@@ -867,7 +890,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
           .filter(Boolean),
       ),
       cpus: c.ORCH_SANDBOX_CPUS,
-      memoryBytes: c.ORCH_SANDBOX_MEMORY_MB * 1024 * 1024,
+      memoryBytes: baseline.memoryBytes,
+      resourceMax,
       pidsLimit: c.ORCH_SANDBOX_PIDS_LIMIT,
       maxActive: c.ORCH_MAX_SANDBOXES,
       runnerServerUrl,

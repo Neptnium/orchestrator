@@ -222,6 +222,8 @@ export interface DriverSessionContext {
   mcp?: DriverMcpSettings;
   /** Instructions for the session's browser tool, when available. */
   browserInstructions?: string;
+  /** Instructions for requesting sandbox resources, when the tool is available. */
+  resourceInstructions?: string;
   /** Selection requested at attach or recovered after restart. */
   settings?: AgentSettings;
   /** Approval mode at startup, for drivers that require a specific mode. */

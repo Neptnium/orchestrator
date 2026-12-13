@@ -1,3 +1,4 @@
+import { SandboxResizeRefused } from './sandbox-provider.js';
 import { isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -5,6 +6,7 @@ import {
   AGENT_HOME_VOLUME_PREFIX,
   LABEL_PREFIX,
   SANDBOX_CONTAINER_PREFIX,
+  type SandboxComputeLimits,
 } from '@app/protocol';
 import {
   ApiException,
@@ -93,7 +95,8 @@ function storageBytes(quantity: string | undefined): number {
 }
 
 type Resource = { metadata?: V1ObjectMeta };
-type Operation = 'create' | 'start' | 'stop' | 'inspect' | 'remove' | 'list' | 'remove-agent-home';
+type Operation =
+  'create' | 'start' | 'stop' | 'inspect' | 'remove' | 'list' | 'remove-agent-home' | 'resize';
 
 /** Why a restricted sandbox is refused on Kubernetes (an egress proxy and network policy are follow-ups). */
 const RESTRICTED_EGRESS_UNSUPPORTED =
@@ -324,6 +327,73 @@ export class KubernetesSandboxProvider implements SandboxProvider {
    */
   async stop(sandboxId: string, timeoutSeconds: number, signal?: AbortSignal): Promise<void> {
     await this.deletePod('stop', sandboxId, Math.max(0, Math.floor(timeoutSeconds)), signal);
+  }
+
+  /**
+   * Updates pod requests and limits together, preserving its QoS class.
+   * @param sandboxId - Sandbox to resize.
+   * @param limits - CPU cores and memory bytes to assign.
+   * @param signal - Cancellation signal of the owning attempt.
+   * @returns Whether the node has applied the limits or the API has accepted them for application.
+   */
+  async resize(
+    sandboxId: string,
+    limits: SandboxComputeLimits,
+    signal?: AbortSignal,
+  ): Promise<'applied' | 'scheduled'> {
+    const pod = await this.readPod('resize', sandboxId, signal);
+    const index = pod?.spec?.containers.findIndex(({ name }) => name === RUNNER) ?? -1;
+    const uid = pod?.metadata?.uid;
+    if (uid === undefined || index < 0 || pod?.status?.phase !== 'Running') {
+      throw new SandboxResizeRefused('The sandbox Pod is not running.');
+    }
+    const cpu = `${String(Math.round(limits.cpus * 1000))}m`;
+    const memory = String(limits.memoryBytes);
+    const current = pod.status.containerStatuses?.find(({ name }) => name === RUNNER)?.resources;
+    const desired = pod.spec?.containers[index]?.resources;
+    if (
+      desired?.limits?.['cpu'] === cpu &&
+      storageBytes(desired.limits['memory']) === limits.memoryBytes &&
+      current?.limits?.['cpu'] === cpu &&
+      storageBytes(current.limits['memory']) === limits.memoryBytes
+    )
+      return 'applied';
+    const body = [
+      { op: 'test', path: '/metadata/uid', value: uid },
+      ...['requests', 'limits'].flatMap((quantity) => [
+        {
+          op: 'replace',
+          path: `/spec/containers/${String(index)}/resources/${quantity}/cpu`,
+          value: cpu,
+        },
+        {
+          op: 'replace',
+          path: `/spec/containers/${String(index)}/resources/${quantity}/memory`,
+          value: memory,
+        },
+      ]),
+    ];
+    try {
+      await this.request(
+        'resize',
+        sandboxId,
+        (options) =>
+          this.core.patchNamespacedPodResize(
+            { ...this.address('resize', sandboxId), body },
+            options,
+          ),
+        signal,
+        PatchStrategy.JsonPatch,
+      );
+    } catch (error) {
+      if ([403, 404, 405, 415, 422].some((status) => hasStatus(error, status))) {
+        throw new SandboxResizeRefused(
+          'Kubernetes refused the in-place resize. Check cluster support and permission for pods/resize.',
+        );
+      }
+      throw error;
+    }
+    return 'scheduled';
   }
 
   /**

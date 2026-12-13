@@ -1,3 +1,4 @@
+import { RUNNER_RESOURCES_ROUTE } from './resource-requests.js';
 import { PREVIEW_GRANT_PATH } from './preview.js';
 import { z } from 'zod';
 import { IdSchema, TimestampSchema } from './common.js';
@@ -1643,6 +1644,8 @@ function sourceControlCallback(path: string): RouteAccess {
  * Runner turn admission uses the sandbox bearer credential directly.
  */
 export const ROUTE_ACCESS: readonly RouteAccess[] = [
+  route('GET', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
+  route('POST', RUNNER_RESOURCES_ROUTE, 'runner_token', null, 'new'),
   route('POST', '/api/runner/sessions/:sessionId/turn-admission', 'runner_token', null, 'new'),
   // The account.
   route('GET', '/api/auth/me', 'personal', null),
@@ -1828,6 +1831,13 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
     '/api/sessions/:id/permissions/:requestId',
     'session',
     'session.approve_permission',
+  ),
+  route(
+    'POST',
+    '/api/sessions/:id/resource-requests/:requestId',
+    'session',
+    'session.approve_permission',
+    'new',
   ),
   route('POST', '/api/sessions/:id/stop', 'session', 'session.manage'),
   route('GET', '/api/sessions/:id/handoff/receivers', 'session', 'session.handoff.read'),

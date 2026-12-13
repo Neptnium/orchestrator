@@ -294,6 +294,37 @@ export function sandboxResourcesFor(
 }
 
 /**
+ * Resolves the automatic approval ceiling from the current policy layers.
+ * The environment's starting limits supply defaults for fields the instance
+ * policy leaves unset. Creation still uses the normal provisioning limits.
+ * @param layers - Instance and optional organization policy.
+ * @param settings - Optional project caps.
+ * @param config - Installation defaults.
+ * @returns The lowest value per resource across the applicable ceilings.
+ */
+export function resourceApprovalCeiling(
+  layers: PolicyLayers,
+  settings: SandboxResourceLimits | undefined,
+  config: AppConfig,
+): Pick<SandboxResources, 'cpus' | 'memoryBytes'> {
+  const instance = layers.find(({ scope }) => scope === 'instance')?.policy.sandboxResources;
+  const organization = layers.find(({ scope }) => scope === 'organization')?.policy
+    .sandboxResources;
+  return {
+    cpus: Math.min(
+      instance?.cpus ?? config.sandbox.cpus,
+      organization?.cpus ?? Infinity,
+      settings?.cpus ?? Infinity,
+    ),
+    memoryBytes: Math.min(
+      instance?.memoryBytes ?? config.sandbox.memoryBytes,
+      organization?.memoryBytes ?? Infinity,
+      settings?.memoryBytes ?? Infinity,
+    ),
+  };
+}
+
+/**
  * Refuses an action with a structured reason identifying the scope and policy.
  * @param violations - Policy constraints that apply.
  * @throws HttpException 403 when a policy forbids the action.

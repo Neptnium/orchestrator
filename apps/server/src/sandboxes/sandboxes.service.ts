@@ -284,7 +284,15 @@ export class SandboxesService {
     const expected = resume ? 'waking' : 'provisioning';
     const snapshot = await this.db
       .selectFrom('sandboxes')
-      .select(['id', 'status', 'image', 'image_source'])
+      .select([
+        'id',
+        'status',
+        'image',
+        'image_source',
+        'resource_cpus',
+        'resource_memory_bytes',
+        'resources_resized',
+      ])
       .where('id', '=', sandboxId)
       .executeTakeFirst();
     if (snapshot?.status !== expected) return;
@@ -347,12 +355,14 @@ export class SandboxesService {
           : { [SHARED_AGENT_HOME_FILE_ENV]: agentHome.sharedFile }),
       };
       let handle: SandboxHandle;
+      let provision: Awaited<ReturnType<SandboxesService['provisionSettings']>>;
       try {
         // The row lock covers the removed container, its replacement and the
         // token. No stop or other provisioning attempt can interleave them.
         await this.jobs.assertActive(tx, job, signal);
         if ('error' in prepared) throw prepared.error;
-        const { resources, profile } = await this.provisionSettings(tx, sandbox, true);
+        provision = await this.provisionSettings(tx, sandbox, true);
+        const { resources, profile } = provision;
         if (
           sandbox.image_source?.kind === 'dockerfile' &&
           (resources.cpus < prepared.resources.cpus ||
@@ -426,6 +436,8 @@ export class SandboxesService {
           status_reason: null,
           started_at: sql<Date>`clock_timestamp()`,
           provider_ref: handle.providerRef,
+          resource_cpus: provision.resources.cpus,
+          resource_memory_bytes: provision.resources.memoryBytes,
           volume_ref: handle.volumeRef,
           generation: nextGeneration(),
           agent_credential_key: credentialKey.publicKey,
@@ -480,7 +492,10 @@ export class SandboxesService {
 
   private async provisionSettings(
     db: Db | Tx,
-    sandbox: Pick<SandboxRow, 'id' | 'image_source'>,
+    sandbox: Pick<
+      SandboxRow,
+      'id' | 'image_source' | 'resources_resized' | 'resource_cpus' | 'resource_memory_bytes'
+    >,
     lock: boolean,
   ) {
     const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
@@ -506,9 +521,23 @@ export class SandboxesService {
         );
       }
     }
+    const defaults = sandboxResourcesFor(layers, limits, this.config);
+    const profile = sandboxProfileFor(layers, this.config.sandbox.profile);
+    if (
+      !sandbox.resources_resized ||
+      sandbox.resource_cpus === null ||
+      sandbox.resource_memory_bytes === null
+    ) {
+      return { resources: defaults, profile };
+    }
+    const maximum = this.config.sandbox.resourceMax;
     return {
-      resources: sandboxResourcesFor(layers, limits, this.config),
-      profile: sandboxProfileFor(layers, this.config.sandbox.profile),
+      resources: {
+        ...defaults,
+        cpus: Math.min(sandbox.resource_cpus, maximum.cpus),
+        memoryBytes: Math.min(Number(sandbox.resource_memory_bytes), maximum.memoryBytes),
+      },
+      profile,
     };
   }
 

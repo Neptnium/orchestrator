@@ -115,6 +115,7 @@ export class SessionStreamService {
       pullRequestPending: true,
       reviewsPending: true,
     };
+    let lastStatus: string | null = null;
     let lastPullRequest: string | null = null;
     let started = false;
     let pumping = false;
@@ -165,8 +166,11 @@ export class SessionStreamService {
 
     const sendStatus = async (): Promise<void> => {
       const detail = await this.sessions.detailById(sessionId);
-      if (detail !== null && (await checkAuth()))
-        await write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${JSON.stringify(detail)}\n\n`);
+      if (detail === null) return;
+      const data = JSON.stringify(detail);
+      if (data === lastStatus || !(await checkAuth())) return;
+      await write(`event: ${SSE_EVENT_NAMES.status}\ndata: ${data}\n\n`);
+      lastStatus = data;
     };
 
     const sendReviews = async (): Promise<void> => {
@@ -281,6 +285,7 @@ export class SessionStreamService {
     });
     const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
     const safety = setInterval(() => {
+      state.statusPending = true;
       state.reviewsPending = true;
       // Also recovers a lost pull request signal: connections come and go at runtime.
       state.pullRequestPending = true;
