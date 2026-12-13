@@ -1,3 +1,4 @@
+import { sessionMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -333,11 +334,12 @@ export class PullRequestsService {
     if (!(await this.registry.hasConnections())) return 'no_connection';
     const session = await this.db
       .selectFrom('sessions')
-      .select('repo_url')
-      .where('id', '=', sessionId)
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select(['sessions.repo_url', 'projects.organization_id'])
+      .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
     if (session?.repo_url == null) return 'not_served';
-    return (await this.registry.forRepository(session.repo_url)).length > 0
+    return (await this.registry.forRepository(session.repo_url, session.organization_id)).length > 0
       ? 'served'
       : 'not_served';
   }
@@ -658,7 +660,7 @@ export class PullRequestsService {
       .selectFrom('sessions')
       .selectAll()
       .where('id', '=', sessionId)
-      .where('owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');
     let opened: Opened;
@@ -779,7 +781,7 @@ export class PullRequestsService {
         ? undefined
         : await this.db
             .selectFrom('projects')
-            .select('default_branch')
+            .select(['default_branch', 'organization_id'])
             .where('id', '=', session.project_id)
             .executeTakeFirst();
     if (session.branch === null || project === undefined) {
@@ -799,50 +801,59 @@ export class PullRequestsService {
     const signal = AbortSignal.timeout(PULL_REQUEST_OPEN_TIMEOUT_MS);
     // Only through a connection on the repository's own host, as for
     // credentials; the next one only when the first is not installed there.
-    return this.registry.useRepository(session.repo_url, async (serving): Promise<Opened> => {
-      const { changeRequests, branches } = serving.provider;
-      if (changeRequests === null || branches === null) {
-        throw new PullRequestFailure(
-          'not_configured',
-          'The source control connection of this repository cannot open pull requests',
-        );
-      }
-      const host = serving.provider.provider;
-      const repository = { owner: serving.repository.owner, name: serving.repository.name };
-      const existing = await this.findOpen(changeRequests, repository, head, base, signal);
-      if (existing !== null) return { created: false, host, repository, details: existing };
-      if ((await branches.getBranch(repository, head, { signal })) === null) {
-        throw new PullRequestFailure(
-          'no_branch',
-          `Branch ${head} is not on the git host yet: push it, then ask again`,
-        );
-      }
-      // What leaves for the git host is redacted here, whatever redacted it
-      // before: a stored event is, but one stored by an older server, or the
-      // user's own text, may still quote a credential.
-      const title = cutToLength(secrets.redact(input.title), MAX_PULL_REQUEST_TITLE_LENGTH);
-      const body = cutToLength(secrets.redact(input.body), MAX_PULL_REQUEST_BODY_LENGTH);
-      try {
-        const details = await changeRequests.createPullRequest(
-          repository,
-          {
-            title,
-            head,
-            base,
-            body: body === '' ? undefined : body,
-            draft: input.draft,
-          },
-          { signal },
-        );
-        return { created: true, host, repository, details };
-      } catch (error) {
-        if (!(error instanceof GitHostError) || error.kind !== 'validation') throw error;
-        // Refused: perhaps because another request opened it a moment ago.
-        const raced = await this.findOpen(changeRequests, repository, head, base, signal);
-        if (raced === null) throw error;
-        return { created: false, host, repository, details: raced };
-      }
-    });
+    return this.registry.useRepository(
+      session.repo_url,
+      project.organization_id,
+      async (serving): Promise<Opened> => {
+        const { changeRequests, branches } = serving.provider;
+        if (changeRequests === null || branches === null) {
+          throw new PullRequestFailure(
+            'not_configured',
+            'The source control connection of this repository cannot open pull requests',
+          );
+        }
+        const host = serving.provider.provider;
+        const repository = {
+          owner: serving.canonical.owner,
+          name: serving.canonical.name,
+          id: serving.canonical.id,
+        };
+        const existing = await this.findOpen(changeRequests, repository, head, base, signal);
+        if (existing !== null) return { created: false, host, repository, details: existing };
+        if ((await branches.getBranch(repository, head, { signal })) === null) {
+          throw new PullRequestFailure(
+            'no_branch',
+            `Branch ${head} is not on the git host yet: push it, then ask again`,
+          );
+        }
+        // What leaves for the git host is redacted here, whatever redacted it
+        // before: a stored event is, but one stored by an older server, or the
+        // user's own text, may still quote a credential.
+        const title = cutToLength(secrets.redact(input.title), MAX_PULL_REQUEST_TITLE_LENGTH);
+        const body = cutToLength(secrets.redact(input.body), MAX_PULL_REQUEST_BODY_LENGTH);
+        try {
+          const details = await changeRequests.createPullRequest(
+            repository,
+            {
+              title,
+              head,
+              base,
+              body: body === '' ? undefined : body,
+              draft: input.draft,
+            },
+            { signal },
+          );
+          return { created: true, host, repository, details };
+        } catch (error) {
+          if (!(error instanceof GitHostError) || error.kind !== 'validation') throw error;
+          // Refused: perhaps because another request opened it a moment ago.
+          const raced = await this.findOpen(changeRequests, repository, head, base, signal);
+          if (raced === null) throw error;
+          return { created: false, host, repository, details: raced };
+        }
+      },
+      signal,
+    );
   }
 
   /**

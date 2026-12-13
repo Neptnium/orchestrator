@@ -51,7 +51,12 @@ export class AutomationsController {
    */
   @Get('automations')
   list(@CurrentUser() user: Me, @Query() query: unknown) {
-    return this.automations.list(user.id, parseInput(AutomationListQuerySchema, query).projectId);
+    const filter = parseInput(AutomationListQuerySchema, query);
+    return this.automations.list(
+      user.id,
+      filter.projectId,
+      filter.organizationId ?? user.currentOrganization?.id,
+    );
   }
 
   /**
@@ -76,6 +81,7 @@ export class AutomationsController {
         action: 'automation.create',
         actor: userActor(user),
         target: { kind: 'automation', id: null },
+        projectId,
         origin: this.audit.origin(request),
         metadata: { projectId },
       },

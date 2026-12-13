@@ -1,3 +1,4 @@
+import type { OrganizationAccess } from '../organizations/organization-access.js';
 import type { ReviewsService } from '../reviews/reviews.service.js';
 import { PassThrough } from 'node:stream';
 import { SessionDetailSchema, type SessionEvent } from '@app/protocol';
@@ -53,6 +54,9 @@ function fixture() {
     {
       userForToken: () => Promise.resolve({ id: sessionId, email: 'reader@example.test' }),
     } as unknown as AuthService,
+    {
+      checkSession: () => Promise.resolve({ project_id: null, organization_id: null }),
+    } as unknown as OrganizationAccess,
     logger,
     { read: () => Promise.resolve(null) } as unknown as ReviewsService,
     { configured: false, detail: () => Promise.resolve(null) } as unknown as PullRequestsService,

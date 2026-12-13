@@ -24,12 +24,11 @@ export interface ProvisioningSsoProvider {
  * account and its link.
  *
  * @remarks
- * The hook for organizations (task E1, built in parallel): the default
- * organization's membership of a new user belongs here. It runs in the
+ * The server enrolls a new account in the default organization here. It runs in the
  * transaction that creates the account and its link, so a failure rolls
  * the account back and the sign-in fails (`internal`). Accounts that already
- * exist and are only linked do not go through it. E1 binds its own
- * implementation to {@link SSO_USER_PROVISIONING} in `app.module.ts`.
+ * exist and are only linked do not go through it. The implementation is bound to
+ * {@link SSO_USER_PROVISIONING} in `app.module.ts`.
  */
 export interface SsoUserProvisioning {
   /**
@@ -41,19 +40,4 @@ export interface SsoUserProvisioning {
    * @returns Resolves once done.
    */
   userCreated(tx: Tx, user: ProvisionedSsoUser, provider: ProvisioningSsoProvider): Promise<void>;
-}
-
-/**
- * The provisioning of a server without organizations: nothing beyond the
- * account and its link.
- */
-export class NoOrganizationProvisioning implements SsoUserProvisioning {
-  /**
-   * Does nothing.
-   *
-   * @returns A resolved promise.
-   */
-  userCreated(): Promise<void> {
-    return Promise.resolve();
-  }
 }

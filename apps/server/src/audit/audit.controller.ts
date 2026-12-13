@@ -33,13 +33,19 @@ export function auditError(code: AuditErrorCode, message: string): HttpException
 }
 
 /**
- * Throws unless the account is an admin.
+ * Fixes the organization filter for an authorized organization administrator.
  *
  * @param user - The logged-in account.
+ * @param filter - Requested event filters.
+ * @returns The effective audit filters.
  * @throws HttpException 403 `admin_required`.
  */
-function requireAdmin(user: Me): void {
-  if (user.admin !== true) throw auditError('admin_required', 'Only an admin reads the audit log');
+function scopedFilter(user: Me, filter: AuditEventFilter): AuditEventFilter {
+  if (user.admin) return filter;
+  const organizationId = filter.organizationId ?? user.currentOrganization?.id;
+  if (organizationId === undefined)
+    throw auditError('admin_required', 'An administrator must read the audit log');
+  return { ...filter, organizationId };
 }
 
 /**
@@ -121,10 +127,9 @@ export class AuditController {
     @Query() query: unknown,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AuditEventPage> {
-    requireAdmin(user);
     response.setHeader('Cache-Control', 'no-store');
     const { limit, cursor, ...filter } = parseInput(AuditEventListQuerySchema, query);
-    return this.audit.list(filter, limit, cursor);
+    return this.audit.list(scopedFilter(user, filter), limit, cursor);
   }
 
   /**
@@ -144,13 +149,14 @@ export class AuditController {
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    requireAdmin(user);
-    const { format, ...filter } = parseInput(AuditExportQuerySchema, query);
+    const { format, ...input } = parseInput(AuditExportQuerySchema, query);
+    const filter = scopedFilter(user, input);
     try {
       await this.audit.recordIn(this.db, {
         action: 'audit.export',
         actor: userActor(user),
         target: { kind: 'audit_log', id: null },
+        ...(filter.organizationId === undefined ? {} : { organizationId: filter.organizationId }),
         outcome: 'success',
         origin: this.audit.origin(request),
         metadata: { format, ...filterMetadata(filter) },

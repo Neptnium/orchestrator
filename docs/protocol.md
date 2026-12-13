@@ -1674,37 +1674,44 @@ organization, and whether it writes. The server checks every request with
 `accessDenial`; the web app hides or disables what `isAllowed` refuses.
 Both read the same table.
 
-| Action                       | Scope        | Minimum role        | Instance admin | Writes | Covers                                                                                                                                       |
-| ---------------------------- | ------------ | ------------------- | -------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project.read`               | project      | `viewer`            | no             | no     | Read a project: its settings (no secret value), board, stream, orchestrator home, cues and automations                                       |
-| `session.read`               | project      | `viewer`            | no             | no     | Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifact metadata, sandboxes                         |
-| `session.workspace.read`     | project      | `member`            | no             | no     | Read a session's workspace files and git state (raw sandbox content)                                                                         |
-| `session.artifacts.download` | project      | `member`            | no             | no     | Download an artifact's bytes (stored as uploaded, not redacted)                                                                              |
-| `session.browser.view`       | project      | `member`            | no             | no     | Watch a session's live browser (raw sandbox content)                                                                                         |
-| `session.browser.control`    | project      | `member`            | no             | yes    | Drive a session's live browser: navigate, click, type                                                                                        |
-| `session.create`             | project      | `member`            | no             | yes    | Start a session in a project, the project's orchestrator session, or an automation run by hand                                               |
-| `session.prompt`             | project      | `member`            | no             | yes    | Send or withdraw a prompt, cancel a turn, change the agent settings, run a cue, stop a task or script, deliver a review                      |
-| `session.approve_permission` | project      | `member`            | no             | yes    | Answer a session's permission request                                                                                                        |
-| `session.manage`             | project      | `member`            | no             | yes    | Rename, pin, archive, stop or delete a session, change its automation, open its pull request, request or settle a review, delete an artifact |
-| `project.environment.read`   | project      | `member`            | no             | no     | List a project's environment variables (names, never values)                                                                                 |
-| `project.environment.manage` | project      | `admin`             | no             | yes    | Set, import or delete a project's environment variables and secrets                                                                          |
-| `project.settings.edit`      | project      | `admin`             | no             | yes    | Edit a project's settings, archive it, and manage its cues                                                                                   |
-| `project.automations.manage` | project      | `admin`             | no             | yes    | Create, edit or delete a project's scheduled automations                                                                                     |
-| `project.delete`             | project      | `owner`             | no             | yes    | Delete a project and everything in it                                                                                                        |
-| `project.create`             | organization | `admin`             | no             | yes    | Create a project in the organization                                                                                                         |
-| `organization.read`          | organization | `viewer`            | yes            | no     | Read the organization and its members                                                                                                        |
-| `organization.update`        | organization | `owner`             | yes            | yes    | Rename the organization or change its slug                                                                                                   |
-| `organization.delete`        | organization | `owner`             | yes            | yes    | Delete the organization once it owns no project                                                                                              |
-| `members.manage`             | organization | `admin`             | yes            | yes    | Change a member's role or remove a member (see mayChangeRole)                                                                                |
-| `invitations.read`           | organization | `admin`             | yes            | no     | List the organization's invitations (their emails, roles and states)                                                                         |
-| `invitations.manage`         | organization | `admin`             | yes            | yes    | Create and revoke invitations (see mayChangeRole)                                                                                            |
-| `repository_grants.read`     | organization | `admin`             | yes            | no     | List the repositories the instance admin lets the organization use (repository grants)                                                       |
-| `audit_log.read`             | organization | `admin`             | yes            | no     | Read the organization's audit log                                                                                                            |
-| `organization.create`        | instance     | instance admin only | yes            | yes    | Create an organization (its creator becomes its owner)                                                                                       |
-| `organization.list_all`      | instance     | instance admin only | yes            | no     | List every organization of the instance                                                                                                      |
-| `source_control.read`        | instance     | instance admin only | yes            | no     | Read the source control connections and the options of their settings page                                                                   |
-| `source_control.manage`      | instance     | instance admin only | yes            | yes    | Create, check and remove source control connections (GitHub Apps, GitLab applications)                                                       |
-| `repository_grants.manage`   | instance     | instance admin only | yes            | yes    | Grant or revoke an organization's use of a source control connection for some repositories                                                   |
+| Action                          | Scope        | Minimum role        | Instance admin | Writes | Covers                                                                                                                                       |
+| ------------------------------- | ------------ | ------------------- | -------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project.read`                  | project      | `viewer`            | no             | no     | Read a project: its settings (no secret value), board, stream, orchestrator home, cues and automations                                       |
+| `session.read`                  | project      | `viewer`            | no             | no     | Read a project's sessions: lists, details, timelines, activity, pull requests, reviews, artifact metadata, sandboxes                         |
+| `session.workspace.read`        | project      | `member`            | no             | no     | Read a session's workspace files and git state (raw sandbox content)                                                                         |
+| `session.artifacts.download`    | project      | `member`            | no             | no     | Download an artifact's bytes (stored as uploaded, not redacted)                                                                              |
+| `session.browser.view`          | project      | `member`            | no             | no     | Watch a session's live browser (raw sandbox content)                                                                                         |
+| `session.browser.control`       | project      | `member`            | no             | yes    | Drive a session's live browser: navigate, click, type                                                                                        |
+| `session.create`                | project      | `member`            | no             | yes    | Start a session in a project, the project's orchestrator session, or an automation run by hand                                               |
+| `session.prompt`                | project      | `member`            | no             | yes    | Send or withdraw a prompt, cancel a turn, change the agent settings, run a cue, stop a task or script, deliver a review                      |
+| `session.approve_permission`    | project      | `member`            | no             | yes    | Answer a session's permission request                                                                                                        |
+| `session.manage`                | project      | `member`            | no             | yes    | Rename, pin, archive, stop or delete a session, change its automation, open its pull request, request or settle a review, delete an artifact |
+| `project.environment.read`      | project      | `member`            | no             | no     | List a project's environment variables (names, never values)                                                                                 |
+| `project.environment.manage`    | project      | `admin`             | no             | yes    | Set, import or delete a project's environment variables and secrets                                                                          |
+| `project.settings.edit`         | project      | `admin`             | no             | yes    | Edit a project's settings, archive it, and manage its cues                                                                                   |
+| `project.automations.manage`    | project      | `admin`             | no             | yes    | Create, edit or delete a project's scheduled automations                                                                                     |
+| `project.delete`                | project      | `owner`             | no             | yes    | Delete a project and everything in it                                                                                                        |
+| `project.create`                | organization | `admin`             | no             | yes    | Create a project in the organization                                                                                                         |
+| `organization.read`             | organization | `viewer`            | yes            | no     | Read the organization and its members                                                                                                        |
+| `organization.update`           | organization | `owner`             | yes            | yes    | Rename the organization or change its slug                                                                                                   |
+| `organization.delete`           | organization | `owner`             | yes            | yes    | Delete the organization once it owns no project                                                                                              |
+| `members.manage`                | organization | `admin`             | yes            | yes    | Change a member's role or remove a member (see mayChangeRole)                                                                                |
+| `invitations.read`              | organization | `admin`             | yes            | no     | List the organization's invitations (their emails, roles and states)                                                                         |
+| `invitations.manage`            | organization | `admin`             | yes            | yes    | Create and revoke invitations (see mayChangeRole)                                                                                            |
+| `repository_grants.read`        | organization | `admin`             | yes            | no     | List the repositories the instance admin lets the organization use (repository grants)                                                       |
+| `audit_log.read`                | organization | `admin`             | yes            | no     | Read the organization's audit log                                                                                                            |
+| `organization.create`           | instance     | instance admin only | yes            | yes    | Create an organization (its creator becomes its owner)                                                                                       |
+| `organization.list_all`         | instance     | instance admin only | yes            | no     | List every organization of the instance                                                                                                      |
+| `source_control.read`           | instance     | instance admin only | yes            | no     | Read the source control connections and the options of their settings page                                                                   |
+| `source_control.manage`         | instance     | instance admin only | yes            | yes    | Create, check and remove source control connections (GitHub Apps, GitLab applications)                                                       |
+| `project.integration.read`      | project      | `admin`             | no             | no     | Read protected project integration settings                                                                                                  |
+| `project.issues.read`           | project      | `member`            | no             | no     | Look up tracker issues to link to a project session                                                                                          |
+| `project.webhooks.read`         | project      | `admin`             | no             | no     | Read configured webhooks and redacted delivery attempts                                                                                      |
+| `instance.sso.read`             | instance     | instance admin only | yes            | no     | Read identity provider settings                                                                                                              |
+| `instance.sso.manage`           | instance     | instance admin only | yes            | yes    | Manage identity providers                                                                                                                    |
+| `instance.model_routing.read`   | instance     | instance admin only | yes            | no     | Read model routing settings                                                                                                                  |
+| `instance.model_routing.manage` | instance     | instance admin only | yes            | yes    | Manage model routing settings                                                                                                                |
+| `repository_grants.manage`      | instance     | instance admin only | yes            | yes    | Grant or revoke an organization's use of a source control connection for some repositories                                                   |
 
 - A **viewer** reads what the server stores and redacts (the board, the
   timelines, pull requests, reviews, the list and metadata of artifacts)
@@ -1712,8 +1719,8 @@ Both read the same table.
   browser, an artifact's bytes, which are stored as uploaded) needs a
   member: a setup script or an agent may have written secret values into
   it.
-- A **member** does the work on any session of the project, not only the
-  ones they started.
+- A **member** can work in the project's shared sessions. Each person has
+  their own permanent orchestrator conversation and archive.
 - An **admin** shapes the projects (settings, environment, automations,
   creation) and manages members and invitations below `owner`.
 - An **owner** owns the organization (rename, delete) and deletes projects.
@@ -1728,8 +1735,10 @@ Both read the same table.
   organization sees. This is how an organization that lost its last owner
   gets one back.
 
-`project.delete` and `audit_log.read` have no route yet; the matrix fixes
-their rule for when they do.
+`project.delete` reserves the owner role until a project deletion route exists.
+Audit reads and exports are scoped to one organization for organization
+admins. The instance admin can also read the instance-wide log. The SSO
+and audit routes retain their published `admin_required` response.
 
 Refusals (`accessDenial`):
 
@@ -1982,91 +1991,135 @@ resolver and action; the server's tests compare it with the server's
 routes. Login, logout, first-run setup, health, the runner routes and the
 webhooks are not in it: their own credential decides. The existing routes:
 
-| Method and path                                  | Resolver              | Action                             |
-| ------------------------------------------------ | --------------------- | ---------------------------------- |
-| `GET /api/auth/me`                               | `personal`            | (own data)                         |
-| `GET /api/drivers`                               | `personal`            | (own data)                         |
-| `GET /api/usage`                                 | `personal`            | (own data)                         |
-| `POST /api/attachments`                          | `personal`            | (own data)                         |
-| `DELETE /api/attachments/:id`                    | `personal`            | (own data)                         |
-| `GET /api/notifications`                         | `personal`            | (own data)                         |
-| `POST /api/notifications/read`                   | `personal`            | (own data)                         |
-| `DELETE /api/notifications`                      | `personal`            | (own data)                         |
-| `GET /api/notifications/stream`                  | `personal`            | (own data)                         |
-| `GET /api/push/public-key`                       | `personal`            | (own data)                         |
-| `POST /api/push/subscriptions`                   | `personal`            | (own data)                         |
-| `POST /api/push/unsubscribe`                     | `personal`            | (own data)                         |
-| `POST /api/automations/preview`                  | `personal`            | (own data)                         |
-| `GET /api/projects`                              | `organization_filter` | `project.read`                     |
-| `POST /api/projects`                             | `organization_body`   | `project.create`                   |
-| `GET /api/projects/:id`                          | `project`             | `project.read`                     |
-| `PATCH /api/projects/:id`                        | `project`             | `project.settings.edit`            |
-| `GET /api/projects/:id/board`                    | `project`             | `project.read`                     |
-| `GET /api/projects/:scope/stream`                | `project_scope`       | `project.read`                     |
-| `GET /api/projects/:id/orchestrator`             | `project`             | `project.read`                     |
-| `POST /api/projects/:id/orchestrator`            | `project`             | `session.create`                   |
-| `GET /api/projects/:id/environment`              | `project`             | `project.environment.read`         |
-| `PUT /api/projects/:id/environment/:name`        | `project`             | `project.environment.manage`       |
-| `POST /api/projects/:id/environment/import`      | `project`             | `project.environment.manage`       |
-| `DELETE /api/projects/:id/environment/:name`     | `project`             | `project.environment.manage`       |
-| `GET /api/projects/:id/cues`                     | `project`             | `project.read`                     |
-| `POST /api/projects/:id/cues`                    | `project`             | `project.settings.edit`            |
-| `PATCH /api/cues/:id`                            | `cue`                 | `project.settings.edit`            |
-| `DELETE /api/cues/:id`                           | `cue`                 | `project.settings.edit`            |
-| `GET /api/automations`                           | `project_filter`      | `project.read`                     |
-| `POST /api/projects/:id/automations`             | `project`             | `project.automations.manage`       |
-| `GET /api/automations/:id`                       | `automation`          | `project.read`                     |
-| `PATCH /api/automations/:id`                     | `automation`          | `project.automations.manage`       |
-| `DELETE /api/automations/:id`                    | `automation`          | `project.automations.manage`       |
-| `GET /api/automations/:id/runs`                  | `automation`          | `project.read`                     |
-| `POST /api/automations/:id/run`                  | `automation`          | `session.create`                   |
-| `GET /api/sessions`                              | `project_filter`      | `session.read`                     |
-| `POST /api/sessions`                             | `body_project`        | `session.create`                   |
-| `GET /api/sessions/:id`                          | `session`             | `session.read`                     |
-| `PATCH /api/sessions/:id`                        | `session`             | `session.manage`                   |
-| `DELETE /api/sessions/:id`                       | `session`             | `session.manage`                   |
-| `GET /api/sessions/:id/events`                   | `session`             | `session.read`                     |
-| `GET /api/sessions/:id/events/:seq/output`       | `session`             | `session.read`                     |
-| `GET /api/sessions/:id/stream`                   | `session`             | `session.read`                     |
-| `GET /api/sessions/:id/activity`                 | `session`             | `session.read`                     |
-| `POST /api/sessions/:id/prompts`                 | `session`             | `session.prompt`                   |
-| `DELETE /api/sessions/:id/prompts/:commandId`    | `session`             | `session.prompt`                   |
-| `POST /api/sessions/:id/config`                  | `session`             | `session.prompt`                   |
-| `POST /api/sessions/:id/cancel`                  | `session`             | `session.prompt`                   |
-| `POST /api/sessions/:id/tasks/:taskId/stop`      | `session`             | `session.prompt`                   |
-| `POST /api/sessions/:id/cues/:cueId/run`         | `session`             | `session.prompt`                   |
-| `POST /api/sessions/:id/scripts/:commandId/stop` | `session`             | `session.prompt`                   |
-| `POST /api/sessions/:id/permissions/:requestId`  | `session`             | `session.approve_permission`       |
-| `POST /api/sessions/:id/stop`                    | `session`             | `session.manage`                   |
-| `GET /api/sessions/:id/pull-request`             | `session`             | `session.read`                     |
-| `POST /api/sessions/:id/pull-request`            | `session`             | `session.manage`                   |
-| `GET /api/sessions/:id/reviews`                  | `session`             | `session.read`                     |
-| `POST /api/sessions/:id/reviews`                 | `session`             | `session.manage`                   |
-| `POST /api/reviews/:id/cancel`                   | `review`              | `session.manage`                   |
-| `POST /api/reviews/:id/deliver`                  | `review`              | `session.prompt`                   |
-| `PATCH /api/reviews/:id`                         | `review`              | `session.manage`                   |
-| `GET /api/sessions/:id/workspace/tree`           | `session`             | `session.workspace.read`           |
-| `GET /api/sessions/:id/workspace/file`           | `session`             | `session.workspace.read`           |
-| `GET /api/sessions/:id/workspace/git`            | `session`             | `session.workspace.read`           |
-| `POST /api/sessions/:id/browser/commands`        | `session`             | `session.browser.control`          |
-| `GET /api/sessions/:id/browser/stream`           | `session`             | `session.browser.view`             |
-| `GET /api/sandboxes/:id`                         | `sandbox`             | `session.read`                     |
-| `GET /api/artifacts`                             | `artifact_filter`     | `session.read`                     |
-| `GET /api/artifacts/:id`                         | `artifact`            | `session.read`                     |
-| `GET /api/artifacts/:id/content`                 | `artifact`            | `session.artifacts.download`       |
-| `DELETE /api/artifacts/:id`                      | `artifact`            | `session.manage`                   |
-| `GET /api/source-control/options`                | `instance`            | `source_control.read`              |
-| `GET /api/source-control/connections`            | `instance`            | `source_control.read`              |
-| `GET /api/source-control/connections/:id`        | `instance`            | `source_control.read`              |
-| `POST /api/source-control/connections/:id/check` | `instance`            | `source_control.manage`            |
-| `DELETE /api/source-control/connections/:id`     | `instance`            | `source_control.manage`            |
-| `POST /api/source-control/github/manifest`       | `instance`            | `source_control.manage`            |
-| `GET /api/source-control/github/manifest/form`   | `instance`            | `source_control.manage` (callback) |
-| `GET /api/source-control/github/callback`        | `instance`            | `source_control.manage` (callback) |
-| `GET /api/source-control/github/:id/setup`       | `instance`            | `source_control.manage` (callback) |
-| `POST /api/source-control/gitlab/applications`   | `instance`            | `source_control.manage`            |
-| `POST /api/source-control/gitlab/:id/authorize`  | `instance`            | `source_control.manage`            |
-| `GET /api/source-control/gitlab/callback`        | `instance`            | `source_control.manage` (callback) |
+| Method and path                                            | Resolver              | Action                             |
+| ---------------------------------------------------------- | --------------------- | ---------------------------------- |
+| `GET /api/auth/me`                                         | `personal`            | (own data)                         |
+| `GET /api/drivers`                                         | `personal`            | (own data)                         |
+| `GET /api/usage`                                           | `personal`            | (own data)                         |
+| `GET /api/agent-accounts`                                  | `personal`            | (own data)                         |
+| `POST /api/agent-accounts`                                 | `personal`            | (own data)                         |
+| `DELETE /api/agent-accounts/:id`                           | `personal`            | (own data)                         |
+| `PUT /api/agent-accounts/default`                          | `personal`            | (own data)                         |
+| `POST /api/agent-accounts/logins`                          | `personal`            | (own data)                         |
+| `GET /api/agent-accounts/logins/:id`                       | `personal`            | (own data)                         |
+| `POST /api/agent-accounts/logins/:id/code`                 | `personal`            | (own data)                         |
+| `POST /api/agent-accounts/logins/:id/cancel`               | `personal`            | (own data)                         |
+| `POST /api/attachments`                                    | `personal`            | (own data)                         |
+| `DELETE /api/attachments/:id`                              | `personal`            | (own data)                         |
+| `GET /api/notifications`                                   | `personal`            | (own data)                         |
+| `POST /api/notifications/read`                             | `personal`            | (own data)                         |
+| `DELETE /api/notifications`                                | `personal`            | (own data)                         |
+| `GET /api/notifications/stream`                            | `personal`            | (own data)                         |
+| `GET /api/push/public-key`                                 | `personal`            | (own data)                         |
+| `POST /api/push/subscriptions`                             | `personal`            | (own data)                         |
+| `POST /api/push/unsubscribe`                               | `personal`            | (own data)                         |
+| `POST /api/automations/preview`                            | `personal`            | (own data)                         |
+| `GET /api/projects`                                        | `organization_filter` | `project.read`                     |
+| `POST /api/projects`                                       | `organization_body`   | `project.create`                   |
+| `GET /api/projects/:id`                                    | `project`             | `project.read`                     |
+| `PATCH /api/projects/:id`                                  | `project`             | `project.settings.edit`            |
+| `GET /api/projects/:id/board`                              | `project`             | `project.read`                     |
+| `GET /api/projects/:scope/stream`                          | `project_scope`       | `project.read`                     |
+| `GET /api/projects/:id/orchestrator`                       | `project`             | `project.read`                     |
+| `POST /api/projects/:id/orchestrator`                      | `project`             | `session.create`                   |
+| `GET /api/projects/:id/environment`                        | `project`             | `project.environment.read`         |
+| `PUT /api/projects/:id/environment/:name`                  | `project`             | `project.environment.manage`       |
+| `POST /api/projects/:id/environment/import`                | `project`             | `project.environment.manage`       |
+| `DELETE /api/projects/:id/environment/:name`               | `project`             | `project.environment.manage`       |
+| `GET /api/projects/:id/cues`                               | `project`             | `project.read`                     |
+| `POST /api/projects/:id/cues`                              | `project`             | `project.settings.edit`            |
+| `PATCH /api/cues/:id`                                      | `cue`                 | `project.settings.edit`            |
+| `DELETE /api/cues/:id`                                     | `cue`                 | `project.settings.edit`            |
+| `GET /api/automations`                                     | `project_filter`      | `project.read`                     |
+| `POST /api/projects/:id/automations`                       | `project`             | `project.automations.manage`       |
+| `GET /api/automations/:id`                                 | `automation`          | `project.read`                     |
+| `PATCH /api/automations/:id`                               | `automation`          | `project.automations.manage`       |
+| `DELETE /api/automations/:id`                              | `automation`          | `project.automations.manage`       |
+| `GET /api/automations/:id/runs`                            | `automation`          | `project.read`                     |
+| `POST /api/automations/:id/run`                            | `automation`          | `session.create`                   |
+| `GET /api/auth/tokens`                                     | `personal`            | (own data)                         |
+| `POST /api/auth/tokens`                                    | `personal`            | (own data)                         |
+| `DELETE /api/auth/tokens/:id`                              | `personal`            | (own data)                         |
+| `GET /api/projects/:id/webhooks`                           | `project`             | `project.webhooks.read`            |
+| `POST /api/projects/:id/webhooks`                          | `project`             | `project.settings.edit`            |
+| `PATCH /api/projects/:id/webhooks/:hookId`                 | `project`             | `project.settings.edit`            |
+| `DELETE /api/projects/:id/webhooks/:hookId`                | `project`             | `project.settings.edit`            |
+| `GET /api/projects/:id/webhooks/:hookId/deliveries`        | `project`             | `project.webhooks.read`            |
+| `POST /api/projects/:id/webhooks/:hookId/test`             | `project`             | `project.settings.edit`            |
+| `GET /api/notifications/chat`                              | `personal`            | (own data)                         |
+| `PUT /api/notifications/chat/:provider`                    | `personal`            | (own data)                         |
+| `DELETE /api/notifications/chat/:provider`                 | `personal`            | (own data)                         |
+| `POST /api/notifications/chat/:provider/test`              | `personal`            | (own data)                         |
+| `GET /api/projects/:id/notifications/chat`                 | `project`             | `project.integration.read`         |
+| `PUT /api/projects/:id/notifications/chat/:provider`       | `project`             | `project.settings.edit`            |
+| `DELETE /api/projects/:id/notifications/chat/:provider`    | `project`             | `project.settings.edit`            |
+| `POST /api/projects/:id/notifications/chat/:provider/test` | `project`             | `project.settings.edit`            |
+| `GET /api/projects/:id/issue-tracker`                      | `project`             | `project.integration.read`         |
+| `PUT /api/projects/:id/issue-tracker`                      | `project`             | `project.settings.edit`            |
+| `DELETE /api/projects/:id/issue-tracker`                   | `project`             | `project.settings.edit`            |
+| `GET /api/projects/:id/issues`                             | `project`             | `project.issues.read`              |
+| `GET /api/projects/:id/sandbox-registry/:registry`         | `project`             | `project.integration.read`         |
+| `PUT /api/projects/:id/sandbox-registry/:registry`         | `project`             | `project.settings.edit`            |
+| `DELETE /api/projects/:id/sandbox-registry/:registry`      | `project`             | `project.settings.edit`            |
+| `POST /api/projects/:id/orchestrator/open`                 | `project`             | `session.create`                   |
+| `POST /api/projects/:id/orchestrator/clear`                | `project`             | `session.manage`                   |
+| `GET /api/projects/:id/orchestrator/archive`               | `project`             | `project.read`                     |
+| `GET /api/audit/events`                                    | `audit_filter`        | `audit_log.read`                   |
+| `GET /api/audit/events/export`                             | `audit_filter`        | `audit_log.read`                   |
+| `GET /api/sso/options`                                     | `instance`            | `instance.sso.read`                |
+| `GET /api/sso/providers`                                   | `instance`            | `instance.sso.read`                |
+| `POST /api/sso/providers`                                  | `instance`            | `instance.sso.manage`              |
+| `PATCH /api/sso/providers/:id`                             | `instance`            | `instance.sso.manage`              |
+| `DELETE /api/sso/providers/:id`                            | `instance`            | `instance.sso.manage`              |
+| `GET /api/settings/model-routing`                          | `instance`            | `instance.model_routing.read`      |
+| `PUT /api/settings/model-routing`                          | `instance`            | `instance.model_routing.manage`    |
+| `GET /api/sessions`                                        | `project_filter`      | `session.read`                     |
+| `POST /api/sessions`                                       | `body_project`        | `session.create`                   |
+| `GET /api/sessions/:id`                                    | `session`             | `session.read`                     |
+| `PATCH /api/sessions/:id`                                  | `session`             | `session.manage`                   |
+| `DELETE /api/sessions/:id`                                 | `session`             | `session.manage`                   |
+| `GET /api/sessions/:id/events`                             | `session`             | `session.read`                     |
+| `GET /api/sessions/:id/events/:seq/output`                 | `session`             | `session.read`                     |
+| `GET /api/sessions/:id/stream`                             | `session`             | `session.read`                     |
+| `GET /api/sessions/:id/activity`                           | `session`             | `session.read`                     |
+| `POST /api/sessions/:id/prompts`                           | `session`             | `session.prompt`                   |
+| `DELETE /api/sessions/:id/prompts/:commandId`              | `session`             | `session.prompt`                   |
+| `POST /api/sessions/:id/config`                            | `session`             | `session.prompt`                   |
+| `POST /api/sessions/:id/cancel`                            | `session`             | `session.prompt`                   |
+| `POST /api/sessions/:id/tasks/:taskId/stop`                | `session`             | `session.prompt`                   |
+| `POST /api/sessions/:id/cues/:cueId/run`                   | `session`             | `session.prompt`                   |
+| `POST /api/sessions/:id/scripts/:commandId/stop`           | `session`             | `session.prompt`                   |
+| `POST /api/sessions/:id/permissions/:requestId`            | `session`             | `session.approve_permission`       |
+| `POST /api/sessions/:id/stop`                              | `session`             | `session.manage`                   |
+| `GET /api/sessions/:id/pull-request`                       | `session`             | `session.read`                     |
+| `POST /api/sessions/:id/pull-request`                      | `session`             | `session.manage`                   |
+| `GET /api/sessions/:id/reviews`                            | `session`             | `session.read`                     |
+| `POST /api/sessions/:id/reviews`                           | `session`             | `session.manage`                   |
+| `POST /api/reviews/:id/cancel`                             | `review`              | `session.manage`                   |
+| `POST /api/reviews/:id/deliver`                            | `review`              | `session.prompt`                   |
+| `PATCH /api/reviews/:id`                                   | `review`              | `session.manage`                   |
+| `GET /api/sessions/:id/workspace/tree`                     | `session`             | `session.workspace.read`           |
+| `GET /api/sessions/:id/workspace/file`                     | `session`             | `session.workspace.read`           |
+| `GET /api/sessions/:id/workspace/git`                      | `session`             | `session.workspace.read`           |
+| `POST /api/sessions/:id/browser/commands`                  | `session`             | `session.browser.control`          |
+| `GET /api/sessions/:id/browser/stream`                     | `session`             | `session.browser.view`             |
+| `GET /api/sandboxes/:id`                                   | `sandbox`             | `session.read`                     |
+| `GET /api/artifacts`                                       | `artifact_filter`     | `session.read`                     |
+| `GET /api/artifacts/:id`                                   | `artifact`            | `session.read`                     |
+| `GET /api/artifacts/:id/content`                           | `artifact`            | `session.artifacts.download`       |
+| `DELETE /api/artifacts/:id`                                | `artifact`            | `session.manage`                   |
+| `GET /api/source-control/options`                          | `instance`            | `source_control.read`              |
+| `GET /api/source-control/connections`                      | `instance`            | `source_control.read`              |
+| `GET /api/source-control/connections/:id`                  | `instance`            | `source_control.read`              |
+| `POST /api/source-control/connections/:id/check`           | `instance`            | `source_control.manage`            |
+| `DELETE /api/source-control/connections/:id`               | `instance`            | `source_control.manage`            |
+| `POST /api/source-control/github/manifest`                 | `instance`            | `source_control.manage`            |
+| `GET /api/source-control/github/manifest/form`             | `instance`            | `source_control.manage` (callback) |
+| `GET /api/source-control/github/callback`                  | `instance`            | `source_control.manage` (callback) |
+| `GET /api/source-control/github/:id/setup`                 | `instance`            | `source_control.manage` (callback) |
+| `POST /api/source-control/gitlab/applications`             | `instance`            | `source_control.manage`            |
+| `POST /api/source-control/gitlab/:id/authorize`            | `instance`            | `source_control.manage`            |
+| `GET /api/source-control/gitlab/callback`                  | `instance`            | `source_control.manage` (callback) |
 
 The new routes:
 
@@ -2140,8 +2193,9 @@ organizations starts:
    whole ranked list, not only its head: today the server moves on to the
    next connection when the first says it is not installed on the
    repository, and that fallback must keep working), bound to each
-   connection's current identity. For each project and connection, the
-   server asks the provider to resolve the repository and grants the stored
+   connection's current identity. It seeds URL grants before listening and
+   resolves provider aliases in the background. For each project and
+   connection, the server asks the provider to resolve the repository and grants the stored
    path and, when it differs, the canonical one (`migrationGrantPatterns`):
    a project that still names a moved GitLab project or a renamed GitHub
    repository by its old URL works today through the provider's redirect,
@@ -3923,8 +3977,10 @@ In one transaction, under an advisory lock on the email:
    provider (one identity per account and provider);
 3. else, when the email's domain (`emailDomain`) is one of the provider's
    `allowedDomains`, a new account without a password (`users.password_hash`
-   null) and its link, then `SsoUserProvisioning.userCreated` in the same
-   transaction: the hook of organizations (E1), a no-op today;
+   null) and its link, then `SsoUserProvisioning.userCreated` gives the
+   account the `member` role in the default organization and selects it in
+   the same transaction. The default organization keeps its identity when
+   renamed. If it has been deleted, provisioning rolls back;
 4. else `domain_not_allowed`.
 
 A provider's rule (`sso_providers.email_authority`) is set from its issuer
@@ -5367,8 +5423,9 @@ gone: the server deletes it.
 ### Slack and Microsoft Teams
 
 Configure account defaults at `/api/notifications/chat` and per-project
-overrides at `/api/projects/:id/notifications/chat`. Both require
-the current user's login. Project routes return 404 for another user's project.
+overrides at `/api/projects/:id/notifications/chat`. Account defaults use
+the current account's login. Project overrides require the project's
+organization admin role. A Bearer token also needs the route scope.
 The DTOs live in `packages/protocol/src/chat-notifications.ts`.
 
 | Relative route         | Effect                                                                                                                                               |
@@ -5406,17 +5463,18 @@ Slack posts to `POST /api/webhooks/slack/interactions` with
 `X-Slack-Request-Timestamp` within five minutes, then matches the workspace
 and authorized Slack user (also the channel for bot delivery). The button
 identifies the destination version and a notification owned by that
-destination's user. The session command transaction rechecks the route, the
-exact pending permission event and whether another answer has been accepted.
+destination's user. The session command transaction rechecks the destination,
+the user's current permission in the project, the exact pending permission
+event and whether another answer has been accepted.
 Only explicit one-time options are offered in Slack. A stale permission or
 a repeat click has no further effect. Teams cards link to the session for
 approvals in the web app. See [setting up chat notifications](chat-notifications.md).
 
 ## Orchestrator agent
 
-Each project owner has one current conversation with the `orchestrator`
-role. Its agent creates worker sessions and talks to them. It uses the same
-event log and composer as a worker.
+Each project member with session creation access has one current conversation
+with the `orchestrator` role in that project. Its agent creates worker sessions
+and talks to them. It uses the same event log and composer as a worker.
 
 ### Home
 
@@ -5636,8 +5694,8 @@ hand a worker a freedom the user did not give the agent itself.
 **Known limits.** What a worker wrote reaches the orchestrator's agent
 through `read_worker_output`, and a worker reads files and pages nobody
 checked. Text there can try to steer the orchestrator. The rules above
-bound what that can do: workers of the same project and owner, up to the
-limit, under the session's approval mode.
+bound what that can do to workers of the same project, up to the limit,
+under the session's approval mode and the creator's current organization role.
 
 A redactor only knows the values it holds. A secret that the worker's
 runner did not hold when it wrote the text, and that the server does not
@@ -5687,7 +5745,7 @@ agent.
 | Code                 | From   | Meaning                                                                         |
 | -------------------- | ------ | ------------------------------------------------------------------------------- |
 | `forbidden`          | server | the asking session is not an orchestrator, or belongs to no project             |
-| `not_found`          | server | the session named is not a worker of the orchestrator's project and owner       |
+| `not_found`          | server | the named worker is outside the project or the creator lost project access      |
 | `session_closed`     | server | the asking session ended, or is stopping and the request would change something |
 | `worker_closed`      | server | the worker is stopping or ended; it takes no message                            |
 | `limit_reached`      | server | the orchestrator already has as many workers alive as allowed                   |
@@ -6722,8 +6780,8 @@ read by admins (`packages/protocol/src/audit.ts`). Stored in Postgres
 ```
 
 - `id`: a decimal integer that grows with each event; the list's cursor.
-- `organizationId`: null until organizations exist; a filter already
-  takes it.
+- `organizationId`: the organization of the event's target when known.
+  Instance-wide and historical unscoped events keep a null value.
 - `actor`: `user` (its id and its email at the time), `system` (the
   retention job, or an operator's `reset-admin-password` command), `runner`
   (the sandbox of the runner token, and the session the request named) or
@@ -6802,8 +6860,10 @@ an event stays: the hourly `audit.retain` job deletes older ones in
 batches. Actor, target and organization ids are not foreign keys: an event
 outlives what it names.
 
-**Routes** (admin only: any other account gets 403 `admin_required`;
-answers carry `Cache-Control: no-store`; errors are `AuditApiError`):
+**Routes.** Organization admins see events for the requested or current
+organization. The instance admin can read the entire log or select an
+organization. Refusals use `AuditApiError` with 403 `admin_required`.
+Answers carry `Cache-Control: no-store`.
 
 ```
 GET /api/audit/events?from=&to=&actorKind=&actorId=&action=&targetKind=&targetId=&outcome=&organizationId=&limit=&cursor=

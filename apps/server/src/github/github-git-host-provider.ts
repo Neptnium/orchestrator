@@ -209,7 +209,10 @@ export class GitHubGitHostProvider implements GitHostProvider {
   async issueRepositoryCredential(
     request: RepositoryCredentialRequest,
   ): Promise<RepositoryCredential> {
-    const repository = checkedRepository(request.repository);
+    const repository = {
+      ...checkedRepository(request.repository),
+      ...(request.repository.id === undefined ? {} : { id: request.repository.id }),
+    };
     const permissions: { -readonly [K in keyof GitHubPermissions]: GitHubPermissions[K] } = {};
     const granted: RepositoryPermissions = {};
     for (const name of Object.keys(PERMISSION_NAMES) as (keyof RepositoryPermissions)[]) {
@@ -225,7 +228,17 @@ export class GitHubGitHostProvider implements GitHostProvider {
       // This token leaves the server: it must be the one of the repository
       // the name designates now, not of one that had the name before.
       verifyRepository: true,
+      authorizeRepository: request.authorizeRepository,
     });
+    if (
+      request.repository.id !== undefined &&
+      String(token.repositoryId) !== request.repository.id
+    ) {
+      throw new GitHostError(
+        'not_configured',
+        'The resolved repository changed before credential issuance',
+      );
+    }
     return {
       username: GITHUB_TOKEN_USERNAME,
       token: token.token,

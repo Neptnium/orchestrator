@@ -33,6 +33,7 @@ import type { PullRequestRow } from '../src/pull-requests/pull-request-tables.js
 import { PullRequestsService } from '../src/pull-requests/pull-requests.service.js';
 import type { RunningServer } from '../src/server.js';
 import { FakeGitHub, type FakePullRequest, type FakeRepository } from './fake-github.js';
+import { grantTestRepository } from './repository-grant-fixtures.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -94,6 +95,7 @@ beforeAll(async () => {
   db = server.app.get<Db>(DATABASE);
   api = new ApiClient(server.url);
   expect((await api.login()).status).toBe(200);
+  await grantTestRepository(api);
 });
 
 beforeEach(async () => {
@@ -637,6 +639,7 @@ describe('event triggers', () => {
     const listening = await createAutomation(project.id, { events: ['session.finished'] });
     const session = await createSession(project.id, 'before-creation');
     const later = randomUUID();
+    const owner = await api.json<{ id: string }>('GET', '/api/auth/me');
     await db.transaction().execute(async (tx) => {
       await server.app.get(EventLogService).appendServerEvent(tx, session.id, {
         type: 'session.stopped',
@@ -648,6 +651,7 @@ describe('event triggers', () => {
         .values({
           id: later,
           project_id: project.id,
+          created_by: owner.id,
           name: 'Created later',
           prompt: 'Too late',
           cron: null,

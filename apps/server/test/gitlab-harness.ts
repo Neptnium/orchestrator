@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // Shared setup of the GitLab tests: a connection registered and authorized
 // against the fake GitLab, through the server's own routes.
 import {
@@ -66,6 +67,7 @@ export async function connectGitLab(
     'GET',
     sourceControlConnectionPath(registered.id),
   );
+  await grantTestRepository(test.api, registered.id);
   const gitlab = test.server.app.get(GitLabConnections);
   const provider = await gitlab.providerById(connection.id);
   if (provider === null) throw new Error('no provider');

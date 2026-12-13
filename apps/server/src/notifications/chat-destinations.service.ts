@@ -264,7 +264,7 @@ export class ChatDestinationsService {
       .selectFrom('projects')
       .select('id')
       .where('id', '=', projectId)
-      .where('owner_id', '=', userId)
+      .where(projectMembership(userId))
       .executeTakeFirst();
     if (project === undefined) throw new NotFoundException('Project not found');
   }
@@ -277,3 +277,4 @@ export class ChatDestinationsService {
       .where('project_id', projectId === null ? 'is' : '=', projectId);
   }
 }
+import { projectMembership } from '../organizations/resource-membership.js';

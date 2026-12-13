@@ -1,3 +1,10 @@
+import type { Me } from '@app/protocol';
+import {
+  organizationActor,
+  requireAction,
+  selectedOrganization,
+} from '../organizations/organization-access.js';
+import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import {
@@ -78,6 +85,8 @@ import { selectSessions, type SessionSummaryRow } from './session-query.js';
 export interface Actor {
   /** User id. */
   id: string;
+  /** Organization selected for unscoped lists. */
+  currentOrganization?: Me['currentOrganization'];
 }
 
 /** What {@link SessionsService.answerPermission} queued. */
@@ -293,7 +302,7 @@ export class SessionsService {
         .selectFrom('sessions')
         .select('project_id')
         .where('id', '=', request.parentSessionId)
-        .where('owner_id', '=', actor.id)
+        .where(sessionMembership(actor.id))
         .forKeyShare()
         .executeTakeFirst();
       if (parent === undefined) throw new NotFoundException('Parent session not found');
@@ -612,7 +621,13 @@ export class SessionsService {
     query: z.output<typeof SessionListQuerySchema>,
   ): Promise<SessionSummary[]> {
     if (query.projectId !== undefined) await this.requireScope(actor, query.projectId);
-    return this.listIn(this.db, actor, query.projectId, query.archived);
+    return this.listIn(
+      this.db,
+      actor,
+      query.projectId,
+      query.archived,
+      selectedOrganization(actor, query.organizationId),
+    );
   }
 
   /**
@@ -725,7 +740,7 @@ export class SessionsService {
       .updateTable('sessions')
       .set(changes)
       .where('id', '=', sessionId)
-      .where('owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .returning('project_id')
       .executeTakeFirst()
       // Unarchiving an older orchestrator session while the project has another.
@@ -1255,7 +1270,7 @@ export class SessionsService {
       .selectFrom('projects')
       .selectAll()
       .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id)
+      .where(projectMembership(actor.id))
       .executeTakeFirst();
   }
 
@@ -1264,9 +1279,10 @@ export class SessionsService {
     actor: Actor,
     scope: ProjectScope | undefined,
     archived: boolean,
+    organizationId?: string | null,
   ): Promise<SessionSummary[]> {
     let select = selectSessions(db)
-      .where('sessions.owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id, scope === undefined ? organizationId : undefined))
       .where((eb) =>
         eb.or([eb('sessions.role', '!=', 'orchestrator'), eb('sessions.project_id', 'is', null)]),
       );
@@ -1289,7 +1305,7 @@ export class SessionsService {
   ): Promise<SessionSummary[]> {
     if (ids.length === 0) return [];
     const rows = await selectSessions(db)
-      .where('sessions.owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .where(
         'sessions.project_id',
         scope === NO_PROJECT ? 'is' : '=',
@@ -1321,7 +1337,7 @@ export class SessionsService {
   ): Promise<{ count: number; ids: string[] }> {
     const inScope = db
       .selectFrom('sessions')
-      .where('owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .where('project_id', scope === NO_PROJECT ? 'is' : '=', scope === NO_PROJECT ? null : scope)
       .where((eb) => eb.or([eb('role', '!=', 'orchestrator'), eb('project_id', 'is', null)]))
       .where('archived_at', 'is not', null);
@@ -1408,7 +1424,7 @@ export class SessionsService {
   private async requireOwned(actor: Actor, sessionId: string): Promise<SessionSummaryRow> {
     const session = await selectSessions(this.db)
       .where('sessions.id', '=', sessionId)
-      .where('sessions.owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');
     return session;
@@ -1430,10 +1446,11 @@ export class SessionsService {
       .selectFrom('projects')
       .selectAll()
       .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id)
+      .where(projectMembership(actor.id))
       .forShare()
       .executeTakeFirst();
     if (project === undefined) throw new NotFoundException('Project not found');
+    requireAction(await organizationActor(tx, project.organization_id, actor), 'session.create');
     if (project.archived_at !== null) throw new ConflictException('Project is archived');
     return project;
   }

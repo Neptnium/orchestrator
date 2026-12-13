@@ -5,6 +5,7 @@ import {
   type AuditEventPage,
   type AuditEvent,
   cutToLength,
+  IdSchema,
   MAX_AUDIT_USER_AGENT_LENGTH,
 } from '@app/protocol';
 import { type SelectQueryBuilder, type Selectable, sql } from 'kysely';
@@ -119,8 +120,61 @@ export class AuditService {
    * @returns Whether a row was written (false when skipped by `dedupe`).
    * @throws Error when the database refuses the row.
    */
-  recordIn(db: DbOrTx, entry: AuditEntry): Promise<boolean> {
-    return insertAuditEvent(db, entry);
+  async recordIn(db: DbOrTx, entry: AuditEntry): Promise<boolean> {
+    const organizationId =
+      entry.organizationId === undefined
+        ? await this.targetOrganization(
+            db,
+            entry.target.id === null && entry.projectId !== undefined
+              ? { kind: 'project', id: entry.projectId }
+              : entry.target,
+          )
+        : entry.organizationId;
+    return insertAuditEvent(db, { ...entry, organizationId });
+  }
+
+  private async targetOrganization(
+    db: DbOrTx,
+    { id, kind }: AuditEntry['target'],
+  ): Promise<string | null> {
+    if (!IdSchema.safeParse(id).success || id === null) return null;
+    switch (kind) {
+      case 'project':
+        return (
+          (
+            await db
+              .selectFrom('projects')
+              .select('organization_id')
+              .where('id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      case 'automation':
+        return (
+          (
+            await db
+              .selectFrom('automations')
+              .innerJoin('projects', 'projects.id', 'automations.project_id')
+              .select('projects.organization_id')
+              .where('automations.id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      case 'session':
+      case 'sandbox':
+        return (
+          (
+            await db
+              .selectFrom('sessions')
+              .innerJoin('projects', 'projects.id', 'sessions.project_id')
+              .select('projects.organization_id')
+              .where(kind === 'session' ? 'sessions.id' : 'sessions.sandbox_id', '=', id)
+              .executeTakeFirst()
+          )?.organization_id ?? null
+        );
+      default:
+        return null;
+    }
   }
 
   /**
@@ -139,13 +193,20 @@ export class AuditService {
     work: () => Promise<T>,
     onSuccess?: (result: T) => Partial<PendingAuditEntry>,
   ): Promise<T> {
+    // A destructive action may remove the row that identifies its organization.
+    const previousOrganization =
+      entry.organizationId === undefined && entry.target.id !== null
+        ? await this.targetOrganization(this.db, entry.target).catch(() => undefined)
+        : entry.organizationId;
+    const scopedEntry =
+      previousOrganization == null ? entry : { ...entry, organizationId: previousOrganization };
     let result: T;
     try {
       result = await work();
     } catch (error) {
       const failure = auditFailureOf(error);
       await this.record({
-        ...entry,
+        ...scopedEntry,
         outcome: failure.outcome,
         metadata: { ...entry.metadata, ...failure.metadata },
       });
@@ -153,7 +214,7 @@ export class AuditService {
     }
     const changes = onSuccess?.(result) ?? {};
     await this.record({
-      ...entry,
+      ...scopedEntry,
       ...changes,
       metadata: { ...entry.metadata, ...changes.metadata },
       outcome: 'success',

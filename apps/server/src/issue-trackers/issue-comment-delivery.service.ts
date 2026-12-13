@@ -87,6 +87,7 @@ export class IssueCommentDelivery {
           'session_issues.issue_id',
           'session_issues.comment_id',
           'projects.repo_url',
+          'projects.organization_id',
           desired.as('desired'),
         ])
         .where('session_issues.next_delivery_at', '<=', sql<Date>`now()`)
@@ -105,7 +106,7 @@ export class IssueCommentDelivery {
       let commentId: string | null;
       const bounded = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
       try {
-        commentId = await this.trackers.use(row, row.repo_url, async (tracker) => {
+        commentId = await this.trackers.use(row, row, async (tracker) => {
           // A ticket moved into another tracker project or team no longer belongs to this link.
           if ((await tracker.get(row.issue_id, bounded)) === null) return null;
           return tracker.writeComment(row.issue_id, row.comment_id, row.desired, bounded);

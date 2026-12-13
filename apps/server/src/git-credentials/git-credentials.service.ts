@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   decideGitCredential,
+  exactGrantPattern,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
   GIT_CREDENTIAL_MIN_VALIDITY_MS,
   ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
@@ -24,6 +25,11 @@ import {
   type ProviderTokenRef,
   type RepositoryCredential,
 } from '../git-host/git-host-provider.js';
+import {
+  grantableConnection,
+  lockGrantScope,
+  repositoryIsGranted,
+} from '../organizations/repository-grant-store.js';
 import { isPushRefused, recordPushRefusal } from '../source-control/push-refusals.js';
 import {
   SANDBOX_TOKEN_REVOCATIONS,
@@ -135,6 +141,8 @@ interface PreparedIssuance {
   issuanceId: string;
   /** The session the credential is for. */
   sessionId: string;
+  /** Organization whose grants authorize the credential. */
+  organizationId: string;
   /** Repository of the session row, as the first serving connection names it. */
   repository: { owner: string; name: string };
   /** Access to the repository's content `decideGitCredential` allowed. */
@@ -249,7 +257,7 @@ export class GitCredentialsService {
     }
     const repository = `${prepared.repository.owner}/${prepared.repository.name}`;
     let answer: GitCredentialResponse;
-    let served: IssuedCredential & { connectionId: string };
+    let served: IssuedCredential & { connectionId: string; identity: string | null };
     try {
       const issued = await this.issueFromConnections(prepared, request, fields);
       // Before anything else can see it. The provider registers it too: a
@@ -287,6 +295,11 @@ export class GitCredentialsService {
       sessionId: prepared.sessionId,
       access: served.access,
       credential: served.credential,
+      grant: {
+        organizationId: prepared.organizationId,
+        identity: served.identity,
+        registry: this.registry,
+      },
     });
     if (handed !== 'handed') {
       // Its connection was removed, or its session ended, while the provider
@@ -303,7 +316,7 @@ export class GitCredentialsService {
       throw new GitCredentialRefusal(
         handed === 'ended'
           ? 'session_closed'
-          : handed === 'removed'
+          : handed === 'removed' || handed === 'ungranted'
             ? 'not_configured'
             : 'host_unavailable',
       );
@@ -335,19 +348,21 @@ export class GitCredentialsService {
     prepared: PreparedIssuance,
     request: GitCredentialRequest,
     fields: Record<string, unknown>,
-  ): Promise<IssuedCredential & { connectionId: string }> {
+  ): Promise<IssuedCredential & { connectionId: string; identity: string | null }> {
     let first: GitHostError | null = null;
     for (const serving of prepared.servings) {
       try {
         const issued = await this.issueFrom(
           serving,
           prepared.sessionId,
+          prepared.organizationId,
           prepared.issuanceId,
           prepared.access,
           request,
           fields,
         );
-        return { ...issued, connectionId: serving.provider.connectionId };
+        const { id, identity } = grantableConnection(serving.provider.connection);
+        return { ...issued, connectionId: id, identity };
       } catch (error) {
         if (!(error instanceof GitHostError) || !error.notInstalled) throw error;
         first ??= error;
@@ -375,6 +390,7 @@ export class GitCredentialsService {
    *
    * @param serving - The connection and the repository on it.
    * @param sessionId - The session the credential is for.
+   * @param organizationId - The organization granting access.
    * @param issuanceId - The request's row of `git_credential_issuances`.
    * @param asked - The access `decideGitCredential` allowed.
    * @param request - The runner's request.
@@ -386,6 +402,7 @@ export class GitCredentialsService {
   private async issueFrom(
     serving: SourceControlServing,
     sessionId: string,
+    organizationId: string,
     issuanceId: string,
     asked: 'read' | 'write',
     request: GitCredentialRequest,
@@ -398,13 +415,16 @@ export class GitCredentialsService {
     const access = grantableRepositoryAccess(asked, provider, { pushRefused });
     const credentials = provider.credentials;
     if (access === null || credentials === null) throw new GitCredentialRefusal('not_configured');
+    const { found, assertCovered } = await this.registry.resolveGranted(serving, organizationId);
+    const canonical = { owner: found.owner, name: found.name, id: found.id };
     const ask = (
       level: 'read' | 'write',
       rotate: ProviderTokenRef | null = null,
       signal: AbortSignal = AbortSignal.timeout(GIT_CREDENTIAL_ISSUE_TIMEOUT_MS),
     ): Promise<RepositoryCredential> =>
       credentials.issueRepositoryCredential({
-        repository,
+        repository: canonical,
+        authorizeRepository: assertCovered,
         permissions: { contents: level },
         fresh: request.fresh,
         exclusive: true,
@@ -475,12 +495,15 @@ export class GitCredentialsService {
     // changes, and the transaction checks it is still the one ranked here.
     const known = await this.db
       .selectFrom('sessions')
-      .select('repo_url')
-      .where('id', '=', sessionId)
-      .where('sandbox_id', '=', sandboxId)
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select(['sessions.repo_url', 'projects.organization_id'])
+      .where('sessions.id', '=', sessionId)
+      .where('sessions.sandbox_id', '=', sandboxId)
       .executeTakeFirst();
     const servings =
-      known?.repo_url == null ? [] : await this.registry.forRepository(known.repo_url);
+      known?.repo_url == null
+        ? []
+        : await this.registry.forRepository(known.repo_url, known.organization_id);
     return this.db.transaction().execute(async (tx) => {
       const session = await tx
         .selectFrom('sessions')
@@ -503,7 +526,8 @@ export class GitCredentialsService {
       // The repository of the session row, and only from a connection on its
       // URL's host: never what the request names.
       const head = session.repo_url === known?.repo_url ? servings[0] : undefined;
-      if (head === undefined) throw new GitCredentialRefusal('not_configured');
+      if (head === undefined || known?.organization_id == null)
+        throw new GitCredentialRefusal('not_configured');
       const repository = { owner: head.repository.owner, name: head.repository.name };
 
       // One request of a session at a time: the counts below and the row
@@ -559,6 +583,7 @@ export class GitCredentialsService {
           sandbox_id: sandboxId,
           owner_id: session.owner_id,
           project_id: session.project_id,
+          organization_id: known.organization_id,
           git_host: head.provider.provider,
           connection_id: head.provider.connectionId,
           repository: `${repository.owner}/${repository.name}`,
@@ -570,7 +595,14 @@ export class GitCredentialsService {
           completed_at: null,
         })
         .execute();
-      return { issuanceId, sessionId: session.id, repository, access: decision.access, servings };
+      return {
+        issuanceId,
+        sessionId: session.id,
+        organizationId: known.organization_id,
+        repository,
+        access: decision.access,
+        servings,
+      };
     });
   }
 
@@ -619,7 +651,8 @@ export class GitCredentialsService {
 export const GIT_CREDENTIAL_SETTLE_TIMEOUT_MS = 5000;
 
 /** What the settlement of an issued credential decided. */
-export type IssuanceSettlement = 'handed' | 'removed' | 'ended' | 'superseded' | 'busy';
+export type IssuanceSettlement =
+  'handed' | 'removed' | 'ended' | 'superseded' | 'busy' | 'ungranted';
 
 /** How a credential request ended, as {@link settleIssuance} records it. */
 export type IssuanceResult =
@@ -630,6 +663,7 @@ export type IssuanceResult =
       sessionId: string;
       access: 'read' | 'write';
       credential: RepositoryCredential;
+      grant?: { organizationId: string; identity: string | null; registry: SourceControlRegistry };
     }
   | { outcome: 'failed'; errorCode: GitCredentialErrorCode };
 
@@ -722,6 +756,24 @@ async function settleIn(
         .where('removed_at', 'is', null)
         .forShare()
         .executeTakeFirst()) !== undefined;
+    const grant = result.grant;
+    let covered = true;
+    if (grant !== undefined) {
+      await lockGrantScope(tx, grant.organizationId, result.connectionId, true);
+      const record = await grant.registry.connection(result.connectionId, tx);
+      if (record === null) covered = false;
+      else {
+        const connection = grantableConnection(record);
+        covered =
+          connection.identity === grant.identity &&
+          (await repositoryIsGranted(
+            tx,
+            grant.organizationId,
+            connection,
+            result.credential.repository,
+          ));
+      }
+    }
     const session = await tx
       .selectFrom('sessions')
       .select('status')
@@ -738,6 +790,7 @@ async function settleIn(
       .executeTakeFirst();
     if (!live) handed = 'removed';
     else if (session === undefined || isTerminalSessionStatus(session.status)) handed = 'ended';
+    else if (!covered) handed = 'ungranted';
     else if (own?.revocation_settled_at != null) handed = 'superseded';
   }
   await tx
@@ -748,7 +801,11 @@ async function settleIn(
       token_expires_at: result.outcome === 'issued' ? result.expiresAt : null,
       completed_at: sql<Date>`now()`,
       ...(result.outcome === 'issued'
-        ? { connection_id: result.connectionId, access: result.access }
+        ? {
+            connection_id: result.connectionId,
+            access: result.access,
+            canonical_repository: exactGrantPattern(result.credential.repository),
+          }
         : {}),
     })
     .where('id', '=', issuanceId)

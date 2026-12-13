@@ -125,6 +125,8 @@ export interface GitHubRequest {
 
 /** A successful answer. */
 export interface GitHubResponse {
+  /** Final API URL after following allowed redirects. */
+  url: string;
   /** Parsed JSON body; null when the body is empty. */
   body: unknown;
   /** True when the host answered 304 and `body` is the cached copy. */
@@ -478,6 +480,7 @@ export class GitHubHttp {
     const retryTransient = request.retryTransient ?? request.method === 'GET';
     let status: number;
     let responseHeaders: Headers;
+    let finalUrl: string;
     let text: string;
     try {
       const body = request.body === undefined ? undefined : JSON.stringify(request.body);
@@ -494,6 +497,7 @@ export class GitHubHttp {
         const location = REDIRECT_STATUSES.has(status) ? response.headers.get('location') : null;
         if (location === null) {
           responseHeaders = response.headers;
+          finalUrl = target.href;
           text = await response.text();
           break;
         }
@@ -546,6 +550,7 @@ export class GitHubHttp {
         response: {
           body: parseBody(cached.text, label, status),
           notModified: true,
+          url: finalUrl,
           nextUrl: nextPageUrl(link),
           nextUrlConfirmed: currentLink !== null,
           etag: cached.etag,
@@ -561,6 +566,7 @@ export class GitHubHttp {
         response: {
           body,
           notModified: false,
+          url: finalUrl,
           nextUrl: nextPageUrl(link),
           nextUrlConfirmed: true,
           etag: responseHeaders.get('etag'),

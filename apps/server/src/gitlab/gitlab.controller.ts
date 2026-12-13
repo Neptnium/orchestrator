@@ -1,3 +1,4 @@
+import { mayManageSourceControl } from '../organizations/organization-access.js';
 import {
   Body,
   Controller,
@@ -155,7 +156,7 @@ export class GitLabController {
       const parsed = GitLabCallbackQuerySchema.parse(query ?? {});
       user = await this.loggedIn(request);
       target = await this.gitlab.completeAuthorization({
-        userId: user?.admin === true ? user.id : null,
+        userId: mayManageSourceControl(user) ? user.id : null,
         query: parsed,
         publicOrigin: origin,
       });

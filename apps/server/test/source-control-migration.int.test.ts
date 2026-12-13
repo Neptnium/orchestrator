@@ -9,6 +9,8 @@ import { afterAll, expect, it } from 'vitest';
 import { createDatabase, DATABASE, type Db } from '../src/db/database.js';
 import * as connections from '../src/db/migrations/0023-source-control-connections.js';
 import * as manifests from '../src/db/migrations/0024-source-control-github-manifests.js';
+import * as gitlab from '../src/db/migrations/0025-gitlab.js';
+import * as organizations from '../src/db/migrations/0039-organizations.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';
@@ -54,6 +56,8 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
   const db: Db = createDatabase(database.url, 2);
   try {
     const raw = db as unknown as Kysely<unknown>;
+    await organizations.down(db);
+    await gitlab.down(raw);
     await manifests.down(raw);
     await connections.down(raw);
     await sql`
@@ -85,12 +89,14 @@ it('makes due the rows an earlier release left unread, and the sync reads them',
         display_name: 'legacy',
         status: 'connected',
         status_reason: null,
-        details: JSON.stringify({}),
+        details: JSON.stringify({ appId: '123' }),
         capabilities: JSON.stringify(['change_requests']),
         limitations: JSON.stringify([]),
         reach: null,
       })
       .execute();
+    await gitlab.up(raw);
+    await organizations.up(db);
   } finally {
     await db.destroy();
   }

@@ -313,6 +313,7 @@ export class FakeGitLab {
   readonly projects: FakeProject[] = [];
   /** Every request received, oldest first. */
   readonly requests: FakeRequest[] = [];
+  private readonly projectAliases = new Map<string, FakeProject>();
   /** Revocations received on `/oauth/revoke`, oldest first. */
   readonly revocations: { token: string; clientId: string | null }[] = [];
   /** Rate limit of the API; `resetAt` is in seconds since the epoch. Tests may change it. */
@@ -1651,10 +1652,16 @@ export class FakeGitLab {
 
   // --- Helpers ---------------------------------------------------------------------------
 
+  /** Makes an old path resolve to an existing project, as after a rename. */
+  addProjectAlias(oldPath: string, project: FakeProject): void {
+    this.projectAliases.set(oldPath.toLowerCase(), project);
+  }
+
   private findProject(idOrPath: string): FakeProject | undefined {
     return /^\d+$/.test(idOrPath)
       ? this.projects.find((project) => project.id === Number(idOrPath))
-      : this.projects.find((project) => project.path.toLowerCase() === idOrPath.toLowerCase());
+      : (this.projects.find((project) => project.path.toLowerCase() === idOrPath.toLowerCase()) ??
+          this.projectAliases.get(idOrPath.toLowerCase()));
   }
 
   private levelOf(user: FakeGitLabUser, project: FakeProject): number {

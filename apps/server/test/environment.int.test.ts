@@ -509,6 +509,9 @@ describe('with a key', () => {
 
     const idFor = (path: string): string => {
       if (path.startsWith('/api/projects')) return project.id;
+      if (path.startsWith('/api/organizations') && project.organizationId !== undefined) {
+        return project.organizationId;
+      }
       if (path.startsWith('/api/sessions')) return session.id;
       if (path.startsWith('/api/sandboxes')) return session.sandboxId ?? '';
       if (path.startsWith('/api/cues')) return cue.id;

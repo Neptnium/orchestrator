@@ -283,6 +283,11 @@ it('checks project ownership on every scoped route and enforces the project limi
     expect((await other.request(method, path, body)).status).toBe(404);
   }
   expect(await other.json('GET', '/api/automations')).toEqual([]);
+  const projectOwner = await db
+    .selectFrom('projects')
+    .select('owner_id')
+    .where('id', '=', id)
+    .executeTakeFirstOrThrow();
   await db
     .insertInto('automations')
     .values(
@@ -290,6 +295,7 @@ it('checks project ownership on every scoped route and enforces the project limi
         id: randomUUID(),
         project_id: id,
         name: 'Limit',
+        created_by: projectOwner.owner_id,
         prompt: 'Test',
         cron: schedule.cron,
         time_zone: schedule.timeZone,
@@ -339,6 +345,59 @@ it('removes schedules on archive and records a skipped firing for an archived pr
   expect(skipped).toMatchObject({ status: 'skipped', reason: 'project_archived', sessionId: null });
   await api.json('PATCH', `/api/projects/${id}`, { archived: false });
   expect((await jobs().automationSchedules()).some((row) => row.key === automation.id)).toBe(true);
+});
+
+it('records a failed scheduled run when its creator loses session creation access', async () => {
+  const { id } = await project();
+  const projectRow = await db
+    .selectFrom('projects')
+    .select('organization_id')
+    .where('id', '=', id)
+    .executeTakeFirstOrThrow();
+  const creator = await db
+    .selectFrom('users')
+    .select('id')
+    .where('email', '=', 'automation-other@example.com')
+    .executeTakeFirstOrThrow();
+  const organizationId = projectRow.organization_id;
+  await db
+    .insertInto('organization_members')
+    .values({
+      organization_id: organizationId,
+      user_id: creator.id,
+      role: 'admin',
+    })
+    .execute();
+  try {
+    const automation = AutomationSchema.parse(
+      await other.json('POST', `/api/projects/${id}/automations`, {
+        name: 'Creator access',
+        prompt: 'Summarize issues.',
+        schedule,
+        agent: { driver: 'fake' },
+      }),
+    );
+    await api.json('PATCH', `/api/organizations/${organizationId}/members/${creator.id}`, {
+      role: 'viewer',
+    });
+    await jobs().send('automation.run', { automationId: automation.id });
+    const run = await waitFor(
+      async () => (await history(automation.id)).runs.find(({ status }) => status === 'failed'),
+      'failed scheduled run',
+    );
+    expect(run).toMatchObject({
+      trigger: 'schedule',
+      sessionId: null,
+      reason: 'session_not_created',
+    });
+    expect(typeof run.message).toBe('string');
+  } finally {
+    await db
+      .deleteFrom('organization_members')
+      .where('organization_id', '=', organizationId)
+      .where('user_id', '=', creator.id)
+      .execute();
+  }
 });
 
 it('deduplicates concurrent firings, prevents overlaps and pages history', async () => {

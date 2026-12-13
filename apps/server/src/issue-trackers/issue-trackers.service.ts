@@ -1,3 +1,4 @@
+import { projectMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -95,9 +96,9 @@ export class IssueTrackersService {
   private project(actor: Actor, projectId: string, db = this.db) {
     return db
       .selectFrom('projects')
-      .select(['id', 'repo_url'])
+      .select(['id', 'repo_url', 'organization_id'])
       .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id);
+      .where(projectMembership(actor.id));
   }
 
   private async link(actor: Actor, projectId: string) {
@@ -145,9 +146,13 @@ export class IssueTrackersService {
     const { provider } = request;
     if (provider === 'github') {
       if (
-        !(await this.sourceControl.forRepository(project.repo_url, 'github')).some(
-          (serving) => serving.provider.issueTracker !== undefined,
-        )
+        !(
+          await this.sourceControl.forRepository(
+            project.repo_url,
+            project.organization_id,
+            'github',
+          )
+        ).some((serving) => serving.provider.issueTracker !== undefined)
       ) {
         throw new ConflictException(
           'Connect a GitHub App that serves the project repository first',
@@ -246,11 +251,11 @@ export class IssueTrackersService {
     const { project, tracker } = await this.link(actor, projectId);
     if (tracker === undefined) throw new NotFoundException('No issue tracker linked');
     const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const issues = await this.use(tracker, project.repo_url, (client) =>
-      client.search(query, signal),
-    ).catch((error: unknown) => {
-      throw readProblem(error);
-    });
+    const issues = await this.use(tracker, project, (client) => client.search(query, signal)).catch(
+      (error: unknown) => {
+        throw readProblem(error);
+      },
+    );
     return {
       trackerId: tracker.id,
       issues: issues.map((issue) => ({
@@ -286,7 +291,7 @@ export class IssueTrackersService {
       throw new ConflictException('The project issue tracker changed. Select the issue again.');
     }
     const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const issue = await this.use(tracker, project.repo_url, (client) =>
+    const issue = await this.use(tracker, project, (client) =>
       client.get(selection.issueId, signal),
     ).catch((error: unknown) => {
       throw readProblem(error);
@@ -340,24 +345,26 @@ export class IssueTrackersService {
    * Resolves provider credentials and calls an operation in the linked scope.
    *
    * @param row - Project tracker record.
-   * @param repoUrl - Project repository, used only by GitHub.
+   * @param project - Project repository and organization, used by GitHub.
    * @param operation - Operation to run with the provider.
    * @returns The provider's answer.
    */
   async use<T>(
     row: ProjectIssueTrackerRow,
-    repoUrl: string,
+    project: { repo_url: string; organization_id: string },
     operation: (client: IssueTrackerProvider) => Promise<T>,
   ): Promise<T> {
     const tracker = publicTracker(row);
     if (tracker.provider === 'github') {
       return this.sourceControl.useRepository(
-        repoUrl,
-        ({ provider, repository }) => {
+        project.repo_url,
+        project.organization_id,
+        ({ provider, canonical }) => {
           if (provider.issueTracker === undefined)
             throw new ConflictException('Connect a GitHub App first');
-          return operation(provider.issueTracker(repository));
+          return operation(provider.issueTracker(canonical));
         },
+        undefined,
         'github',
       );
     }

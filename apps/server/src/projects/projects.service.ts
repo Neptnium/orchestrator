@@ -1,3 +1,10 @@
+import {
+  organizationError,
+  selectedOrganization,
+  organizationActor,
+  requireAction,
+} from '../organizations/organization-access.js';
+import { projectMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -7,6 +14,7 @@ import {
   type CreateProjectRequestSchema,
   defaultProjectColor,
   type Project,
+  type Me,
   projectInitial,
   type UpdateProjectRequestSchema,
 } from '@app/protocol';
@@ -26,6 +34,7 @@ import { SessionsService } from '../sessions/sessions.service.js';
 import { sandboxImageRefusal } from '../sandbox/sandbox-registry.service.js';
 import { describeSourceControl } from '../source-control/project-source-control.js';
 import { SourceControlRegistry } from '../source-control/source-control-registry.js';
+import { lockOrganization } from '../organizations/organizations.service.js';
 import { DefaultBranchResolver } from './default-branch.js';
 import { toProject } from './mappers.js';
 
@@ -33,12 +42,12 @@ import { toProject } from './mappers.js';
 const NAME_ORDER = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 
 /**
- * Projects: a repository and its settings, owned by one user. Creation,
+ * Projects: an organization repository and its settings. Creation,
  * listing, reading, updating (including archiving) and the board.
  *
  * @remarks
- * Every read and write is filtered by owner: another user's project is
- * "not found". Each change publishes `project.changed` after it is stored.
+ * Project queries are filtered by membership. Each change publishes
+ * `project.changed` after it is stored.
  */
 @Injectable()
 export class ProjectsService {
@@ -54,21 +63,17 @@ export class ProjectsService {
   ) {}
 
   /**
-   * Adds to projects the connection that serves each repository
+   * Adds to projects the connection their organization may use for each repository
    * (`Project.sourceControl`), as the ranking stands now.
    *
    * @param projects - Projects as stored.
    * @returns The same projects with `sourceControl`.
    */
   private async withSourceControl(projects: Project[]): Promise<Project[]> {
-    const described = await describeSourceControl(
-      this.db,
-      this.sourceControl,
-      projects.map((project) => project.repoUrl),
-    );
+    const described = await describeSourceControl(this.db, this.sourceControl, projects);
     return projects.map((project) => ({
       ...project,
-      sourceControl: described.get(project.repoUrl) ?? null,
+      sourceControl: described.get(project.id) ?? null,
     }));
   }
 
@@ -85,31 +90,35 @@ export class ProjectsService {
    * `main`) and follows it afterwards (`defaultBranchAuto`); without
    * `color` and `initial`, derives them from the name.
    *
-   * @param actor - Owner.
+   * @param actor - Authenticated caller.
    * @param request - Validated creation request.
    * @returns The new project.
    */
-  async create(
-    actor: Actor,
-    request: z.output<typeof CreateProjectRequestSchema>,
-  ): Promise<Project> {
+  async create(actor: Me, request: z.output<typeof CreateProjectRequestSchema>): Promise<Project> {
+    const organizationId = selectedOrganization(actor, request.organizationId);
+    if (organizationId === null) throw organizationError('not_found');
     const defaultBranch = request.defaultBranch ?? (await this.branches.resolve(request.repoUrl));
-    const row = await this.db
-      .insertInto('projects')
-      .values({
-        id: randomUUID(),
-        owner_id: actor.id,
-        name: request.name,
-        repo_url: request.repoUrl,
-        default_branch: defaultBranch,
-        default_branch_auto: request.defaultBranch === undefined,
-        branch_prefix: request.branchPrefix,
-        color: request.color ?? defaultProjectColor(request.name),
-        initial: request.initial ?? projectInitial(request.name),
-        archived_at: null,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const row = await this.db.transaction().execute(async (tx) => {
+      await lockOrganization(tx, organizationId);
+      requireAction(await organizationActor(tx, organizationId, actor), 'project.create');
+      return tx
+        .insertInto('projects')
+        .values({
+          id: randomUUID(),
+          organization_id: organizationId,
+          owner_id: actor.id,
+          name: request.name,
+          repo_url: request.repoUrl,
+          default_branch: defaultBranch,
+          default_branch_auto: request.defaultBranch === undefined,
+          branch_prefix: request.branchPrefix,
+          color: request.color ?? defaultProjectColor(request.name),
+          initial: request.initial ?? projectInitial(request.name),
+          archived_at: null,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
     this.bus.publish('project.changed', { projectId: row.id });
     return this.oneWithSourceControl(toProject(row));
   }
@@ -122,14 +131,18 @@ export class ProjectsService {
    * server's locale support (the Alpine image sorts by code point, so `É`
    * comes after `z`).
    *
-   * @param actor - Owner.
+   * @param actor - Authenticated caller.
+   * @param explicit - Organization id selected for this listing.
    * @returns Projects, sorted by name (ignoring case and accents), then id.
    */
-  async list(actor: Actor): Promise<Project[]> {
+  async list(actor: Me, explicit?: string): Promise<Project[]> {
+    const organizationId = selectedOrganization(actor, explicit);
+    if (organizationId === null) return [];
     const rows = await this.db
       .selectFrom('projects')
       .selectAll()
-      .where('owner_id', '=', actor.id)
+      .where(projectMembership(actor.id))
+      .where('organization_id', '=', organizationId)
       .execute();
     return this.withSourceControl(
       rows
@@ -141,10 +154,10 @@ export class ProjectsService {
   /**
    * Reads one of the actor's projects.
    *
-   * @param actor - Owner.
+   * @param actor - Authenticated caller.
    * @param projectId - Project id.
    * @returns The project.
-   * @throws NotFoundException when absent or owned by someone else.
+   * @throws NotFoundException when absent or outside the caller’s memberships.
    */
   async get(actor: Actor, projectId: string): Promise<Project> {
     return this.oneWithSourceControl(toProject(await this.requireOwned(actor, projectId)));
@@ -164,11 +177,11 @@ export class ProjectsService {
    * names passed the driver catalog; running sessions keep what they
    * started with.
    *
-   * @param actor - Owner.
+   * @param actor - Authenticated caller.
    * @param projectId - Project id.
    * @param request - Validated update (at least one field).
    * @returns The updated project.
-   * @throws NotFoundException when absent or owned by someone else.
+   * @throws NotFoundException when absent or outside the caller’s memberships.
    * @throws HttpException 422 `AgentSettingsApiError` when the catalog refuses an agent.
    */
   async update(
@@ -193,7 +206,7 @@ export class ProjectsService {
         .selectFrom('projects')
         .selectAll()
         .where('id', '=', projectId)
-        .where('owner_id', '=', actor.id)
+        .where(projectMembership(actor.id))
         .forUpdate()
         .executeTakeFirst();
       if (locked === undefined) throw new NotFoundException('Project not found');
@@ -236,10 +249,10 @@ export class ProjectsService {
   /**
    * Builds a project's board from its sessions (`buildBoard`).
    *
-   * @param actor - Owner.
+   * @param actor - Authenticated caller.
    * @param projectId - Project id.
    * @returns The board: four columns in stage order.
-   * @throws NotFoundException when absent or owned by someone else.
+   * @throws NotFoundException when absent or outside the caller’s memberships.
    */
   async board(actor: Actor, projectId: string): Promise<Board> {
     await this.requireOwned(actor, projectId);
@@ -250,18 +263,18 @@ export class ProjectsService {
   /**
    * Reads one of the actor's projects as a row.
    *
-   * @param actor - Owner.
+   * @param actor - Authenticated caller.
    * @param projectId - Project id.
    * @param db - Connection or transaction to read with.
    * @returns The row.
-   * @throws NotFoundException when absent or owned by someone else.
+   * @throws NotFoundException when absent or outside the caller’s memberships.
    */
   async requireOwned(actor: Actor, projectId: string, db: DbOrTx = this.db): Promise<ProjectRow> {
     const row = await db
       .selectFrom('projects')
       .selectAll()
       .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id)
+      .where(projectMembership(actor.id))
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException('Project not found');
     return row;

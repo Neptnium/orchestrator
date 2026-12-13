@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // The pull request sync as the server wires it: the dispatcher timer and the
 // bus left running, a job whose claim was lost, a server without a git host,
 // and the migration on a database that already has sessions.
@@ -135,6 +136,7 @@ describe('the dispatcher and the bus, left running', () => {
     server = await startTestServer(config, sandboxes);
     api = new ApiClient(server.url);
     await api.login();
+    await grantTestRepository(api);
     project = await api.json<Project>('POST', '/api/projects', {
       name: 'widgets',
       repoUrl: `${WEB}/acme/widgets`,
@@ -254,6 +256,7 @@ describe('a sync job that lost its claim', () => {
     await boss.start();
     api = new ApiClient(server.url);
     await api.login();
+    await grantTestRepository(api);
     project = await api.json<Project>('POST', '/api/projects', {
       name: 'widgets',
       repoUrl: `${WEB}/acme/widgets`,

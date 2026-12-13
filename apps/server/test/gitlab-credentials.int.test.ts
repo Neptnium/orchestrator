@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // GitLab sandbox credentials through the runner's git credential route, on
 // real Postgres against the fake GitLab: push under the External bots
 // confinement, rotation of the session's token, read access when GitLab
@@ -5,6 +6,9 @@
 // connection is removed.
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  gitLabAuthorizePath,
+  type GitLabAuthorizationStart,
+  type RepositoryGrant,
   runnerGitCredentialPath,
   type SessionDetail,
   sourceControlConnectionPath,
@@ -318,5 +322,110 @@ describe('GitLab credentials through the credential route', () => {
     }, 'the removed connection tokens to be revoked');
     expect(fake.tokenWorks(String(push.body.token))).toBe(false);
     expect(fake.tokenWorks(String(fetched.body.token))).toBe(false);
+  });
+  it('refuses a moved repository when only its old path is granted', async () => {
+    await setUp();
+    const blanket = await test.db
+      .selectFrom('repository_grants')
+      .select('id')
+      .where('connection_id', '=', connected.connection.id)
+      .executeTakeFirstOrThrow();
+    await test.api.json(
+      'DELETE',
+      `/api/instance/repository-grants/${blanket.id}`,
+      undefined,
+      [204],
+    );
+    await grantTestRepository(test.api, connected.connection.id, 'acme/widgets');
+    const moved = fake.addProject({
+      path: 'elsewhere/widgets',
+      members: [[root, ACCESS.maintainer]],
+    });
+    fake.addProjectAlias('acme/old-widgets', moved);
+    repoUrl = `https://${fake.host}/acme/old-widgets.git`;
+    await grantTestRepository(test.api, connected.connection.id, 'acme/old-widgets');
+    const from = await worker();
+    const refused = await credential(from, 'fetch');
+    expect(refused.body).toMatchObject({ code: 'not_configured' });
+    expect(moved.deployTokens).toHaveLength(0);
+    await grantTestRepository(test.api, connected.connection.id, 'elsewhere/widgets');
+    expect((await credential(from, 'fetch')).status).toBe(200);
+    expect(moved.deployTokens).toHaveLength(1);
+  });
+
+  it('revokes an outstanding token when the last of two overlapping grants is removed', async () => {
+    await setUp();
+    const first = await test.db
+      .selectFrom('repository_grants')
+      .select('id')
+      .where('connection_id', '=', connected.connection.id)
+      .executeTakeFirstOrThrow();
+    const second = await grantTestRepository(test.api, connected.connection.id, 'acme/widgets');
+    const from = await worker();
+    const issued = await credential(from, 'fetch');
+    expect(issued.status).toBe(200);
+    await test.api.json('DELETE', `/api/instance/repository-grants/${first.id}`, undefined, [204]);
+    expect(fake.tokenWorks(String(issued.body.token))).toBe(true);
+    await test.api.json('DELETE', `/api/instance/repository-grants/${second.id}`, undefined, [204]);
+    await waitFor(
+      () => (fake.tokenWorks(String(issued.body.token)) ? undefined : true),
+      'the uncovered token to be revoked',
+    );
+    expect((await credential(from, 'fetch')).body).toMatchObject({ code: 'not_configured' });
+  });
+
+  it('withholds and revokes a token issued after its last grant was removed', async () => {
+    await setUp();
+    const grant = await test.db
+      .selectFrom('repository_grants')
+      .select('id')
+      .where('connection_id', '=', connected.connection.id)
+      .executeTakeFirstOrThrow();
+    const from = await worker();
+    fake.failNext({ method: 'POST', path: /\/deploy_tokens$/, delayMs: 1500 });
+    const issuing = credential(from, 'fetch');
+    await waitFor(() => fake.requestsTo('POST', /\/deploy_tokens$/)[0], 'token issuance underway');
+    await test.api.json('DELETE', `/api/instance/repository-grants/${grant.id}`, undefined, [204]);
+    expect((await issuing).body).toMatchObject({ code: 'not_configured' });
+    const issued = project.deployTokens.at(-1) ?? fake.revokedDeployTokens.at(-1);
+    expect(issued).toBeDefined();
+    await waitFor(
+      () => (fake.tokenWorks(issued?.token ?? '') ? undefined : true),
+      'the late token to be revoked',
+    );
+  });
+
+  it('makes the previous OAuth account grants stale on reauthorization', async () => {
+    await setUp();
+    const from = await worker();
+    expect((await credential(from, 'fetch')).status).toBe(200);
+    const grant = await test.db
+      .selectFrom('repository_grants')
+      .selectAll()
+      .where('connection_id', '=', connected.connection.id)
+      .executeTakeFirstOrThrow();
+    const replacement = fake.addUser({ username: 'replacement', isAdmin: true });
+    const start = await test.api.json<GitLabAuthorizationStart>(
+      'POST',
+      gitLabAuthorizePath(connected.connection.id),
+    );
+    const callback = await fetch(fake.authorize(start.authorizeUrl, replacement), {
+      redirect: 'manual',
+      headers: { cookie: test.api.cookieHeader },
+    });
+    expect(callback.status).toBe(303);
+    expect(new URL(callback.headers.get('location') ?? '').searchParams.get('outcome')).toBe(
+      'authorized',
+    );
+    expect(
+      await test.api.json<RepositoryGrant[]>(
+        'GET',
+        `/api/organizations/${grant.organization_id}/repository-grants`,
+      ),
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ id: grant.id, stale: true })]));
+    expect((await credential(from, 'fetch')).body).toMatchObject({ code: 'not_configured' });
+    expect(await grantTestRepository(test.api, connected.connection.id)).toMatchObject({
+      stale: false,
+    });
   });
 });

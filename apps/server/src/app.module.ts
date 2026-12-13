@@ -83,7 +83,7 @@ import { SsoLoginController } from './sso/sso-login.controller.js';
 import { SsoLoginService } from './sso/sso-login.service.js';
 import { SsoProvidersService } from './sso/sso-providers.service.js';
 import { SsoSettingsController } from './sso/sso-settings.controller.js';
-import { NoOrganizationProvisioning, SSO_USER_PROVISIONING } from './sso/sso-user-provisioning.js';
+import { SSO_USER_PROVISIONING } from './sso/sso-user-provisioning.js';
 import { HealthController } from './health/health.controller.js';
 import { Metrics } from './observability/metrics.js';
 import { MetricsController } from './observability/metrics.controller.js';
@@ -113,6 +113,15 @@ import { WorkerWaitingService } from './orchestrator/worker-waiting.service.js';
 import { ProjectSettingsService } from './project-settings/project-settings.service.js';
 import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
+import { OrganizationAccess } from './organizations/organization-access.js';
+import { DefaultOrganizationSsoProvisioning } from './organizations/organization-store.js';
+import { OrganizationsController } from './organizations/organizations.controller.js';
+import { OrganizationsService } from './organizations/organizations.service.js';
+import { InvitationsController } from './organizations/invitations.controller.js';
+import { InvitationsService } from './organizations/invitations.service.js';
+import { RepositoryGrantMigration } from './organizations/repository-grant-migration.js';
+import { RepositoryGrantsController } from './organizations/repository-grants.controller.js';
+import { RepositoryGrantsService } from './organizations/repository-grants.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
 import { REVIEW_PULL_REQUESTS, type ReviewInputs } from './reviews/review-inputs.js';
@@ -184,6 +193,9 @@ export class AppModule {
         PersonalTokensController,
         WebhooksController,
         SetupController,
+        OrganizationsController,
+        InvitationsController,
+        RepositoryGrantsController,
         AttachmentsController,
         RunnerAttachmentsController,
         ArtifactsController,
@@ -278,8 +290,12 @@ export class AppModule {
         { provide: OidcClient, useFactory: () => new OidcClient() },
         SsoProvidersService,
         SsoLoginService,
-        // Organizations (E1) bind their own provisioning here: a new SSO user joins the default one.
-        { provide: SSO_USER_PROVISIONING, useClass: NoOrganizationProvisioning },
+        { provide: SSO_USER_PROVISIONING, useClass: DefaultOrganizationSsoProvisioning },
+        OrganizationAccess,
+        OrganizationsService,
+        InvitationsService,
+        RepositoryGrantsService,
+        RepositoryGrantMigration,
         EventLogService,
         CommandsService,
         JobsService,

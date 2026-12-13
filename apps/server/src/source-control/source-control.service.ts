@@ -187,6 +187,7 @@ export class SourceControlService {
         .executeTakeFirst();
       if (row === undefined) return false;
       await deleteSourceControlStates(tx, id);
+      await tx.deleteFrom('repository_grants').where('connection_id', '=', id).execute();
       // Every token it handed to a sandbox is revoked at once; its grant
       // stays until those revocations are settled.
       await this.revocations.revokeOutstanding(tx, { connectionId: id });

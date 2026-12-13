@@ -1,8 +1,9 @@
+import { OrganizationAccess, routeAction } from '../organizations/organization-access.js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { TLSSocket } from 'node:tls';
-import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, HttpException, type OnModuleDestroy } from '@nestjs/common';
 import {
   canSendBrowserFrame,
   decodeBrowserFrame,
@@ -144,6 +145,7 @@ export class BrowserRelay implements OnModuleDestroy {
   constructor(
     @Inject(RunnerGateway) private readonly gateway: RunnerGateway,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(OrganizationAccess) private readonly organizations: OrganizationAccess,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(EVENT_BUS) bus: EventBus,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -637,10 +639,16 @@ export class BrowserRelay implements OnModuleDestroy {
         viewer.checking = true;
         void this.auth
           .userForToken(viewer.token)
-          .then(
-            (user) => user !== null,
-            () => false,
-          )
+          .then(async (user) => {
+            if (user === null) return false;
+            await this.organizations.checkSession(
+              user,
+              watch.sessionId,
+              routeAction('/api/sessions/:id/browser/stream'),
+            );
+            return true;
+          })
+          .catch(() => false)
           .then((valid) => {
             viewer.checking = false;
             if (!valid) viewer.socket.close(1008, 'login session ended');
@@ -711,11 +719,17 @@ export class BrowserRelay implements OnModuleDestroy {
     }
     let session: SessionDetail;
     try {
-      // The same check as every session route: 404 for somebody else's session.
+      await this.organizations.checkSession(
+        user,
+        sessionId,
+        routeAction('/api/sessions/:id/browser/stream'),
+      );
       session = await this.sessions.get(user, sessionId);
     } catch (error) {
-      if (!(error instanceof NotFoundException)) throw error;
-      reject(404, 'Not Found');
+      if (!(error instanceof HttpException)) throw error;
+      if (error.getStatus() === 403) reject(403, 'Forbidden');
+      else if (error.getStatus() === 404) reject(404, 'Not Found');
+      else throw error;
       return;
     }
     // The runner may be connected to another server: that server takes the

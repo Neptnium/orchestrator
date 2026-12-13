@@ -88,10 +88,11 @@ export class NotificationsService {
     const insert = async (writing: Tx) => {
       const session = await writing
         .selectFrom('sessions as session')
-        .leftJoin('projects as project', (join) =>
+        .leftJoin('projects as project', 'project.id', 'session.project_id')
+        .leftJoin('organization_members as membership', (join) =>
           join
-            .onRef('project.id', '=', 'session.project_id')
-            .onRef('project.owner_id', '=', 'session.owner_id'),
+            .onRef('membership.organization_id', '=', 'project.organization_id')
+            .onRef('membership.user_id', '=', 'session.owner_id'),
         )
         .select([
           'session.id',
@@ -102,6 +103,9 @@ export class NotificationsService {
           'project.name as project_name',
         ])
         .where('session.id', '=', input.sessionId)
+        .where((eb) =>
+          eb.or([eb('session.project_id', 'is', null), eb('membership.user_id', 'is not', null)]),
+        )
         .forShare('session')
         .executeTakeFirst();
       if (session === undefined) return null;

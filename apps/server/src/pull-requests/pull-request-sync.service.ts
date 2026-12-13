@@ -1,3 +1,5 @@
+import type { Repository } from '../git-host/git-host-provider.js';
+import { grantsByOrganization } from '../organizations/repository-grant-store.js';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -30,6 +32,7 @@ import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
 import {
   rankRecords,
+  CanonicalRepositoryNotGranted,
   SourceControlRegistry,
   type SourceControlServing,
 } from '../source-control/source-control-registry.js';
@@ -200,6 +203,8 @@ type HostRead =
       kind: 'unsupported';
       /** True when no connection served it (it is read again once one does). */
       unserved: boolean;
+      /** A URL grant matched, but the canonical repository was refused. */
+      canonicalDenied?: boolean;
     }
   | {
       /** The session's branch has no open pull request. */
@@ -403,7 +408,8 @@ export class PullRequestSyncService {
     const sessions = await this.db
       .selectFrom('sessions as s')
       .leftJoin('pull_requests as pr', 'pr.session_id', 's.id')
-      .select(['s.id', 's.repo_url'])
+      .innerJoin('projects as project', 'project.id', 's.project_id')
+      .select(['s.id', 's.repo_url', 'project.organization_id'])
       .where('pr.session_id', 'is', null)
       .where('s.role', '=', 'worker')
       .where('s.branch', 'is not', null)
@@ -414,9 +420,18 @@ export class PullRequestSyncService {
       .limit(SEED_BATCH)
       .execute();
     const connections = sessions.length === 0 ? [] : await this.registry.connections();
+    const grants = await grantsByOrganization(this.db, [
+      ...new Set(sessions.map((session) => session.organization_id)),
+    ]);
     for (const session of sessions) {
       const serving =
-        session.repo_url === null ? undefined : rankRecords(session.repo_url, connections)[0];
+        session.repo_url === null
+          ? undefined
+          : rankRecords(
+              session.repo_url,
+              connections,
+              grants.get(session.organization_id) ?? [],
+            )[0];
       const repository =
         serving?.repository ?? (session.repo_url === null ? null : repositoryOf(session.repo_url));
       await this.db
@@ -455,10 +470,14 @@ export class PullRequestSyncService {
     const rows = await this.db
       .selectFrom('pull_requests as pr')
       .innerJoin('sessions as s', 's.id', 'pr.session_id')
-      .select(['pr.session_id', 's.repo_url'])
+      .innerJoin('projects as project', 'project.id', 's.project_id')
+      .select(['pr.session_id', 's.repo_url', 'project.organization_id'])
       .where('pr.sync_error_kind', '=', 'unsupported')
       .where('pr.sync_error', '=', UNSERVED_MESSAGE)
       .where('pr.repo_owner', 'is not', null)
+      .where((eb) =>
+        eb.or([eb('pr.not_before', 'is', null), eb('pr.not_before', '<=', sql<Date>`now()`)]),
+      )
       // Waiting for their backed-off look, or left without one by a release
       // before connections (the same message, never read again).
       .where((eb) =>
@@ -470,8 +489,14 @@ export class PullRequestSyncService {
       .execute();
     if (rows.length === 0) return;
     const connections = await this.registry.connections();
+    const grants = await grantsByOrganization(this.db, [
+      ...new Set(rows.map((row) => row.organization_id)),
+    ]);
     const served = rows.flatMap((row) => {
-      const head = row.repo_url === null ? undefined : rankRecords(row.repo_url, connections)[0];
+      const head =
+        row.repo_url === null
+          ? undefined
+          : rankRecords(row.repo_url, connections, grants.get(row.organization_id) ?? [])[0];
       return head?.record.capabilities.includes('change_requests') === true ? [row.session_id] : [];
     });
     if (served.length === 0) return;
@@ -480,6 +505,7 @@ export class PullRequestSyncService {
       set next_sync_at = greatest(now(), coalesce(not_before, now()))
       where session_id in (${sql.join(served)})
         and sync_error_kind = 'unsupported'
+        and (not_before is null or not_before <= now())
         and (next_sync_at > now() or next_sync_at is null)
     `.execute(this.db);
   }
@@ -603,14 +629,32 @@ export class PullRequestSyncService {
    */
   private async readHost(target: SyncTarget, signal: AbortSignal): Promise<HostRead> {
     try {
-      return await this.registry.useRepository(target.session.repo_url ?? '', (serving) =>
-        this.readWith(serving, target, signal),
+      const projectId = target.session.project_id;
+      const project =
+        projectId === null
+          ? undefined
+          : await this.db
+              .selectFrom('projects')
+              .select('organization_id')
+              .where('id', '=', projectId)
+              .executeTakeFirst();
+      return await this.registry.useRepository(
+        target.session.repo_url ?? '',
+        project?.organization_id ?? null,
+        (serving) => this.readWith(serving, target, signal),
+        signal,
       );
     } catch (error) {
       if (!(error instanceof GitHostError)) throw error;
       // No connection on the repository's host (or none that follows change
       // requests): not read, as a repository on another host always was.
-      if (error.kind === 'not_configured') return { kind: 'unsupported', unserved: true };
+      if (error.kind === 'not_configured') {
+        return {
+          kind: 'unsupported',
+          unserved: true,
+          canonicalDenied: error instanceof CanonicalRepositoryNotGranted,
+        };
+      }
       return { kind: 'error', error: error.kind, message: error.message, retryAt: error.retryAt };
     }
   }
@@ -630,7 +674,7 @@ export class PullRequestSyncService {
    *   does not follow change requests.
    */
   private async readWith(
-    serving: SourceControlServing,
+    serving: SourceControlServing & { canonical: Repository },
     target: SyncTarget,
     signal: AbortSignal,
   ): Promise<HostRead> {
@@ -645,16 +689,17 @@ export class PullRequestSyncService {
     }
     const repoUrl = session.repo_url ?? '';
     const branch = session.branch ?? '';
-    let repository: RepositoryRef = { owner: row.repo_owner ?? '', name: row.repo_name ?? '' };
-    let checked: RepositoryRef | null = null;
-    if (row.repository_checked_at === null) {
-      const found = await provider.repositories.getRepository(repository, { signal });
-      if (!onSameHost(repoUrl, found.url) && !onSameHost(repoUrl, found.cloneUrl)) {
-        return { kind: 'unsupported', unserved: false };
-      }
-      checked = { owner: found.owner, name: found.name };
-      repository = checked;
+    const found = serving.canonical;
+    if (!onSameHost(repoUrl, found.url) && !onSameHost(repoUrl, found.cloneUrl)) {
+      return { kind: 'unsupported', unserved: false };
     }
+    const repository: RepositoryRef = { owner: found.owner, name: found.name, id: found.id };
+    const checked =
+      row.repository_checked_at === null ||
+      row.repo_owner !== found.owner ||
+      row.repo_name !== found.name
+        ? repository
+        : null;
     let number = row.number;
     let discovered = false;
     // Also when the linked one is closed or merged: the worker may have gone
@@ -804,7 +849,7 @@ export class PullRequestSyncService {
     const superseded =
       before !== null &&
       row.sync_requested_at?.getTime() !== before.row.sync_requested_at?.getTime();
-    // The host's own deadline (its rate limit): nothing asks before it.
+    // An enforced deadline for a provider rate limit or canonical grant refusal.
     let notBefore: Date | null = row.not_before;
 
     if (!isFollowed(session, row)) {
@@ -814,10 +859,12 @@ export class PullRequestSyncService {
       // The session or the link changed while the git host was read: read again.
       next = now;
     } else if (read.kind === 'unsupported' && read.unserved) {
-      // No connection serves it now: looked at again, later and later (no
-      // provider is asked), and at once when a connection serves it.
+      // A URL without candidates can be woken when one becomes available.
+      // A canonical refusal still looks usable by URL, so keep its backoff
+      // even when a dispatcher pass or a webhook tries to make it due.
       const looks = row.sync_failures + 1;
       next = after(unservedRetryMs(looks));
+      if (read.canonicalDenied === true) notBefore = next;
       Object.assign(patch, failure('unsupported', UNSERVED_MESSAGE, now), {
         sync_failures: looks,
       });
@@ -848,7 +895,7 @@ export class PullRequestSyncService {
         sync_error_kind: null,
         sync_error_at: null,
       });
-      if (read.repository !== null && row.repository_checked_at === null) {
+      if (read.repository !== null) {
         Object.assign(patch, {
           repo_owner: read.repository.owner,
           repo_name: read.repository.name,
@@ -906,8 +953,7 @@ export class PullRequestSyncService {
     // Superseded: read again at once, even a pull request this reading found
     // closed (it may just have been reopened).
     if (superseded) next = now;
-    // Whatever asks, never before the host's deadline: after a restart this
-    // row is all that remembers it.
+    // Whatever asks, keep the enforced deadline even across restarts.
     if (next !== null && notBefore !== null && next.getTime() < notBefore.getTime()) {
       next = notBefore;
     }

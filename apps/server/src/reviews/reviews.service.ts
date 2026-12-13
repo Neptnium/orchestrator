@@ -1,3 +1,4 @@
+import { sessionMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
@@ -111,9 +112,16 @@ export class ReviewsService {
   ): Promise<ReviewRun> {
     const result = await this.db.transaction().execute(async (tx) => {
       await this.sessions.lockCreation(tx);
-      const worker = await this.lockSession(tx, sessionId);
-      if (worker?.owner_id !== actor.id) throw new NotFoundException('Session not found');
-      return this.requestIn(tx, worker, await this.currentPullRequest(tx, worker), 'user', options);
+      const worker = await this.lockSession(tx, sessionId, actor.id);
+      if (worker === undefined) throw new NotFoundException('Session not found');
+      return this.requestIn(
+        tx,
+        worker,
+        await this.currentPullRequest(tx, worker),
+        'user',
+        options,
+        actor.id,
+      );
     });
     if ('code' in result) throw refusal(result.code);
     this.notifyRequested(result);
@@ -136,7 +144,7 @@ export class ReviewsService {
           .selectFrom('sessions')
           .selectAll()
           .where('id', '=', sessionId)
-          .where('owner_id', '=', actor.id)
+          .where(sessionMembership(actor.id))
           .executeTakeFirst();
         if (session === undefined) return null;
         const runs = await tx
@@ -153,7 +161,7 @@ export class ReviewsService {
                 .selectFrom('sessions')
                 .select('driver')
                 .where('id', '=', session.parent_session_id)
-                .where('owner_id', '=', actor.id)
+                .where(sessionMembership(actor.id))
                 .executeTakeFirst()
             : session;
         const reviewer = await this.reviewerAgent(tx, session.project_id, worker ?? session);
@@ -361,7 +369,7 @@ export class ReviewsService {
     ownerId?: string,
   ): Promise<ReviewDeliveryContext | null> {
     let lookup = tx.selectFrom('sessions').select('sandbox_id').where('id', '=', sessionId);
-    if (ownerId !== undefined) lookup = lookup.where('owner_id', '=', ownerId);
+    if (ownerId !== undefined) lookup = lookup.where(sessionMembership(ownerId));
     const target = await lookup.executeTakeFirst();
     if (target === undefined) return null;
     // The sandbox monitor takes the sandbox lock before the session lock.
@@ -374,8 +382,8 @@ export class ReviewsService {
             .where('id', '=', target.sandbox_id)
             .forShare()
             .executeTakeFirst();
-    const worker = await this.lockSession(tx, sessionId);
-    if (worker === undefined || (ownerId !== undefined && worker.owner_id !== ownerId)) return null;
+    const worker = await this.lockSession(tx, sessionId, ownerId);
+    if (worker === undefined) return null;
     return { worker, sandbox: sandbox?.id === worker.sandbox_id ? sandbox : undefined };
   }
 
@@ -514,6 +522,7 @@ export class ReviewsService {
     pr: ReviewPullRequest | null,
     requestedBy: 'user' | 'auto',
     options: z.output<typeof RequestReviewRequestSchema>,
+    reviewerCreator = worker.owner_id,
   ): Promise<ReviewDecision> {
     const runs =
       pr === null
@@ -561,7 +570,7 @@ export class ReviewsService {
     try {
       created = await this.sessions.createIn(
         tx,
-        { id: worker.owner_id },
+        { id: reviewerCreator },
         CreateSessionRequestSchema.parse({
           name: `Review PR #${String(pr.number)}`,
           role: 'reviewer',
@@ -573,7 +582,8 @@ export class ReviewsService {
       );
     } catch (error) {
       // Expected provisioning refusals happen before createIn writes any rows.
-      if (!(error instanceof HttpException) || ![409, 429].includes(error.getStatus())) throw error;
+      if (!(error instanceof HttpException) || ![403, 404, 409, 429].includes(error.getStatus()))
+        throw error;
       const failed = await this.projection.fail(tx, run, error.message);
       return { run: failed ?? run, created: null };
     }
@@ -627,13 +637,10 @@ export class ReviewsService {
       : { ...pr, state: pr.state === 'open' && pr.draft ? 'draft' : pr.state };
   }
 
-  private lockSession(tx: Tx, id: string): Promise<SessionRow | undefined> {
-    return tx
-      .selectFrom('sessions')
-      .selectAll()
-      .where('id', '=', id)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
+  private lockSession(tx: Tx, id: string, userId?: string): Promise<SessionRow | undefined> {
+    let query = tx.selectFrom('sessions').selectAll().where('id', '=', id);
+    if (userId !== undefined) query = query.where(sessionMembership(userId));
+    return query.forNoKeyUpdate().executeTakeFirst();
   }
 
   private async lockOwnedRun(tx: Tx, actor: Actor, id: string): Promise<ReviewRow> {
@@ -642,7 +649,7 @@ export class ReviewsService {
       .innerJoin('sessions', 'sessions.id', 'review_runs.session_id')
       .selectAll('review_runs')
       .where('review_runs.id', '=', id)
-      .where('sessions.owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .forUpdate('review_runs')
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundException('Review not found');

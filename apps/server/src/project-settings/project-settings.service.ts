@@ -1,3 +1,4 @@
+import { projectMembership } from '../organizations/resource-membership.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_SETTINGS_ERROR_HTTP_STATUS,
@@ -203,7 +204,7 @@ export class ProjectSettingsService {
       .selectFrom('projects')
       .select(['repo_url', 'default_branch', 'default_branch_auto'])
       .where('id', '=', projectId)
-      .where('owner_id', '=', ownerId)
+      .where(projectMembership(ownerId))
       .executeTakeFirst();
     if (project?.default_branch_auto !== true) return;
     const head = await this.branches.lookup(project.repo_url);

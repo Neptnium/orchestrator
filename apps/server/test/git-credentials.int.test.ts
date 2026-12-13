@@ -1,3 +1,4 @@
+import { grantTestRepository } from './repository-grant-fixtures.js';
 // Git credentials for sandboxes: `POST /api/runner/sessions/:id/git-credential`
 // in the real server, against the fake GitHub. What is checked here is what
 // keeps a credential where it belongs: who may ask, for which repository,
@@ -302,6 +303,7 @@ describe('git credentials on a server with a GitHub App', () => {
     server = await startTestServer(config, sandboxes);
     api = new ApiClient(server.url);
     await api.login();
+    await grantTestRepository(api);
     project = await api.json<Project>('POST', '/api/projects', {
       name: 'Widgets',
       repoUrl: WIDGETS_URL,
@@ -389,9 +391,11 @@ describe('git credentials on a server with a GitHub App', () => {
       expect(fake.tokens).toHaveLength(issuedBefore);
     }
 
-    // A worker without a project has no branch: it reads its repository only.
+    // A worker without a project has no branch and cannot use instance credentials.
     const loose = await attached({ name: 'no project', repoUrl: WIDGETS_URL });
-    expect((await credential(loose, { operation: 'fetch' })).status).toBe(200);
+    expect((await credential(loose, { operation: 'fetch' })).body).toMatchObject({
+      code: 'not_configured',
+    });
     expect((await credential(loose, { operation: 'push' })).body).toMatchObject({
       code: 'forbidden',
     });
@@ -456,7 +460,11 @@ describe('git credentials on a server with a GitHub App', () => {
 
     // A repository of the host the App is not installed on.
     const things = 'https://github.example/elsewhere/things.git';
-    const uninstalled = await attached({ name: 'not installed', repoUrl: things });
+    const unavailable = await api.json<Project>('POST', '/api/projects', {
+      name: 'Unavailable',
+      repoUrl: things,
+    });
+    const uninstalled = await attached({ name: 'not installed', projectId: unavailable.id });
     const refused = await credential(uninstalled, { operation: 'fetch', repoUrl: things });
     expect(GitCredentialErrorSchema.parse(refused.body)).toMatchObject({
       statusCode: 422,
@@ -739,6 +747,8 @@ describe('git credentials on a server with a GitHub App', () => {
       session_id: from.session.id,
       sandbox_id: from.sandboxId,
       project_id: project.id,
+      organization_id: project.organizationId,
+      canonical_repository: 'acme/widgets',
       git_host: 'github',
       repository: 'acme/widgets',
       operation: 'fetch',
@@ -757,6 +767,7 @@ describe('git credentials on a server with a GitHub App', () => {
     // provider's own id, kind, project and expiry of a token it can revoke.
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
       'access',
+      'canonical_repository',
       'completed_at',
       'connection_id',
       'created_at',
@@ -765,6 +776,7 @@ describe('git credentials on a server with a GitHub App', () => {
       'git_host',
       'id',
       'operation',
+      'organization_id',
       'outcome',
       'owner_id',
       'project_id',
@@ -1106,15 +1118,18 @@ describe('git credentials on a server with a GitHub App', () => {
       database.url,
       `insert into source_control_connections
          (id, provider, vcs, base_url, display_name, status, details, capabilities, limitations, reach)
-       values ($1, 'github', 'git', 'https://github.example', 'Stored', 'connected', '{}',
-         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": "all"}]')`,
-      [connectionId],
+       values ($1, 'github', 'git', 'https://github.example', 'Stored', 'connected', $2,
+         '["repository_fetch", "repository_push"]', '[]', '[{"account": "acme", "repositories": ["widgets"]}]')`,
+      [connectionId, JSON.stringify({ appId: fake.appId })],
     );
     const environment = server.app.get<GitHostProvider>(GIT_HOST_PROVIDER);
     const build = vi
       .spyOn(server.app.get(GitHubSourceControlKit), 'build')
       .mockImplementation(() => Promise.resolve(environment));
     try {
+      await grantTestRepository(api, connectionId, 'acme/widgets');
+      // Cache the metadata credential so the delayed request is the sandbox token.
+      await environment.getRepository({ owner: 'acme', name: 'widgets' });
       const from = await worker('removed meanwhile');
       // The token request takes a while; the admin removes the connection meanwhile.
       const asked = fake.requestsTo('POST', /\/access_tokens$/).length;
@@ -1253,6 +1268,7 @@ describe('git credentials across a server restart', () => {
     try {
       const api = new ApiClient(before.url);
       await api.login();
+      await grantTestRepository(api);
       const project = await api.json<Project>('POST', '/api/projects', {
         name: 'Widgets',
         repoUrl: WIDGETS_URL,

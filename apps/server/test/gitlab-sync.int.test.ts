@@ -20,6 +20,7 @@ import type { PullRequestRow } from '../src/pull-requests/pull-request-tables.js
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import { PullRequestsService } from '../src/pull-requests/pull-requests.service.js';
 import { ACCESS, FakeGitLab, type FakeProject } from './fake-gitlab.js';
+import { grantTestRepository } from './repository-grant-fixtures.js';
 import { connectGitLab } from './gitlab-harness.js';
 import { waitFor } from './harness.js';
 import {
@@ -41,16 +42,18 @@ let onGitLab: Automation;
 let onGitHub: Automation;
 let projectId: string;
 let mergeRequest: ReturnType<FakeGitLab['addMergeRequest']>;
+let connectionId: string;
 
 beforeAll(async () => {
   test = await startSettingsServer({ ORCH_ENVIRONMENT_KEY: KEY });
+  test.server.app.get(PullRequestSyncService).stop();
   fake = await FakeGitLab.start();
   // A GitLab's pages are https; the fake serves them at its own host and port.
   fake.webOrigin = `https://${fake.host}`;
   const svc = fake.addUser({ username: 'svc' });
   for (const name of ['bea', 'cy']) fake.addUser({ username: name });
   project = fake.addProject({ path: 'acme/widgets', members: [[svc, ACCESS.maintainer]] });
-  await connectGitLab(test, fake, svc);
+  connectionId = (await connectGitLab(test, fake, svc)).connection.id;
   const created = await createProject(test.api, {
     repoUrl: 'https://example.com/acme/widgets.git',
   });
@@ -357,5 +360,49 @@ describe('the pull request sync on GitLab', () => {
     const all = await requests();
     expect(all).toHaveLength(4);
     expect(all.at(-1)).toMatch(/#4$/);
+  });
+
+  it('backs off when the URL grant does not cover the canonical repository', async () => {
+    const urlPath = 'acme/legacy-widgets';
+    fake.addProjectAlias(urlPath, project);
+    const blanket = await test.db
+      .selectFrom('repository_grants')
+      .select('id')
+      .where('connection_id', '=', connectionId)
+      .where('pattern', '=', '*')
+      .executeTakeFirstOrThrow();
+    await test.api.json(
+      'DELETE',
+      `/api/instance/repository-grants/${blanket.id}`,
+      undefined,
+      [204],
+    );
+    await grantTestRepository(test.api, connectionId, urlPath);
+
+    worker = await createSession(test.api, { projectId: worker.projectId });
+    await test.db
+      .updateTable('sessions')
+      .set({ repo_url: `https://${fake.host}/${urlPath}.git` })
+      .where('id', '=', worker.id)
+      .execute();
+    const denied = await syncNow();
+    expect(denied).toMatchObject({
+      sync_error_kind: 'unsupported',
+      number: null,
+      sync_failures: 1,
+    });
+    const aliasLookups = () => fake.requestsTo('GET', /\/projects\/acme%2Flegacy-widgets$/i).length;
+    expect(aliasLookups()).toBe(1);
+
+    const sync = test.server.app.get(PullRequestSyncService);
+    await sync.tick();
+    const jobs = test.server.app.get(JobsService);
+    await waitFor(
+      async () =>
+        !(await jobs.hasPending(test.db, 'pull_request.sync', worker.id)) ? true : undefined,
+      'the dispatcher to finish',
+    );
+    expect(aliasLookups()).toBe(1);
+    expect((await rowOf())?.next_sync_at).toEqual(denied.next_sync_at);
   });
 });

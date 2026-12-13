@@ -285,6 +285,7 @@ describe('route access', () => {
     artifact: 'project',
     body_project: 'project',
     organization_filter: 'project',
+    audit_filter: 'organization',
     organization: 'organization',
     organization_body: 'organization',
     instance: 'instance',
@@ -346,9 +347,9 @@ describe('route access', () => {
 
   it('covers the actions the routes need, and keeps project-scoped paths unchanged', () => {
     const used = new Set(ROUTE_ACCESS.flatMap((route) => (route.action ? [route.action] : [])));
-    // Actions without a route yet: deleting a project and the audit log.
+    // Project deletion is reserved for its future route.
     const unused = AUTHORIZATION_ACTIONS.filter((action) => !used.has(action));
-    expect(unused.sort()).toEqual(['audit_log.read', 'project.delete']);
+    expect(unused).toEqual(['project.delete']);
     for (const route of ROUTE_ACCESS) {
       if (route.status === 'new') continue;
       expect(route.path, route.path).not.toMatch(/organization/);

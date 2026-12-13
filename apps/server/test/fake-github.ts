@@ -208,6 +208,8 @@ export interface FakeFault {
   body?: unknown;
   /** Body sent as is, for answers that are not JSON. Wins over `body`. */
   rawBody?: string;
+  /** Hold the response until the test releases it. */
+  waitFor?: Promise<void>;
   /** Wait before answering (or before handling, without `status`). */
   delayMs?: number;
   /** Never answer; the connection stays open. */
@@ -792,6 +794,7 @@ export class FakeGitHub {
     if (text !== '') request.body = parseJson(text);
 
     const fault = this.takeFault(request);
+    if (fault?.waitFor !== undefined) await fault.waitFor;
     if (fault?.delayMs !== undefined) await sleep(fault.delayMs);
     if (fault?.hang === true) return;
     if (fault?.reset === true) {

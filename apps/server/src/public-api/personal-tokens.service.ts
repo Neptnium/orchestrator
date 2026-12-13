@@ -17,7 +17,8 @@ import {
   type PersonalTokenScope,
 } from '@app/protocol';
 import { type Selectable, sql } from 'kysely';
-import { AuthService, consumeAuthAttempt } from '../auth/auth.service.js';
+import { consumeAuthAttempt } from '../auth/auth.service.js';
+import { readMe } from '../organizations/organization-store.js';
 import { clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { DATABASE, type Db } from '../db/database.js';
@@ -44,10 +45,7 @@ function present(row: TokenMetadata): PersonalToken {
 /** Owns personal access tokens and shared Bearer rate limits. */
 @Injectable()
 export class PersonalTokensService {
-  constructor(
-    @Inject(DATABASE) private readonly db: Db,
-    @Inject(AuthService) private readonly auth: AuthService,
-  ) {}
+  constructor(@Inject(DATABASE) private readonly db: Db) {}
 
   /**
    * Creates a token for the caller and returns its plaintext once.
@@ -125,8 +123,7 @@ export class PersonalTokensService {
     const match = tokenPattern.test(token)
       ? await this.db
           .selectFrom('personal_access_tokens as pat')
-          .innerJoin('users', 'users.id', 'pat.user_id')
-          .select(['pat.id as tokenId', 'pat.scopes', 'users.id', 'users.email'])
+          .select(['pat.id as tokenId', 'pat.scopes', 'pat.user_id'])
           .where('pat.token_hash', '=', hashToken(token))
           .where('pat.expires_at', '>', sql<Date>`statement_timestamp()`)
           .executeTakeFirst()
@@ -153,10 +150,9 @@ export class PersonalTokensService {
       .executeTakeFirst();
     if (used === undefined)
       throw new UnauthorizedException('Invalid or expired personal access token');
-    return {
-      tokenId: match.tokenId,
-      user: { id: match.id, email: match.email, admin: await this.auth.isAdmin(match.id) },
-    };
+    const user = await readMe(this.db, { userId: match.user_id });
+    if (user === null) throw new UnauthorizedException('Invalid or expired personal access token');
+    return { tokenId: match.tokenId, user };
   }
 
   /**

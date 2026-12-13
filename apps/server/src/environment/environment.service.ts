@@ -1,4 +1,5 @@
 import { Inject, Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
+import { projectMembership } from '../organizations/resource-membership.js';
 import {
   ENVIRONMENT_ERROR_HTTP_STATUS,
   type EnvironmentApiError,
@@ -522,7 +523,7 @@ export class EnvironmentService implements OnModuleDestroy {
       .selectFrom('projects')
       .select('id')
       .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id);
+      .where(projectMembership(actor.id));
     if (lock) query = query.forUpdate();
     if ((await query.executeTakeFirst()) === undefined) {
       throw new NotFoundException('Project not found');

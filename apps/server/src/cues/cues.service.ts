@@ -1,3 +1,4 @@
+import { projectMembership, sessionMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
@@ -181,7 +182,7 @@ export class CuesService {
         .selectAll()
         .where('id', '=', cueId)
         .where('project_id', 'in', (eb) =>
-          eb.selectFrom('projects').select('id').where('owner_id', '=', actor.id),
+          eb.selectFrom('projects').select('id').where(projectMembership(actor.id)),
         )
         .forUpdate()
         .executeTakeFirst();
@@ -216,7 +217,7 @@ export class CuesService {
       .deleteFrom('cues')
       .where('id', '=', cueId)
       .where('project_id', 'in', (eb) =>
-        eb.selectFrom('projects').select('id').where('owner_id', '=', actor.id),
+        eb.selectFrom('projects').select('id').where(projectMembership(actor.id)),
       )
       .executeTakeFirst();
     if (deleted.numDeletedRows === 0n) throw new NotFoundException('Cue not found');
@@ -400,7 +401,7 @@ export class CuesService {
       .selectFrom('sessions')
       .select(['project_id', 'status', 'sandbox_id'])
       .where('id', '=', sessionId)
-      .where('owner_id', '=', actor.id)
+      .where(sessionMembership(actor.id))
       .executeTakeFirst();
     if (session === undefined) throw new NotFoundException('Session not found');
     return session;
@@ -416,7 +417,7 @@ export class CuesService {
       .selectFrom('projects')
       .select('id')
       .where('id', '=', projectId)
-      .where('owner_id', '=', actor.id);
+      .where(projectMembership(actor.id));
     if (lock) query = query.forUpdate();
     if ((await query.executeTakeFirst()) === undefined) {
       throw new NotFoundException('Project not found');

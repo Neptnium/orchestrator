@@ -15,6 +15,7 @@ import {
 import express, { type Request, type Response } from 'express';
 import { Public, RawMutation } from '../auth/auth.guard.js';
 import { DATABASE, type Db } from '../db/database.js';
+import { organizationActor, requireAction } from '../organizations/organization-access.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { notificationPermission } from './chat-delivery.service.js';
 import { ChatDestinationsService, SLACK_INTERACTIONS_PATH } from './chat-destinations.service.js';
@@ -108,6 +109,18 @@ export class SlackInteractionsController {
           requestSeq: notice.request_seq,
           authorize: async (tx) => {
             await this.destinations.lockOwner(tx, target.user_id);
+            if (notice.project_id !== null) {
+              const project = await tx
+                .selectFrom('projects')
+                .select('organization_id')
+                .where('id', '=', notice.project_id)
+                .executeTakeFirst();
+              if (project === undefined) throw new NotFoundException('Project not found');
+              requireAction(
+                await organizationActor(tx, project.organization_id, { id: target.user_id }),
+                'session.approve_permission',
+              );
+            }
             const current = await this.destinations.effective(
               tx,
               target.user_id,

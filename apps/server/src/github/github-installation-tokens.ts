@@ -94,6 +94,8 @@ export interface GitHubInstallationTokensOptions {
 
 /** Options of {@link GitHubInstallationTokens.get}. */
 export interface InstallationTokenOptions {
+  /** Checks the canonical repository selected for an exclusive token. */
+  authorizeRepository?: (repository: RepositoryRef) => void;
   /** Drops the cached token and issues a new one. */
   fresh?: boolean;
   /**
@@ -211,7 +213,10 @@ export class GitHubInstallationTokens {
     if (options.exclusive === true) {
       // Before anything shared is touched: not the cached token, not the
       // request in flight, and what the server itself uses stays cached.
-      return waitUnlessAborted(this.issue(repository, requested, scope, false), options.signal);
+      return waitUnlessAborted(
+        this.issue(repository, requested, scope, false, options.authorizeRepository),
+        options.signal,
+      );
     }
     if (options.fresh === true) this.cache.delete(scope);
     const cached = this.cache.get(scope);
@@ -304,6 +309,7 @@ export class GitHubInstallationTokens {
    * @param scope - Cache key of the repository and permission set.
    * @param remember - Whether to keep the token in the cache; false for an
    *   exclusive token, which nobody else may receive.
+   * @param authorizeRepository - Optional canonical check for the credential handoff.
    * @returns The token.
    */
   private async issue(
@@ -311,6 +317,7 @@ export class GitHubInstallationTokens {
     permissions: GitHubPermissions,
     scope: string,
     remember: boolean,
+    authorizeRepository?: (repository: RepositoryRef) => void,
   ): Promise<InstallationToken> {
     const path = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
     let found: Awaited<ReturnType<GitHubHttp['request']>>;
@@ -341,10 +348,26 @@ export class GitHubInstallationTokens {
         `The GitHub App installation on ${repository.owner}/${repository.name} lacks the permission ${lacking}`,
       );
     }
+    const resolved = new URL(found.url).pathname;
+    const named = /\/repos\/([^/]+)\/([^/]+)\/installation$/.exec(resolved);
+    const byId = /\/repositories\/(\d+)\/installation$/.exec(resolved)?.[1];
+    const canonical =
+      named?.[1] !== undefined && named[2] !== undefined
+        ? { owner: decodeURIComponent(named[1]), name: decodeURIComponent(named[2]) }
+        : repository;
+    if (repository.id !== undefined && byId !== undefined && byId !== repository.id) {
+      throw new GitHostError('not_configured', 'The repository changed before credential issuance');
+    }
+    authorizeRepository?.(canonical);
     const created = await this.http.request({
       method: 'POST',
       path: `/app/installations/${installation.id}/access_tokens`,
-      body: { repositories: [repository.name], permissions },
+      body: {
+        ...(byId === undefined
+          ? { repositories: [canonical.name] }
+          : { repository_ids: [Number(byId)] }),
+        permissions,
+      },
       auth: this.appAuth(),
       // Creating a second token is harmless: the unused one expires.
       retryTransient: true,
@@ -355,7 +378,7 @@ export class GitHubInstallationTokens {
     // First of all, so nothing below can leak it through a log line or an error.
     this.registerSecret(answer.token, Number.isNaN(expiry) ? new Date(this.now()) : expiresAt);
 
-    const what = `repository ${repository.owner}/${repository.name}`;
+    const what = `repository ${canonical.owner}/${canonical.name}`;
     if (Number.isNaN(expiry) || expiry <= this.now()) {
       throw new GitHostError('server', `GitHub issued an already expired token for ${what}`);
     }
@@ -363,9 +386,11 @@ export class GitHubInstallationTokens {
     const sameRepository =
       only !== undefined &&
       others.length === 0 &&
-      only.name.toLowerCase() === repository.name.toLowerCase() &&
-      (only.full_name === undefined ||
-        only.full_name.toLowerCase() === `${repository.owner}/${repository.name}`.toLowerCase());
+      (byId === undefined
+        ? only.name.toLowerCase() === canonical.name.toLowerCase() &&
+          (only.full_name === undefined ||
+            only.full_name.toLowerCase() === `${canonical.owner}/${canonical.name}`.toLowerCase())
+        : String(only.id) === byId && only.full_name !== undefined);
     if (!sameRepository) {
       throw new GitHostError('server', `GitHub issued a token that is not limited to ${what}`);
     }
@@ -377,11 +402,13 @@ export class GitHubInstallationTokens {
     }
 
     const [owner, name] = only.full_name?.split('/') ?? [];
+    const resolvedRepository = { owner: owner ?? canonical.owner, name: name ?? only.name };
+    authorizeRepository?.(resolvedRepository);
     const token: InstallationToken = {
       token: answer.token,
       expiresAt,
       installationId: installation.id,
-      repository: { owner: owner ?? repository.owner, name: name ?? only.name },
+      repository: resolvedRepository,
       repositoryId: only.id,
       permissions,
       auth: {

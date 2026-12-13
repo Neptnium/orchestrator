@@ -1,3 +1,4 @@
+import { exactGrantPattern } from '@app/protocol';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sandboxTokenRevocationState, TERMINAL_SESSION_STATUSES } from '@app/protocol';
@@ -391,6 +392,7 @@ export class GitLabTokenRevocations implements SandboxTokenRevocations {
     await tx
       .updateTable('git_credential_issuances')
       .set({
+        canonical_repository: exactGrantPattern(credential.repository),
         provider_token_id: token.tokenId,
         provider_token_kind: token.kind,
         provider_project_id: token.projectId,
