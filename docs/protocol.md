@@ -1866,7 +1866,11 @@ refresh schedule. When an applicable cap is reached, new prompts get 429
 `budget_exhausted` with the scope, and new gateway requests get the same code
 in the vendor's error shape. New resource allocations at quota get 429
 `quota_exhausted` with the scope and resource. Existing resources are not
-stopped when an administrator lowers a quota.
+stopped when an administrator lowers a quota. A budget refusal skips an
+automatic prompt for pull request fixes, built-in reviews, review comment
+delivery or a waiting worker while still recording the checks, review effects or worker
+cursor. A later pull request sync can reconsider a fix when budget is
+available.
 
 A running direct turn can finish, and a gateway request admitted before the
 limit can finish streaming. Each subsequent gateway request is checked, even

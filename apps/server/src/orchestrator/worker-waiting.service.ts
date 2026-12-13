@@ -336,7 +336,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
       worker.orchestrator_initial_prompt_id !== null &&
       wait.event.type === 'session.failed' &&
       wait.event.payload.reason === 'protocol_error';
-    await this.commands.enqueue(tx, parent.sandbox_id, {
+    const result = await this.commands.tryEnqueuePrompt(tx, parent.sandbox_id, {
       kind: 'session.prompt',
       sessionId: parent.id,
       text: workerWaitingText(wait.reason, title, worker.id, {
@@ -351,7 +351,7 @@ export class WorkerWaitingService implements OnApplicationBootstrap, OnModuleDes
         notificationId,
       },
     });
-    return parent.sandbox_id;
+    return 'commandId' in result ? parent.sandbox_id : null;
   }
 
   /**

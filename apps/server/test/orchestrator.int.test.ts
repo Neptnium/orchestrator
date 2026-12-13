@@ -53,6 +53,7 @@ import { WorkerWaitingService } from '../src/orchestrator/worker-waiting.service
 import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
 import { SessionsService } from '../src/sessions/sessions.service.js';
 import type { RunningServer } from '../src/server.js';
+import { exhaustProjectBudget } from './budget-fixtures.js';
 import {
   ApiClient,
   createTestDatabase,
@@ -1917,6 +1918,38 @@ describe('in the timelines', () => {
 });
 
 describe('a worker waits', () => {
+  it('advances the worker cursor when the usage budget blocks its waiting prompt', async () => {
+    const { project, lead } = await startOrchestrator();
+    const worker = await spawn(lead);
+    const attached = await startWorker(worker);
+    const first = await attached.nextPrompt();
+    await settled();
+    const clear = await exhaustProjectBudget(api, db, project.id);
+    try {
+      await attached.emit(
+        userMessage(first),
+        turnStarted('t1', first.commandId),
+        permissionRequested('t1', 'r1'),
+      );
+      await server.app.get(WorkerWaitingService).sweep();
+      await settled();
+      const cursor = await db
+        .selectFrom('orchestrator_worker_cursors')
+        .select('checked_seq')
+        .where('worker_session_id', '=', worker.sessionId)
+        .executeTakeFirstOrThrow();
+      expect(cursor.checked_seq).toBe(attached.lastSeq);
+      expect(await notices(lead.sessionId)).toEqual([]);
+
+      await clear();
+      await server.app.get(WorkerWaitingService).sweep();
+      await settled();
+      expect(await notices(lead.sessionId)).toEqual([]);
+    } finally {
+      await clear();
+    }
+  });
+
   it('links one owner permission notification and push across restart, including replay', async () => {
     const subscription = await subscribeToTestPush(api);
     try {

@@ -206,6 +206,41 @@ export async function monthlyBudgetUsage(
   return result.rows;
 }
 
+/** A prompt or request cannot start because an applicable monthly limit was reached. */
+export interface BudgetRefusal {
+  code: 'budget_exhausted';
+  scope: BudgetScope;
+}
+
+/**
+ * Reads the current limit under the lock that serializes admission and accounting.
+ * @param tx - Admission transaction.
+ * @param subject - Persisted payer and tenant.
+ * @returns The refusal, or null when the subject has budget available.
+ */
+export async function findBudgetRefusal(
+  tx: Tx,
+  subject: BudgetSubject,
+): Promise<BudgetRefusal | null> {
+  if (subject.organizationId === null) return null;
+  await lockBudget(tx, subject.organizationId);
+  const exhausted = (await monthlyBudgetUsage(tx, subject.organizationId, subject)).find(
+    ({ hard }) => hard,
+  );
+  return exhausted === undefined ? null : { code: 'budget_exhausted', scope: exhausted.scope };
+}
+
+/**
+ * Builds the HTTP response for a monthly budget refusal.
+ * @param refusal - The reached budget.
+ * @returns The 429 response to throw.
+ */
+export function budgetRefusalError(refusal: BudgetRefusal) {
+  return apiError(429, `The ${refusal.scope} monthly usage budget has been reached`, {
+    ...refusal,
+  });
+}
+
 /**
  * Checks the current month immediately before admitting a prompt or gateway request.
  * @param tx - Admission transaction.
@@ -213,17 +248,8 @@ export async function monthlyBudgetUsage(
  * @throws HttpException when a monthly limit was reached.
  */
 export async function checkBudget(tx: Tx, subject: BudgetSubject): Promise<void> {
-  if (subject.organizationId === null) return;
-  await lockBudget(tx, subject.organizationId);
-  const exhausted = (await monthlyBudgetUsage(tx, subject.organizationId, subject)).find(
-    ({ hard }) => hard,
-  );
-  if (exhausted !== undefined) {
-    throw apiError(429, `The ${exhausted.scope} monthly usage budget has been reached`, {
-      code: 'budget_exhausted',
-      scope: exhausted.scope,
-    });
-  }
+  const refusal = await findBudgetRefusal(tx, subject);
+  if (refusal !== null) throw budgetRefusalError(refusal);
 }
 
 /**
