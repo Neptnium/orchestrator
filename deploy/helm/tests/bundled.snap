@@ -183,6 +183,8 @@ spec:
               value: "chart-4e3a289c"
             - name: ORCH_SANDBOX_PROVIDER
               value: kubernetes
+            - name: ORCH_SANDBOX_PROFILE
+              value: "standard"
             - name: ORCH_KUBERNETES_NAMESPACE
               value: "chart-sandboxes"
             - name: ORCH_KUBERNETES_SERVER_NAMESPACE

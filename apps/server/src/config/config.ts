@@ -11,6 +11,8 @@ import {
   type EgressRule,
   MAX_ARTIFACT_BYTES,
   type ModelGatewayApi,
+  SandboxProfileSchema,
+  type SandboxProfile,
   SandboxRegistrySchema,
 } from '@app/protocol';
 import { z } from 'zod';
@@ -173,11 +175,14 @@ const ConfigSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9_.-]*$/)
     .default('default'),
   ORCH_SANDBOX_PROVIDER: z.enum(['docker', 'kubernetes']).default('docker'),
+  ORCH_SANDBOX_PROFILE: SandboxProfileSchema.default('standard'),
   ORCH_KUBERNETES_NAMESPACE: kubernetesNamespace.default('default'),
   ORCH_KUBERNETES_KUBECONFIG: optional(z.string().trim().min(1)),
   ORCH_KUBERNETES_SERVER_NAMESPACE: optional(kubernetesNamespace),
   ORCH_KUBERNETES_SERVER_PORT: optional(z.coerce.number().int().min(1).max(65535)),
   ORCH_KUBERNETES_VOLUME_QUOTA_ENFORCED: bool.default(false),
+  ORCH_KUBERNETES_USER_NAMESPACES: bool.default(false),
+  ORCH_KUBERNETES_POD_PIDS_LIMIT: optional(z.coerce.number().int().positive()),
   ORCH_KUBERNETES_VOLUME_MIB: z.coerce.number().int().min(1).default(10240),
   ORCH_KUBERNETES_STORAGE_CLASS: optional(z.string().trim().min(1)),
   ORCH_KUBERNETES_EGRESS_CIDRS: kubernetesCidrs,
@@ -490,6 +495,8 @@ export interface AppConfig {
   sandbox: {
     idleStopMinutes: number;
     provider: 'docker' | 'kubernetes';
+    /** Default isolation for newly created sandboxes. Policy can require hardened. */
+    profile: SandboxProfile;
     /** Kubernetes API, storage and sandbox network settings. */
     kubernetes: KubernetesSandboxConfig;
     dockerHost: string;
@@ -712,6 +719,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     if (c.ORCH_SANDBOX_CPUS < 0.001) {
       throw new Error('Invalid configuration: ORCH_SANDBOX_CPUS must be at least one millicpu');
     }
+    if (
+      c.ORCH_SANDBOX_PROFILE === 'hardened' &&
+      (c.ORCH_KUBERNETES_POD_PIDS_LIMIT === undefined ||
+        c.ORCH_KUBERNETES_POD_PIDS_LIMIT > c.ORCH_SANDBOX_PIDS_LIMIT)
+    ) {
+      throw new Error(
+        'Invalid configuration: hardened Kubernetes sandboxes require ORCH_KUBERNETES_POD_PIDS_LIMIT to declare a kubelet podPidsLimit no greater than ORCH_SANDBOX_PIDS_LIMIT',
+      );
+    }
   }
   if ((c.ORCH_ADMIN_EMAIL === undefined) !== (c.ORCH_ADMIN_PASSWORD === undefined)) {
     const missing = c.ORCH_ADMIN_EMAIL === undefined ? 'ORCH_ADMIN_EMAIL' : 'ORCH_ADMIN_PASSWORD';
@@ -800,6 +816,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     sandbox: {
       idleStopMinutes: c.ORCH_SANDBOX_IDLE_STOP_MINUTES,
       provider: c.ORCH_SANDBOX_PROVIDER,
+      profile: c.ORCH_SANDBOX_PROFILE,
       kubernetes: {
         namespace: c.ORCH_KUBERNETES_NAMESPACE,
         kubeconfigPath: c.ORCH_KUBERNETES_KUBECONFIG,
@@ -808,6 +825,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
         serverPort: c.ORCH_KUBERNETES_SERVER_PORT ?? runnerPort,
         volumeMiB: c.ORCH_KUBERNETES_VOLUME_MIB,
         volumeQuotaEnforced: c.ORCH_KUBERNETES_VOLUME_QUOTA_ENFORCED,
+        userNamespaces: c.ORCH_KUBERNETES_USER_NAMESPACES,
+        podPidsLimit: c.ORCH_KUBERNETES_POD_PIDS_LIMIT,
         storageClass: c.ORCH_KUBERNETES_STORAGE_CLASS,
         egressCidrs: c.ORCH_KUBERNETES_EGRESS_CIDRS,
       },

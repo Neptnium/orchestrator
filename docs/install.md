@@ -15,6 +15,12 @@ cd orch-release
 bash scripts/install.sh --version "$version"
 ```
 
+Add `--sandbox-profile hardened` to choose hardened sandboxes on first
+install. To change the profile afterwards, set `ORCH_SANDBOX_PROFILE` in
+`deploy/compose/.env` and run the installer again. See
+[isolation profiles](docker.md#isolation-profiles) and the
+[rootless and user namespace setup](docker.md#linux-daemon-isolation).
+
 The installer pulls the tagged images from GHCR, waits for readiness, and
 prints the app URL (normally `http://localhost:8080`). A fresh release bundle
 defaults to its own version if `--version` is omitted. Enable the agents
@@ -177,6 +183,11 @@ For an external database, leave `postgresql.enabled` false and supply its URL
 using the same `database.existingSecret` reference.
 
 ### Kubernetes sandboxes
+
+Set `sandbox.profile=hardened` and `sandbox.podPidsLimit` to the kubelet's
+configured limit (at most 512 with the default server settings) to enable
+hardened sandboxes. Set `sandbox.userNamespaces=true` on clusters whose
+nodes, runtime and storage support pod user namespaces.
 
 Enable the Kubernetes provider for session provisioning. The chart deploys
 the API and web UI with `sandbox.enabled` off by default.

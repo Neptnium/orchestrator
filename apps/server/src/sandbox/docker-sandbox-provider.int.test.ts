@@ -15,6 +15,7 @@
  * socket's group on Linux, 0 elsewhere — Docker Desktop's socket is root:root).
  */
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { statSync } from 'node:fs';
 import Docker from 'dockerode';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -30,6 +31,7 @@ import { SOCKET_PROXY_BASE_FLAGS, SOCKET_PROXY_IMAGE } from './socket-proxy-flag
 
 const SKIP = process.env.ORCH_SKIP_DOCKER_TESTS === '1';
 const IMAGE = 'node:24.24.0-bookworm-slim';
+const SANDBOX_IMAGE = process.env.ORCH_TEST_SANDBOX_IMAGE ?? 'orch-sandbox:local';
 const TEST_LABEL = { 'orch.managed': 'test' };
 const DOCKER_HOST = process.env.ORCH_TEST_DOCKER_HOST ?? 'unix:///var/run/docker.sock';
 const SOCKET_SOURCE = process.env.ORCH_TEST_DOCKER_SOCKET_SOURCE ?? '/var/run/docker.sock';
@@ -409,6 +411,49 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
     expect(info.Image).toBe((await docker.getImage(IMAGE).inspect()).Id);
   });
 
+  it('runs hardened without sudo escalation or capabilities', async () => {
+    const sandboxId = randomUUID();
+    const handle = await provider.create({
+      sandboxId,
+      image: SANDBOX_IMAGE,
+      profile: 'hardened',
+      env: {
+        ORCH_SANDBOX_ID: sandboxId,
+        ORCH_RUNNER_TOKEN: 'synthetic-hardened-test-token',
+        ORCH_SERVER_URL: 'ws://127.0.0.1:1',
+      },
+      resources: { cpus: 0.5, memoryBytes: 256 * MiB, pidsLimit: 128 },
+    });
+    try {
+      await provider.start(sandboxId);
+      const container = docker.getContainer(handle.providerRef);
+      expect((await container.inspect()).Config.Labels).toMatchObject({ 'orch.managed': 'true' });
+      // This is the test's direct daemon connection. The server and socket proxy cannot exec.
+      const check = await container.exec({
+        AttachStdout: true,
+        Cmd: [
+          'sh',
+          '-ec',
+          `command -v sudo
+          if sudo -n true; then exit 1; fi
+          test "$(awk '/^CapEff:/ {print $2}' /proc/self/status)" = 0000000000000000
+          test "$(awk '/^CapBnd:/ {print $2}' /proc/self/status)" = 0000000000000000
+          test "$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" = 1
+          test "$(awk '/^Seccomp:/ {print $2}' /proc/self/status)" = 2
+          test -w "$HOME"
+          test -w /data`,
+        ],
+      });
+      const output = await check.start({ hijack: true, stdin: false });
+      const ended = once(output, 'end');
+      output.resume();
+      await ended;
+      expect((await check.inspect()).ExitCode).toBe(0);
+    } finally {
+      await provider.remove(sandboxId, { removeVolume: true });
+    }
+  });
+
   it('refuses to touch a sandbox of another installation', async () => {
     const s = spec();
     await provider.create(s);
@@ -481,6 +526,7 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
       for (;;) {
         try {
           await proxied.ping();
+          await proxied.checkPrerequisites('standard');
           break;
         } catch (error) {
           if (Date.now() > deadline) throw error;
@@ -549,7 +595,7 @@ describe.skipIf(SKIP)('DockerSandboxProvider (Docker)', () => {
         ['GET', '/networks'],
         ['POST', '/networks/create'],
         ['GET', '/events'],
-        ['GET', '/info'],
+        ['POST', '/info'],
         ['POST', '/containers/prune'],
         ['POST', '/volumes/prune'],
         ['POST', '/session'],

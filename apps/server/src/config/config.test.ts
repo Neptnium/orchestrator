@@ -19,6 +19,7 @@ describe('config', () => {
     const config = loadConfig(base);
     expect(config.listenPort).toBe(3000);
     expect(config.sandbox.provider).toBe('docker');
+    expect(config.sandbox.profile).toBe('standard');
     expect(config.sandbox.runnerServerUrl).toBe('wss://server:3443');
     expect(config.sandbox.runnerTls).toEqual({ port: 3443, required: true, externalCa: null });
     expect(config.admin?.email).toBe('admin@example.com');
@@ -50,6 +51,28 @@ describe('config', () => {
       storageClass: 'sandbox-storage',
       volumeMiB: 4096,
     });
+  });
+
+  it('requires a kubelet PID limit within the configured sandbox ceiling for hardened', () => {
+    const hardened = {
+      ...base,
+      ORCH_SANDBOX_PROVIDER: 'kubernetes',
+      ORCH_SANDBOX_PROFILE: 'hardened',
+      ORCH_KUBERNETES_USER_NAMESPACES: 'true',
+    };
+    expect(() => loadConfig(hardened)).toThrow('ORCH_KUBERNETES_POD_PIDS_LIMIT');
+    expect(() => loadConfig({ ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '513' })).toThrow(
+      'ORCH_KUBERNETES_POD_PIDS_LIMIT',
+    );
+    expect(
+      loadConfig({ ...hardened, ORCH_KUBERNETES_POD_PIDS_LIMIT: '512' }).sandbox,
+    ).toMatchObject({
+      profile: 'hardened',
+      kubernetes: { userNamespaces: true, podPidsLimit: 512 },
+    });
+    expect(() => loadConfig({ ...base, ORCH_SANDBOX_PROFILE: 'invalid' })).toThrow(
+      'ORCH_SANDBOX_PROFILE',
+    );
   });
 
   it('provisions a secure endpoint even when compatibility accepts plaintext runners', () => {

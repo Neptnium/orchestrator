@@ -1,4 +1,20 @@
-import type { SandboxRegistryCredential } from '@app/protocol';
+import type { SandboxProfile, SandboxRegistryCredential } from '@app/protocol';
+
+/** UID and primary GID of the agent in the official sandbox images. */
+export const SANDBOX_AGENT_ID = 1001;
+
+/** Bounding-set exceptions for sudo and package installation in standard sandboxes. */
+export const STANDARD_SANDBOX_CAPABILITIES = [
+  'CHOWN',
+  'DAC_OVERRIDE',
+  'FOWNER',
+  'FSETID',
+  'SETGID',
+  'SETUID',
+] as const;
+
+/** Size of a hardened sandbox's temporary filesystem, charged to its memory budget. */
+export const HARDENED_TMP_MIB = 256;
 
 /**
  * Injection token of the configured {@link SandboxProvider}.
@@ -28,6 +44,8 @@ export interface SandboxSpec {
   env: Record<string, string>;
   /** Resource limits. */
   resources: SandboxResources;
+  /** Isolation profile. Omitted by callers that use standard isolation. */
+  profile?: SandboxProfile;
   /**
    * True to create the sandbox without a route out (`restricted` egress
    * mode): it reaches the server and the egress proxy only. Absent or false:
@@ -185,6 +203,9 @@ export async function createSandbox(
 export interface SandboxProvider {
   /** Provider name stored in `sandboxes.provider`, for example `docker`. */
   readonly name: string;
+
+  /** Checks the runtime's isolation and resource prerequisites before starting the server. */
+  checkPrerequisites?(profile: SandboxProfile): Promise<void>;
 
   /**
    * Checks a locally inspectable runner image and returns its immutable reference.

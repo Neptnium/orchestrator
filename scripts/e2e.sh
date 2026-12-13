@@ -31,7 +31,10 @@ BACKUP_TEMP=''
 # deployment settings inherited from the shell before supplying test settings.
 # The Docker socket's group is a host setting shared by deployments and tests.
 while IFS= read -r name; do
-  [[ "$name" == ORCH_DOCKER_GID ]] || unset "$name"
+  case "$name" in
+    ORCH_DOCKER_GID|ORCH_DOCKER_SOCKET_SOURCE|ORCH_DOCKER_SOCKET_USER|ORCH_DOCKER_SOCKET_USERNS_MODE) ;;
+    *) unset "$name" ;;
+  esac
 done < <(compgen -e ORCH_; compgen -e COMPOSE_)
 export ORCH_APP_SLUG="$PROJECT"
 export ORCH_SANDBOX_IMAGE_PREFIX="$PROJECT"
@@ -41,6 +44,7 @@ export ORCH_ADMIN_EMAIL=admin@example.com
 export ORCH_ADMIN_PASSWORD=e2e-password-123
 export ORCH_POSTGRES_PASSWORD=e2e-postgres
 export ORCH_SANDBOX_MEMORY_MB=1024
+export ORCH_SANDBOX_PROFILE="${E2E_SANDBOX_PROFILE:-standard}"
 export ORCH_FAKE_SPEED="${E2E_FAKE_SPEED:-1}"
 export ORCH_RUNNER_TLS_MODE=required
 export ORCH_SECRETS_FILE=/dev/null

@@ -90,13 +90,19 @@ services:
     image: wollomatic/socket-proxy:1.14.0
     labels: *orch-labels
     restart: unless-stopped
-    user: '65534:${ORCH_DOCKER_GID:-0}'
+    user: '${ORCH_DOCKER_SOCKET_USER:-65534:${ORCH_DOCKER_GID:-0}}'
+    userns_mode: '${ORCH_DOCKER_SOCKET_USERNS_MODE:-}'
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges]
     mem_limit: 64M
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - type: bind
+        source: ${ORCH_DOCKER_SOCKET_SOURCE:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
     networks: [docker-api]
     healthcheck:
       test: ['CMD', './healthcheck']
@@ -114,6 +120,7 @@ services:
       - '-allowhealthcheck'
       - '-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied'
       - '-allowGET=(/v1\.[0-9]+)?/(_ping|version)'
+      - '-allowGET=(/v1\.[0-9]+)?/info'
       - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
       - '-allowHEAD=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/archive'
       - '-allowGET=(/v1\.[0-9]+)?/images/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*/json'
@@ -221,6 +228,7 @@ services:
       ORCH_INSTANCE_ID: ${ORCH_INSTANCE_ID:-${ORCH_APP_SLUG:-orchestrator}}
       ORCH_DOCKER_HOST: tcp://socket-proxy:2375
       ORCH_SANDBOX_NETWORK: &sandbox-network ${ORCH_SANDBOX_NETWORK:-${ORCH_APP_SLUG:-orchestrator}-sandboxes}
+      ORCH_SANDBOX_PROFILE: ${ORCH_SANDBOX_PROFILE:-standard}
       ORCH_SANDBOX_IMAGE: *sandbox-image
       ORCH_SANDBOX_AGENTS_IMAGE: *agents-image
       ORCH_SANDBOX_ALLOWED_REGISTRIES: ${ORCH_SANDBOX_ALLOWED_REGISTRIES:-}

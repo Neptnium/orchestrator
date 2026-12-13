@@ -29,6 +29,8 @@ import { RunnerTls } from '../runner-tls/runner-tls.service.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { AgentLoginRow } from '../db/schema.js';
 import { SealedValueError } from '../environment/environment-cipher.js';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { sandboxProfileFor } from '../organizations/policy-checks.js';
 import {
   createSandbox,
   SANDBOX_PROVIDER,
@@ -107,6 +109,7 @@ export class AgentLoginsService {
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(CommandsService) private readonly commands: CommandsService,
   ) {
@@ -795,11 +798,13 @@ export class AgentLoginsService {
         for (const { id } of superseded) await this.cleanupSandbox(tx, id, false);
         // A container a crashed attempt left behind has another token.
         await this.provider.remove(loginId, { removeVolume: false });
+        const policies = await this.policies.layers(tx, null, true);
         await createSandbox(
           this.provider,
           {
             sandboxId: loginId,
             image: this.config.sandbox.agentsImage,
+            profile: sandboxProfileFor(policies, this.config.sandbox.profile),
             env: {
               ...this.config.sandbox.runnerEnv,
               ...this.runnerTls.environment(),

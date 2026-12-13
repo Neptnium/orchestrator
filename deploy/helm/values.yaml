@@ -29,6 +29,11 @@ postgresql:
 sandbox:
   # Enable only with a server image containing the Kubernetes SandboxProvider.
   enabled: false
+  profile: standard
+  # Enable only when the cluster's runtime and storage support pod user namespaces.
+  userNamespaces: false
+  # Set to the kubelet podPidsLimit on sandbox nodes when using hardened.
+  podPidsLimit: null
   # Override the release's sandbox images. Set image when using the source chart.
   image: ''
   agentsImage: ''

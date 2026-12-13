@@ -19,12 +19,15 @@ import {
   type V1Pod,
   type V1PersistentVolumeClaim,
 } from '@kubernetes/client-node';
-import type {
-  ListedSandbox,
-  SandboxHandle,
-  SandboxProvider,
-  SandboxSpec,
-  SandboxState,
+import {
+  HARDENED_TMP_MIB,
+  SANDBOX_AGENT_ID,
+  STANDARD_SANDBOX_CAPABILITIES,
+  type ListedSandbox,
+  type SandboxHandle,
+  type SandboxProvider,
+  type SandboxSpec,
+  type SandboxState,
 } from './sandbox-provider.js';
 import {
   LABEL_INSTANCE,
@@ -51,6 +54,10 @@ export interface KubernetesSandboxConfig {
   volumeMiB: number;
   /** Whether the storage provisioner guarantees the requested claim quota. */
   volumeQuotaEnforced?: boolean;
+  /** Request a pod user namespace on clusters with runtime and storage support. */
+  userNamespaces?: boolean;
+  /** Actual kubelet podPidsLimit on every node eligible to run a sandbox. */
+  podPidsLimit?: number | undefined;
   /** StorageClass to request. If absent, the cluster chooses its default class. */
   storageClass: string | undefined;
   /** Optional CIDR destinations for additional TCP egress from sandboxes. */
@@ -154,6 +161,17 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     if (spec.restrictedEgress === true) {
       // Fail closed: no egress proxy or isolated network exists here yet.
       throw new KubernetesSandboxError('create', sandboxId, RESTRICTED_EGRESS_UNSUPPORTED);
+    }
+    if (
+      spec.profile === 'hardened' &&
+      (this.config.podPidsLimit === undefined ||
+        this.config.podPidsLimit > spec.resources.pidsLimit)
+    ) {
+      throw new KubernetesSandboxError(
+        'create',
+        sandboxId,
+        `hardened sandboxes require ORCH_KUBERNETES_POD_PIDS_LIMIT to declare a kubelet podPidsLimit of at most ${String(spec.resources.pidsLimit)}`,
+      );
     }
     const diskBytes = spec.resources.diskBytes;
     if (diskBytes !== undefined && this.config.volumeQuotaEnforced !== true) {
@@ -512,6 +530,8 @@ export class KubernetesSandboxProvider implements SandboxProvider {
     labels: Record<string, string>,
     agentHomeClaim: string | undefined,
   ): V1Pod {
+    const hardened = spec.profile === 'hardened';
+    const env = hardened ? { ...spec.env, HOME: '/tmp' } : spec.env;
     const resources = {
       cpu: `${String(Math.round(spec.resources.cpus * 1000))}m`,
       memory: String(spec.resources.memoryBytes),
@@ -530,7 +550,14 @@ export class KubernetesSandboxProvider implements SandboxProvider {
         // The Pod sandbox's init process reaps orphaned tool processes.
         shareProcessNamespace: true,
         schedulingGates: [{ name: START_GATE }],
-        securityContext: { fsGroup: 1001, fsGroupChangePolicy: 'OnRootMismatch' },
+        ...(this.config.userNamespaces === true ? { hostUsers: false } : {}),
+        securityContext: {
+          runAsNonRoot: true,
+          runAsUser: SANDBOX_AGENT_ID,
+          runAsGroup: SANDBOX_AGENT_ID,
+          fsGroup: SANDBOX_AGENT_ID,
+          fsGroupChangePolicy: 'OnRootMismatch',
+        },
         volumes: [
           { name: DATA_VOLUME, persistentVolumeClaim: { claimName } },
           ...(agentHomeClaim === undefined
@@ -541,6 +568,9 @@ export class KubernetesSandboxProvider implements SandboxProvider {
                   persistentVolumeClaim: { claimName: agentHomeClaim },
                 },
               ]),
+          ...(hardened
+            ? [{ name: 'tmp', emptyDir: { medium: 'Memory', sizeLimit: `${HARDENED_TMP_MIB}Mi` } }]
+            : []),
         ],
         containers: [
           {
@@ -549,11 +579,15 @@ export class KubernetesSandboxProvider implements SandboxProvider {
             args: spec.command?.map(literal),
             // A new PVC hides the image's /data/workspace. The runner creates it.
             workingDir: SANDBOX_DATA_DIR,
-            env: Object.entries(spec.env).map(([name, value]) => ({ name, value: literal(value) })),
+            env: Object.entries(env).map(([name, value]) => ({ name, value: literal(value) })),
             resources: { requests: resources, limits: resources },
             securityContext: {
               privileged: false,
-              capabilities: { drop: ['NET_RAW'] },
+              capabilities: hardened
+                ? { drop: ['ALL'] }
+                : { drop: ['ALL'], add: [...STANDARD_SANDBOX_CAPABILITIES] },
+              allowPrivilegeEscalation: !hardened,
+              readOnlyRootFilesystem: hardened,
               seccompProfile: { type: 'RuntimeDefault' },
             },
             volumeMounts: [
@@ -567,6 +601,7 @@ export class KubernetesSandboxProvider implements SandboxProvider {
                       ...(spec.agentHome?.readOnly === true ? { readOnly: true } : {}),
                     },
                   ]),
+              ...(hardened ? [{ name: 'tmp', mountPath: '/tmp' }] : []),
             ],
           },
         ],
@@ -665,6 +700,20 @@ export class KubernetesSandboxProvider implements SandboxProvider {
   private assertAttempt(pod: V1Pod | null, spec: SandboxSpec) {
     if (pod === null) return;
     this.assertActive('create', spec.sandboxId, pod);
+    if (this.config.userNamespaces === true && pod.spec?.hostUsers !== false) {
+      throw new KubernetesSandboxError(
+        'create',
+        spec.sandboxId,
+        'pod user namespaces are unavailable',
+      );
+    }
+    if (
+      spec.profile === 'hardened' &&
+      pod.spec?.containers.find(({ name }) => name === RUNNER)?.securityContext
+        ?.readOnlyRootFilesystem !== true
+    ) {
+      throw new KubernetesSandboxError('create', spec.sandboxId, 'pod is not hardened');
+    }
     const expected = spec.env[RUNNER_TOKEN_ENV];
     if (expected !== undefined && runnerToken(pod) !== literal(expected)) {
       throw new KubernetesSandboxError(

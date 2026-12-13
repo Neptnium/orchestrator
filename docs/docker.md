@@ -54,8 +54,7 @@ Container settings:
   the limit and the server sees `oomKilled`), `NanoCpus` = `cpus × 10⁹`,
   `PidsLimit`;
 - `Init: true` (tini reaps zombies left by agents and forwards SIGTERM);
-- `CapDrop: ['NET_RAW']`: even sandbox root lacks raw and packet sockets.
-  Existing containers need to be recreated for this setting to take effect;
+- all capabilities dropped, with the exceptions below for `standard`;
 - no restart policy: the server detects exits and OOM kills and records them;
 - json-file logs capped at 3 × 10 MB;
 - not privileged, no published ports, no host mounts.
@@ -86,6 +85,171 @@ For custom images, the server pulls an allowlisted reference or builds a
 repository context. Registry auth is sent in the Docker `X-Registry-Auth`
 header. Build requests contain the context without runtime credentials. See
 [Project sandbox images](sandbox-images.md).
+
+### Isolation profiles
+
+Set `ORCH_SANDBOX_PROFILE=standard` or `hardened` for newly created sandboxes.
+The installer accepts `--sandbox-profile hardened` and Helm uses
+`sandbox.profile=hardened`. The instance policy or an organization's policy
+can require hardened sandboxes for its scope. A stricter policy takes
+effect when compute is created, including when a sleeping sandbox wakes on
+its existing volume. Recreate running sandboxes to apply a profile change.
+
+`standard` is the default (SEC-01). The agent starts as UID 1001 and retains
+passwordless sudo for interactive package installation. Docker and Kubernetes
+drop `ALL` capabilities and restore only the capabilities the package
+installation path uses after sudo:
+
+| Capability     | Reason                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `SETUID`       | Lets sudo select the target UID and apt switch to its unprivileged download user.      |
+| `SETGID`       | Lets sudo and apt set the corresponding groups.                                        |
+| `CHOWN`        | Lets package tools restore packaged ownership and initialize service directories.      |
+| `DAC_OVERRIDE` | Lets package tools replace protected files and access state owned by service accounts. |
+| `FOWNER`       | Lets package tools update metadata and permissions of files owned by other users.      |
+| `FSETID`       | Preserves set-ID bits when installing packages and restoring their file modes.         |
+
+Other operations that require elevated kernel privileges may fail. For
+example, sudo may report that it could not send a kernel audit message
+while still running its command. Chromium uses no added capabilities in
+either profile. The official images start it with `--no-sandbox` and
+`--disable-dev-shm-usage`, so the container or pod provides its isolation.
+
+`hardened` keeps the effective and bounding capability sets empty and
+prevents privilege elevation with Docker's `no-new-privileges` or Kubernetes
+`allowPrivilegeEscalation: false`. Sudo can remain installed in the image
+but fails to elevate. The root filesystem is read-only. `/data` and any
+attached credential volume stay writable. A memory-backed `/tmp` holds
+scratch files and is the writable `HOME` for CLI settings and caches. Its
+256 MiB maximum counts toward the sandbox memory budget. Contents of the
+image's `/home/agent` are still readable at that path. Install packages in the
+[project's custom image](sandbox-images.md) before starting a session.
+Docker uses its built-in seccomp profile and the configured PID limit.
+Kubernetes uses `RuntimeDefault` seccomp and requires the operator to set
+`podPidsLimit` on all eligible kubelets. Declare that actual limit with
+`ORCH_KUBERNETES_POD_PIDS_LIMIT` or Helm's `sandbox.podPidsLimit`. It must be
+at most `ORCH_SANDBOX_PIDS_LIMIT` (512 by default). The declaration does not
+change the kubelet configuration.
+
+Kubernetes sets `runAsNonRoot` and UID/GID 1001 in both profiles. On clusters
+with pod user namespaces, set `ORCH_KUBERNETES_USER_NAMESPACES=true` or
+`sandbox.userNamespaces=true` to request `hostUsers: false` for both. Check
+node, CRI and filesystem support for user namespaces and idmapped mounts
+before enabling this on sandbox nodes.
+[Kubernetes user namespaces](https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/)
+and [PID limits](https://kubernetes.io/docs/concepts/policy/pid-limiting/)
+describe the cluster prerequisites. gVisor and Kata Containers are runtime
+options for operators seeking a different isolation boundary.
+
+### Linux daemon isolation
+
+The server checks Docker's capabilities at startup through the socket
+proxy. For rootless Docker, use cgroup v2 with the systemd driver. Delegate
+the `cpu`, `memory` and `pids` controllers to the daemon user's systemd
+service. Startup reports an error if Docker cannot enforce CPU, memory
+(including swap control), or PID limits. For hardened sandboxes Docker
+also needs kernel support for seccomp. Use host ports above 1023 for the app,
+preview and optional load balancer with rootless Docker. The defaults are
+8080, 3001 and 8081.
+[Docker rootless prerequisites](https://docs.docker.com/engine/security/rootless/tips/).
+
+The installer detects the selected local Linux Docker socket on a fresh
+install. For direct Compose use, or a switch on an existing installation,
+set the following in `deploy/compose/.env` or export them in the shell that
+runs Compose:
+
+- **Rootless**. Set `ORCH_DOCKER_SOCKET_SOURCE` to the rootless context's Unix
+  socket, normally `$XDG_RUNTIME_DIR/docker.sock`. Set
+  `ORCH_DOCKER_SOCKET_USER=0:0`. Container UID 0 maps to the unprivileged
+  daemon user that owns the socket. The proxy drops all capabilities.
+- **Daemon with `userns-remap`**. Set `ORCH_DOCKER_SOCKET_USERNS_MODE=host`
+  for the socket proxy. Set `ORCH_DOCKER_GID` to the daemon socket's host
+  group. The proxy alone needs the host mapping to open the Unix socket.
+  Sandboxes and the other services inherit the daemon's remap setting.
+  [Docker user namespace remapping](https://docs.docker.com/engine/security/userns-remap/).
+
+Compose mounts the socket read-only and refuses to create a missing source
+path. It uses daemon-managed volumes for PostgreSQL, blobs, workspaces and
+agent homes. Sandbox volumes inherit UID/GID 1001 from the image when Docker
+first mounts them. When moving a deployment between daemon modes, back up
+and restore its data into volumes created by the target daemon. For the
+optional backup and restore bind mounts, grant the container's mapped UID
+access to the archive directory. With a default contiguous `userns-remap`
+range, the first subordinate UID and GID correspond to container UID/GID 0.
+
+#### Manual Linux verification
+
+Use a separate test daemon and a source checkout with the fake driver. For
+rootless Docker, select the local rootless context and prepare its socket
+and cgroup delegation:
+
+```bash
+export DOCKER_CONTEXT=rootless
+export ORCH_DOCKER_SOCKET_SOURCE="$(docker context inspect rootless --format '{{(index .Endpoints "docker").Host}}' | sed 's|^unix://||')"
+export ORCH_DOCKER_SOCKET_USER=0:0
+test -S "$ORCH_DOCKER_SOCKET_SOURCE"
+cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+docker info --format '{{.CgroupVersion}} {{.CgroupDriver}} {{json .SecurityOptions}}'
+```
+
+Expect `cpu memory pids` among the available controllers and a `2 systemd`
+daemon reporting `name=rootless`. If controllers are missing, configure
+`Delegate=cpu memory pids` in a `[Service]` drop-in for `user@.service`,
+reload systemd and start a fresh user session and daemon before repeating
+the checks.
+
+On a separate rootful Linux daemon configured with `"userns-remap": "default"`,
+select its local context and use the proxy exception instead:
+
+```bash
+export DOCKER_CONTEXT=default
+unset DOCKER_HOST ORCH_DOCKER_SOCKET_USER
+export ORCH_DOCKER_SOCKET_SOURCE=/var/run/docker.sock
+export ORCH_DOCKER_SOCKET_USERNS_MODE=host
+export ORCH_DOCKER_GID="$(stat -Lc '%g' "$ORCH_DOCKER_SOCKET_SOURCE")"
+docker info --format '{{json .SecurityOptions}}'
+```
+
+Expect `name=userns`. For each daemon, bring up a new stack and open
+`http://127.0.0.1:18080`. Complete first-run setup, start a fake-driver
+session with a public repository and send a prompt. Check the repository
+clones and the turn completes. These commands create and remove a labelled
+test installation:
+
+```bash
+export ORCH_APP_SLUG=orch-w19-linux
+export ORCH_SANDBOX_IMAGE_PREFIX="$ORCH_APP_SLUG"
+export ORCH_HTTP_PORT=18080 ORCH_PREVIEW_PORT=18083 ORCH_SECRETS_FILE=/dev/null
+export ORCH_SANDBOX_PROFILE=hardened
+compose() { docker compose --env-file /dev/null -f deploy/compose/docker-compose.yml "$@"; }
+compose up --build --wait
+compose logs server
+# After the fake turn completes:
+sandbox="$(docker ps -q --filter "label=orch.instance=$ORCH_APP_SLUG" --filter label=orch.role=sandbox)"
+docker exec "$sandbox" sh -ec '
+  id
+  cat /proc/self/uid_map
+  grep -E "^(CapEff|CapBnd|NoNewPrivs|Seccomp):" /proc/self/status
+  cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max
+  test -w /data && test -w /tmp
+  if sudo -n true; then exit 1; fi
+'
+compose down --volumes --rmi local
+```
+
+Expect a remapped UID, zero capabilities, `NoNewPrivs: 1`, `Seccomp: 2`,
+and finite CPU, memory and PID limits. Repeat with
+`ORCH_SANDBOX_PROFILE=standard` and use `docker exec "$sandbox" sudo -n id`
+to verify sudo runs as container root. On a disposable rootless daemon
+without CPU delegation, startup should fail with the cgroup prerequisite
+in the installer or server logs. Run the tests on separate daemons to
+avoid remapping or replacing an existing deployment.
+
+#### Not verified
+
+- Native Linux rootless Docker and `userns-remap`. See the commands above.
+- Kubernetes runtime enforcement and pod user namespaces on a real cluster.
+  The provider tests verify both Pod specifications against a fake API.
 
 ### Idempotency
 
@@ -365,6 +529,7 @@ All addressed by name, unversioned paths (dockerode's default):
 | `DELETE` | `/containers/orch-sbx-<id>`           | `remove`                                                       |
 | `GET`    | `/containers/json?all=true&filters=…` | `list`, `sandboxAt` (restricted egress)                        |
 | `GET`    | `/_ping`                              | `ping()` (health check)                                        |
+| `GET`    | `/info`                               | Startup prerequisite check                                     |
 
 ## Socket proxy
 
@@ -399,13 +564,19 @@ socket-proxy:
   image: wollomatic/socket-proxy:1.14.0
   labels: *orch-labels # defined in docker-compose.yml
   restart: unless-stopped
-  user: '65534:${ORCH_DOCKER_GID:-0}' # nobody + the group owning docker.sock on the host
+  user: '${ORCH_DOCKER_SOCKET_USER:-65534:${ORCH_DOCKER_GID:-0}}'
+  userns_mode: '${ORCH_DOCKER_SOCKET_USERNS_MODE:-}'
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges]
   mem_limit: 64M
   volumes:
-    - /var/run/docker.sock:/var/run/docker.sock:ro
+    - type: bind
+      source: ${ORCH_DOCKER_SOCKET_SOURCE:-/var/run/docker.sock}
+      target: /var/run/docker.sock
+      read_only: true
+      bind:
+        create_host_path: false
   networks: [docker-api] # internal network shared with the server only, no published ports
   healthcheck:
     test: ['CMD', './healthcheck']
@@ -423,6 +594,7 @@ socket-proxy:
     - '-allowhealthcheck'
     - '-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied'
     - '-allowGET=(/v1\.[0-9]+)?/(_ping|version)'
+    - '-allowGET=(/v1\.[0-9]+)?/info'
     - '-allowHEAD=(/v1\.[0-9]+)?/_ping'
     - '-allowHEAD=(/v1\.[0-9]+)?/containers/orch-sbx-[0-9a-fA-F-]{36}/archive'
     - '-allowGET=(/v1\.[0-9]+)?/images/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*/json'
@@ -458,6 +630,7 @@ The server then uses `dockerHost: tcp://socket-proxy:2375`.
 | `-allowhealthcheck`                                               | Enables the bundled `./healthcheck` binary used by the compose healthcheck.                                                                                                                                                                                                                                                                    |
 | `-allowbindmountfrom=/nonexistent/orch-bind-mounts-denied`        | The provider never uses bind mounts. Restricting bind sources to a directory that does not exist makes the proxy refuse (403) any container or volume create that asks for a host bind mount (`Binds`, `Mounts` of type `bind`, `VolumesFrom`, local volumes with `o=bind`). Verified by the integration test.                                 |
 | `-allowGET=(/v1\.[0-9]+)?/(_ping\|version)`                       | Health check and version negotiation; read-only, no data.                                                                                                                                                                                                                                                                                      |
+| `-allowGET=…/info`                                                | Read-only daemon metadata. Startup reads the security options and controller availability. The daemon response is available to the server through the proxy and stays out of logs.                                                                                                                                                             |
 | `-allowHEAD=(/v1\.[0-9]+)?/_ping`                                 | Same, for clients that ping with `HEAD`.                                                                                                                                                                                                                                                                                                       |
 | `-allowHEAD=…/containers/orch-sbx-[0-9a-fA-F-]{36}/archive`       | Read metadata to check the runner file before startup. The proxy cannot constrain the path query.                                                                                                                                                                                                                                              |
 | `-allowGET=…/images/…/json`                                       | Inspect an image's layer chain, configuration, and immutable ID.                                                                                                                                                                                                                                                                               |
@@ -485,7 +658,7 @@ container exec (`POST /containers/{id}/exec`, `/exec/{id}/start`,
 `/attach/ws`), logs, archive (file copy in and out), kill, update, anything on
 a non-sandbox container or volume, image export and deletion, network list,
 creation, removal and connection, events,
-`/info`, prune endpoints, swarm secrets and sessions.
+prune endpoints, swarm secrets and sessions.
 
 Health checks of the server against Docker go through `GET /_ping`
 (`DockerSandboxProvider.ping()`). Container events are not allowed: the server
@@ -502,8 +675,10 @@ root on the host. The integration test asserts that a privileged create still
 passes, so this note is revisited if the proxy changes. `GET
 /containers/json` also discloses the names, images and labels of every
 container on the host. Mitigations planned (ARCHITECTURE.md): a proxy that
-validates create bodies against a fixed template, rootless Docker or user
-namespaces, or a Kubernetes provider with admission policies.
+validates create bodies against a fixed template or a Kubernetes provider
+with admission policies. Rootless Docker and user namespaces reduce the
+host privileges available to a compromised sandbox. Rootless Docker also
+reduces the privileges of the daemon itself.
 
 ## Several servers
 
@@ -561,4 +736,8 @@ cannot. Login attempts are counted per load balancer address unless it sets
   endpoints and the bind-mount refusal. Every resource is labeled
   (`orch.managed=test`, or the provider's labels with a per-run instance id)
   and removed in `afterEach`/`afterAll`. Overrides: `ORCH_TEST_DOCKER_HOST`,
-  `ORCH_TEST_DOCKER_SOCKET_SOURCE`, `ORCH_TEST_DOCKER_SOCKET_GID`.
+  `ORCH_TEST_DOCKER_SOCKET_SOURCE`, `ORCH_TEST_DOCKER_SOCKET_GID`. The
+  hardened test needs the locally built sandbox image with sudo installed
+  (`orch-sandbox:local` by default, or `ORCH_TEST_SANDBOX_IMAGE`).
+- To run the fake-driver e2e in hardened mode, use
+  `E2E_SANDBOX_PROFILE=hardened lockf -k /tmp/orch-e2e.lock scripts/e2e.sh`.

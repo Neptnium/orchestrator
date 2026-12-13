@@ -63,6 +63,45 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     expect(resources.persistentvolumeclaims.has(claimName)).toBe(false);
   });
 
+  it('sets the hardened security context and opts into pod user namespaces when configured', async () => {
+    const hardened = { ...spec, profile: 'hardened' as const };
+    await expect(provider.create(hardened)).rejects.toThrow('podPidsLimit');
+    expect(api.calls).toEqual([]);
+
+    provider = new KubernetesSandboxProvider({
+      ...config,
+      podPidsLimit: 256,
+      userNamespaces: true,
+    });
+    const { providerRef, volumeRef } = await provider.create(hardened);
+    const pod = api.store(namespace).pods.get(providerRef) as V1Pod;
+    expect(pod.spec).toMatchObject({
+      hostUsers: false,
+      securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001 },
+      volumes: [
+        { name: 'sandbox-data', persistentVolumeClaim: { claimName: volumeRef } },
+        { name: 'tmp', emptyDir: { medium: 'Memory', sizeLimit: '256Mi' } },
+      ],
+      containers: [
+        {
+          securityContext: {
+            privileged: false,
+            capabilities: { drop: ['ALL'] },
+            allowPrivilegeEscalation: false,
+            readOnlyRootFilesystem: true,
+            seccompProfile: { type: 'RuntimeDefault' },
+          },
+          volumeMounts: [
+            { name: 'sandbox-data', mountPath: '/data' },
+            { name: 'tmp', mountPath: '/tmp' },
+          ],
+        },
+      ],
+    });
+    expect(pod.spec?.containers[0]?.env).toContainEqual({ name: 'HOME', value: '/tmp' });
+    expect(pod.spec?.containers[0]?.securityContext?.capabilities?.add).toBeUndefined();
+  });
+
   it('refuses restricted egress before creating any resources: not supported on Kubernetes yet', async () => {
     await expect(provider.create({ ...spec, restrictedEgress: true })).rejects.toThrow(
       'restricted egress requires Docker',
@@ -163,7 +202,7 @@ describe('KubernetesSandboxProvider over HTTP', () => {
       restartPolicy: 'Never',
       shareProcessNamespace: true,
       schedulingGates: [{ name: 'orch.start' }],
-      securityContext: { fsGroup: 1001 },
+      securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001 },
       volumes: [{ name: 'sandbox-data', persistentVolumeClaim: { claimName: volumeRef } }],
       containers: [
         {
@@ -177,9 +216,20 @@ describe('KubernetesSandboxProvider over HTTP', () => {
           workingDir: '/data',
           volumeMounts: [{ name: 'sandbox-data', mountPath: '/data' }],
           resources: { requests: caps, limits: caps },
+          securityContext: {
+            privileged: false,
+            capabilities: {
+              drop: ['ALL'],
+              add: ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID'],
+            },
+            allowPrivilegeEscalation: true,
+            readOnlyRootFilesystem: false,
+            seccompProfile: { type: 'RuntimeDefault' },
+          },
         },
       ],
     });
+    expect(pod.spec?.hostUsers).toBeUndefined();
     expect(pod.spec?.containers[0]?.command).toBeUndefined();
     expect((await provider.inspect(sandboxId)).status).toBe('created');
     await expect(provider.create(spec)).resolves.toEqual({ sandboxId, providerRef, volumeRef });

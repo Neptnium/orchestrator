@@ -146,6 +146,19 @@ function checkSandbox(container) {
     docker('container', 'inspect', '--format', '{{.Image}}', container) === sandboxImageId(),
     'sandbox uses the e2e image',
   );
+  if (process.env.ORCH_SANDBOX_PROFILE === 'hardened') {
+    docker(
+      'exec',
+      container,
+      'sh',
+      '-ec',
+      `if sudo -n true; then exit 1; fi
+       test "$(awk '/^CapEff:/ {print $2}' /proc/self/status)" = 0000000000000000
+       test "$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" = 1`,
+    );
+    log('hardened sandbox refuses sudo and has no effective capabilities');
+    return;
+  }
   const rawCapability = docker(
     'exec',
     container,

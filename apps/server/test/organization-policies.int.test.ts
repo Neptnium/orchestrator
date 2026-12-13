@@ -132,6 +132,18 @@ it('authorizes organization admins by membership and instance defaults by instan
   );
 });
 
+it('applies an organization hardened requirement to newly provisioned sessions', async () => {
+  const project = await createProject(test.api, { organizationId: defaultOrganization });
+  const create = vi.spyOn(test.provider, 'create');
+  await test.api.json('PUT', policyPath(defaultOrganization), { requireHardenedSandbox: true });
+  const session = await createSession(test.api, { projectId: project.id });
+  await waitForSandboxStart(test.api, session.id);
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({ sandboxId: session.sandboxId, profile: 'hardened' }),
+    expect.any(AbortSignal),
+  );
+});
+
 it('lets governance writes finish during provisioning while policy writes wait', async () => {
   const project = await createProject(test.api, { organizationId: defaultOrganization });
   let releaseCreate!: () => void;
