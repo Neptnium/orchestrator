@@ -11,18 +11,21 @@ export interface AttachmentChipsProps {
   onRemove: (key: string) => void;
   /** Uploads a failed file again. */
   onRetry: (key: string) => void;
+  /** Keys of the files a prompt on its way carries: they cannot be removed. */
+  locked?: ReadonlySet<string>;
 }
 
 /**
  * The files attached to the message, above the text: one surface-2 chip per
  * file (SPEC.md's neutral chip, at control height) with the name (ellipsis),
  * the size or the upload progress (percentage and a 2px blue bar), retry
- * when the upload failed (red icon, reason in the title), and remove.
+ * when the upload failed (red icon, reason in the title), and remove
+ * (disabled for a file a prompt on its way carries).
  *
  * @param props - Files and handlers.
  * @returns The list, or nothing without files.
  */
-export function AttachmentChips({ drafts, onRemove, onRetry }: AttachmentChipsProps) {
+export function AttachmentChips({ drafts, onRemove, onRetry, locked }: AttachmentChipsProps) {
   if (drafts.length === 0) return null;
   return (
     <ul
@@ -74,6 +77,7 @@ export function AttachmentChips({ drafts, onRemove, onRetry }: AttachmentChipsPr
               iconSize={13}
               muted
               label={`Remove ${draft.name}`}
+              disabled={locked?.has(draft.key) === true}
               onClick={() => {
                 onRemove(draft.key);
               }}

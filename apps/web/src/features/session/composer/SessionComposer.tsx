@@ -133,6 +133,12 @@ export function SessionComposer({
       drafts.release(draftKeys);
     },
   });
+  // Removing a file deletes it on the server, and a prompt naming a deleted
+  // file is refused: the files of the prompt on its way stay until it settles.
+  const sendingKeys = useMemo(
+    () => new Set(send.isPending ? send.variables.draftKeys : []),
+    [send.isPending, send.variables],
+  );
   const stop = useMutation({ mutationFn: () => cancelTurn(sessionId) });
   const cancelPrompt = useMutation({
     mutationFn: (commandId: string) => cancelQueuedPrompt(sessionId, commandId),
@@ -245,7 +251,14 @@ export function SessionComposer({
       }}
       onFiles={drafts.add}
       attachments={
-        <AttachmentChips drafts={drafts.drafts} onRemove={drafts.remove} onRetry={drafts.retry} />
+        <AttachmentChips
+          drafts={drafts.drafts}
+          locked={sendingKeys}
+          onRemove={(key) => {
+            if (!sendingKeys.has(key)) drafts.remove(key);
+          }}
+          onRetry={drafts.retry}
+        />
       }
       above={
         <QueueStrip
