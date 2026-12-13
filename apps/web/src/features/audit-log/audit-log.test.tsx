@@ -128,6 +128,7 @@ describe('opening the audit log', () => {
     ).map((link) => link.textContent.trim());
     expect(links).toEqual([
       'Agent accounts',
+      'Tokens',
       'Source control',
       'Audit log',
       'Single sign-on',

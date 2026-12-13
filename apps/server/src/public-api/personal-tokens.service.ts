@@ -17,7 +17,8 @@ import {
   type PersonalTokenScope,
 } from '@app/protocol';
 import { type Selectable, sql } from 'kysely';
-import { AuthService, authAddressKey, consumeAuthAttempt } from '../auth/auth.service.js';
+import { AuthService, consumeAuthAttempt } from '../auth/auth.service.js';
+import { clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken } from '../common/crypto.js';
 import { DATABASE, type Db } from '../db/database.js';
 import type { PersonalAccessTokensTable } from './public-api-tables.js';
@@ -132,7 +133,7 @@ export class PersonalTokensService {
       : undefined;
     const message = 'Too many Bearer requests';
     if (match === undefined) {
-      await consumeAuthAttempt(this.db, hashToken(`pat:peer:${authAddressKey(peer)}`), {
+      await consumeAuthAttempt(this.db, hashToken(`pat:peer:${clientAddressBucket(peer)}`), {
         limit: 30,
         message,
       });

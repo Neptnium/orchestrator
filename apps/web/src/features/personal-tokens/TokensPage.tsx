@@ -48,7 +48,7 @@ export function TokensPage() {
       <TopBar page={{ kind: 'page' }}>
         <h1 className="text-[18px] font-semibold">Settings</h1>
       </TopBar>
-      <ContentPanel>
+      <ContentPanel className="mobile:flex-col">
         <SettingsNav />
         <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
           <div className="flex max-w-[860px] flex-col gap-6 px-7 pt-[22px] pb-7 mobile:px-4 mobile:pt-4 mobile:pb-6">
