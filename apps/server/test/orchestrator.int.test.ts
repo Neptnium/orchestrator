@@ -846,6 +846,7 @@ describe('orchestrator tools', () => {
     expect((await detailOf(dedicated.sessionId)).sandboxId).not.toBe(lead.runner.sandboxId);
     await api.json('PATCH', `/api/projects/${project.id}`, {
       settings: { shareOrchestratorSandbox: true },
+      visibility: 'public',
     });
     const shared = await spawn(lead);
     expect((await detailOf(shared.sessionId)).sandboxId).toBe(lead.runner.sandboxId);
@@ -854,6 +855,27 @@ describe('orchestrator tools', () => {
       sharedWorkspace: true,
     });
     expect(await lead.nextPrompt()).toMatchObject({ sessionId: shared.sessionId });
+    const viewer = await other.json<{ id: string }>('GET', '/api/auth/me');
+    const membership = { organization_id: project.organizationId!, user_id: viewer.id };
+    await db
+      .insertInto('organization_members')
+      .values({ ...membership, role: 'member' })
+      .execute();
+    try {
+      const detail = await other.json<SessionDetail>('GET', `/api/sessions/${shared.sessionId}`);
+      expect(detail.sandboxSharing?.sessions.map(({ id }) => id)).toEqual([shared.sessionId]);
+      const refused = await other.request('POST', '/api/sessions', {
+        name: 'other member',
+        projectId: project.id,
+        shareSandboxWithSessionId: shared.sessionId,
+      });
+      expect(refused.status).toBe(404);
+    } finally {
+      await db
+        .deleteFrom('organization_members')
+        .where((eb) => eb.and(membership))
+        .execute();
+    }
   });
 
   it('creates a worker as "+ Task" does, with the orchestrator as its parent', async () => {

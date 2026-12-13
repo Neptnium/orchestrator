@@ -1139,20 +1139,21 @@ export class SessionsService {
    */
   async get(actor: Actor, sessionId: string): Promise<SessionDetail> {
     const session = await this.requireOwned(actor, sessionId);
-    return this.detailOf(session);
+    return this.detailOf(session, actor.id);
   }
 
   /**
    * Reads a session with its sandbox, without an ownership check (internal).
    *
    * @param sessionId - Session id.
+   * @param viewerId - Authorized viewer for peer-session visibility, when needed.
    * @returns The session, or null.
    */
-  async detailById(sessionId: string): Promise<SessionDetail | null> {
+  async detailById(sessionId: string, viewerId?: string): Promise<SessionDetail | null> {
     const session = await selectSessions(this.db)
       .where('sessions.id', '=', sessionId)
       .executeTakeFirst();
-    return session === undefined ? null : this.detailOf(session);
+    return session === undefined ? null : this.detailOf(session, viewerId);
   }
 
   /**
@@ -1607,7 +1608,7 @@ export class SessionsService {
       session.status === 'stopping' ||
       session.sandbox_id === null
     ) {
-      return this.detailOf(session);
+      return this.detailOf(session, actor.id);
     }
     const sandboxId = await this.db.transaction().execute((tx) => this.stopIn(tx, session.id));
     if (sandboxId !== null) this.notifyStopping(sessionId, sandboxId);
@@ -2013,7 +2014,10 @@ export class SessionsService {
     return branch;
   }
 
-  private async detailOf(session: SessionSummaryRow): Promise<SessionDetail> {
+  private async detailOf(
+    session: SessionSummaryRow,
+    viewerId: string | undefined,
+  ): Promise<SessionDetail> {
     const sandbox =
       session.sandbox_id === null ? undefined : await this.sandboxes.find(session.sandbox_id);
     const resourceRequests = await listResourceRequests(this.db, session.id);
@@ -2021,13 +2025,14 @@ export class SessionsService {
       ...toSessionDetail(session, sandbox),
       ...(resourceRequests.length === 0 ? {} : { resourceRequests }),
     };
-    if (sandbox?.has_shared_sessions) {
+    if (sandbox?.has_shared_sessions && viewerId !== undefined) {
       const sessions = await this.db
         .selectFrom('sessions')
         .select(['id', 'status', sql<string>`coalesce(title, name)`.as('title')])
         .where('sandbox_id', '=', sandbox.id)
         .where('owner_id', '=', session.owner_id)
         .where('project_id', '=', session.project_id)
+        .where(sessionMembership(viewerId))
         .orderBy('created_at')
         .limit(MAX_LISTED_SESSIONS)
         .execute();

@@ -135,6 +135,8 @@ export interface SessionRuntimeDeps {
   turnFilesDeadlineMs?: number;
   /** Runner data directory (the workspace lives under it). */
   dataDir: string;
+  /** Serializes startup operations on this sandbox's shared Git repository. */
+  serializeWorkspace?: <T>(prepare: () => Promise<T>) => Promise<T>;
   /** Builds the session's driver. */
   driverFactory: DriverFactory;
   /** Options passed to the driver factory. */
@@ -1107,7 +1109,7 @@ export class SessionRuntime {
     let workdir = state.session.workdir;
     if (workdir === null) {
       try {
-        workdir = await this.prepareWorkspace();
+        workdir = await this.prepareInSandbox(() => this.prepareWorkspace());
       } catch (error) {
         if (signal.aborted) return;
         this.agentFailure = truncate(secrets.redact(errorMessage(error)));
@@ -1129,7 +1131,10 @@ export class SessionRuntime {
         this.failStorage(error);
       });
     } else {
-      await this.prepareGit(workdir, { checkoutBranch: !state.session.recoveredWorkspace });
+      const existing = workdir;
+      await this.prepareInSandbox(() =>
+        this.prepareGit(existing, { checkoutBranch: !state.session.recoveredWorkspace }),
+      );
     }
     if (state.session.requireBranch === true && this.store.recovered.branchCreated === null) {
       this.agentFailure =
@@ -1173,6 +1178,7 @@ export class SessionRuntime {
    * @returns The prepared workspace path.
    */
   private async prepareWorkspace(): Promise<string> {
+    this.attachAbort.signal.throwIfAborted();
     const { state } = this.store;
     const signal = this.attachAbort.signal;
     const root = workspaceRoot(this.deps.dataDir);
@@ -1242,7 +1248,9 @@ export class SessionRuntime {
   private async restartAttached(): Promise<void> {
     const { session } = this.store.state;
     const workdir = (session.workdir ??= workspaceRoot(this.deps.dataDir));
-    await this.prepareGit(workdir, { checkoutBranch: !session.recoveredWorkspace });
+    await this.prepareInSandbox(() =>
+      this.prepareGit(workdir, { checkoutBranch: !session.recoveredWorkspace }),
+    );
     void this.checkPush();
     if (
       (await this.prepareAgentCredential()) &&
@@ -1254,6 +1262,10 @@ export class SessionRuntime {
       await this.enableModelReports();
     }
     this.agentCredential = null;
+  }
+
+  private prepareInSandbox<T>(prepare: () => Promise<T>): Promise<T> {
+    return this.deps.serializeWorkspace?.(prepare) ?? prepare();
   }
 
   private async recordWorkspace(workdir: string): Promise<void> {

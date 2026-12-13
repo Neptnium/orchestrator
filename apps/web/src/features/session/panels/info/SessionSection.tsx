@@ -81,7 +81,7 @@ function SessionFacts({ session }: { session: SessionDetail }) {
                     .length
                 }
                 {' / '}
-                {sandboxSharing.limit} active sessions
+                {sandboxSharing.limit} active sessions shown
               </span>
             )}
             {sandbox.statusReason !== null && (
@@ -173,11 +173,13 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
             ? ended
               ? 'This session has ended.'
               : 'The sandbox stays available to its other sessions.'
-            : stopping
-              ? 'Stopping the agent, then removing the sandbox.'
-              : ended
-                ? 'The sandbox has stopped.'
-                : 'Stops the agent and removes the sandbox. The workspace is kept.'
+            : session.sandboxSharing !== undefined
+              ? 'Stops this agent. Sandbox compute follows its remaining sessions.'
+              : stopping
+                ? 'Stopping the agent, then removing the sandbox.'
+                : ended
+                  ? 'The sandbox has stopped.'
+                  : 'Stops the agent and removes the sandbox. The workspace is kept.'
         }
         control={({ labelId, descriptionId }) => (
           <Button
@@ -230,9 +232,11 @@ function SessionLifecycle({ session }: { session: SessionDetail }) {
         description={
           peersActive
             ? 'The agent stops. Other sessions can keep using the sandbox.'
-            : permanent
-              ? 'The agent and sandbox stop. Your conversation stays in the project orchestrator.'
-              : 'The agent is stopped and the sandbox removed. The workspace is kept until you delete the session.'
+            : session.sandboxSharing !== undefined
+              ? 'This agent stops. The sandbox stays available while another session is active.'
+              : permanent
+                ? 'The agent and sandbox stop. Your conversation stays in the project orchestrator.'
+                : 'The agent is stopped and the sandbox removed. The workspace is kept until you delete the session.'
         }
         confirmLabel="Stop session"
         pendingLabel="Stopping…"

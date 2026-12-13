@@ -7755,7 +7755,7 @@ Its default is false. When enabled, workers started by the project
 orchestrator join its sandbox and use the same admission checks. Session
 details carry `sandboxSharing` after the sandbox first hosts a second
 session. It contains the installation limit and a list of member IDs,
-titles and statuses. Handoff of a session from that sandbox returns 409
+titles and statuses visible to the caller. Handoff of a session from that sandbox returns 409
 even after the other sessions have ended.
 
 A runner announces `sandbox.shared` in `hello`. The server sends

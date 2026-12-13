@@ -129,12 +129,13 @@ it('shares Git objects but keeps session files, prompts and replay independent',
   }
 });
 
-it('can attach two unborn worktrees before the first repository commit', async () => {
+it('can attach concurrent unborn worktrees before the first repository commit', async () => {
   const repository = await mkdtemp(join(h.dataDir, 'empty-repo-'));
   await runGit(['init', '-b', 'main'], { cwd: repository });
   const repoUrl = pathToFileURL(repository).href;
   const first = randomUUID();
   const second = randomUUID();
+  const third = randomUUID();
   await h.startRunner();
   h.server.sendCommand(
     attachCommand(first, { repoUrl, branch: 'worker/first', baseBranch: 'main' }),
@@ -144,7 +145,12 @@ it('can attach two unborn worktrees before the first repository commit', async (
     ...attachCommand(second, { repoUrl, branch: 'worker/second', baseBranch: 'main' }),
     sharedWorkspace: true,
   });
+  h.server.sendCommand({
+    ...attachCommand(third, { repoUrl, branch: 'worker/third', baseBranch: 'main' }),
+    sharedWorkspace: true,
+  });
   const linked = (await h.nth(second, 'session.ready', 1)).payload.workdir;
+  await h.nth(third, 'session.ready', 1);
   expect((await runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: primary })).stdout.trim()).toBe(
     'worker/first',
   );
@@ -152,6 +158,7 @@ it('can attach two unborn worktrees before the first repository commit', async (
     'worker/second',
   );
   expect((await h.nth(second, 'branch.created', 1)).payload.baseCommit).toBeNull();
+  expect((await h.nth(third, 'branch.created', 1)).payload.baseCommit).toBeNull();
 });
 
 it('F12: settles receipts after both sides restart and applies a pending resend only once', async () => {

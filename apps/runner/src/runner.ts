@@ -157,6 +157,8 @@ export class Runner {
   private readonly driverFactory: DriverFactory;
   private readonly timings: ConnectionTimings;
   private readonly sessions = new Map<string, SessionRuntime>();
+  /** Worktree registration, repository config and shallow fetches mutate shared Git state. */
+  private workspacePreparation: Promise<void> = Promise.resolve();
   /** Permanently damaged buffers, omitted from hello until the server reattaches or closes them. */
   private readonly lostBuffers = new Set<string>();
   /** Replay positions on the current connection, absent until `welcome`. */
@@ -528,6 +530,14 @@ export class Runner {
         MAX_EVENT_PAYLOAD_CHARS,
       ),
       dataDir: this.options.config.dataDir,
+      serializeWorkspace: (prepare) => {
+        const result = this.workspacePreparation.then(prepare);
+        this.workspacePreparation = result.then(
+          () => undefined,
+          () => undefined,
+        );
+        return result;
+      },
       driverFactory: this.driverFactory,
       driverOptions: {
         fakeSpeed: this.options.config.fakeSpeed,
@@ -1148,18 +1158,20 @@ export class Runner {
     }
 
     if (command.kind === 'sandbox.sleep') {
-      const remaining: SessionRuntime[] = [];
-      for (const id of new Set(command.sessionIds ?? [sessionId])) {
-        const member = this.sessions.get(id);
-        if (member?.store.hasCommand(commandId)) continue;
-        if (member === undefined || !member.canSleep()) {
+      const members = [...new Set(command.sessionIds ?? [sessionId])].map((id) =>
+        this.sessions.get(id),
+      );
+      const remaining = members.filter((member) => !member?.store.hasCommand(commandId));
+      const ready = remaining.filter((member) => member !== undefined);
+      if (ready.length !== remaining.length || ready.some((member) => !member.canSleep())) {
+        // A storage failure can interrupt a barrier after some runtimes committed.
+        // Leave the command pending so a recovered runtime can finish that barrier.
+        if (remaining.length === members.length)
           reject('A session still has active work or is unavailable');
-          return;
-        }
-        remaining.push(member);
+        return;
       }
       // Every runtime enters quiescing synchronously before any one can yield to a new turn.
-      await Promise.all(remaining.map((member) => member.sleep(commandId)));
+      await Promise.all(ready.map((member) => member.sleep(commandId)));
       ack();
       return;
     }
