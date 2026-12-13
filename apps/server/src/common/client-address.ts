@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import { type BlockList, isIP } from 'node:net';
+import { type BlockList, isIP, SocketAddress } from 'node:net';
 
 /**
  * Returns the client address of a request: the socket's peer, or the
@@ -28,4 +28,30 @@ export function clientAddress(
   return typeof forwarded === 'string' && !forwarded.includes('%') && isIP(forwarded) !== 0
     ? forwarded
     : (peer ?? 'unknown');
+}
+
+/**
+ * The bucket of a client address that login quotas count, and that the
+ * audit log uses to record a repeatable refusal once per window: an IPv4
+ * address (an IPv4-mapped IPv6 one included) as it is, an IPv6 address as
+ * its /64 prefix (one client usually holds a whole /64).
+ *
+ * @param address - A client address (`clientAddress`), or any other text.
+ * @returns The bucket: the IPv4 address, `<first four groups>::/64`, or
+ *   the text itself when it is not an IP address.
+ */
+export function clientAddressBucket(address: string): string {
+  if (isIP(address) !== 6) return address;
+  const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
+  const mappedPrefix = '::ffff:';
+  const mapped = canonical.startsWith(mappedPrefix) ? canonical.slice(mappedPrefix.length) : '';
+  if (isIP(mapped) === 4) return mapped;
+
+  const [start = '', end = ''] = canonical.split('::');
+  const leading = start.split(':').filter(Boolean);
+  const trailing = end.split(':').filter(Boolean);
+  // The final two groups can be rendered as a single dotted IPv4 address.
+  const zeros = 8 - leading.length - trailing.length - Number(end.includes('.'));
+  const groups = [...leading, ...Array<string>(zeros).fill('0'), ...trailing];
+  return `${groups.slice(0, 4).join(':')}::/64`;
 }

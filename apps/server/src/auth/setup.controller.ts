@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { ANONYMOUS_ACTOR, auditFailureOf, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
+import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { parseInput } from '../common/validation.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { setSessionCookie } from './auth.controller.js';
@@ -32,12 +33,12 @@ export interface SetupStatus {
   needed: boolean;
 }
 
-/** Seconds within which refused setups from one address with one status are recorded once. */
+/** Seconds within which refused setups from one address bucket with one status are recorded once. */
 const REFUSED_SETUP_AUDIT_WINDOW_SECONDS = 60;
 
 /**
  * First-run setup: whether it is needed, and creating the first admin. Each
- * setup, and each refused one (once a minute per address and status: the
+ * setup, and each refused one (once a minute per address bucket and status: the
  * route is public), is recorded in the audit log.
  */
 @Controller('api/setup')
@@ -98,7 +99,10 @@ export class SetupController {
         origin,
         metadata: { email: input.email.toLowerCase(), ...failure.metadata },
         dedupe: {
-          key: JSON.stringify([origin.ip, failure.metadata.status]),
+          key: JSON.stringify([
+            clientAddressBucket(clientAddress(request, this.config.trustedProxies)),
+            failure.metadata.status,
+          ]),
           windowSeconds: REFUSED_SETUP_AUDIT_WINDOW_SECONDS,
         },
       });

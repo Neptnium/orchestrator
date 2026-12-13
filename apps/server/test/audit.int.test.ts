@@ -633,6 +633,35 @@ describe('admin API', () => {
   });
 });
 
+describe('refusals anyone can repeat', () => {
+  it('records throttled logins once a minute per address, whatever the email', async () => {
+    const client = new ApiClient(test.server.url);
+    const before = (await eventsOf('auth.login', { outcome: ['denied'] })).filter(
+      (event) => event.metadata.reason === 'throttled',
+    ).length;
+    try {
+      // Spend the address quota with distinct emails (the per-email quota stays unused)...
+      let throttled = 0;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const response = await client.request('POST', '/api/auth/login', {
+          email: `probe-${String(attempt)}@example.com`,
+          password: WRONG_PASSWORD,
+        });
+        if (response.status === 429) throttled++;
+      }
+      // ...then every new email is throttled by the address bucket.
+      expect(throttled).toBeGreaterThan(2);
+      const recorded = (await eventsOf('auth.login', { outcome: ['denied'] })).filter(
+        (event) => event.metadata.reason === 'throttled',
+      );
+      expect(recorded).toHaveLength(before + 1);
+    } finally {
+      // The other tests log in from the same address.
+      await test.db.deleteFrom('login_attempts').execute();
+    }
+  });
+});
+
 describe('storage', () => {
   it('refuses updates, deletes and truncation', async () => {
     const db = test.server.app.get<Db>(DATABASE);

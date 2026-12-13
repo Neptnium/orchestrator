@@ -6353,9 +6353,10 @@ the action and its event loses the event. Two actions fail closed: an
 export is refused (503 `unavailable`) when its own event cannot be
 written, and the retention job's deletion and its `audit.prune` event
 commit together. Actions anyone can repeat are recorded once a minute for
-the same key: a refused runner token (address, sandbox, code, scope), a
-throttled login (address, email), a refused setup (address, status). A
-GitHub or GitLab callback is recorded only when its state names a flow.
+the same key, built on the login quota's address bucket (an IPv4 address,
+or an IPv6 /64), never on what the request chose: a throttled login (the
+bucket alone, whatever the email), a refused setup (bucket, status), a
+refused runner token (bucket, sandbox, code, scope). A GitHub or GitLab callback is recorded only when its state names a flow.
 
 **Storage.** `audit_events` refuses updates and truncation; a delete
 passes only in the retention job's transaction (`orch.audit_prune`).

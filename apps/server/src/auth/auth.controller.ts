@@ -13,7 +13,7 @@ import { LoginRequestSchema, type Me } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { ANONYMOUS_ACTOR, userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
-import { clientAddress } from '../common/client-address.js';
+import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { parseInput } from '../common/validation.js';
 import { type AuthedRequest, BodylessMutation, CurrentUser, Public } from './auth.guard.js';
@@ -41,7 +41,7 @@ export function setSessionCookie(response: Response, result: LoginResult, secure
   });
 }
 
-/** Seconds within which repeated throttled logins from one address and email are recorded once. */
+/** Seconds within which throttled logins from one address bucket are recorded once. */
 const THROTTLED_LOGIN_AUDIT_WINDOW_SECONDS = 60;
 
 /**
@@ -93,12 +93,13 @@ export class AuthController {
     } catch (error) {
       if (error instanceof LoginThrottledException) {
         response.setHeader('Retry-After', error.retryAfterSeconds);
-        // Anyone can repeat a throttled login: once a minute per address and email.
+        // Anyone can repeat a throttled login, with any email: once a minute
+        // per address bucket of the login quota (an IPv6 /64).
         await this.audit.record({
           ...refused,
           metadata: { email: email.toLowerCase(), reason: 'throttled' },
           dedupe: {
-            key: JSON.stringify([origin.ip, email.toLowerCase()]),
+            key: clientAddressBucket(clientAddress(request, this.config.trustedProxies)),
             windowSeconds: THROTTLED_LOGIN_AUDIT_WINDOW_SECONDS,
           },
         });

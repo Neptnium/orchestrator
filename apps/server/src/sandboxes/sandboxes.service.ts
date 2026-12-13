@@ -21,6 +21,7 @@ import { createSandboxCredentialKey } from '../agent-credentials/credential-seal
 import { ANONYMOUS_ACTOR } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { EVENT_BUS, type EventBus } from '../bus/event-bus.js';
+import { clientAddress, clientAddressBucket } from '../common/client-address.js';
 import { hashToken, randomToken, RUNNER_TOKEN_PREFIX } from '../common/crypto.js';
 import { JsonLogger, LOGGER } from '../common/logger.js';
 import { secrets } from '../common/secrets.js';
@@ -739,8 +740,8 @@ export class SandboxesService {
     if (!authorization.ok) {
       const origin = this.audit.origin(request);
       // Anyone who reaches a runner route can repeat a refusal, and a runner
-      // retries while its sandbox starts: once a minute per address,
-      // sandbox, code and scope.
+      // retries while its sandbox starts: once a minute per address bucket
+      // (an IPv6 /64), sandbox, code and scope.
       await this.audit.record({
         action: 'runner.token_refused',
         actor: sandboxId === null ? ANONYMOUS_ACTOR : { kind: 'runner', sandboxId },
@@ -749,7 +750,12 @@ export class SandboxesService {
         origin,
         metadata: { scope, code: authorization.code, reason },
         dedupe: {
-          key: JSON.stringify([origin.ip, sandboxId, authorization.code, scope]),
+          key: JSON.stringify([
+            clientAddressBucket(clientAddress(request, this.config.trustedProxies)),
+            sandboxId,
+            authorization.code,
+            scope,
+          ]),
           windowSeconds: RUNNER_REFUSAL_AUDIT_WINDOW_SECONDS,
         },
       });
