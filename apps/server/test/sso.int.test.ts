@@ -803,6 +803,34 @@ describe('sign-ins and the rest of the server', () => {
       await shortLived.stop();
     }
   });
+
+  it('applies the allowed domains as they are when the account would be created', async () => {
+    const shrinking = await FakeOidcProvider.start();
+    try {
+      const created = await addProvider(shrinking, 'shrinking', { allowedDomains: ['acme.test'] });
+      shrinking.signIn({ sub: 'shrink-1', email: 'late.joiner@acme.test', emailVerified: true });
+      const browser = new Browser();
+      const authorizationUrl = await browser.start('shrinking');
+      // The admin removes the domain while the server exchanges the code.
+      shrinking.beforeToken = async () => {
+        await admin.json('PATCH', `/api/sso/providers/${created.id}`, { allowedDomains: [] });
+      };
+      expect((await browser.callback(shrinking.authorize(authorizationUrl))).location).toBe(
+        '/login?sso_error=domain_not_allowed',
+      );
+      expect(await browser.me()).toBeNull();
+      expect(
+        await db
+          .selectFrom('users')
+          .select('id')
+          .where('email', '=', 'late.joiner@acme.test')
+          .execute(),
+      ).toEqual([]);
+      await admin.json('DELETE', `/api/sso/providers/${created.id}`, undefined, [204]);
+    } finally {
+      await shrinking.stop();
+    }
+  });
 });
 
 describe('email authority', () => {

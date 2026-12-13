@@ -513,10 +513,12 @@ export class SsoLoginService {
     session: OpenedLoginSession;
   }> {
     // A removal of the provider commits first (and this sign-in ends here), or
-    // waits for this transaction (and then removes the link it made).
+    // waits for this transaction (and then removes the link it made). The same
+    // holds for a change of its settings: the domains checked below are those
+    // of this read, not of the row read before the code exchange.
     const current = await tx
       .selectFrom('sso_providers')
-      .select('id')
+      .select('allowed_domains')
       .where('id', '=', provider.id)
       .forShare()
       .executeTakeFirst();
@@ -577,7 +579,7 @@ export class SsoLoginService {
         session: await insertLoginSession(tx, existing.id, ttl),
       };
     }
-    if (!provider.allowed_domains.includes(emailDomain(email))) {
+    if (!current.allowed_domains.includes(emailDomain(email))) {
       throw new SsoLoginRefusal(
         'domain_not_allowed',
         `no account has this email and ${emailDomain(email)} is not an allowed domain`,
