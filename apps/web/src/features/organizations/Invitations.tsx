@@ -99,12 +99,6 @@ export function Invitations({ organization, actor }: OrganizationSettingsProps) 
 
   return (
     <>
-      <div>
-        <h2 className="m-0 text-[20px]/7 font-semibold">Invitations</h2>
-        <p className="m-0 mt-1.5 text-ink-2">
-          Invite people by email and share their invitation link directly.
-        </p>
-      </div>
       {readReason !== null ? (
         <FieldMessage tone="note">{readReason}</FieldMessage>
       ) : (

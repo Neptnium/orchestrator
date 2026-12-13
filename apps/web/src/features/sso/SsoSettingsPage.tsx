@@ -1,3 +1,5 @@
+import { isAllowed } from '@app/protocol';
+import { organizationActor } from '../organizations/access';
 import {
   MAX_SSO_PROVIDERS,
   type SsoOptions,
@@ -53,9 +55,13 @@ export function SsoSettingsPage() {
  */
 function SsoContent() {
   const me = useQuery(meQuery());
-  const notAdmin = me.data?.admin === false;
-  const options = useQuery({ ...ssoOptionsQuery(), enabled: !notAdmin });
-  const providers = useQuery({ ...ssoProvidersQuery(), enabled: !notAdmin });
+  const knownRole = me.data?.admin !== undefined || me.data?.currentOrganization !== undefined;
+  const notAdmin = knownRole && !isAllowed(organizationActor(me.data, null), 'instance.sso.read');
+  const options = useQuery({ ...ssoOptionsQuery(), enabled: me.data !== undefined && !notAdmin });
+  const providers = useQuery({
+    ...ssoProvidersQuery(),
+    enabled: me.data !== undefined && !notAdmin,
+  });
 
   if (notAdmin || isSsoAdminRequired(providers.error) || isSsoAdminRequired(options.error)) {
     return <Notice tone="info">{SSO_ADMIN_REQUIRED_TEXT}</Notice>;

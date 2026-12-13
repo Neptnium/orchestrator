@@ -1,3 +1,5 @@
+import { isAllowed } from '@app/protocol';
+import { organizationActor } from '../organizations/access';
 import {
   type ModelGatewayApi,
   MODEL_ROUTING_SETTINGS_PATH,
@@ -51,9 +53,10 @@ interface UpstreamDraft {
  */
 export function ModelRoutingPage() {
   const me = useQuery(meQuery());
+  const canManage = isAllowed(organizationActor(me.data, null), 'instance.model_routing.manage');
   const settings = useQuery({
     queryKey,
-    enabled: me.data?.admin === true,
+    enabled: canManage,
     queryFn: ({ signal }) =>
       apiJson('GET', MODEL_ROUTING_SETTINGS_PATH, ModelRoutingSettingsSchema, undefined, signal),
   });
@@ -63,13 +66,13 @@ export function ModelRoutingPage() {
       title="Model routing"
       description="Choose where Claude Code and Codex send model requests through the gateway."
     >
-      {me.isPending || (me.data?.admin === true && settings.isPending) ? (
+      {me.isPending || (canManage && settings.isPending) ? (
         <Spinner label="Loading model routing settings" />
       ) : me.isError ? (
         <p role="alert" className="text-red">
           {errorMessage(me.error)}
         </p>
-      ) : me.data.admin !== true ? (
+      ) : !canManage ? (
         <p role="alert">Only an admin can manage model routing.</p>
       ) : settings.data === undefined ? (
         <div>

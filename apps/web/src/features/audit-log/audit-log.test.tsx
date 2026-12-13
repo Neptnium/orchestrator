@@ -27,6 +27,11 @@ import {
 } from '../../../test/fixtures/v2/audit-log/data.ts';
 import { account } from '../../../test/fixtures/v2/auth/account.ts';
 import type { MockRequest } from '../../../test/fixtures/v2/contracts.ts';
+import {
+  organizationAccount,
+  secondTeam,
+  team,
+} from '../../../test/fixtures/v2/organizations/data';
 import { json } from '../../../test/fixtures/v2/responses.ts';
 import { AUDIT_ADMIN_REQUIRED_TEXT, AUDIT_MISSING_TEXT, auditExportUrl } from './api';
 import { auditFilterOf, validateAuditLogSearch } from './search';
@@ -129,6 +134,7 @@ describe('opening the audit log', () => {
     expect(links).toEqual([
       'Agent accounts',
       'Tokens',
+      'Notifications',
       'Source control',
       'Audit log',
       'Single sign-on',
@@ -298,6 +304,38 @@ describe('export', () => {
 });
 
 describe('who may read it', () => {
+  it('scopes an organization administrator’s list and downloads to the selected organization', async () => {
+    const { lists } = await openPage({
+      mock: {
+        organizationAccount: organizationAccount('admin'),
+        auditEvents: auditEvents.slice(0, 2).map((event, index) => ({
+          ...event,
+          organizationId: index === 0 ? team.id : secondTeam.id,
+        })),
+      },
+    });
+    await waitFor(() => rows().length === 1);
+    expect(lists.map((query) => query.get('organizationId'))).toEqual([team.id]);
+    expect(named<HTMLAnchorElement>('a', 'CSV')?.getAttribute('href')).toContain(
+      `organizationId=${team.id}`,
+    );
+    expect(named<HTMLAnchorElement>('a', 'JSON lines')?.getAttribute('href')).toContain(
+      `organizationId=${team.id}`,
+    );
+    expect(hasText(`Showing events for ${team.name}`)).toBe(true);
+  });
+
+  it('keeps instance audit access global even with an organization selected', async () => {
+    const { lists } = await openPage({
+      mock: { organizationAccount: organizationAccount('viewer', true) },
+    });
+    await waitFor(() => rows().length === auditEvents.length);
+    expect(lists[0]?.has('organizationId')).toBe(false);
+    expect(named<HTMLAnchorElement>('a', 'CSV')?.getAttribute('href')).not.toContain(
+      'organizationId',
+    );
+  });
+
   it('tells an account that is not an admin, without asking the server', async () => {
     const { lists } = await openPage({
       respond: (request) =>

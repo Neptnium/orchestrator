@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../lib/http';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
+import { useProjectAccess } from '../projects/queries';
 import { issueTrackerQuery, trackerIssuesQuery } from './api';
 
 function IssueSearch({
@@ -13,9 +14,9 @@ function IssueSearch({
   onSelect,
 }: {
   projectId: string;
-  trackerId: string;
+  trackerId: string | undefined;
   disabled: boolean;
-  onSelect: (issue: TrackerIssueSummary) => void;
+  onSelect: (selection: SessionIssueSelection, issue: TrackerIssueSummary) => void;
 }) {
   const [input, setInput] = useState('');
   const [term, setTerm] = useState('');
@@ -32,7 +33,8 @@ function IssueSearch({
     };
   }, [input]);
   const results = useQuery(trackerIssuesQuery(projectId, trackerId, term));
-  const issues = results.data?.trackerId === trackerId ? results.data.issues : [];
+  const result = results.data;
+  const trackerChanged = trackerId !== undefined && result?.trackerId !== trackerId;
   const searching = input.trim() !== term || results.isPending;
   return (
     <div className="flex flex-col gap-2 rounded-control border border-input-stroke p-2.5">
@@ -73,15 +75,13 @@ function IssueSearch({
             Retry
           </Button>
         </div>
-      ) : issues.length === 0 ? (
+      ) : result === undefined || result.issues.length === 0 || trackerChanged ? (
         <p role="status" className="m-0 text-meta text-ink-3">
-          {results.data.trackerId !== trackerId
-            ? 'The tracker changed. Reopen the issue picker.'
-            : 'No issues found.'}
+          {trackerChanged ? 'The tracker changed. Reopen the issue picker.' : 'No issues found.'}
         </p>
       ) : (
         <ul className="m-0 max-h-52 list-none overflow-y-auto p-0" aria-label="Issues">
-          {issues.map((issue) => (
+          {result.issues.map((issue) => (
             <li key={issue.id}>
               <button
                 type="button"
@@ -89,7 +89,7 @@ function IssueSearch({
                 aria-label={[issue.key, issue.title, issue.status].filter(Boolean).join(' ')}
                 disabled={disabled}
                 onClick={() => {
-                  onSelect(issue);
+                  onSelect({ trackerId: result.trackerId, issueId: issue.id }, issue);
                 }}
               >
                 <span className="font-medium text-ink-2">{issue.key}</span>
@@ -110,7 +110,7 @@ function IssueSearch({
  * Shows live project issues in the task composer and returns a server-resolvable selection.
  *
  * @param props - Project, current selection, and selection and removal callbacks.
- * @returns The issue picker, or null until a tracker is linked.
+ * @returns The issue picker for accounts allowed to look up project issues.
  */
 export function IssuePicker({
   projectId,
@@ -125,9 +125,16 @@ export function IssuePicker({
   onSelect: (selection: SessionIssueSelection, issue: TrackerIssueSummary) => void;
   onClear: () => void;
 }) {
-  const settings = useQuery(issueTrackerQuery(projectId));
+  const access = useProjectAccess(projectId);
+  const canLookUp = access('project.issues.read') === null;
+  const canReadSettings = access('project.integration.read') === null;
+  const settings = useQuery({
+    ...issueTrackerQuery(projectId),
+    enabled: canLookUp && canReadSettings,
+  });
   const [open, setOpen] = useState(false);
   const tracker = settings.data?.tracker;
+  if (!canLookUp) return null;
   if (selected !== null) {
     return (
       <div className="flex items-center justify-between gap-2">
@@ -145,7 +152,8 @@ export function IssuePicker({
       </div>
     );
   }
-  if (tracker == null) return null;
+  if (canReadSettings && tracker == null) return null;
+  const trackerId = canReadSettings ? tracker?.id : undefined;
   return (
     <div className="flex flex-col items-start gap-2">
       <Button
@@ -154,7 +162,7 @@ export function IssuePicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => {
-          if (!open) void settings.refetch();
+          if (!open && canReadSettings) void settings.refetch();
           setOpen(!open);
         }}
       >
@@ -163,13 +171,13 @@ export function IssuePicker({
       {open && (
         <div className="w-full">
           <IssueSearch
-            key={tracker.id}
+            key={trackerId}
             projectId={projectId}
-            trackerId={tracker.id}
+            trackerId={trackerId}
             disabled={disabled}
-            onSelect={(issue) => {
+            onSelect={(selection, issue) => {
               setOpen(false);
-              onSelect({ trackerId: tracker.id, issueId: issue.id }, issue);
+              onSelect(selection, issue);
             }}
           />
         </div>

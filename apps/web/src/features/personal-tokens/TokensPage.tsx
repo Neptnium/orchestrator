@@ -1,3 +1,4 @@
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import {
   CreatedPersonalTokenSchema,
   MAX_PERSONAL_TOKEN_EXPIRY_DAYS,
@@ -10,11 +11,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { apiJson, apiVoid, errorMessage } from '../../lib/http';
 import { useNow } from '../../lib/use-now';
-import { ContentPanel } from '../../shell/ContentPanel';
-import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
-import { SettingsNav } from '../agent-accounts/SettingsNav';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 
 const PATH = '/api/auth/tokens';
@@ -45,67 +43,54 @@ export function TokensPage() {
   });
   return (
     <>
-      <TopBar page={{ kind: 'page' }}>
-        <h1 className="text-[18px] font-semibold">Settings</h1>
-      </TopBar>
-      <ContentPanel className="mobile:flex-col">
-        <SettingsNav />
-        <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
-          <div className="flex max-w-[860px] flex-col gap-6 px-7 pt-[22px] pb-7 mobile:px-4 mobile:pt-4 mobile:pb-6">
-            <section aria-labelledby="tokens-heading" className="flex flex-col gap-2">
-              <h2 id="tokens-heading" className="m-0 text-[20px]/7 font-semibold">
-                Tokens
-              </h2>
-              <p className="m-0 text-ink-2">
-                Use personal access tokens to call the HTTP API as your account.
-              </p>
-            </section>
-            <TokenForm onCreated={() => void client.invalidateQueries({ queryKey: KEY })} />
-            <section aria-labelledby="existing-tokens" className="border-t border-line pt-5">
-              <h3 id="existing-tokens" className="m-0 font-semibold">
-                Your tokens
-              </h3>
-              {tokens.isPending && <p role="status">Loading tokens…</p>}
-              {tokens.isError && <p role="alert">{errorMessage(tokens.error)}</p>}
-              {tokens.data?.length === 0 && (
-                <p className="text-ink-3">You have no personal access tokens.</p>
-              )}
-              <ul className="m-0 list-none p-0">
-                {tokens.data?.map((token) => (
-                  <li
-                    key={token.id}
-                    className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-3"
-                  >
-                    <div className="min-w-0 text-secondary">
-                      <p className="m-0 font-semibold break-words">{token.name}</p>
-                      <p className="m-0 break-words text-ink-2">{token.scopes.join(', ')}</p>
-                      <p className="m-0 text-ink-3">
-                        {Date.parse(token.expiresAt) <= now ? 'Expired' : 'Expires'}{' '}
-                        {tokenDate(token.expiresAt)}
-                      </p>
-                      <p className="m-0 text-ink-3">
-                        {token.lastUsedAt === null
-                          ? 'Unused'
-                          : `Last used ${tokenDate(token.lastUsedAt)}`}
-                      </p>
-                    </div>
-                    <Button
-                      touchTarget
-                      aria-label={`Revoke ${token.name}`}
-                      onClick={() => {
-                        revoke.reset();
-                        setSelected(token);
-                      }}
-                    >
-                      Revoke
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          </div>
-        </div>
-      </ContentPanel>
+      <InstanceSettingsLayout
+        title="Tokens"
+        description="Use personal access tokens to call the HTTP API as your account. Access to organization resources depends on your current membership and the token’s scopes."
+      >
+        <TokenForm onCreated={() => void client.invalidateQueries({ queryKey: KEY })} />
+        <section aria-labelledby="existing-tokens" className="border-t border-line pt-5">
+          <h3 id="existing-tokens" className="m-0 font-semibold">
+            Your tokens
+          </h3>
+          {tokens.isPending && <p role="status">Loading tokens…</p>}
+          {tokens.isError && <p role="alert">{errorMessage(tokens.error)}</p>}
+          {tokens.data?.length === 0 && (
+            <p className="text-ink-3">You have no personal access tokens.</p>
+          )}
+          <ul className="m-0 list-none p-0">
+            {tokens.data?.map((token) => (
+              <li
+                key={token.id}
+                className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-3"
+              >
+                <div className="min-w-0 text-secondary">
+                  <p className="m-0 font-semibold break-words">{token.name}</p>
+                  <p className="m-0 break-words text-ink-2">{token.scopes.join(', ')}</p>
+                  <p className="m-0 text-ink-3">
+                    {Date.parse(token.expiresAt) <= now ? 'Expired' : 'Expires'}{' '}
+                    {tokenDate(token.expiresAt)}
+                  </p>
+                  <p className="m-0 text-ink-3">
+                    {token.lastUsedAt === null
+                      ? 'Unused'
+                      : `Last used ${tokenDate(token.lastUsedAt)}`}
+                  </p>
+                </div>
+                <Button
+                  touchTarget
+                  aria-label={`Revoke ${token.name}`}
+                  onClick={() => {
+                    revoke.reset();
+                    setSelected(token);
+                  }}
+                >
+                  Revoke
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </InstanceSettingsLayout>
       <ConfirmDialog
         open={selected !== null}
         title={`Revoke ${selected?.name ?? 'token'}?`}

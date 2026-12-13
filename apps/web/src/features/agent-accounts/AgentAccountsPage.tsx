@@ -1,3 +1,4 @@
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import {
   AGENT_ACCOUNT_AGENTS,
   type AgentAccount,
@@ -6,8 +7,6 @@ import {
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type ReactNode } from 'react';
-import { ContentPanel } from '../../shell/ContentPanel';
-import { TopBar } from '../../shell/TopBar';
 import { AgentBadge } from '../../ui/AgentBadge';
 import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
@@ -29,7 +28,6 @@ import {
 import { KIND_LABELS, removalDescription, sourceSentence, STATUS_LOOK } from './format';
 import { PasteSecretForm } from './PasteSecretForm';
 import { agentAccountsKeys, agentAccountsQuery } from './queries';
-import { SettingsNav } from './SettingsNav';
 import { SignInPanel } from './SignInPanel';
 
 /**
@@ -44,27 +42,12 @@ import { SignInPanel } from './SignInPanel';
  */
 export function AgentAccountsPage() {
   return (
-    <>
-      <TopBar page={{ kind: 'page' }}>
-        <h1 className="text-[18px] font-semibold">Settings</h1>
-      </TopBar>
-      <ContentPanel className="mobile:flex-col">
-        <SettingsNav />
-        <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
-          <div className="flex max-w-[860px] flex-col gap-[18px] px-7 pt-[22px] pb-7 mobile:px-4 mobile:pt-4 mobile:pb-6">
-            <div className="flex flex-col gap-1.5">
-              <h2 className="m-0 text-[20px]/7 font-semibold">Agent accounts</h2>
-              <p className="m-0 text-ink-2">
-                The credentials the agents of your sessions use to reach their models. They are
-                yours alone: everyone on this server has their own. Each agent’s sessions use its
-                default account.
-              </p>
-            </div>
-            <AgentAccountsContent />
-          </div>
-        </div>
-      </ContentPanel>
-    </>
+    <InstanceSettingsLayout
+      title="Agent accounts"
+      description="The credentials the agents of your sessions use to reach their models. They are yours alone: everyone on this server has their own. Each agent’s sessions use its default account."
+    >
+      <AgentAccountsContent />
+    </InstanceSettingsLayout>
   );
 }
 

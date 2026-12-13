@@ -4,13 +4,11 @@ import {
   type CurrentOrganization,
 } from '@app/protocol';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { ContentPanel } from '../../shell/ContentPanel';
-import { TopBar } from '../../shell/TopBar';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/TextField';
 import { authKeys, meQuery } from '../auth/queries';
+import { InstanceSettingsLayout } from '../instance-settings/InstanceSettingsLayout';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { FieldMessage } from '../project-settings/layout';
 import {
@@ -52,71 +50,37 @@ export function OrganizationSettings({
   );
   const organization =
     current == null ? null : { ...current, name: membership?.name ?? current.name };
-  const navClass = 'hov rounded-nav px-2.5 py-2 text-ui text-ink-2 no-underline';
+  const title = { general: 'General', members: 'Members', invitations: 'Invitations' }[section];
+  const description = {
+    general:
+      organization === null
+        ? undefined
+        : `${organization.name} · ${actor.role === null ? 'Instance administrator' : roleLabels[actor.role]}`,
+    members:
+      'Owners manage the organization. Admins manage members, invitations and project settings. Members work in sessions. Viewers can read project activity.',
+    invitations: 'Invite people by email and share their invitation link directly.',
+  }[section];
 
   return (
-    <>
-      <TopBar page={{ kind: 'page' }}>
-        <h1 className="text-[18px] font-semibold">Organization settings</h1>
-      </TopBar>
-      <ContentPanel className="mobile:flex-col">
-        {organization !== null && (
-          <nav
-            aria-label="Organization settings sections"
-            className="flex w-[230px] flex-none flex-col gap-0.5 border-r border-line bg-white/2 px-2.5 py-3.5 mobile:w-full mobile:flex-row mobile:flex-wrap mobile:border-r-0 mobile:border-b mobile:p-2"
-          >
-            <p className="m-0 px-2.5 pb-2 text-meta text-ink-3 [overflow-wrap:anywhere] mobile:basis-full mobile:pb-0">
-              {organization.name}
-            </p>
-            <Link
-              to="/settings/organization"
-              activeOptions={{ exact: true }}
-              className={navClass}
-              activeProps={{ className: 'bg-selected text-ink!' }}
-            >
-              General
-            </Link>
-            <Link
-              to="/settings/organization/members"
-              className={navClass}
-              activeProps={{ className: 'bg-selected text-ink!' }}
-            >
-              Members
-            </Link>
-            {actionReason(actor, 'invitations.read') === null && (
-              <Link
-                to="/settings/organization/invitations"
-                className={navClass}
-                activeProps={{ className: 'bg-selected text-ink!' }}
-              >
-                Invitations
-              </Link>
-            )}
-          </nav>
-        )}
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-          <div className="flex max-w-[860px] flex-col gap-[18px] px-7 pt-[22px] pb-7 mobile:px-4 mobile:py-4">
-            {organization === null ? (
-              <p className="m-0 text-ink-2">
-                {current === undefined
-                  ? 'Organization settings are unavailable on this server.'
-                  : 'Select an organization in the sidebar to open its settings.'}
-              </p>
-            ) : actionReason(actor, 'organization.read') !== null ? (
-              <FieldMessage>
-                This organization is no longer available. Select another organization.
-              </FieldMessage>
-            ) : section === 'general' ? (
-              <General key={organization.id} organization={organization} actor={actor} />
-            ) : section === 'members' ? (
-              <Members key={organization.id} organization={organization} actor={actor} />
-            ) : (
-              <Invitations key={organization.id} organization={organization} actor={actor} />
-            )}
-          </div>
-        </div>
-      </ContentPanel>
-    </>
+    <InstanceSettingsLayout title={title} description={description}>
+      {organization === null ? (
+        <p className="m-0 text-ink-2">
+          {current === undefined
+            ? 'Organization settings are unavailable on this server.'
+            : 'Select an organization in the sidebar to open its settings.'}
+        </p>
+      ) : actionReason(actor, 'organization.read') !== null ? (
+        <FieldMessage>
+          This organization is no longer available. Select another organization.
+        </FieldMessage>
+      ) : section === 'general' ? (
+        <General key={organization.id} organization={organization} actor={actor} />
+      ) : section === 'members' ? (
+        <Members key={organization.id} organization={organization} actor={actor} />
+      ) : (
+        <Invitations key={organization.id} organization={organization} actor={actor} />
+      )}
+    </InstanceSettingsLayout>
   );
 }
 
@@ -162,13 +126,6 @@ function General({ organization, actor }: OrganizationSettingsProps) {
 
   return (
     <>
-      <div>
-        <h2 className="m-0 text-[20px]/7 font-semibold">General</h2>
-        <p className="m-0 mt-1.5 text-ink-2 [overflow-wrap:anywhere]">
-          {organization.name} ·{' '}
-          {actor.role === null ? 'Instance administrator' : roleLabels[actor.role]}
-        </p>
-      </div>
       <form
         className="flex flex-col gap-2.5 border-b border-line pb-4"
         onSubmit={(event) => {

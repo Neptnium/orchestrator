@@ -64,13 +64,6 @@ export function Members({ organization, actor }: OrganizationSettingsProps) {
 
   return (
     <>
-      <div>
-        <h2 className="m-0 text-[20px]/7 font-semibold">Members</h2>
-        <p className="m-0 mt-1.5 text-ink-2">
-          Owners manage the organization. Admins manage members, invitations and project settings.
-          Members work in sessions. Viewers can read project activity.
-        </p>
-      </div>
       {members.data === undefined ? (
         <OrganizationListState
           label="members"

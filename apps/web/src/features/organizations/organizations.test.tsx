@@ -4,7 +4,10 @@ import {
   INVITATION_ACCEPT_PATH,
   INVITATION_PREVIEW_PATH,
   INVITATION_REGISTER_PATH,
+  MODEL_ROUTING_SETTINGS_PATH,
   ORGANIZATIONS_API_PATH,
+  SSO_OPTIONS_PATH,
+  SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
   organizationLeavePath,
   organizationMembersPath,
@@ -456,4 +459,61 @@ describe('read-only orchestrator', () => {
     expect(named('button', 'Clear')).toBeNull();
     expect(document.querySelector('textarea')).toBeNull();
   });
+});
+
+describe('settings permissions', () => {
+  it('shows personal and organization settings to an organization admin', async () => {
+    await renderApp({
+      route: general,
+      mock: { organizationAccount: organizationAccount('admin') },
+    });
+    const links = 'nav[aria-label="Settings sections"] a';
+    for (const label of [
+      'Agent accounts',
+      'Tokens',
+      'Notifications',
+      'Members',
+      'Invitations',
+      'Audit log',
+    ]) {
+      expect(named(links, label)).not.toBeNull();
+    }
+    for (const label of ['Source control', 'Single sign-on', 'Model routing']) {
+      expect(named(links, label)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['/settings/sso', [SSO_OPTIONS_PATH, SSO_PROVIDERS_PATH]],
+    ['/settings/model-routing', [MODEL_ROUTING_SETTINGS_PATH]],
+  ] as const)('protects the direct %s route from organization admins', async (route, paths) => {
+    const app = await renderApp({
+      route,
+      mock: { organizationAccount: organizationAccount('admin') },
+    });
+    expect(app.requests.some(({ path }) => paths.some((restricted) => restricted === path))).toBe(
+      false,
+    );
+    expect(hasText('Only an admin')).toBe(true);
+  });
+
+  it.each([
+    ['notifications', 'Notifications', 'notifications/chat'],
+    ['issue-tracker', 'Issue tracker', 'issue-tracker'],
+    ['webhooks', 'Webhooks', 'webhooks'],
+  ] as const)(
+    'protects the project %s tab from members opening it directly',
+    async (tab, label, endpoint) => {
+      const project = { ...projectRecord(), organizationId: team.id };
+      const app = await renderApp({
+        route: `/?settings=${project.id}&settingsTab=${tab}`,
+        mock: { organizationAccount: organizationAccount('member'), sampleProject: project },
+      });
+      await waitFor(() => hasText('Admin access or higher is required.'));
+      expect(named('[role="dialog"] nav a', label)).toBeNull();
+      expect(
+        app.requests.some(({ path }) => path === `/api/projects/${project.id}/${endpoint}`),
+      ).toBe(false);
+    },
+  );
 });

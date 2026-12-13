@@ -89,7 +89,7 @@ export function isMissingAuditRoute(error: unknown): boolean {
 
 /** What the page says to an account that is not an admin. */
 export const AUDIT_ADMIN_REQUIRED_TEXT =
-  'Only an admin can read the audit log. Ask the admin of this server.';
+  'Audit log access requires an organization admin or instance administrator.';
 
 /** What the page says on a server without the audit log. */
 export const AUDIT_MISSING_TEXT = 'This server does not keep an audit log yet.';

@@ -4,11 +4,14 @@ import {
   PERSONAL_TOKENS_SETTINGS_PAGE_PATH,
   SOURCE_CONTROL_SETTINGS_PAGE_PATH,
   SSO_SETTINGS_PAGE_PATH,
+  isAllowed,
 } from '@app/protocol';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
+import { useEffect, useRef } from 'react';
 import { Icon, type IconName } from '../../ui/Icon';
 import { meQuery } from '../auth/queries';
+import { organizationActor, useOrganizationAccess } from '../organizations/access';
 
 /** Classes of a section link, as the settings modal's nav items (SPEC.md "Modal (project settings)"). */
 const LINK_CLASS =
@@ -22,7 +25,12 @@ const LINK_CLASS =
  */
 function SectionLink({ to, icon, label }: { to: string; icon: IconName; label: string }) {
   return (
-    <Link to={to} className={LINK_CLASS} activeProps={{ className: 'bg-selected text-ink!' }}>
+    <Link
+      to={to}
+      activeOptions={{ exact: true }}
+      className={LINK_CLASS}
+      activeProps={{ className: 'bg-selected text-ink!' }}
+    >
       <Icon name={icon} />
       <span className="flex-1 whitespace-nowrap">{label}</span>
     </Link>
@@ -30,38 +38,76 @@ function SectionLink({ to, icon, label }: { to: string; icon: IconName; label: s
 }
 
 /**
- * The navigation of the settings pages (230px on the left; on phones a row of
- * tabs across the top, without the group labels, so the page's panel stacks:
- * `mobile:flex-col`): the user's own settings ("Agent accounts", "Tokens"),
- * then, for admins, the instance's ("Source control", "Audit log", "Single
- * sign-on", "Model routing"). An account that is not an admin does not see the
- * instance's sections.
- *
- * @returns The navigation.
+ * Shared personal, organization and instance settings navigation.
+ * @returns Settings links available to the signed-in account.
  */
 export function SettingsNav() {
   const { data: me } = useQuery(meQuery());
+  const navRef = useRef<HTMLElement>(null);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const current = me?.currentOrganization;
+  const access = useOrganizationAccess(undefined);
+  const instance = organizationActor(me, null);
+  const sourceControl = isAllowed(instance, 'source_control.read');
+  const globalAudit = isAllowed(instance, 'audit_log.read');
+  const sso = isAllowed(instance, 'instance.sso.read');
+  const modelRouting = isAllowed(instance, 'instance.model_routing.read');
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (nav === null || nav.scrollWidth <= nav.clientWidth) return;
+    const selected = nav.querySelector('[aria-current="page"]');
+    if (selected !== null && typeof selected.scrollIntoView === 'function') {
+      selected.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [pathname]);
+
   return (
     <nav
+      ref={navRef}
       aria-label="Settings sections"
       className="flex w-[230px] flex-none flex-col gap-0.5 border-r border-line bg-white/2 px-2.5 py-3.5 mobile:w-full mobile:flex-row mobile:gap-1 mobile:overflow-x-auto mobile:border-r-0 mobile:border-b mobile:px-3 mobile:py-2"
     >
       <div className="px-2.5 pt-0.5 pb-2 text-meta text-ink-3 mobile:hidden">Your settings</div>
       <SectionLink to={AGENT_ACCOUNTS_SETTINGS_PAGE_PATH} icon="key" label="Agent accounts" />
       <SectionLink to={PERSONAL_TOKENS_SETTINGS_PAGE_PATH} icon="terminal" label="Tokens" />
-      {me?.admin === false ? null : (
+      <SectionLink to="/settings/notifications" icon="bell" label="Notifications" />
+      {current != null && access('organization.read') === null && (
+        <>
+          <div className="px-2.5 pt-4 pb-2 text-meta text-ink-3 [overflow-wrap:anywhere] mobile:hidden">
+            {current.name}
+          </div>
+          <SectionLink to="/settings/organization" icon="gear" label="General" />
+          <SectionLink to="/settings/organization/members" icon="list" label="Members" />
+          {access('invitations.read') === null && (
+            <SectionLink
+              to="/settings/organization/invitations"
+              icon="message"
+              label="Invitations"
+            />
+          )}
+          {!globalAudit && access('audit_log.read') === null && (
+            <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
+          )}
+        </>
+      )}
+      {(sourceControl || globalAudit || sso || modelRouting) && (
         <>
           <div className="px-2.5 pt-4 pb-2 text-meta text-ink-3 mobile:hidden">
             Instance settings
           </div>
-          <SectionLink
-            to={SOURCE_CONTROL_SETTINGS_PAGE_PATH}
-            icon="branch"
-            label="Source control"
-          />
-          <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
-          <SectionLink to={SSO_SETTINGS_PAGE_PATH} icon="shield" label="Single sign-on" />
-          {me?.admin === true && (
+          {sourceControl && (
+            <SectionLink
+              to={SOURCE_CONTROL_SETTINGS_PAGE_PATH}
+              icon="branch"
+              label="Source control"
+            />
+          )}
+          {globalAudit && (
+            <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
+          )}
+          {sso && <SectionLink to={SSO_SETTINGS_PAGE_PATH} icon="shield" label="Single sign-on" />}
+          {modelRouting && (
             <SectionLink to="/settings/model-routing" icon="globe" label="Model routing" />
           )}
         </>
