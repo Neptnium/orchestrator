@@ -1,0 +1,19 @@
+{
+  "name": "@app/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Command-line client for the public HTTP API.",
+  "scripts": {
+    "build": "node bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@app/api-client": "workspace:*",
+    "@app/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.28.2"
+  }
+}
