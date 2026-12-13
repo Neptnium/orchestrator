@@ -19,6 +19,7 @@ import {
   RUNNER_AUTH_HTTP_STATUS,
   RUNNER_CAPABILITIES,
   SHARED_SANDBOX_CAPABILITY,
+  TERMINAL_SESSION_STATUSES,
   SESSION_RECOVERY_CAPABILITY,
   type RunnerAuthError,
   type RunnerAuthErrorCode,
@@ -96,6 +97,9 @@ interface Connection {
   socket: WebSocket;
   ready: boolean;
   capabilities: Set<string>;
+  /** Sessions advertised in welcome or sent an attach on this connection. */
+  attachedSessions: Set<string>;
+  shared: boolean;
   workspace: WorkspaceRequests;
   /** Tool requests of orchestrator agents, served beside the message queue. */
   orchestrator: OrchestratorChannel;
@@ -226,17 +230,6 @@ export class RunnerGateway {
       this.bus.subscribe('sandbox.commands', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
         if (connection !== undefined) this.queueDelivery(connection);
-      }),
-      this.bus.subscribe('session.ended', ({ sandboxId, sessionId }) => {
-        const connection = this.connections.get(sandboxId);
-        if (connection?.ready) {
-          void this.closeTerminalSession(connection, sessionId).catch((error: unknown) => {
-            this.logger.warn('could not signal terminal session to runner', {
-              sessionId,
-              error: String(error),
-            });
-          });
-        }
       }),
       this.bus.subscribe('sandbox.ended', ({ sandboxId }) => {
         const connection = this.connections.get(sandboxId);
@@ -398,6 +391,8 @@ export class RunnerGateway {
       socket,
       ready: false,
       capabilities: new Set(),
+      attachedSessions: new Set(),
+      shared: false,
       workspace: new WorkspaceRequests(),
       orchestrator: new OrchestratorChannel(this.orchestratorTools, sandboxId),
       lastSeenAt: Date.now(),
@@ -992,23 +987,27 @@ export class RunnerGateway {
       ...(connection.capabilities.has('command.receipts') ? { commandReceipts: true } : {}),
     });
     connection.ready = true;
+    connection.shared = sandbox?.has_shared_sessions === true;
+    connection.attachedSessions = liveIds;
     for (const listener of this.listeners) listener.ready?.(connection.link);
     await this.deliverCommands(connection);
   }
 
-  private async closeTerminalSession(connection: Connection, sessionId: string): Promise<void> {
-    const session = await this.db
+  private async closeEndedSessions(connection: Connection): Promise<void> {
+    if (!connection.shared || connection.attachedSessions.size === 0) return;
+    const live = await this.db
       .selectFrom('sessions')
-      .select('status')
-      .where('id', '=', sessionId)
+      .select('id')
       .where('sandbox_id', '=', connection.sandboxId)
-      .executeTakeFirst();
-    if (
-      session !== undefined &&
-      isTerminalSessionStatus(session.status) &&
-      this.isCurrent(connection)
-    ) {
-      this.send(connection, { type: 'session.closed', sessionId, reason: session.status });
+      .where('id', 'in', [...connection.attachedSessions])
+      .where('status', 'not in', TERMINAL_SESSION_STATUSES)
+      .execute();
+    if (!this.isCurrent(connection)) return;
+    const liveIds = new Set(live.map(({ id }) => id));
+    for (const sessionId of connection.attachedSessions) {
+      if (liveIds.has(sessionId)) continue;
+      connection.attachedSessions.delete(sessionId);
+      this.send(connection, { type: 'session.closed', sessionId, reason: 'Session ended' });
     }
   }
 
@@ -1045,6 +1044,7 @@ export class RunnerGateway {
       if (this.isCurrent(connection)) this.refuse(connection, refused);
       return;
     }
+    await this.closeEndedSessions(connection);
     const pending = await this.commands.pending(connection.sandboxId);
     if (!this.isCurrent(connection)) return;
     const supports = (capability: RunnerCapability): boolean =>
@@ -1333,6 +1333,10 @@ export class RunnerGateway {
   private sendCommand(connection: Connection, command: RunnerCommand): void {
     if (!this.isCurrent(connection) || connection.socket.readyState !== connection.socket.OPEN)
       return;
+    if (command.kind === 'session.attach') {
+      connection.attachedSessions.add(command.sessionId);
+      if (command.sharedWorkspace === true) connection.shared = true;
+    }
     connection.sent.set(command.commandId, performance.now());
     this.metrics.runnerCommandsSent.inc({ kind: command.kind });
     this.send(connection, { type: 'command', command });

@@ -843,7 +843,7 @@ export class SandboxesService {
   }
 
   private notifySessionEnded(sandboxId: string, sessionId: string): void {
-    this.bus.publish('session.ended', { sandboxId, sessionId });
+    this.commands.notify(sandboxId);
     this.eventLog.notifyAppended(sessionId);
   }
 
@@ -1041,10 +1041,7 @@ export class SandboxesService {
     }
     if ('error' in result) throw result.error;
     this.bus.publish(result.sandboxEnded ? 'sandbox.ended' : 'sandbox.commands', { sandboxId });
-    if (!result.sandboxEnded) {
-      this.bus.publish('session.ended', { sandboxId, sessionId });
-      await this.notifySessions(sandboxId);
-    }
+    if (!result.sandboxEnded) await this.notifySessions(sandboxId);
     this.eventLog.notifyAppended(sessionId);
     this.logger.info('session ended', { sessionId, sandboxId, status: result.status });
   }
