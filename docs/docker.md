@@ -324,6 +324,9 @@ is only in the proxy's log.
   server, as on the open network (ARCHITECTURE.md, "Known risks").
 - A tunnel opened just before an allowlist change keeps its access until
   its next re-check (60 s at most).
+- Docker only: the Kubernetes provider refuses a restricted sandbox (its
+  sessions fail with `restricted egress requires Docker`) until it gets an
+  egress proxy and a network policy of its own.
 
 ## Endpoints the provider calls
 
