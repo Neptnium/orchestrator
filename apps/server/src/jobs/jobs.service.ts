@@ -62,6 +62,12 @@ export interface JobPayloads {
   'sandbox_token.revoke': { issuanceId: string };
   /** Delete model gateway tokens that no longer hold and usage rows past retention (`ModelGatewayService`). */
   'model_gateway.retain': Record<string, never>;
+  /** Applies lifecycle deadlines to database records. */
+  'data.retain': Record<string, never>;
+  /** Retries external lifecycle resource deletion. */
+  'data.cleanup': Record<string, never>;
+  /** Produces one data archive. */
+  'data.export': { exportId: string };
   /** Delete audit events older than `ORCH_AUDIT_RETENTION_DAYS` (`AuditService.prune`). */
   'audit.retain': Record<string, never>;
 }
@@ -114,6 +120,9 @@ const QUEUES: Record<
   'attachments.retain': { retryLimit: 3, expireInSeconds: 120 },
   'source_control.check': { retryLimit: 2, expireInSeconds: 600 },
   'source_control.cleanup': { retryLimit: 5, expireInSeconds: 300 },
+  'data.retain': { retryLimit: 3, expireInSeconds: 300 },
+  'data.cleanup': { retryLimit: 3, expireInSeconds: 300 },
+  'data.export': { retryLimit: 2, expireInSeconds: 600 },
   'audit.retain': { retryLimit: 3, expireInSeconds: 600 },
   // Until the provider settles it, at most until the token's own expiry
   // (about 26 hours): 30 s doubling to 15 minutes.
@@ -173,6 +182,8 @@ export class JobsService {
     await boss.schedule('source_control.check', '*/15 * * * *', { stage: 'scan' });
     await boss.schedule('source_control.cleanup', '*/15 * * * *', { stage: 'scan' });
     await boss.schedule('model_gateway.retain', '29 * * * *', {});
+    await boss.schedule('data.retain', '* * * * *', {});
+    await boss.schedule('data.cleanup', '* * * * *', {});
     await boss.schedule('audit.retain', '29 * * * *', {});
     this.boss = boss;
   }

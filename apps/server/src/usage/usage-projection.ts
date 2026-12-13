@@ -1,5 +1,5 @@
 import type { SessionEvent, UsageMeter } from '@app/protocol';
-import { type ColumnType, sql } from 'kysely';
+import { type ColumnType, type Generated, sql } from 'kysely';
 import type { Tx } from '../db/database.js';
 import type { SessionRow, Timestamp } from '../db/schema.js';
 
@@ -12,6 +12,7 @@ export interface UsageReportsTable {
   meters: ColumnType<UsageMeter[], string, string>;
   /** Source session, retained even after that session is deleted. */
   session_id: string;
+  organization_id: Generated<string | null>;
   reported_at: Timestamp;
   seq: number;
 }

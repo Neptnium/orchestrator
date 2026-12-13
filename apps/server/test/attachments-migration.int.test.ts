@@ -2,9 +2,11 @@
 // are ready, those a queued prompt names count as used, and deleting a row
 // queues its blob. Its `down` restores the previous table.
 import { randomUUID } from 'node:crypto';
+import { Migrator } from 'kysely/migration';
 import { type Kysely, sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
-import { createDatabase, type Db, migrateToLatest } from '../src/db/database.js';
+import { createDatabase, type Db } from '../src/db/database.js';
+import { migrationProvider } from '../src/db/migration-provider.js';
 import * as attachmentsMigration from '../src/db/migrations/0018-attachments-retention.js';
 import { createTestDatabase } from './harness.js';
 
@@ -21,7 +23,8 @@ const SHA256 = 'a'.repeat(64);
 it('backfills existing attachments and queues the blob of each deleted row', async () => {
   database = await createTestDatabase();
   db = createDatabase(database.url, 2);
-  await migrateToLatest(db);
+  const migrator = new Migrator({ db, provider: migrationProvider });
+  expect((await migrator.migrateTo('0018-attachments-retention')).error).toBeUndefined();
   const raw = db as unknown as Kysely<unknown>;
   await attachmentsMigration.down(raw);
 

@@ -14,9 +14,11 @@ import {
   type SsoProvider,
   ssoStartPath,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../src/auth/password.js';
 import { secrets } from '../src/common/secrets.js';
+import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import { FakeOidcProvider } from './fake-oidc.js';
@@ -448,8 +450,15 @@ describe('sign-in', () => {
         currentOrganization: { id: original.id, slug: 'renamed-default', role: 'member' },
       });
     } finally {
-      if (separate !== undefined)
+      if (separate !== undefined) {
         await admin.json('DELETE', `/api/organizations/${separate.id}`, undefined, [204]);
+        await db
+          .updateTable('organizations')
+          .set({ delete_at: sql<Date>`now() - interval '1 minute'` })
+          .where('id', '=', separate.id)
+          .execute();
+        await server.app.get(DataRetentionWorker).sweep();
+      }
       await admin.json('PATCH', path, { slug: DEFAULT_ORGANIZATION_SLUG });
     }
   });

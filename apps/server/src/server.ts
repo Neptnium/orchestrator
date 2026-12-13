@@ -29,6 +29,8 @@ import { DATABASE, type Db, migrateToLatest } from './db/database.js';
 import { EnvironmentService } from './environment/environment.service.js';
 import { ServerInstances } from './instances/server-instances.service.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
+import { DataExports } from './data-lifecycle/data-exports.js';
+import { DataRetentionWorker } from './data-lifecycle/data-retention.js';
 import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
@@ -212,6 +214,8 @@ export async function startServer(
   await app.get(ChatDeliveryService).start();
   await app.get(AttachmentRetentionService).start();
   await app.get(AuditService).start();
+  await app.get(DataExports).start();
+  await app.get(DataRetentionWorker).start();
   const sandboxTokens = app.get(GitLabTokenRevocations);
   await sandboxTokens.start();
   await app.get(AutomationSchedules).reconcile();

@@ -4,6 +4,9 @@ import { ModulesContainer } from '@nestjs/core';
 import { ROUTE_ACCESS } from '@app/protocol';
 import { expect } from 'vitest';
 import { auditPermissionAnswer } from '../src/audit/permission-answer.js';
+import { DataDeletion } from '../src/data-lifecycle/data-deletion.js';
+import { DataExports } from '../src/data-lifecycle/data-exports.js';
+import { LifecycleSettings } from '../src/data-lifecycle/data-settings.js';
 import { GitHubAppFlowService } from '../src/github/github-app-flow.service.js';
 import { ScimController } from '../src/scim/scim.controller.js';
 import { ScimService } from '../src/scim/scim.service.js';
@@ -67,6 +70,7 @@ const stateChangingGets = new Set([
   ...ROUTE_ACCESS.filter(({ callback }) => callback).map(({ path }) => path),
   '/api/auth/sso/:slug/callback',
   '/api/audit/events/export',
+  '/api/auth/me/data/downloads/:exportId',
 ]);
 
 interface AuditDelegate {
@@ -86,6 +90,25 @@ const scimWrite = {
   target: ScimController.prototype,
   method: 'write',
   next: { call: 'this.scim.mutate(', target: ScimService.prototype, method: 'mutate' },
+};
+
+const deletion = { call: 'this.deletion.set(', target: DataDeletion.prototype, method: 'set' };
+const archiveAudit = {
+  call: 'this.auditExport(',
+  target: DataExports.prototype,
+  method: 'auditExport',
+};
+const requestArchive = {
+  call: 'this.exports.request(',
+  target: DataExports.prototype,
+  method: 'request',
+  next: archiveAudit,
+};
+const linkArchive = {
+  call: 'this.exports.link(',
+  target: DataExports.prototype,
+  method: 'link',
+  next: archiveAudit,
 };
 
 const delegated = new Map<string, AuditDelegate>([
@@ -119,6 +142,28 @@ const delegated = new Map<string, AuditDelegate>([
   ['PUT /api/scim/v2/:id/:kind/:resourceId', scimWrite],
   ['PATCH /api/scim/v2/:id/:kind/:resourceId', scimWrite],
   ['DELETE /api/scim/v2/:id/:kind/:resourceId', scimWrite],
+  ['DELETE /api/organizations/:id', deletion],
+  ['PUT /api/auth/me/data/deletion', deletion],
+  ['DELETE /api/auth/me/data/deletion', deletion],
+  ['PUT /api/organizations/:id/data/deletion', deletion],
+  ['DELETE /api/organizations/:id/data/deletion', deletion],
+  [
+    'PUT /api/organizations/:id/data/retention',
+    { call: 'this.settings.update(', target: LifecycleSettings.prototype, method: 'update' },
+  ],
+  ['POST /api/auth/me/data/exports', requestArchive],
+  ['POST /api/organizations/:id/data/exports', requestArchive],
+  ['POST /api/auth/me/data/exports/:exportId/link', linkArchive],
+  ['POST /api/organizations/:id/data/exports/:exportId/link', linkArchive],
+  [
+    'GET /api/auth/me/data/downloads/:exportId',
+    {
+      call: 'this.exports.download(',
+      target: DataExports.prototype,
+      method: 'download',
+      next: archiveAudit,
+    },
+  ],
 ]);
 
 function writesAudit(handler: unknown): boolean {

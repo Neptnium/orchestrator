@@ -6,6 +6,7 @@ import {
   INVITATION_REGISTER_PATH,
   MODEL_ROUTING_SETTINGS_PATH,
   ORGANIZATIONS_API_PATH,
+  ORGANIZATION_DATA_SETTINGS_PATH,
   SSO_OPTIONS_PATH,
   SSO_PROVIDERS_PATH,
   organizationInvitationsPath,
@@ -156,8 +157,8 @@ describe('organization switcher and settings', () => {
     });
   });
 
-  it('renames an organization and confirms deletion with focus on Cancel', async () => {
-    const app = await renderApp({
+  it('renames an organization', async () => {
+    await renderApp({
       route: general,
       mock: { organizationAccount: organizationAccount() },
     });
@@ -165,30 +166,58 @@ describe('organization switcher and settings', () => {
     typeInto(input('Organization name'), 'Release Engineering');
     click(button('Save name'));
     await waitFor(() => hasText('Organization name saved.'));
-    click(button('Delete organization'));
-    expect(focused()).toBe(button('Cancel'));
-    press(button('Cancel'), 'Escape');
-    expect(app.requests.some(({ method }) => method === 'DELETE')).toBe(false);
-    click(button('Delete organization'));
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-    expect(dialog?.textContent).toContain('Delete Release Engineering?');
-    click(confirmation('Delete organization'));
-    await waitFor(() => app.router.state.location.pathname === '/');
-    expect(app.requests).toContainEqual({
-      method: 'DELETE',
-      path: organizationPath(team.id),
-      body: {},
-    });
   });
 
-  it('explains why an organization with projects cannot be deleted', async () => {
-    await renderApp({
-      route: general,
+  it('schedules and cancels organization deletion from Data settings', async () => {
+    let deleteAt: string | null = null;
+    const dataPath = `${organizationPath(team.id)}/data`;
+    const app = await renderApp({
+      route: ORGANIZATION_DATA_SETTINGS_PATH,
       mock: { organizationAccount: organizationAccount(), organizationsWithProjects: [team.id] },
+      respond: ({ method, pathname }) => {
+        if (method === 'GET' && pathname === dataPath) {
+          return {
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              deleteAt,
+              retention: {
+                sessions: null,
+                attachments: null,
+                artifacts: null,
+                audit: null,
+                usage: null,
+              },
+              auditMaximumDays: null,
+              exports: [],
+            }),
+          };
+        }
+        if (pathname !== `${dataPath}/deletion`) return undefined;
+        deleteAt = method === 'PUT' ? '2026-12-20T12:00:00.000Z' : null;
+        return { status: 204, contentType: '', body: '' };
+      },
     });
-    click(button('Delete organization'));
-    click(confirmation('Delete organization'));
-    await waitFor(() => hasText('Delete all projects in this organization before deleting it.'));
+    await waitFor(() => named('button', 'Schedule deletion') !== null);
+    click(button('Schedule deletion'));
+    expect(focused()).toBe(button('Cancel'));
+    press(button('Cancel'), 'Escape');
+    expect(app.requests.some(({ path }) => path === `${dataPath}/deletion`)).toBe(false);
+    click(button('Schedule deletion'));
+    click(confirmation('Schedule deletion'));
+    await waitFor(() => hasText('Deletion scheduled for'));
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path: `${dataPath}/deletion`,
+      body: { confirm: true },
+    });
+    click(button('Cancel deletion'));
+    await waitFor(() => named('button', 'Schedule deletion') !== null);
+    expect(app.requests).toContainEqual({
+      method: 'DELETE',
+      path: `${dataPath}/deletion`,
+      body: {},
+    });
   });
 
   it('shows a provisioning credential once and lets the owner hide it', async () => {

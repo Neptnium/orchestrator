@@ -65,11 +65,14 @@ export class AttachmentRetentionService {
       const { rows } = await sql<{ id: string }>`
         delete from attachments where id in (
           select id from attachments
-          where (state = 'pending'
+          where not exists (select 1 from session_attachments ref where ref.attachment_id = attachments.id)
+          and ( (state = 'pending'
               and created_at < now() - make_interval(mins => ${PENDING_ATTACHMENT_MINUTES}))
             or (state = 'ready' and referenced_at is null
               and created_at < now() - make_interval(hours => ${unreferencedTtlHours}))
             ${usedExpired}
+            or owner_id is null
+          )
           limit ${SWEEP_BATCH}
           for update skip locked
         )

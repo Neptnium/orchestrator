@@ -11,7 +11,7 @@ export class DefaultOrganizationSsoProvisioning implements SsoUserProvisioning {
    * Gives the new account a member role and selects its organization in the sign-in transaction.
    * @param tx - Transaction that created the account and its identity link.
    * @param user - Newly provisioned account.
-   * @throws Error if there is no default organization.
+   * @remarks If there is no default organization, the account starts without a membership.
    */
   async userCreated(tx: Tx, user: ProvisionedSsoUser): Promise<void> {
     const organization = await tx
@@ -19,7 +19,8 @@ export class DefaultOrganizationSsoProvisioning implements SsoUserProvisioning {
       .select('id')
       .where('is_default', '=', true)
       .forKeyShare()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (organization === undefined) return;
     await tx
       .insertInto('organization_members')
       .values({ organization_id: organization.id, user_id: user.id, role: 'member' })

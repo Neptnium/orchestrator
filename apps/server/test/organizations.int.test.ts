@@ -7,6 +7,7 @@ import {
   type CreatedInvitation,
   type CreatedPersonalToken,
   type Cue,
+  type DataSettings,
   DEFAULT_ORGANIZATION_NAME,
   DEFAULT_ORGANIZATION_SLUG,
   MAX_PENDING_INVITATIONS,
@@ -25,6 +26,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { isViewerStreamPath } from '../src/browser/viewer-request.js';
 import { hashToken, randomToken } from '../src/common/crypto.js';
+import { DataRetentionWorker } from '../src/data-lifecycle/data-retention.js';
 import { DATABASE, type Db } from '../src/db/database.js';
 import type { RunningServer } from '../src/server.js';
 import {
@@ -82,6 +84,15 @@ afterAll(async () => {
   await database?.drop();
   if (blobDir !== undefined) await rm(blobDir, { recursive: true, force: true });
 });
+
+async function finishOrganizationDeletion(...ids: string[]): Promise<void> {
+  await db
+    .updateTable('organizations')
+    .set({ delete_at: sql<Date>`now() - interval '1 minute'` })
+    .where('id', 'in', ids)
+    .execute();
+  await server.app.get(DataRetentionWorker).sweep();
+}
 
 async function org(name: string = randomUUID()): Promise<OrganizationSummary> {
   return owner.json('POST', '/api/organizations', { name });
@@ -190,11 +201,11 @@ it('creates unique slugs, keeps them on rename, and restricts project access eve
     repoUrl: 'https://example.test/team/repo',
   });
   expect(project.organizationId).toBe(left.id);
-  await error(
-    api.request('DELETE', `/api/organizations/${left.id}`),
-    409,
-    'organization_not_empty',
-  );
+  await api.json('DELETE', `/api/organizations/${left.id}`, undefined, [204]);
+  expect(
+    (await api.json<DataSettings>('GET', `/api/organizations/${left.id}/data`)).deleteAt,
+  ).not.toBeNull();
+  await api.json('DELETE', `/api/organizations/${left.id}/data/deletion`, undefined, [204]);
   await api.json(
     'DELETE',
     `/api/organizations/${left.id}/members/${(await owner.json<Me>('GET', '/api/auth/me')).id}`,
@@ -214,6 +225,7 @@ it('creates unique slugs, keeps them on rename, and restricts project access eve
     expect.arrayContaining([expect.objectContaining({ id: left.id, role: null })]),
   );
   await owner.json('DELETE', `/api/organizations/${right.id}`, undefined, [204]);
+  await finishOrganizationDeletion(right.id);
   await error(owner.request('GET', `/api/organizations/${right.id}`), 404, 'not_found');
 });
 
@@ -256,10 +268,12 @@ it('serializes owner departures and falls back to the oldest remaining membershi
     'last_owner',
   );
   await owner.json('DELETE', `/api/organizations/${first.id}`, undefined, [204]);
+  await finishOrganizationDeletion(first.id);
   expect(await api.json('GET', '/api/auth/me')).toMatchObject({
     currentOrganization: { id: second.id },
   });
   await owner.json('DELETE', `/api/organizations/${second.id}`, undefined, [204]);
+  await finishOrganizationDeletion(second.id);
   expect(await api.json('GET', '/api/auth/me')).toMatchObject({ currentOrganization: null });
 });
 
@@ -280,6 +294,7 @@ it('selects a surviving membership when two of the account’s organizations are
       owner.json('DELETE', `/api/organizations/${id}`, undefined, [204]),
     ),
   );
+  await finishOrganizationDeletion(next.id, last.id);
   expect(await api.json('GET', '/api/auth/me')).toMatchObject({
     currentOrganization: { id: oldest.id },
   });

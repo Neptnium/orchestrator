@@ -316,7 +316,7 @@ it('deletes unused attachments after the delay and those of deleted users, and k
   expect(await held()).toEqual([used, fresh, extra].sort());
   expect(await blobs.get(keyOf(used))).not.toBeNull();
 
-  // With an explicit limit, it goes that long after its last use.
+  // An explicit limit only removes a file once its last session reference is gone.
   const jobs = server.app.get(JobsService);
   const limited = new AttachmentRetentionService(
     db,
@@ -324,6 +324,9 @@ it('deletes unused attachments after the delay and those of deleted users, and k
     { ...config, attachments: { ...config.attachments, referencedTtlHours: 24 * 7 } },
     server.app.get<JsonLogger>(LOGGER),
   );
+  await limited.sweep();
+  expect(await held()).toEqual([used, fresh, extra].sort());
+  await db.deleteFrom('sessions').where('id', '=', session.id).execute();
   await limited.sweep();
   expect(await held()).toEqual([fresh, extra].sort());
   await vi.waitFor(
@@ -434,7 +437,8 @@ it('uses and deletes attachments stored before the per-attachment directory (fla
   expect(existsSync(join(config.blob.dir, flatKey(unused)))).toBe(false);
   expect(await blobs.get(flatKey(used))).toEqual(bytes);
 
-  // So does an explicit limit on used ones.
+  // An explicit limit also removes legacy bytes after their last session is gone.
+  await db.deleteFrom('sessions').where('id', '=', session.id).execute();
   await db
     .updateTable('attachments')
     .set({ referenced_at: sql<Date>`now() - interval '400 days'` })

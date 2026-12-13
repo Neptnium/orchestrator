@@ -106,6 +106,13 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'scim.group_create': 'Directory group created',
   'scim.group_update': 'Directory group updated',
   'scim.group_delete': 'Directory group deleted',
+  'data.retention.update': 'Retention policy changed',
+  'data.export.request': 'Data export requested',
+  'data.export.link': 'Export download link issued',
+  'data.export.download': 'Data archive downloaded',
+  'data.deletion.schedule': 'Deletion scheduled',
+  'data.deletion.cancel': 'Deletion cancelled',
+  'data.deletion.complete': 'Deletion completed',
 };
 
 /** The actions by group, as the action filter lists them. */
@@ -235,6 +242,18 @@ export const ACTION_GROUPS: readonly { label: string; actions: readonly AuditAct
       'webhook.test',
     ],
   },
+  {
+    label: 'Data lifecycle',
+    actions: [
+      'data.retention.update',
+      'data.export.request',
+      'data.export.link',
+      'data.export.download',
+      'data.deletion.schedule',
+      'data.deletion.cancel',
+      'data.deletion.complete',
+    ],
+  },
   { label: 'Files and audit log', actions: ['attachment.delete', 'audit.export', 'audit.prune'] },
 ];
 
@@ -273,6 +292,7 @@ export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
   identity_provider: 'Identity provider',
   provisioning: 'Provisioning',
   scim_group: 'Directory group',
+  data_export: 'Data archive',
 };
 
 /**

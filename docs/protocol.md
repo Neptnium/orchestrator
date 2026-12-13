@@ -1735,7 +1735,9 @@ Both read the same table.
 | `organization.read`             | organization | `viewer`            | yes            | no     | Read the organization and its members                                                                                                        |
 | `organization.policies.manage`  | organization | `admin`             | no             | yes    | Replace organization policies                                                                                                                |
 | `organization.update`           | organization | `owner`             | yes            | yes    | Rename the organization or change its slug                                                                                                   |
-| `organization.delete`           | organization | `owner`             | yes            | yes    | Delete the organization once it owns no project                                                                                              |
+| `organization.delete`           | organization | `owner`             | yes            | yes    | Schedule or cancel deletion of the organization and its projects                                                                             |
+| `organization.data.read`        | organization | `owner`             | yes            | no     | Read organization data settings                                                                                                              |
+| `organization.data.manage`      | organization | `owner`             | no             | yes    | Change retention and export organization data                                                                                                |
 | `members.manage`                | organization | `admin`             | yes            | yes    | Change a member's role or remove a member (see mayChangeRole)                                                                                |
 | `invitations.read`              | organization | `admin`             | yes            | no     | List the organization's invitations (their emails, roles and states)                                                                         |
 | `invitations.manage`            | organization | `admin`             | yes            | yes    | Create and revoke invitations (see mayChangeRole)                                                                                            |
@@ -1818,21 +1820,21 @@ the project.
 
 ### Organizations and members
 
-| Method and path                                 | Body                            | Response                                                                                       |
-| ----------------------------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `GET /api/organizations`                        |                                 | `OrganizationList`: the caller's organizations with their role, by name                        |
-| `GET /api/instance/organizations`               |                                 | `OrganizationList`: every organization (`role` null where not a member); instance admin        |
-| `POST /api/organizations`                       | `CreateOrganizationRequest`     | 201 `OrganizationSummary`, the caller its owner; 409 `slug_taken`; instance admin              |
-| `GET /api/organizations/:id`                    |                                 | `OrganizationSummary`                                                                          |
-| `GET /api/organizations/:id/policies`           | `organization`                  | `organization.read`                                                                            |
-| `PUT /api/organizations/:id/policies`           | `organization`                  | `organization.policies.manage`                                                                 |
-| `PATCH /api/organizations/:id`                  | `UpdateOrganizationRequest`     | `OrganizationSummary`; 409 `slug_taken`                                                        |
-| `DELETE /api/organizations/:id`                 |                                 | 204, its memberships and invitations too; 409 `organization_not_empty` while it owns a project |
-| `GET /api/organizations/:id/members`            |                                 | `OrganizationMemberList`: owners first, then by email                                          |
-| `PATCH /api/organizations/:id/members/:userId`  | `UpdateMemberRequest`           | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                                    |
-| `DELETE /api/organizations/:id/members/:userId` |                                 | 204; 403 `role_required`, 409 `last_owner`                                                     |
-| `POST /api/organizations/:id/leave`             |                                 | 204; 409 `last_owner`                                                                          |
-| `PUT /api/auth/me/organization`                 | `SetCurrentOrganizationRequest` | `Me`; 404 when the caller is not a member                                                      |
+| Method and path                                 | Body                            | Response                                                                                |
+| ----------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------- |
+| `GET /api/organizations`                        |                                 | `OrganizationList`: the caller's organizations with their role, by name                 |
+| `GET /api/instance/organizations`               |                                 | `OrganizationList`: every organization (`role` null where not a member); instance admin |
+| `POST /api/organizations`                       | `CreateOrganizationRequest`     | 201 `OrganizationSummary`, the caller its owner; 409 `slug_taken`; instance admin       |
+| `GET /api/organizations/:id`                    |                                 | `OrganizationSummary`                                                                   |
+| `GET /api/organizations/:id/policies`           | `organization`                  | `organization.read`                                                                     |
+| `PUT /api/organizations/:id/policies`           | `organization`                  | `organization.policies.manage`                                                          |
+| `PATCH /api/organizations/:id`                  | `UpdateOrganizationRequest`     | `OrganizationSummary`; 409 `slug_taken`                                                 |
+| `DELETE /api/organizations/:id`                 |                                 | 204, schedules deletion with a seven-day grace period (see "Data lifecycle")            |
+| `GET /api/organizations/:id/members`            |                                 | `OrganizationMemberList`: owners first, then by email                                   |
+| `PATCH /api/organizations/:id/members/:userId`  | `UpdateMemberRequest`           | `OrganizationMember`; 403 `role_required`, 409 `last_owner`                             |
+| `DELETE /api/organizations/:id/members/:userId` |                                 | 204; 403 `role_required`, 409 `last_owner`                                              |
+| `POST /api/organizations/:id/leave`             |                                 | 204; 409 `last_owner`                                                                   |
+| `PUT /api/auth/me/organization`                 | `SetCurrentOrganizationRequest` | `Me`; 404 when the caller is not a member                                               |
 
 `organizationPath`, `organizationMembersPath`, `organizationLeavePath`,
 `organizationInvitationsPath`, `ORGANIZATIONS_API_PATH`,
@@ -2263,28 +2265,40 @@ webhooks are not in it: their own credential decides. The existing routes:
 
 The new routes:
 
-| Method and path                                           | Resolver           | Action                     |
-| --------------------------------------------------------- | ------------------ | -------------------------- |
-| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token)  |
-| `GET /api/organizations`                                  | `personal`         | (own membership or token)  |
-| `POST /api/organizations`                                 | `instance`         | `organization.create`      |
-| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`    |
-| `GET /api/organizations/:id`                              | `organization`     | `organization.read`        |
-| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`      |
-| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`      |
-| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`        |
-| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`           |
-| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`           |
-| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token)  |
-| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`         |
-| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`       |
-| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`       |
-| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)  |
-| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)  |
-| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)  |
-| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`   |
-| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage` |
-| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage` |
+| Method and path                                           | Resolver           | Action                      |
+| --------------------------------------------------------- | ------------------ | --------------------------- |
+| `PUT /api/auth/me/organization`                           | `own_membership`   | (own membership or token)   |
+| `GET /api/organizations`                                  | `personal`         | (own membership or token)   |
+| `POST /api/organizations`                                 | `instance`         | `organization.create`       |
+| `GET /api/instance/organizations`                         | `instance`         | `organization.list_all`     |
+| `GET /api/organizations/:id`                              | `organization`     | `organization.read`         |
+| `PATCH /api/organizations/:id`                            | `organization`     | `organization.update`       |
+| `DELETE /api/organizations/:id`                           | `organization`     | `organization.delete`       |
+| `GET /api/auth/me/data`                                   | `personal`         | (own data)                  |
+| `PUT /api/auth/me/data/deletion`                          | `personal`         | (own data)                  |
+| `DELETE /api/auth/me/data/deletion`                       | `personal`         | (own data)                  |
+| `POST /api/auth/me/data/exports`                          | `personal`         | (own data)                  |
+| `POST /api/auth/me/data/exports/:exportId/link`           | `personal`         | (own data)                  |
+| `GET /api/auth/me/data/downloads/:exportId`               | `personal`         | (requester and signed link) |
+| `GET /api/organizations/:id/data`                         | `organization`     | `organization.data.read`    |
+| `PUT /api/organizations/:id/data/retention`               | `organization`     | `organization.data.manage`  |
+| `PUT /api/organizations/:id/data/deletion`                | `organization`     | `organization.delete`       |
+| `DELETE /api/organizations/:id/data/deletion`             | `organization`     | `organization.delete`       |
+| `POST /api/organizations/:id/data/exports`                | `organization`     | `organization.data.manage`  |
+| `POST /api/organizations/:id/data/exports/:exportId/link` | `organization`     | `organization.data.manage`  |
+| `GET /api/organizations/:id/members`                      | `organization`     | `organization.read`         |
+| `PATCH /api/organizations/:id/members/:userId`            | `organization`     | `members.manage`            |
+| `DELETE /api/organizations/:id/members/:userId`           | `organization`     | `members.manage`            |
+| `POST /api/organizations/:id/leave`                       | `own_membership`   | (own membership or token)   |
+| `GET /api/organizations/:id/invitations`                  | `organization`     | `invitations.read`          |
+| `POST /api/organizations/:id/invitations`                 | `organization`     | `invitations.manage`        |
+| `DELETE /api/organizations/:id/invitations/:invitationId` | `organization`     | `invitations.manage`        |
+| `POST /api/invitations/preview`                           | `invitation_token` | (own membership or token)   |
+| `POST /api/invitations/accept`                            | `invitation_token` | (own membership or token)   |
+| `POST /api/invitations/register`                          | `invitation_token` | (own membership or token)   |
+| `GET /api/organizations/:id/repository-grants`            | `organization`     | `repository_grants.read`    |
+| `POST /api/instance/repository-grants`                    | `instance`         | `repository_grants.manage`  |
+| `DELETE /api/instance/repository-grants/:id`              | `instance`         | `repository_grants.manage`  |
 
 `(callback)` marks a `GET` a provider redirects the browser to and that
 changes state (`RouteAccess.callback`): it is checked as a write.
@@ -2599,9 +2613,10 @@ above any of them answers 409 with the body of an
 artifact upload error, code `limit_reached` (final), and stores nothing. The
 server deletes an attachment no prompt named
 `ORCH_ATTACHMENT_UNREFERENCED_TTL_HOURS` after its upload (6 by default). One
-a prompt named stays while its owner exists, unless
-`ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` (0, off, by default) deletes it that
-long after the last prompt that named it. A prompt that names a deleted
+a prompt named stays while any retained session references it.
+`ORCH_ATTACHMENT_REFERENCED_TTL_HOURS` (0, off, by default) makes the file
+eligible for deletion that long after its last use once all session
+references have gone. Organization policy can also expire it. A prompt that names a deleted
 attachment answers 404, and a runner that fetches one gets `not_found`. A
 prompt that names an attachment whose upload has not finished (its bytes are
 not stored yet) answers 409.
@@ -6998,6 +7013,103 @@ and the UTF-8 name), `X-Content-Type-Options: nosniff` and
 the app's origin. `DELETE /api/artifacts/:id` deletes one with its bytes;
 deleting a session deletes its artifacts.
 
+## Data lifecycle
+
+The account and organization **Data** settings pages use the schemas in
+`packages/protocol/src/data-lifecycle.ts`. All lifecycle routes require a
+login cookie. An organization owner sets retention and exports its data.
+Owners and instance administrators can schedule or cancel organization
+deletion. Account export and deletion apply to the caller.
+
+### Retention
+
+`PUT /api/organizations/:id/data/retention` replaces the organization's
+policy with five values in whole days, from 1 to 36500, or `null` to
+inherit the instance policy. A successful update returns 204.
+
+| Field         | Age measured from      | Effect                                                                                                                                                                                                          |
+| ------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions`    | Last activity          | Removes whole terminal sessions and their events, pending commands and session-scoped data. The current project orchestrator and sessions with a live reviewer are kept.                                        |
+| `attachments` | Last use               | Removes expired files after every referencing session is gone. An attachment used in several organizations is eligible when any applicable limit expires and none of its sessions remain.                       |
+| `artifacts`   | Upload                 | Marks artifacts deleted and removes their bytes. The deletion marker preserves upload identity for duplicate requests and delayed events.                                                                       |
+| `audit`       | Event time             | Removes audit records subject to the shorter of the organization's policy and `ORCH_AUDIT_RETENTION_DAYS`. If that setting is 0, the instance sets no maximum. A larger organization value is refused with 400. |
+| `usage`       | Report or request time | Removes usage snapshots and gateway request records. Their recorded organization survives session pruning. Legacy records whose sessions had already been removed have personal scope.                          |
+
+The instance attachment and model gateway sweeps continue to apply their
+limits. Personal sessions have no organization retention. Jobs use the
+Postgres clock. Session deletion cascades to the append-only event log as
+a unit. Blob cleanup runs after the transaction releases references.
+A file shared with a live session survives a shorter attachment limit.
+
+### Exports
+
+Use `/api/auth/me/data` for account data or
+`/api/organizations/:id/data` for organization data. A GET returns
+`deleteAt`, `retention`, `auditMaximumDays` and the caller's recent
+`exports`. POST to `/exports` queues the archive and returns 202 with
+its status. A retry in the same scope reuses a pending or ready request.
+The worker writes a gzip-compressed tar archive from a consistent
+Postgres snapshot. A ready archive expires after 24 hours.
+
+The account archive includes its settings, memberships, usage, owned
+sessions in organizations it can still access, personal sessions,
+attachments and audit records about the account or those sessions.
+Personal archives include actor identities, IP addresses and user agents
+only for the requester's own actions.
+An organization archive includes the organization's settings, projects,
+project sessions, attachments and audit records. Project orchestrator
+conversations remain private to their creator. Session directories hold
+the persisted events and prompt commands. Attachment and artifact
+directories pair JSON metadata with stored bytes. IDs identify files
+inside the archive and display filenames appear in metadata. Settings
+include safe configuration fields. Password hashes, login tokens,
+secret values, provider credential material and encrypted credential
+records are excluded.
+
+POST to `/exports/:exportId/link` once an export is ready. This returns a
+signed URL expiring in at most 15 minutes. Its GET requires the same
+logged-in requester and checks current organization rights. The first
+successful GET consumes the archive before streaming it. A disconnected
+download requires a new export. Link issuance and redemption are audited.
+
+### Deletion
+
+PUT to `/deletion` with `{"confirm":true}` to schedule erasure in seven
+days, or DELETE to cancel before erasure starts. Both return 204. The
+existing `DELETE /api/organizations/:id` also schedules erasure. Accounts
+and organizations remain usable during the grace period. Repeating the
+request preserves its original deadline. Membership changes must leave
+an owner whose account is not scheduled for deletion. Creating an
+organization requires the creator to cancel any scheduled account
+deletion first. The worker rechecks that a departing account leaves
+an active owner in every organization it owns, and an instance
+administrator if other accounts remain. If those conditions
+change, erasure waits for them to be restored.
+
+Organization erasure removes projects and their sessions, files, usage,
+credentials, repository grants, webhooks, invitations and integration
+connections. Affected accounts fall back to their oldest surviving
+membership. Account erasure removes owned sessions, login and API
+tokens, personal credentials and connections, invitations to the
+account, automation definitions it created and its export archives.
+Shared projects stay with their organization and the oldest surviving
+owner takes over the creator reference. Attachments already contributed
+to a surviving session lose the uploader relationship. Their bytes
+survive until the final reference disappears. Instance-level source
+control connections remain available to their other organizations.
+Sandbox compute, workspace volumes and CLI credential volumes are
+removed through durable cleanup requests. Revocable provider repository
+tokens are handed to the existing revocation worker.
+
+Audit rows about a deleted account or organization retain their
+timestamp, action, outcome, target kind, event ID and opaque
+organization ID. Erasure clears actor IDs and labels, target IDs, IP
+addresses, user agents, metadata and deduplication keys on those rows.
+A deletion completion row has no target ID. Organization erasure retains
+its configured audit age limit for these records. Other audit rows
+follow their regular retention policy. Erasure concerns live application
+data. Backups and copies already downloaded follow their own retention.
+
 ## Audit log
 
 An append-only record of the security-relevant actions of the instance,
@@ -7151,8 +7263,10 @@ refused runner token (bucket, sandbox, code, scope), a refused GitHub or
 GitLab callback for a known connection (bucket, connection, result: a
 refused state stays usable, and the setup URL is public). A GitHub or GitLab callback is recorded only when its state names a flow.
 
-**Storage.** `audit_events` refuses updates and truncation; a delete
-passes only in the retention job's transaction (`orch.audit_prune`).
+**Storage.** `audit_events` refuses truncation. Retention can delete
+rows in its transaction (`orch.audit_prune`). The erasure transaction
+may clear identifying fields through the constrained
+`orch.audit_anonymize` exception (see "Data lifecycle").
 `ORCH_AUDIT_RETENTION_DAYS` (0, every event kept, by default) sets how long
 an event stays: the hourly `audit.retain` job deletes older ones in
 batches. Actor, target and organization ids are not foreign keys: an event

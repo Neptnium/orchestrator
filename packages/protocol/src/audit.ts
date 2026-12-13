@@ -140,6 +140,13 @@ export const AUDIT_ACTIONS = [
   'scim.group_create',
   'scim.group_update',
   'scim.group_delete',
+  'data.retention.update',
+  'data.export.request',
+  'data.export.link',
+  'data.export.download',
+  'data.deletion.schedule',
+  'data.deletion.cancel',
+  'data.deletion.complete',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */
@@ -214,6 +221,7 @@ export const AUDIT_TARGET_KINDS = [
   'identity_provider',
   'provisioning',
   'scim_group',
+  'data_export',
 ] as const;
 
 /** Schema of a target kind, see {@link AUDIT_TARGET_KINDS}. */

@@ -303,7 +303,6 @@ export class AuditService {
    */
   async prune(): Promise<number> {
     const days = this.config.audit.retentionDays;
-    if (days === 0) return 0;
     let total = 0;
     for (;;) {
       const deleted = await this.db.transaction().execute(async (tx) => {
@@ -311,11 +310,15 @@ export class AuditService {
         await sql`select set_config('orch.audit_prune', 'on', true)`.execute(tx);
         const { rows } = await sql<{ id: string; occurred_at: Date }>`
           delete from audit_events where id in (
-            select id from audit_events
-            where occurred_at < now() - make_interval(days => ${days})
-            order by id
+            select event.id from audit_events event
+            left join organizations org on org.id = event.organization_id
+            left join lifecycle_audit_retention erased on erased.organization_id = event.organization_id
+            where event.occurred_at < now() - make_interval(
+              days => least(nullif(${days}::integer, 0), (org.retention ->> 'audit')::integer, erased.days)
+            )
+            order by event.id
             limit ${PRUNE_BATCH}
-            for update skip locked
+            for update of event skip locked
           )
           returning id, occurred_at
         `.execute(tx);

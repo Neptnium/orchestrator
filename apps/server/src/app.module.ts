@@ -95,6 +95,11 @@ import { MetricsEndpoint } from './observability/metrics-endpoint.js';
 import { traceQuery } from './observability/tracing.js';
 import { AttachmentRetentionService } from './jobs/attachment-retention.service.js';
 import { AuditController } from './audit/audit.controller.js';
+import { DataDeletion } from './data-lifecycle/data-deletion.js';
+import { DataExports } from './data-lifecycle/data-exports.js';
+import { DataLifecycleController } from './data-lifecycle/data-lifecycle.controller.js';
+import { DataRetentionWorker } from './data-lifecycle/data-retention.js';
+import { LifecycleSettings } from './data-lifecycle/data-settings.js';
 import { AuditService } from './audit/audit.service.js';
 import { BlobCleanupService } from './jobs/blob-cleanup.service.js';
 import { JobsService } from './jobs/jobs.service.js';
@@ -202,6 +207,7 @@ export class AppModule {
         SetupController,
         OrganizationsController,
         OrganizationPoliciesController,
+        DataLifecycleController,
         InvitationsController,
         RepositoryGrantsController,
         AttachmentsController,
@@ -316,6 +322,10 @@ export class AppModule {
         BlobCleanupService,
         AttachmentRetentionService,
         AuditService,
+        DataDeletion,
+        DataExports,
+        DataRetentionWorker,
+        LifecycleSettings,
         NotificationsService,
         ChatDeliveryService,
         ChatDestinationsService,

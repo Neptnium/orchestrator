@@ -595,6 +595,7 @@ describe('with a key', () => {
       resourceId: () => randomUUID(),
       sessionId: () => session.id,
       attachmentId: () => randomUUID(),
+      exportId: () => randomUUID(),
       seq: () => String(seq),
       name: () => 'TOKEN',
       registry: () => 'registry.example.test',

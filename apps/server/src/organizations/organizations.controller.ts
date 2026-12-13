@@ -26,6 +26,8 @@ import { userActor } from '../audit/audit-record.js';
 import { AuditService } from '../audit/audit.service.js';
 import { BodylessMutation, CurrentUser } from '../auth/auth.guard.js';
 import { parseInput } from '../common/validation.js';
+import { DataDeletion } from '../data-lifecycle/data-deletion.js';
+import { resourceId } from './organization-access.js';
 import { OrganizationsService } from './organizations.service.js';
 
 /** Organization and membership management. */
@@ -34,6 +36,7 @@ export class OrganizationsController {
   constructor(
     @Inject(OrganizationsService) private readonly organizations: OrganizationsService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(DataDeletion) private readonly deletion: DataDeletion,
   ) {}
 
   /**
@@ -128,27 +131,18 @@ export class OrganizationsController {
   }
 
   /**
-   * Deletes an organization that has no projects.
+   * Schedules deletion of an organization and its projects.
    *
    * @param user - Authenticated caller.
    * @param id - Organization id.
    * @param request - HTTP request for audit attribution.
-   * @returns A promise that resolves after deletion.
+   * @returns A promise that resolves once deletion is scheduled.
    */
   @Delete('organizations/:id')
   @BodylessMutation()
   @HttpCode(204)
   delete(@CurrentUser() user: Me, @Param('id') id: string, @Req() request: Request): Promise<void> {
-    return this.audit.audited(
-      {
-        action: 'organization.delete',
-        actor: userActor(user),
-        target: { kind: 'organization', id: id },
-        origin: this.audit.origin(request),
-        organizationId: IdSchema.safeParse(id).data ?? null,
-      },
-      () => this.organizations.delete(user, id),
-    );
+    return this.deletion.set(user, resourceId(id), true, this.audit.origin(request));
   }
 
   /**
