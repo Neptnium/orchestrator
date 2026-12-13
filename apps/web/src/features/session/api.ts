@@ -57,11 +57,21 @@ export function fetchSessions(organizationId?: string | null): Promise<SessionSu
  * `GET /api/drivers`: agent drivers and whether this server can use them.
  *
  * @param projectId - Optional project whose policies apply to the catalog.
+ * @param accountId - Optional account whose model catalog is requested.
+ * @param organizationId - Organization in which a project-less caller is choosing an account.
  * @returns One entry per driver.
  * @throws ApiRequestError when the request fails.
  */
-export function fetchDrivers(projectId?: string | null): Promise<DriverInfo[]> {
-  const path = projectId == null ? '/api/drivers' : `/api/projects/${projectId}/drivers`;
+export function fetchDrivers(
+  projectId?: string | null,
+  accountId?: string,
+  organizationId?: string | null,
+): Promise<DriverInfo[]> {
+  const query = new URLSearchParams();
+  if (accountId !== undefined) query.set('accountId', accountId);
+  if (projectId == null && organizationId != null) query.set('organizationId', organizationId);
+  const base = projectId == null ? '/api/drivers' : `/api/projects/${projectId}/drivers`;
+  const path = query.size === 0 ? base : `${base}?${query.toString()}`;
   return apiJson('GET', path, DriverListSchema);
 }
 
@@ -179,3 +189,15 @@ export const sessionHandoffApi = {
       input,
     ),
 };
+
+/**
+ * Updates the selected gateway credential for an idle session.
+ * @param sessionId - Session ID.
+ * @param accountId - New account.
+ * @returns The updated session.
+ */
+export function selectSessionAccount(sessionId: string, accountId: string): Promise<SessionDetail> {
+  return apiJson('PUT', sessionPath(sessionId, '/agent-account'), SessionDetailSchema, {
+    accountId,
+  });
+}

@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  AGENT_ACCOUNT_REVOKED,
   choosePermissionOption,
   decideApproval,
   decideOrchestratorToolApproval,
@@ -2522,7 +2523,8 @@ export class SessionRuntime {
     await this.cancelDetachedPrompts();
     await this.cue?.finished;
     const workspace = this.scriptWorkspace();
-    if (workspace !== null) await this.scripts.cleanup(workspace, this.haltAbort.signal);
+    if (workspace !== null && reason !== AGENT_ACCOUNT_REVOKED)
+      await this.scripts.cleanup(workspace, this.haltAbort.signal);
     this.projectEnvironment = null;
     this.agentCredential = null;
     await this.emit({ type: 'session.detached', payload: { reason } });

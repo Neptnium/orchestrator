@@ -162,9 +162,6 @@ export function maskAgentSecret(format: AgentSecretFormat, text: string): string
 /** Longest account label, in characters. */
 export const MAX_AGENT_ACCOUNT_LABEL_LENGTH = 60;
 
-/** Most accounts a user keeps, every agent included. */
-export const MAX_AGENT_ACCOUNTS_PER_USER = 20;
-
 /** Schema of an account label: trimmed, 1 to {@link MAX_AGENT_ACCOUNT_LABEL_LENGTH} characters. */
 export const AgentAccountLabelSchema = z
   .string()
@@ -431,7 +428,7 @@ export type AgentLogin = z.infer<typeof AgentLoginSchema>;
 /** Schema of the answer of `GET /api/agent-accounts`. */
 export const AgentAccountsListSchema = z.strictObject({
   /** Every account of the user, oldest first. */
-  accounts: z.array(AgentAccountSchema).max(MAX_AGENT_ACCOUNTS_PER_USER),
+  accounts: z.array(AgentAccountSchema),
   /** One entry per agent of {@link AGENT_ACCOUNT_AGENTS}. */
   agents: z.array(AgentAccountsAgentSummarySchema),
   /** The user's sign-ins that have not ended. */
@@ -471,7 +468,11 @@ export const SetDefaultAgentAccountRequestSchema = z.strictObject({
 export type SetDefaultAgentAccountRequest = z.infer<typeof SetDefaultAgentAccountRequestSchema>;
 
 /** Schema of `POST /api/agent-accounts/logins`: start a CLI sign-in. */
-export const StartAgentLoginRequestSchema = z.strictObject({ agent: AgentLoginAgentSchema });
+export const StartAgentLoginRequestSchema = z.strictObject({
+  agent: AgentLoginAgentSchema,
+  accountId: IdSchema.optional(),
+  label: AgentAccountLabelSchema.optional(),
+});
 
 /** Body of `POST /api/agent-accounts/logins`. */
 export type StartAgentLoginRequest = z.infer<typeof StartAgentLoginRequestSchema>;
@@ -490,8 +491,7 @@ export type SubmitAgentLoginCodeRequest = z.infer<typeof SubmitAgentLoginCodeReq
  * - `invalid_secret`: the pasted text is not a key or token this agent takes.
  * - `encryption_key_missing`: the server has no `ORCH_ENVIRONMENT_KEY`, so
  *   it cannot store a key, a token or a sign-in code.
- * - `limit_reached`: {@link MAX_AGENT_ACCOUNTS_PER_USER} accounts, or too
- *   many sign-ins running on the server.
+ * - `limit_reached`: too many sign-ins running on the server.
  * - `not_ready`: the account cannot be the default (its CLI has not signed
  *   in, or its secret is unreadable).
  * - `login_closed`: the sign-in ended, or does not wait for a code.

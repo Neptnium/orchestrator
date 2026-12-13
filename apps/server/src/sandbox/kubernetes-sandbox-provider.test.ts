@@ -44,12 +44,23 @@ describe('KubernetesSandboxProvider over HTTP', () => {
     closeApi = undefined;
   });
 
-  it('rejects a CLI sign-in credential mount before creating any resources', async () => {
-    await expect(provider.create({ ...spec, agentHome: { accountId: sandboxId } })).rejects.toThrow(
-      'CLI sign-in credential volumes require Docker',
-    );
-    await expect(provider.removeAgentHome(sandboxId)).resolves.toBeUndefined();
-    expect(api.calls).toEqual([]);
+  it('mounts a credential claim per account and keeps it across sandbox removal', async () => {
+    const accountId = 'c0ffee00-0000-4000-8000-000000000022';
+    const claimName = `orch-home-${accountId}`;
+    const resources = api.store(namespace);
+    const first = await provider.create({ ...spec, agentHome: { accountId } });
+    expect(
+      (resources.persistentvolumeclaims.get(claimName) as V1PersistentVolumeClaim).spec
+        ?.accessModes,
+    ).toEqual(['ReadWriteMany']);
+    expect((resources.pods.get(first.providerRef) as V1Pod).spec?.volumes).toContainEqual({
+      name: 'agent-home',
+      persistentVolumeClaim: { claimName },
+    });
+    await provider.remove(sandboxId, { removeVolume: true });
+    expect(resources.persistentvolumeclaims.has(claimName)).toBe(true);
+    await provider.removeAgentHome(accountId);
+    expect(resources.persistentvolumeclaims.has(claimName)).toBe(false);
   });
 
   it('refuses restricted egress before creating any resources: not supported on Kubernetes yet', async () => {

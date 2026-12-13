@@ -1,3 +1,4 @@
+import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
   AGENT_DRIVER_LABELS,
   APPROVAL_MODE_INFO,
@@ -207,7 +208,8 @@ export function OrchestratorHome({
   onDraftChange,
 }: OrchestratorHomeProps) {
   const queryClient = useQueryClient();
-  const drivers = useQuery(driversQuery(projectId));
+  const [accountId, setAccountId] = useState<string>();
+  const drivers = useQuery(driversQuery(projectId, accountId));
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
@@ -235,6 +237,7 @@ export function OrchestratorHome({
       // Only what the user changed: the server resolves the rest from the project's settings now.
       const choice: SessionAgentChoice = {
         ...chosen,
+        ...(accountId === undefined ? {} : { accountId }),
         ...(chosenMode === null && selection.driver !== 'aider' ? {} : { approvalMode }),
       };
       try {
@@ -244,6 +247,11 @@ export function OrchestratorHome({
       }
       // An existing session keeps its settings: never send under others than shown.
       verifySettings(started.session, asked);
+      if (accountId !== undefined && started.session.accountId !== accountId)
+        throw new StartFailure(
+          'start',
+          new Error('The active orchestrator uses a different account'),
+        );
       if (prompt.attachmentIds.length > 0) {
         let ready: SessionSummary;
         setWaitingForRunner(true);
@@ -377,19 +385,31 @@ export function OrchestratorHome({
             </fieldset>
           }
           modelControl={
-            <ModelPicker
-              agents={agentChoices({
-                catalog: { drivers: drivers.data, failed: drivers.isError },
-                include: selection.driver,
-              })}
-              value={selection}
-              onChange={setChosen}
-              disabled={sending}
-              unknownHint={UNKNOWN_MODELS_HINT}
-              onRetry={() => {
-                void drivers.refetch();
-              }}
-            />
+            <>
+              <ModelPicker
+                agents={agentChoices({
+                  catalog: { drivers: drivers.data, failed: drivers.isError },
+                  include: selection.driver,
+                })}
+                value={selection}
+                onChange={(next) => {
+                  if (next.driver !== selection.driver) setAccountId(undefined);
+                  setChosen(next);
+                }}
+                disabled={sending}
+                unknownHint={UNKNOWN_MODELS_HINT}
+                onRetry={() => {
+                  void drivers.refetch();
+                }}
+              />
+              <AccountPicker
+                driver={selection.driver}
+                organizationId={home.session?.accountOrganizationId}
+                value={accountId ?? home.session?.accountId ?? undefined}
+                onChange={setAccountId}
+                disabled={sending}
+              />
+            </>
           }
           approvalControl={
             <ApprovalMenu

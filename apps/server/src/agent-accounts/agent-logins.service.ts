@@ -12,6 +12,7 @@ import {
   type AgentLogin,
   type AgentLoginFailureCode,
   isAgentLoginUrl,
+  TERMINAL_SESSION_STATUSES,
   type RunnerAgentLoginCodeResponse,
   type RunnerAgentLoginPrompt,
   type RunnerAgentLoginResult,
@@ -35,7 +36,14 @@ import {
   SandboxImageMissingError,
   type SandboxProvider,
 } from '../sandbox/sandbox-provider.js';
+import { CommandsService } from '../sessions/commands.service.js';
 import { bearerToken } from '../sandboxes/runner-tokens.js';
+import {
+  accountScope,
+  type AgentAccountScope,
+  lockAccountPolicy,
+  resolveAgentAccount,
+} from './agent-account-access.js';
 import { agentAccountError, AgentAccountsService } from './agent-accounts.service.js';
 import { agentLoginView } from './agent-login-view.js';
 
@@ -97,6 +105,7 @@ export class AgentLoginsService {
     @Inject(AgentAccountsService) private readonly accounts: AgentAccountsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(LOGGER) logger: JsonLogger,
+    @Inject(CommandsService) private readonly commands: CommandsService,
   ) {
     this.logger = logger.child('agent-logins');
   }
@@ -124,10 +133,22 @@ export class AgentLoginsService {
    *
    * @param userId - The logged-in user.
    * @param agent - The agent to sign in.
+   * @param options - Optional account to sign in again, new label and organization scope.
    * @returns The sign-in (`starting`, or `failed` when its container could not start).
    * @throws HttpException `encryption_key_missing` or `limit_reached`.
    */
-  async begin(userId: string, agent: AgentLoginAgent): Promise<AgentLogin> {
+  async begin(
+    userId: string,
+    agent: AgentLoginAgent,
+    options: {
+      accountId?: string | undefined;
+      label?: string | undefined;
+      organizationOwned?: boolean;
+      scope?: AgentAccountScope;
+    } = {},
+  ): Promise<AgentLogin> {
+    const scope = options.scope ?? (await accountScope(this.db, userId));
+    const organizationOwned = options.organizationOwned === true;
     if (agent === 'claude-code' && !this.accounts.encryptionAvailable) {
       throw agentAccountError(
         'encryption_key_missing',
@@ -136,41 +157,43 @@ export class AgentLoginsService {
     }
     const loginId = randomUUID();
     await this.db.transaction().execute(async (tx) => {
+      await lockAccountPolicy(tx, scope.organizationId, true);
       await this.accounts.lockUser(tx, userId);
-      // Every admission of the instance, one at a time: the count below
-      // holds until this transaction commits.
+      if (organizationOwned) await this.accounts.requireShareable(tx, scope, 'cli_login');
+      // Serialize admission against all other sign-in starts across replicas.
       await sql`select pg_advisory_xact_lock(hashtext(${ADMISSION_LOCK}))`.execute(tx);
-      let account = await tx
-        .selectFrom('agent_accounts')
-        .select('id')
-        .where('user_id', '=', userId)
-        .where('agent', '=', agent)
-        .where('kind', '=', 'cli_login')
-        .where('removing', '=', false)
-        .executeTakeFirst();
-      if (account === undefined) {
-        await this.accounts.assertRoom(tx, userId);
-        account = await tx
+      let accountId = options.accountId;
+      if (accountId === undefined) {
+        accountId = randomUUID();
+        await tx
           .insertInto('agent_accounts')
           .values({
-            id: randomUUID(),
-            user_id: userId,
+            id: accountId,
+            user_id: organizationOwned ? null : userId,
+            organization_id: scope.organizationId,
             agent,
             kind: 'cli_login',
-            label: AgentAccountsService.cliLoginLabel(agent),
+            label: options.label ?? AgentAccountsService.cliLoginLabel(agent),
             sealed: null,
             key_id: null,
             hint: null,
           })
-          .returning('id')
-          .executeTakeFirstOrThrow();
+          .execute();
+        await this.accounts.audit(tx, scope, 'agent_account.create', accountId, {
+          agent,
+          kind: 'cli_login',
+        });
+      } else {
+        const account = await this.accounts.managed(tx, scope, accountId, organizationOwned);
+        if (account.agent !== agent || account.kind !== 'cli_login')
+          throw agentAccountError('not_found', 'No such sign-in account');
       }
       // The sign-in this one replaces does not count.
       const { count } = await tx
         .selectFrom('agent_logins')
         .select((eb) => eb.fn.countAll<string>().as('count'))
         .where('status', 'in', ACTIVE_AGENT_LOGIN_STATUSES)
-        .where((eb) => eb.or([eb('account_id', 'is', null), eb('account_id', '<>', account.id)]))
+        .where((eb) => eb.or([eb('account_id', 'is', null), eb('account_id', '<>', accountId)]))
         .executeTakeFirstOrThrow();
       if (Number(count) >= MAX_ACTIVE_AGENT_LOGINS) {
         throw agentAccountError(
@@ -178,18 +201,19 @@ export class AgentLoginsService {
           'Too many sign-ins are running; try again shortly',
         );
       }
-      await this.finish(tx, { accountId: account.id }, 'cancelled');
+      await this.finish(tx, { accountId: accountId }, 'cancelled');
       await tx
         .insertInto('agent_logins')
         .values({
           id: loginId,
           user_id: userId,
-          account_id: account.id,
+          account_id: accountId,
           agent,
           status: 'starting',
           expires_at: sql<Date>`now() + ${`${AGENT_LOGIN_TTL_MS.toString()} milliseconds`}::interval`,
         })
         .execute();
+      await this.accounts.audit(tx, scope, 'agent_account.login', accountId);
     });
     this.logger.info('agent sign-in started', { userId, loginId, agent });
     await this.provision(loginId);
@@ -255,6 +279,7 @@ export class AgentLoginsService {
         })
         .where('id', '=', loginId)
         .execute();
+      await this.auditLogin(tx, row, 'submit_code');
     });
     return this.get(userId, loginId);
   }
@@ -273,6 +298,7 @@ export class AgentLoginsService {
       const row = await this.lockLogin(tx, loginId, userId);
       if (row === undefined) throw agentAccountError('not_found', 'No such sign-in');
       await this.finish(tx, { loginId }, 'cancelled');
+      if (isActive(row)) await this.auditLogin(tx, row, 'cancel');
     });
     void this.tick();
     return this.get(userId, loginId);
@@ -527,6 +553,7 @@ export class AgentLoginsService {
 
   private async reconcile(): Promise<void> {
     try {
+      await this.reconcileDeliveries();
       await this.db.transaction().execute(async (tx) => {
         const expired = await tx
           .selectFrom('agent_logins')
@@ -597,6 +624,13 @@ export class AgentLoginsService {
               .skipLocked()
               .executeTakeFirst();
             if (account === undefined) return;
+            const mounted = await tx
+              .selectFrom('sandboxes')
+              .select('id')
+              .where('agent_home_account_id', '=', id)
+              .where('status', 'in', ['provisioning', 'starting', 'running', 'stopping'])
+              .executeTakeFirst();
+            if (mounted !== undefined) return;
             await this.provider.removeAgentHome(id);
             await tx.deleteFrom('agent_accounts').where('id', '=', id).execute();
             this.logger.info('agent account credential volume removed', { accountId: id });
@@ -611,6 +645,83 @@ export class AgentLoginsService {
       }
     } catch (error) {
       this.logger.error('agent sign-in pass failed', { error: String(error) });
+    }
+  }
+
+  private async auditLogin(tx: Tx, row: AgentLoginRow, operation: string): Promise<void> {
+    const account =
+      row.account_id === null
+        ? undefined
+        : await tx
+            .selectFrom('agent_accounts')
+            .select('organization_id')
+            .where('id', '=', row.account_id)
+            .executeTakeFirst();
+    await this.accounts.audit(
+      tx,
+      { userId: row.user_id, organizationId: account?.organization_id ?? null },
+      'agent_account.login',
+      row.account_id,
+      { operation, loginId: row.id },
+    );
+  }
+
+  private async reconcileDeliveries(): Promise<void> {
+    const deliveries = await this.db
+      .selectFrom('agent_account_deliveries as d')
+      .innerJoin('sandboxes as b', (join) =>
+        join.onRef('b.id', '=', 'd.sandbox_id').onRef('b.generation', '=', 'd.generation'),
+      )
+      .innerJoin('sessions as s', (join) =>
+        join.onRef('s.id', '=', 'd.session_id').onRef('s.sandbox_id', '=', 'd.sandbox_id'),
+      )
+      .select([
+        'd.account_id',
+        'd.generation',
+        'd.revoked',
+        'd.sandbox_id',
+        's.driver',
+        's.owner_id',
+        's.agent_account_organization_id',
+      ])
+      .where('b.status', 'in', ['starting', 'running', 'stopping'])
+      .execute();
+    for (const delivery of deliveries) {
+      const scope = {
+        userId: delivery.owner_id,
+        organizationId: delivery.agent_account_organization_id,
+      };
+      if (
+        !delivery.revoked &&
+        (await resolveAgentAccount(this.db, scope, delivery.driver, delivery.account_id)) !==
+          undefined
+      )
+        continue;
+      const queued = await this.db.transaction().execute(async (tx) => {
+        const sandbox = await tx
+          .selectFrom('sandboxes')
+          .select('id')
+          .where('id', '=', delivery.sandbox_id)
+          .where('generation', '=', delivery.generation)
+          .where('status', 'in', ['starting', 'running', 'stopping'])
+          .forNoKeyUpdate()
+          .skipLocked()
+          .executeTakeFirst();
+        if (sandbox === undefined) return false;
+        const sessions = await tx
+          .selectFrom('sessions')
+          .select('id')
+          .where('sandbox_id', '=', sandbox.id)
+          .where('status', 'not in', TERMINAL_SESSION_STATUSES)
+          .orderBy('id')
+          .forUpdate()
+          .execute();
+        for (const session of sessions) {
+          await this.commands.requestStop(tx, sandbox.id, session.id, 'agent_account_revoked');
+        }
+        return sessions.length > 0;
+      });
+      if (queued) this.commands.notify(delivery.sandbox_id);
     }
   }
 

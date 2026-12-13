@@ -415,6 +415,23 @@ export class EventLogService {
           if (event.type === 'usage.updated') usageEvents.push(event);
           if (stored.event.type === 'turn.completed') completedTurns.push(stored.event);
           await projectHandoffEvent(tx, this.jobs, this.commands, sessionId, stored.event);
+          const accountId =
+            session.agent_account_selected_by === session.owner_id
+              ? session.agent_account_id
+              : null;
+          if (event.type === 'turn.completed' && accountId !== null) {
+            await tx
+              .insertInto('agent_account_turn_usage')
+              .values({
+                session_id: sessionId,
+                seq: event.seq,
+                account_id: accountId,
+                user_id: session.owner_id,
+                input_tokens: event.payload.usage?.inputTokens ?? null,
+                output_tokens: event.payload.usage?.outputTokens ?? null,
+              })
+              .execute();
+          }
           const review = await this.reviews.apply(tx, session, stored.event);
           reviewWorkerId = review?.workerId ?? reviewWorkerId;
           notificationOwner = review?.notificationOwner ?? notificationOwner;
@@ -430,18 +447,22 @@ export class EventLogService {
             event.payload.driver === session.driver &&
             event.payload.models.length > 0
           ) {
-            const catalog = {
-              user_id: session.owner_id,
-              driver: session.driver,
-              models: JSON.stringify(event.payload.models),
-            };
-            await tx
-              .insertInto('driver_model_catalogs')
-              .values(catalog)
-              .onConflict((conflict) =>
-                conflict.columns(['user_id', 'driver']).doUpdateSet({ models: catalog.models }),
-              )
-              .execute();
+            const models = JSON.stringify(event.payload.models);
+            if (accountId === null) {
+              await tx
+                .insertInto('driver_model_catalogs')
+                .values({ user_id: session.owner_id, driver: session.driver, models })
+                .onConflict((conflict) =>
+                  conflict.columns(['user_id', 'driver']).doUpdateSet({ models }),
+                )
+                .execute();
+            } else {
+              await sql`
+                insert into agent_account_model_catalogs (account_id, models)
+                select id, ${models}::jsonb from agent_accounts where id = ${accountId} and not removing
+                on conflict (account_id) do update set models = excluded.models
+              `.execute(tx);
+            }
           } else if (event.type === 'branch.created' || event.type === 'branch.pushed') {
             await this.recordBranch(tx, session, event);
           } else if (event.type === 'pull_request.requested') {

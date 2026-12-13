@@ -92,6 +92,7 @@ export interface OrganizationsTable {
   /** Receives accounts provisioned by single sign-on, independent of its slug. */
   is_default: Generated<boolean>;
   policy: Generated<unknown>;
+  allow_sandbox_account_sharing: Generated<boolean>;
   created_at: GeneratedTimestamp;
   delete_at: Generated<Date | null>;
   retention: ColumnType<DataRetention | null, string | undefined, string>;
@@ -357,6 +358,9 @@ export interface SessionsTable {
   driver: string;
   /** True once Codex uses the gateway, false if a local login may exist, null before credential lookup. */
   codex_gateway_only: Generated<boolean | null>;
+  agent_account_id: Generated<string | null>;
+  agent_account_selected_by: Generated<string | null>;
+  agent_account_organization_id: Generated<string | null>;
   repo_url: string | null;
   model: Generated<string | null>;
   model_gateway_api: Generated<ModelGatewayApi | null>;
@@ -707,7 +711,9 @@ export interface SourceControlSecretsTable {
  */
 export interface AgentAccountsTable {
   id: string;
-  user_id: string;
+  user_id: string | null;
+  organization_id: Generated<string | null>;
+  available_to_all: Generated<boolean>;
   agent: AgentAccountAgent;
   kind: AgentAccountKind;
   provider: Generated<AgentKeyProvider | null>;
@@ -720,12 +726,50 @@ export interface AgentAccountsTable {
   hint: string | null;
   /** Whether the CLI of a `cli_login` account signed in at least once. */
   signed_in: Generated<boolean>;
-  is_default: Generated<boolean>;
   /** A `cli_login` account being removed: its volume is deleted, then the row. */
   removing: Generated<boolean>;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
   last_sign_in_at: NullableTimestamp;
+}
+
+/** Account access for a current member of the owning organization. */
+export interface AgentAccountGrantsTable {
+  account_id: string;
+  organization_id: string;
+  user_id: string;
+}
+
+/** One selected default for a user and agent. */
+export interface AgentAccountDefaultsTable {
+  user_id: string;
+  agent: AgentAccountAgent;
+  account_id: string;
+}
+
+/** Sandbox generations with a delivered subscription credential. */
+export interface AgentAccountDeliveriesTable {
+  sandbox_id: string;
+  session_id: string;
+  account_id: string;
+  generation: number;
+  revoked: Generated<boolean>;
+}
+
+/** Last model catalog reported while using this account. */
+export interface AgentAccountCatalogsTable {
+  account_id: string;
+  models: ColumnType<AgentModel[], string, string>;
+}
+
+/** Usage reported by a completed turn with a selected account. */
+export interface AgentAccountTurnUsageTable {
+  session_id: string;
+  seq: number;
+  account_id: string;
+  user_id: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
 }
 
 /**
@@ -1139,6 +1183,11 @@ export interface Database extends NotificationTables {
   review_runs: ReviewRunsTable;
   git_credential_issuances: GitCredentialIssuancesTable;
   agent_accounts: AgentAccountsTable;
+  agent_account_grants: AgentAccountGrantsTable;
+  agent_account_defaults: AgentAccountDefaultsTable;
+  agent_account_deliveries: AgentAccountDeliveriesTable;
+  agent_account_model_catalogs: AgentAccountCatalogsTable;
+  agent_account_turn_usage: AgentAccountTurnUsageTable;
   agent_logins: AgentLoginsTable;
   source_control_connections: SourceControlConnectionsTable;
   source_control_secrets: SourceControlSecretsTable;

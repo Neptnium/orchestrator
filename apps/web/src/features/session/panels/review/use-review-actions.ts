@@ -112,6 +112,7 @@ export interface TriggerReviewInput {
   rerun: boolean;
   /** Reviewer for this run; null for the session's reviewer. */
   agent: ReviewerAgent | null;
+  accountId?: string;
 }
 
 /**
@@ -125,7 +126,7 @@ export interface TriggerReviewInput {
 export function useTriggerReview(sessionId: string) {
   const queryClient = useQueryClient();
   return useMutation<ReviewRun, Error, TriggerReviewInput>({
-    mutationFn: ({ rerun, agent }) => requestReview(sessionId, { rerun, agent }),
+    mutationFn: (input) => requestReview(sessionId, input),
     onSuccess: (run) => {
       queryClient.setQueryData<SessionReviews>(reviewKeys.reviews(sessionId), (reviews) =>
         withRun(reviews, run),

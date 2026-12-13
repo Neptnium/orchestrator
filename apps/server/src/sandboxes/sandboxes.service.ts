@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
+  AGENT_ACCOUNT_REVOKED,
   AGENT_HOME_DIR,
   AGENT_HOME_ENV,
   AgentDriverIdSchema,
@@ -23,6 +24,7 @@ import {
   SANDBOX_RUNNER_EPOCH,
   SANDBOX_RUNNER_EPOCH_HEADER,
   SANDBOX_WAKE_ATTEMPT_ENV,
+  SHARED_AGENT_HOME_FILE_ENV,
   SERVER_EVENT_TYPES,
   TERMINAL_SANDBOX_STATUSES,
   type RunnerAuthErrorCode,
@@ -33,6 +35,10 @@ import {
 } from '@app/protocol';
 import { sql } from 'kysely';
 import type { Job, JobWithMetadata } from 'pg-boss';
+import {
+  lockAccountPolicy,
+  resolveSessionAgentAccount,
+} from '../agent-accounts/agent-account-access.js';
 import { AgentLoginsService } from '../agent-accounts/agent-logins.service.js';
 import { createSandboxCredentialKey } from '../agent-credentials/credential-seal.js';
 import { ANONYMOUS_ACTOR, SYSTEM_ACTOR } from '../audit/audit-record.js';
@@ -315,12 +321,9 @@ export class SandboxesService {
       // The agent credential is sealed to this key's public half when the
       // runner asks for it; the private half never leaves the container env.
       const credentialKey = createSandboxCredentialKey();
-      // The owner's CLI sign-in, when it is their default account for the
-      // session's agent: its credential volume is mounted for the agent.
       const wakeAttemptId = resume ? randomUUID() : null;
-      const agentHomeAccountId = resume
-        ? sandbox.agent_home_account_id
-        : await this.agentHomeFor(tx, sandboxId);
+      const agentHome = await this.agentHomeFor(tx, sandboxId);
+      const agentHomeAccountId = agentHome?.accountId ?? null;
       const restrictedEgress = this.config.egress.mode === 'restricted';
       const runnerEnv: Record<string, string> = {
         ...this.config.sandbox.runnerEnv,
@@ -332,7 +335,10 @@ export class SandboxesService {
         ORCH_RUNNER_TOKEN: token,
         ...(wakeAttemptId === null ? {} : { [SANDBOX_WAKE_ATTEMPT_ENV]: wakeAttemptId }),
         [AGENT_CREDENTIAL_KEY_ENV]: credentialKey.privateKey,
-        ...(agentHomeAccountId === null ? {} : { [AGENT_HOME_ENV]: AGENT_HOME_DIR }),
+        ...(agentHome === null ? {} : { [AGENT_HOME_ENV]: AGENT_HOME_DIR }),
+        ...(agentHome?.sharedFile === undefined
+          ? {}
+          : { [SHARED_AGENT_HOME_FILE_ENV]: agentHome.sharedFile }),
       };
       let handle: SandboxHandle;
       try {
@@ -365,9 +371,14 @@ export class SandboxesService {
             env: runnerEnv,
             restrictedEgress,
             resources,
-            ...(agentHomeAccountId === null
+            ...(agentHome === null
               ? {}
-              : { agentHome: { accountId: agentHomeAccountId } }),
+              : {
+                  agentHome: {
+                    accountId: agentHome.accountId,
+                    ...(agentHome.sharedFile === undefined ? {} : { readOnly: true }),
+                  },
+                }),
           },
           sandbox.image === this.config.sandbox.agentsImage,
           signal,
@@ -426,6 +437,26 @@ export class SandboxesService {
           scopes: [...RUNNER_TOKEN_SCOPES],
         })
         .execute();
+      if (agentHomeAccountId !== null) {
+        const sessions = await tx
+          .selectFrom('sessions')
+          .select('id')
+          .where('sandbox_id', '=', sandboxId)
+          .execute();
+        if (sessions.length > 0)
+          await tx
+            .insertInto('agent_account_deliveries')
+            .values(
+              sessions.map(({ id }) => ({
+                session_id: id,
+                sandbox_id: sandboxId,
+                account_id: agentHomeAccountId,
+                generation,
+              })),
+            )
+            .onConflict((conflict) => conflict.doNothing())
+            .execute();
+      }
       await this.jobs.complete(tx, job, signal);
       return { providerRef: handle.providerRef };
     });
@@ -472,18 +503,20 @@ export class SandboxesService {
 
   /**
    * Tells which agent account's credential volume a sandbox's container
-   * mounts: the session owner's default account for the session's driver,
-   * when it is a CLI sign-in that completed and the server allows the
-   * subscription path (docs/protocol.md, "Agent accounts").
+   * mounts when a provisioned session uses a completed CLI sign-in.
+   * Shared homes are read-only; the runner uses a private, disposable copy.
    *
    * @param tx - Transaction holding the sandbox's lock.
    * @param sandboxId - Sandbox being provisioned.
-   * @returns The account id, or null to mount none.
+   * @returns The account ID and optional file to copy, or null to mount none.
    */
-  private async agentHomeFor(tx: Tx, sandboxId: string): Promise<string | null> {
+  private async agentHomeFor(
+    tx: Tx,
+    sandboxId: string,
+  ): Promise<{ accountId: string; sharedFile?: string } | null> {
     const session = await tx
       .selectFrom('sessions')
-      .select(['owner_id', 'driver'])
+      .selectAll()
       .where('sandbox_id', '=', sandboxId)
       .orderBy('created_at')
       .executeTakeFirst();
@@ -497,21 +530,21 @@ export class SandboxesService {
     if (api === null) return null;
     const selection = (await readModelRouting(tx, null)).select(api);
     if (selection.upstream !== null || !residencyAllows(selection)) return null;
-    // Shared lock: a removal of the account waits until this container
-    // exists, so its volume is never deleted (and re-created empty) between
-    // this read and the container's creation; Docker then refuses to delete
-    // a volume in use, and the removal tries again later.
-    const account = await tx
+    await lockAccountPolicy(tx, session.agent_account_organization_id);
+    const { account } = await resolveSessionAgentAccount(tx, session);
+    if (account?.kind !== 'cli_login' || !account.signed_in) return null;
+    // Keep the credential volume from being retired during provisioning.
+    const mounted = await tx
       .selectFrom('agent_accounts')
-      .select(['id', 'kind', 'signed_in', 'removing'])
-      .where('user_id', '=', session.owner_id)
-      .where('agent', '=', session.driver)
-      .where('is_default', '=', true)
+      .select('id')
+      .where('id', '=', account.id)
+      .where('removing', '=', false)
       .forShare()
       .executeTakeFirst();
-    return account?.kind === 'cli_login' && account.signed_in && !account.removing
-      ? account.id
-      : null;
+    if (mounted === undefined) return null;
+    if (account.user_id === session.owner_id) return { accountId: account.id };
+    const sharedFile = account.agent === 'claude-code' ? '.credentials.json' : 'auth.json';
+    return { accountId: account.id, sharedFile };
   }
 
   /**
@@ -1227,7 +1260,10 @@ export class SandboxesService {
       }
       try {
         const request = await this.commands.findDetach(this.db, id);
-        const reason = request?.reason === 'driver_failed' ? 'driver_failed' : 'user';
+        const reason =
+          request?.reason === 'driver_failed' || request?.reason === AGENT_ACCOUNT_REVOKED
+            ? request.reason
+            : 'user';
         await this.stopForSession({ sandboxId, sessionId: id, reason });
       } catch (error) {
         this.logger.warn('stop reconciliation failed', { sandboxId, error: String(error) });
@@ -1786,7 +1822,7 @@ export class SandboxesService {
     const deadline =
       (detach?.created_at.getTime() ?? Date.now()) +
       this.config.sandbox.stopTimeoutSeconds * 1000 +
-      (await cleanupAllowanceMs(this.db, sessionId));
+      (detach?.reason === AGENT_ACCOUNT_REVOKED ? 0 : await cleanupAllowanceMs(this.db, sessionId));
     for (;;) {
       signal?.throwIfAborted();
       const session = await this.db

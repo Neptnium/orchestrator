@@ -1,3 +1,4 @@
+import { AccountPicker } from '../../../agent-accounts/AccountPicker';
 import {
   SESSION_AUTOMATION_INFO,
   reviewRunLabel,
@@ -264,6 +265,7 @@ interface TriggerRowProps {
   latest: ReviewRun | null;
   /** The session's reviewer, for the chosen Reviewer entry. */
   reviewer: SessionReviews['reviewer'];
+  accountId: string | undefined;
 }
 
 /**
@@ -275,7 +277,14 @@ interface TriggerRowProps {
  * @param props - See {@link TriggerRowProps}.
  * @returns The row and its error.
  */
-function TriggerRow({ sessionId, pullRequest, runs, latest, reviewer }: TriggerRowProps) {
+function TriggerRow({
+  sessionId,
+  pullRequest,
+  runs,
+  latest,
+  reviewer,
+  accountId,
+}: TriggerRowProps) {
   const [agentKey] = useReviewerChoice(sessionId);
   const { data: drivers } = useQuery(driversQuery());
   const [rerunOffered, setRerunOffered] = useState(false);
@@ -298,7 +307,7 @@ function TriggerRow({ sessionId, pullRequest, runs, latest, reviewer }: TriggerR
   const request = (rerun: boolean): void => {
     const choice = reviewerChoices(reviewer, drivers).find((entry) => entry.key === agentKey);
     trigger.mutate(
-      { rerun, agent: choice?.agent ?? null },
+      { rerun, agent: choice?.agent ?? null, ...(accountId === undefined ? {} : { accountId }) },
       {
         onSuccess: () => {
           setRerunOffered(false);
@@ -382,9 +391,27 @@ export interface ReviewControlsProps {
  * @returns The section.
  */
 export function ReviewControls({ session, reviews, pullRequest, latest }: ReviewControlsProps) {
+  const { data: drivers } = useQuery(driversQuery());
+  const [key] = useReviewerChoice(session.id);
+  const choices = reviewerChoices(reviews.reviewer, drivers);
+  const reviewer = choices.find((choice) => choice.key === key) ?? choices[0];
+  const [account, setAccount] = useState<{
+    driver: typeof reviewer.driver;
+    id: string | undefined;
+  }>();
+  const accountId = account?.driver === reviewer.driver ? account.id : undefined;
   return (
     <ReviewSection title="Review controls">
       <ReviewerRow sessionId={session.id} reviewer={reviews.reviewer} />
+      <AccountPicker
+        driver={reviewer.driver}
+        organizationId={session.accountOrganizationId}
+        value={accountId}
+        label="Reviewer account"
+        onChange={(id) => {
+          setAccount({ driver: reviewer.driver, id });
+        }}
+      />
       <AutoReviewRow session={session} />
       <TriggerRow
         sessionId={session.id}
@@ -392,6 +419,7 @@ export function ReviewControls({ session, reviews, pullRequest, latest }: Review
         runs={reviews.runs}
         latest={latest}
         reviewer={reviews.reviewer}
+        accountId={accountId}
       />
     </ReviewSection>
   );

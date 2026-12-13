@@ -7,6 +7,7 @@ import { PersonalTokensController } from './public-api/personal-tokens.controlle
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { AgentAccountsController } from './agent-accounts/agent-accounts.controller.js';
+import { OrganizationAgentAccountsController } from './agent-accounts/organization-agent-accounts.controller.js';
 import { AgentAccountsService } from './agent-accounts/agent-accounts.service.js';
 import { AgentLoginsService } from './agent-accounts/agent-logins.service.js';
 import { DatabaseAgentCredentialProvider } from './agent-accounts/database-agent-credential-provider.js';
@@ -262,6 +263,7 @@ export class AppModule {
         RunnerEnvironmentController,
         RunnerAgentCredentialController,
         AgentAccountsController,
+        OrganizationAgentAccountsController,
         RunnerAgentLoginController,
         ModelRoutingController,
         CuesController,

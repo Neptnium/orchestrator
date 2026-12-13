@@ -1,3 +1,4 @@
+import { AccountPicker } from '../agent-accounts/AccountPicker';
 import {
   AGENT_DRIVER_LABELS,
   AUTOMATION_PROMPT_VARIABLES,
@@ -201,6 +202,14 @@ function AgentChoice({
             }}
           />
         )}
+      />
+      <AccountPicker
+        driver={agent.driver ?? worker.driver}
+        organizationId={project.organizationId}
+        value={agent.accountId}
+        onChange={(accountId) => {
+          onChange({ ...agent, accountId });
+        }}
       />
       {drivers.isPending && <Loading label="Loading agents" />}
       {drivers.isError && (

@@ -618,7 +618,10 @@ export class ReviewsService {
           parentSessionId: worker.id,
           repoUrl: worker.repo_url,
         }),
-        reviewRunChoice(options.agent ?? (worker.project_id === null ? agent : null)),
+        {
+          ...reviewRunChoice(options.agent ?? (worker.project_id === null ? agent : null)),
+          ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
+        },
       );
     } catch (error) {
       // Expected provisioning refusals happen before createIn writes any rows.

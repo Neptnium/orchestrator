@@ -2,6 +2,7 @@ import { isFinishedAgentLogin } from '@app/protocol';
 import { queryOptions } from '@tanstack/react-query';
 import { fetchAgentAccounts, fetchAgentLogin } from './api';
 
+import { organizationAccountsApi } from './organization-api';
 /** How often a running sign-in is read again, in milliseconds. */
 export const AGENT_LOGIN_POLL_MS = 1000;
 
@@ -40,5 +41,51 @@ export function agentLoginQuery(loginId: string) {
       const status = query.state.data?.status;
       return status !== undefined && isFinishedAgentLogin(status) ? false : AGENT_LOGIN_POLL_MS;
     },
+  });
+}
+
+/**
+ * Account choices for an organization, scoped by the signed-in member on the server.
+ * @param organizationId - Session's organization, if selected.
+ * @returns The account options query.
+ */
+export function accountOptionsQuery(organizationId: string | null | undefined) {
+  return queryOptions({
+    queryKey: ['agent-accounts', 'options', organizationId],
+    enabled: organizationId !== undefined,
+    queryFn: async ({ signal }) =>
+      organizationId == null
+        ? {
+            accounts: (await fetchAgentAccounts(signal)).accounts.map((account) => ({
+              ...account,
+              hint: null,
+              source: 'personal' as const,
+            })),
+          }
+        : organizationAccountsApi.options(organizationId, signal),
+  });
+}
+
+/**
+ * Organization-owned accounts visible to an administrator.
+ * @param organizationId - Organization to manage.
+ * @returns The management list query.
+ */
+export function organizationAccountsQuery(organizationId: string) {
+  return queryOptions({
+    queryKey: ['agent-accounts', 'organization', organizationId],
+    queryFn: ({ signal }) => organizationAccountsApi.list(organizationId, signal),
+  });
+}
+
+/**
+ * Current policy on sharing credentials that run inside sandboxes.
+ * @param organizationId - Organization in scope.
+ * @returns The policy query.
+ */
+export function accountPolicyQuery(organizationId: string) {
+  return queryOptions({
+    queryKey: ['agent-accounts', 'policy', organizationId],
+    queryFn: ({ signal }) => organizationAccountsApi.policy(organizationId, signal),
   });
 }

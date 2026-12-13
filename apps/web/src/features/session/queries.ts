@@ -46,12 +46,22 @@ export function sessionQuery(sessionId: string) {
  * Query of the available agent drivers and their model catalogs.
  *
  * @param projectId - Project scope, when one is selected.
+ * @param accountId - Optional account whose model catalog is requested.
+ * @param organizationId - Organization in which a project-less caller is choosing an account.
  * @returns Query options for the scoped driver catalog.
  */
-export function driversQuery(projectId?: string | null) {
+export function driversQuery(
+  projectId?: string | null,
+  accountId?: string,
+  organizationId?: string | null,
+) {
+  const key = projectId == null ? sessionKeys.drivers : [...sessionKeys.drivers, projectId];
   return queryOptions({
-    queryKey: projectId == null ? sessionKeys.drivers : [...sessionKeys.drivers, projectId],
-    queryFn: () => fetchDrivers(projectId),
+    queryKey:
+      accountId === undefined && (projectId != null || organizationId == null)
+        ? key
+        : [...key, organizationId, accountId],
+    queryFn: () => fetchDrivers(projectId, accountId, organizationId),
     staleTime: 60_000,
   });
 }

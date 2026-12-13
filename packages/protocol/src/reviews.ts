@@ -288,6 +288,7 @@ export type SessionReviews = z.infer<typeof SessionReviewsSchema>;
  * session's reviewer (`SessionReviews.reviewer`).
  */
 export const RequestReviewRequestSchema = z.object({
+  accountId: IdSchema.nullable().optional(),
   rerun: z.boolean().default(false),
   agent: ReviewerAgentSchema.nullish().transform((value) => value ?? null),
 });

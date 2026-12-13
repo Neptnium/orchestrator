@@ -6,12 +6,13 @@ import {
   type SessionEvent,
   type SessionStatus,
 } from '@app/protocol';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState, type ReactNode } from 'react';
 import { errorMessage } from '../../../lib/http';
 import { canSendPrompt, isTurnRunning } from '../../../lib/status';
-import { cancelTurn } from '../api';
-import { driversQuery } from '../queries';
+import { AccountPicker } from '../../agent-accounts/AccountPicker';
+import { cancelTurn, selectSessionAccount } from '../api';
+import { driversQuery, sessionKeys } from '../queries';
 import { cancelQueuedPrompt, sendComposedPrompt } from './api';
 import { ApprovalMenu } from './ApprovalMenu';
 import { AttachmentChips } from './AttachmentChips';
@@ -117,7 +118,20 @@ export function SessionComposer({
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
   const drafts = useAttachmentDrafts(upload);
   const settings = useSessionSettings(sessionId, session, events);
-  const drivers = useQuery(driversQuery(session?.projectId));
+  const drivers = useQuery(
+    driversQuery(
+      session?.projectId,
+      session?.accountId ?? undefined,
+      session?.accountOrganizationId,
+    ),
+  );
+  const client = useQueryClient();
+  const selectAccount = useMutation({
+    mutationFn: (accountId: string) => selectSessionAccount(sessionId, accountId),
+    onSuccess: (next) => {
+      client.setQueryData(sessionKeys.session(sessionId), next);
+    },
+  });
 
   const send = useMutation({
     mutationFn: (prompt: OutgoingPrompt & { afterSeq: number }) =>
@@ -156,8 +170,9 @@ export function SessionComposer({
 
   const driver = session?.driver;
   const report = useMemo(
-    () => (driver === undefined ? null : latestModelReport(events, driver)),
-    [events, driver],
+    () =>
+      driver === undefined || session?.accountId != null ? null : latestModelReport(events, driver),
+    [events, driver, session?.accountId],
   );
   const terminal = isTerminalSessionStatus(status);
   const queue = useMemo(
@@ -180,7 +195,12 @@ export function SessionComposer({
   // A prompt sent before the runner applied a settings change could start its
   // turn under the old approval mode (or model): it waits for `session.configured`.
   const canSubmit =
-    enabled && parsed.success && filesReady && !settings.applying && !send.isPending;
+    enabled &&
+    parsed.success &&
+    filesReady &&
+    !settings.applying &&
+    !send.isPending &&
+    !selectAccount.isPending;
   const submitHint = settings.applying
     ? 'Waiting for the agent to apply the new settings'
     : filesReady
@@ -211,6 +231,9 @@ export function SessionComposer({
             ? 'That message has already started, it can no longer be cancelled.'
             : failure('The message could not be cancelled', cancelPrompt.error),
         ]),
+    ...(selectAccount.error === null
+      ? []
+      : [failure('Account could not be changed', selectAccount.error)]),
     ...(settings.error === null ? [] : [failure('The setting was not changed', settings.error)]),
   ];
 
@@ -273,23 +296,42 @@ export function SessionComposer({
       }
       modelControl={
         driver !== undefined && (
-          <ModelPicker
-            agents={agentChoices({
-              catalog: { drivers: drivers.data, failed: drivers.isError },
-              lockedDriver: driver,
-              report,
-            })}
-            value={{ driver, model: settings.settings.model, effort: settings.settings.effort }}
-            onChange={(next) => {
-              settings.change({ model: next.model, effort: next.effort });
-            }}
-            disabled={!configurable}
-            disabledReason={settingsReason}
-            pending={settings.pending.model || settings.pending.effort}
-            onRetry={() => {
-              void drivers.refetch();
-            }}
-          />
+          <>
+            <ModelPicker
+              agents={agentChoices({
+                catalog: { drivers: drivers.data, failed: drivers.isError },
+                lockedDriver: driver,
+                report,
+              })}
+              value={{ driver, model: settings.settings.model, effort: settings.settings.effort }}
+              onChange={(next) => {
+                settings.change({ model: next.model, effort: next.effort });
+              }}
+              disabled={!configurable}
+              disabledReason={settingsReason}
+              pending={settings.pending.model || settings.pending.effort}
+              onRetry={() => {
+                void drivers.refetch();
+              }}
+            />
+            {session?.accountSwitchable === true && !terminal && (
+              <AccountPicker
+                driver={driver}
+                organizationId={session.accountOrganizationId}
+                value={session.accountId}
+                onChange={(id) => {
+                  if (id !== undefined && id !== session.accountId) selectAccount.mutate(id);
+                }}
+                apiOnly
+                disabled={
+                  status !== 'ready' ||
+                  selectAccount.isPending ||
+                  send.isPending ||
+                  queue.length > 0
+                }
+              />
+            )}
+          </>
         )
       }
       approvalControl={
@@ -311,7 +353,7 @@ export function SessionComposer({
         drafts.dismissNotices();
         // Only failed requests: resetting one in flight would forget it (and
         // re-enable Send while the prompt is still on its way).
-        for (const request of [send, stop, cancelPrompt]) {
+        for (const request of [send, stop, cancelPrompt, selectAccount]) {
           if (request.isError) request.reset();
         }
         settings.dismissError();

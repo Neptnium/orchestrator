@@ -3,8 +3,11 @@ import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer } from '@nestjs/core';
 import { ROUTE_ACCESS } from '@app/protocol';
 import { expect } from 'vitest';
-import { BudgetsService } from '../src/budgets/budgets.service.js';
+import { AgentAccountsService } from '../src/agent-accounts/agent-accounts.service.js';
+import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
+import { SessionsService } from '../src/sessions/sessions.service.js';
 import { auditPermissionAnswer } from '../src/audit/permission-answer.js';
+import { BudgetsService } from '../src/budgets/budgets.service.js';
 import { DataDeletion } from '../src/data-lifecycle/data-deletion.js';
 import { DataExports } from '../src/data-lifecycle/data-exports.js';
 import { LifecycleSettings } from '../src/data-lifecycle/data-settings.js';
@@ -28,11 +31,6 @@ const exceptions: Readonly<Record<string, string>> = {
   'GET /api/source-control/github/manifest/form': 'Marks the transient manifest form as served.',
   'POST /api/source-control/gitlab/:id/authorize':
     'Creates an expiring OAuth flow; the callback audits connection authorization.',
-  'POST /api/agent-accounts/logins':
-    'Starts a transient sign-in; the runner result audits completion.',
-  'POST /api/agent-accounts/logins/:id/code': 'Seals a one-time code for the pending sign-in.',
-  'POST /api/agent-accounts/logins/:id/cancel':
-    'Cancels a pending sign-in before it can grant access.',
   'POST /api/runner/agent-logins/:id/prompt': 'Updates progress of the pending sign-in.',
   'POST /api/runner/agent-logins/:id/code':
     'Consumes the already sealed code for the pending sign-in.',
@@ -114,6 +112,33 @@ const linkArchive = {
   method: 'link',
   next: archiveAudit,
 };
+const accountAudit = {
+  call: 'this.audit(',
+  target: AgentAccountsService.prototype,
+  method: 'audit',
+};
+const loginAudit = { ...accountAudit, call: 'this.accounts.audit(' };
+const loginChangeAudit = {
+  call: 'this.auditLogin(',
+  target: AgentLoginsService.prototype,
+  method: 'auditLogin',
+  next: loginAudit,
+};
+const organizationAccounts = '/api/organizations/:id/agent-accounts';
+
+function delegate(
+  receiver: string,
+  method: string,
+  target: object,
+  next?: AuditDelegate,
+): AuditDelegate {
+  return {
+    call: `this.${receiver}.${method}(`,
+    target,
+    method,
+    ...(next === undefined ? {} : { next }),
+  };
+}
 
 const delegated = new Map<string, AuditDelegate>([
   [
@@ -203,11 +228,57 @@ const delegated = new Map<string, AuditDelegate>([
     'PUT /api/organizations/:id/usage/limits/:scope/:scopeId',
     { call: 'this.budgets.update(', target: BudgetsService.prototype, method: 'update' },
   ],
+  [
+    'POST /api/agent-accounts/logins',
+    delegate('logins', 'begin', AgentLoginsService.prototype, loginAudit),
+  ],
+  [
+    'POST /api/agent-accounts/logins/:id/code',
+    delegate('logins', 'submitCode', AgentLoginsService.prototype, loginChangeAudit),
+  ],
+  [
+    'POST /api/agent-accounts/logins/:id/cancel',
+    delegate('logins', 'cancel', AgentLoginsService.prototype, loginChangeAudit),
+  ],
+  [
+    `POST ${organizationAccounts}`,
+    delegate('accounts', 'add', AgentAccountsService.prototype, accountAudit),
+  ],
+  [
+    `POST ${organizationAccounts}/logins`,
+    delegate('logins', 'begin', AgentLoginsService.prototype, loginAudit),
+  ],
+  [
+    `PUT ${organizationAccounts}/default`,
+    delegate('accounts', 'setDefault', AgentAccountsService.prototype, accountAudit),
+  ],
+  [
+    `PUT ${organizationAccounts}/policy`,
+    delegate('accounts', 'setPolicy', AgentAccountsService.prototype, accountAudit),
+  ],
+  [
+    `PATCH ${organizationAccounts}/:accountId`,
+    delegate('accounts', 'rename', AgentAccountsService.prototype, accountAudit),
+  ],
+  [
+    `DELETE ${organizationAccounts}/:accountId`,
+    delegate('accounts', 'remove', AgentAccountsService.prototype, accountAudit),
+  ],
+  [
+    `PUT ${organizationAccounts}/:accountId/sharing`,
+    delegate('accounts', 'setSharing', AgentAccountsService.prototype, accountAudit),
+  ],
+  [
+    'PUT /api/sessions/:id/agent-account',
+    delegate('sessions', 'selectAccount', SessionsService.prototype),
+  ],
 ]);
 
 function writesAudit(handler: unknown): boolean {
   return (
-    typeof handler === 'function' && /\.audit\.(?:audited|record|recordIn)\(/.test(String(handler))
+    typeof handler === 'function' &&
+    (/\.audit\.(?:audited|record|recordIn)\(/.test(String(handler)) ||
+      /\binsertAuditEvent\s*\)?\s*\(/.test(String(handler)))
   );
 }
 

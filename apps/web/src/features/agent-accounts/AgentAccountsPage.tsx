@@ -17,6 +17,12 @@ import { Pill } from '../../ui/Pill';
 import { Spinner } from '../../ui/Spinner';
 import { StatusDot } from '../../ui/StatusDot';
 import { TONE_TEXT_CLASS } from '../../ui/tone';
+import { Modal } from '../../ui/Modal';
+import { Toggle } from '../../ui/Toggle';
+import { meQuery } from '../auth/queries';
+import { AccountPicker } from './AccountPicker';
+import { AccountDetailsDialog } from './AccountDetailsDialog';
+import { organizationAccountsApi } from './organization-api';
 import { ConfirmDialog } from '../project-settings/ConfirmDialog';
 import { Notice } from '../source-control/parts';
 import {
@@ -28,7 +34,13 @@ import {
 } from './api';
 import { KIND_LABELS, removalDescription, sourceSentence, STATUS_LOOK } from './format';
 import { PasteSecretForm } from './PasteSecretForm';
-import { agentAccountsKeys, agentAccountsQuery } from './queries';
+import {
+  accountOptionsQuery,
+  accountPolicyQuery,
+  agentAccountsKeys,
+  agentAccountsQuery,
+  organizationAccountsQuery,
+} from './queries';
 import { SignInPanel } from './SignInPanel';
 
 /**
@@ -45,7 +57,7 @@ export function AgentAccountsPage() {
   return (
     <InstanceSettingsLayout
       title="Agent accounts"
-      description="The credentials the agents of your sessions use to reach their models. They are yours alone: everyone on this server has their own. Sessions use the default account for their agent and provider."
+      description="Manage your API keys and sign-ins. Choose defaults by agent and model provider."
     >
       <AgentAccountsContent />
     </InstanceSettingsLayout>
@@ -59,12 +71,18 @@ export function AgentAccountsPage() {
  * @returns The content.
  */
 function AgentAccountsContent() {
+  const { data: user } = useQuery(meQuery());
   const accounts = useQuery(agentAccountsQuery());
   if (accounts.data !== undefined) {
     return (
       <>
         {AGENT_ACCOUNT_AGENTS.map((agent) => (
-          <AgentSection key={agent} agent={agent} list={accounts.data} />
+          <AgentSection
+            key={agent}
+            agent={agent}
+            list={accounts.data}
+            organizationId={user?.currentOrganization?.id}
+          />
         ))}
       </>
     );
@@ -84,10 +102,57 @@ function AgentAccountsContent() {
   );
 }
 
+/**
+ * Account management section for an organization administrator.
+ * @param props - Organization scope.
+ * @returns Grouped organization accounts and the subscription sharing policy.
+ */
+export function OrganizationAgentAccounts({ organizationId }: { organizationId: string }) {
+  const client = useQueryClient();
+  const accounts = useQuery(organizationAccountsQuery(organizationId));
+  const policy = useQuery(accountPolicyQuery(organizationId));
+  const changePolicy = useMutation({
+    mutationFn: (allowSandboxSharing: boolean) =>
+      organizationAccountsApi.setPolicy(organizationId, { allowSandboxSharing }),
+    onSuccess: () => client.invalidateQueries({ queryKey: agentAccountsKeys.all }),
+  });
+  const error = accounts.error ?? policy.error ?? changePolicy.error;
+  return (
+    <section aria-label="Organization agent accounts" className="flex flex-col gap-4">
+      <h2 className="m-0 text-[18px] font-semibold">Agent accounts</h2>
+      {policy.data !== undefined && (
+        <div className="flex items-center justify-between gap-3">
+          <span>Allow subscription credentials in member sandboxes</span>
+          <Toggle
+            label="Allow subscription sharing"
+            checked={policy.data.allowSandboxSharing}
+            onCheckedChange={(checked) => {
+              if (!changePolicy.isPending) changePolicy.mutate(checked);
+            }}
+          />
+        </div>
+      )}
+      {error !== null && <Notice tone="error">{agentAccountErrorText(error)}</Notice>}
+      {accounts.data !== undefined &&
+        AGENT_ACCOUNT_AGENTS.map((agent) => (
+          <AgentSection
+            key={agent}
+            agent={agent}
+            list={accounts.data}
+            organizationId={organizationId}
+            organizationOwned
+          />
+        ))}
+    </section>
+  );
+}
+
 /** Props of {@link AgentSection}. */
 interface AgentSectionProps {
   agent: AgentAccountAgent;
   list: AgentAccountsList;
+  organizationId?: string | undefined;
+  organizationOwned?: boolean;
 }
 
 /**
@@ -96,7 +161,12 @@ interface AgentSectionProps {
  * @param props - The agent and the list.
  * @returns The section.
  */
-function AgentSection({ agent, list }: AgentSectionProps) {
+function AgentSection({
+  agent,
+  list,
+  organizationId,
+  organizationOwned = false,
+}: AgentSectionProps) {
   const headingId = useId();
   const loginAgent = AgentLoginAgentSchema.safeParse(agent).data;
   const queryClient = useQueryClient();
@@ -105,17 +175,34 @@ function AgentSection({ agent, list }: AgentSectionProps) {
   const defaultAccount = accounts.find((account) => account.isDefault);
   const source = sourceSentence(agent, summary?.source ?? 'none', defaultAccount);
   const [removing, setRemoving] = useState<AgentAccount | null>(null);
+  const [editing, setEditing] = useState<{ account: AgentAccount; mode: 'rename' | 'share' }>();
+  const [signingIn, setSigningIn] = useState<AgentAccount>();
+  const { data: options } = useQuery(
+    accountOptionsQuery(organizationOwned ? undefined : organizationId),
+  );
+  const orgManagementId = organizationOwned ? organizationId : undefined;
+  const active = list.logins.filter((login) => login.agent === agent);
+  const alternateDefault = options?.accounts.some(
+    (account) => account.agent === agent && account.source !== 'personal',
+  );
   const remove = useMutation({
-    mutationFn: (account: AgentAccount) => removeAgentAccount(account.id),
+    mutationFn: (account: AgentAccount) =>
+      orgManagementId === undefined
+        ? removeAgentAccount(account.id)
+        : organizationAccountsApi.remove(orgManagementId, account.id),
     onSuccess: async () => {
       setRemoving(null);
-      await queryClient.invalidateQueries({ queryKey: agentAccountsKeys.list });
+      await queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
     },
   });
   const makeDefault = useMutation({
-    mutationFn: (account: AgentAccount) => setDefaultAgentAccount(agent, account.id),
+    mutationFn: (accountId: string | null) =>
+      organizationId === undefined
+        ? setDefaultAgentAccount(agent, accountId)
+        : organizationAccountsApi.default(organizationId, { agent, accountId }),
     onSuccess: (next) => {
       queryClient.setQueryData(agentAccountsKeys.list, next);
+      void queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
     },
   });
 
@@ -130,9 +217,24 @@ function AgentSection({ agent, list }: AgentSectionProps) {
           {AGENT_LABELS[agent]}
         </h3>
       </div>
-      <p className={cx('m-0 text-secondary', source.warning ? 'text-orange' : 'text-ink-2')}>
-        {source.text}
-      </p>
+      {!organizationOwned && (
+        <>
+          <p className={cx('m-0 text-secondary', source.warning ? 'text-orange' : 'text-ink-2')}>
+            {source.text}
+          </p>
+          {alternateDefault && (
+            <AccountPicker
+              driver={agent}
+              organizationId={organizationId}
+              onChange={(id) => {
+                makeDefault.mutate(id ?? null);
+              }}
+              label="Default account"
+              disabled={makeDefault.isPending}
+            />
+          )}
+        </>
+      )}
       {accounts.length === 0 ? null : (
         <ul
           aria-label={`${AGENT_LABELS[agent]} accounts`}
@@ -143,9 +245,34 @@ function AgentSection({ agent, list }: AgentSectionProps) {
               key={account.id}
               account={account}
               busy={makeDefault.isPending || remove.isPending}
-              onMakeDefault={() => {
-                makeDefault.mutate(account);
-              }}
+              onMakeDefault={
+                organizationOwned
+                  ? undefined
+                  : () => {
+                      makeDefault.mutate(account.id);
+                    }
+              }
+              onRename={
+                organizationId === undefined
+                  ? undefined
+                  : () => {
+                      setEditing({ account, mode: 'rename' });
+                    }
+              }
+              onShare={
+                organizationId === undefined
+                  ? undefined
+                  : () => {
+                      setEditing({ account, mode: 'share' });
+                    }
+              }
+              onSignIn={
+                account.kind === 'cli_login'
+                  ? () => {
+                      setSigningIn(account);
+                    }
+                  : undefined
+              }
               onRemove={() => {
                 remove.reset();
                 setRemoving(account);
@@ -161,11 +288,51 @@ function AgentSection({ agent, list }: AgentSectionProps) {
         {loginAgent === undefined ? null : (
           <SignInPanel
             agent={loginAgent}
-            running={list.logins.find((login) => login.agent === loginAgent)}
+            running={active[0]}
+            organizationId={orgManagementId}
           />
         )}
-        <PasteSecretForm agent={agent} encryptionAvailable={list.encryptionAvailable} />
+        <PasteSecretForm
+          agent={agent}
+          encryptionAvailable={list.encryptionAvailable}
+          organizationId={orgManagementId}
+        />
+        {loginAgent !== undefined && active.slice(1).map((login) => (
+          <SignInPanel
+            key={login.id}
+            agent={loginAgent}
+            running={login}
+            organizationId={orgManagementId}
+          />
+        ))}
       </div>
+      {editing !== undefined && organizationId !== undefined && (
+        <AccountDetailsDialog
+          {...editing}
+          organizationId={organizationId}
+          organizationOwned={organizationOwned}
+          onClose={() => {
+            setEditing(undefined);
+          }}
+        />
+      )}
+      {signingIn !== undefined && loginAgent !== undefined && (
+        <Modal
+          open
+          onClose={() => {
+            setSigningIn(undefined);
+          }}
+          title={signingIn.label}
+          className="w-full max-w-[520px]"
+        >
+          <SignInPanel
+            agent={loginAgent}
+            accountId={signingIn.id}
+            organizationId={orgManagementId}
+            running={active.find((login) => login.accountId === signingIn.id)}
+          />
+        </Modal>
+      )}
       <ConfirmDialog
         open={removing !== null}
         title={`Remove ${removing?.label ?? 'this account'}?`}
@@ -191,7 +358,10 @@ interface AccountRowProps {
   account: AgentAccount;
   /** Whether another change is running. */
   busy: boolean;
-  onMakeDefault: () => void;
+  onMakeDefault: (() => void) | undefined;
+  onRename: (() => void) | undefined;
+  onShare: (() => void) | undefined;
+  onSignIn: (() => void) | undefined;
   onRemove: () => void;
 }
 
@@ -202,7 +372,15 @@ interface AccountRowProps {
  * @param props - The account and its actions.
  * @returns The row.
  */
-function AccountRow({ account, busy, onMakeDefault, onRemove }: AccountRowProps) {
+function AccountRow({
+  account,
+  busy,
+  onMakeDefault,
+  onRemove,
+  onRename,
+  onShare,
+  onSignIn,
+}: AccountRowProps) {
   const look = STATUS_LOOK[account.status];
   const details: ReactNode[] = [
     account.provider === 'anthropic'
@@ -245,9 +423,24 @@ function AccountRow({ account, busy, onMakeDefault, onRemove }: AccountRowProps)
           </p>
         ) : null}
       </div>
-      {account.isDefault || account.status !== 'ready' ? null : (
+      {onMakeDefault === undefined || account.isDefault || account.status !== 'ready' ? null : (
         <Button touchTarget disabled={busy} onClick={onMakeDefault}>
           Use for sessions
+        </Button>
+      )}
+      {onSignIn !== undefined && (
+        <Button disabled={busy} onClick={onSignIn}>
+          Sign in again
+        </Button>
+      )}
+      {onRename !== undefined && (
+        <Button disabled={busy} onClick={onRename}>
+          Rename
+        </Button>
+      )}
+      {onShare !== undefined && (
+        <Button disabled={busy} onClick={onShare}>
+          Share
         </Button>
       )}
       <IconButton

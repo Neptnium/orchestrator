@@ -10,6 +10,11 @@ import {
   type AgentDriverId,
   type DriverInfo,
 } from '@app/protocol';
+import {
+  type AgentAccountScope,
+  accountScope,
+  usableAgentAccounts,
+} from '../agent-accounts/agent-account-access.js';
 import { accountStatus } from '../agent-accounts/agent-accounts.service.js';
 import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../agent-credentials/env-agent-credential-provider.js';
 import type { AppConfig } from '../config/config.js';
@@ -71,29 +76,36 @@ export function driverAvailability(config: AppConfig): DriverInfo[] {
  * @param db - Connection or transaction.
  * @param config - Server configuration.
  * @param userId - The user creating sessions.
- * @param organizationId - Tenant for model routing, when known.
+ * @param scope - Organization and member for this operation. Defaults to the member’s current organization.
+ * @param accountId - Optional account whose model catalog is requested.
+ * @param discoverAlternatives - Advertise other ready accounts when presenting the agent picker.
+ * @param routingOrganizationId - Project tenant for model routing.
  * @returns One entry per known driver.
  */
 export async function driverAvailabilityFor(
   db: DbOrTx,
   config: AppConfig,
   userId: string,
-  organizationId: string | null = null,
+  scope?: AgentAccountScope,
+  accountId?: string,
+  discoverAlternatives = false,
+  routingOrganizationId: string | null = scope?.organizationId ?? null,
 ): Promise<DriverInfo[]> {
-  const routing = await readModelRouting(db, organizationId);
-  const accounts = await db
-    .selectFrom('agent_accounts')
-    .select(['agent', 'provider', 'kind', 'signed_in', 'key_id'])
-    .where('user_id', '=', userId)
-    .where('is_default', '=', true)
-    .execute();
+  const routing = await readModelRouting(db, routingOrganizationId);
+  const accounts = await usableAgentAccounts(db, scope ?? (await accountScope(db, userId)));
   return driverAvailability(config).map((driver) => {
     const api = MODEL_GATEWAY_API_OF_DRIVER[driver.id];
-    const account = accounts.find(
-      ({ agent, provider }) => agent === driver.id && provider === null,
-    );
-    const ready = (row: typeof account) =>
+    const ready = (row: (typeof accounts)[number] | undefined) =>
       row !== undefined && accountStatus(row, config.environmentKeys) === 'ready';
+    const driverAccounts = accounts.filter(({ agent }) => agent === driver.id);
+    const selected = driverAccounts.find(({ id }) => id === accountId);
+    const accountFor = (provider: (typeof MODEL_GATEWAY_APIS)[number] | null) => {
+      const candidates = driverAccounts.filter((row) => row.provider === provider);
+      return (selected?.provider === provider ? selected : undefined) ??
+        candidates.find(({ is_default }) => is_default) ??
+        (discoverAlternatives ? candidates.find(ready) : undefined);
+    };
+    const account = accountFor(null);
     const accountReady = ready(account);
     const environmentKeyFor = (vendor: (typeof MODEL_GATEWAY_APIS)[number]) =>
       vendor === 'anthropic'
@@ -114,11 +126,10 @@ export async function driverAvailabilityFor(
     }
     if (usesModelProvider(driver.id)) {
       const apis = MODEL_GATEWAY_APIS.filter((vendor) => {
+        if (selected !== undefined && selected.provider !== vendor) return false;
         const selection = routing.select(vendor);
         if (!residencyAllows(selection)) return false;
-        const row = accounts.find(
-          ({ agent, provider }) => agent === driver.id && provider === vendor,
-        );
+        const row = accountFor(vendor);
         const { upstream } = selection;
         return usesAgentApiKey(config, vendor, upstream)
           ? row === undefined
@@ -221,14 +232,18 @@ export function sandboxImageForDriver(config: AppConfig, driver: AgentDriverId):
  * @param db - Connection or transaction.
  * @param config - Server configuration.
  * @param userId - Owner of the reported model catalogs.
- * @param organizationId - Tenant for model routing, when known.
+ * @param scope - Organization and member for this operation. Defaults to the member’s current organization.
+ * @param accountId - Optional account whose model catalog is requested.
+ * @param routingOrganizationId - Project tenant for model routing.
  * @returns One entry per known driver.
  */
 export async function readDriverCatalog(
   db: DbOrTx,
   config: AppConfig,
   userId: string,
-  organizationId: string | null = null,
+  scope?: AgentAccountScope,
+  accountId?: string,
+  routingOrganizationId: string | null = scope?.organizationId ?? null,
 ): Promise<DriverInfo[]> {
   const reports = await db
     .selectFrom('driver_model_catalogs')
@@ -236,21 +251,53 @@ export async function readDriverCatalog(
     .where('user_id', '=', userId)
     .execute();
   const catalogs = new Map(reports.map(({ driver, models }) => [driver, models]));
-  return (await driverAvailabilityFor(db, config, userId, organizationId)).map((driver) => {
-    const reported = catalogs.get(driver.id);
-    if (reported === undefined) return driver;
-    if (!usesModelProvider(driver.id))
-      return { ...driver, models: reported, modelsSource: 'reported' };
-    const models = new Map(driver.models.map((model) => [model.id, model]));
-    for (const model of reported) {
-      if (driver.models.some(({ id }) => modelProvider(id) === modelProvider(model.id))) {
-        models.set(model.id, { ...model, isDefault: models.get(model.id)?.isDefault ?? false });
+  const resolvedScope = scope ?? (await accountScope(db, userId));
+  const options = (await usableAgentAccounts(db, resolvedScope)).filter(
+    (account) => account.is_default || account.id === accountId,
+  );
+  const accountReports =
+    options.length === 0
+      ? []
+      : await db
+          .selectFrom('agent_account_model_catalogs')
+          .selectAll()
+          .where(
+            'account_id',
+            'in',
+            options.map((account) => account.id),
+          )
+          .execute();
+  return (await driverAvailabilityFor(db, config, userId, resolvedScope, accountId, true, routingOrganizationId)).map(
+    (driver) => {
+      if (usesModelProvider(driver.id)) {
+        const models = new Map(driver.models.map((model) => [model.id, model]));
+        let reported = false;
+        const providers = new Set(driver.models.map(({ id }) => modelProvider(id)));
+        for (const provider of providers) {
+          const candidates = options.filter((row) => row.agent === driver.id && row.provider === provider);
+          const selected = candidates.find(({ id }) => id === accountId) ?? candidates[0];
+          const catalog = selected === undefined
+            ? catalogs.get(driver.id)
+            : accountReports.find((report) => report.account_id === selected.id)?.models;
+          if (catalog === undefined) continue;
+          for (const model of catalog) {
+            if (modelProvider(model.id) !== provider) continue;
+            models.set(model.id, { ...model, isDefault: models.get(model.id)?.isDefault ?? false });
+            reported = true;
+          }
+        }
+        return reported
+          ? { ...driver, models: [...models.values()].slice(0, MAX_AGENT_MODELS), modelsSource: 'reported' }
+          : driver;
       }
-    }
-    return {
-      ...driver,
-      models: [...models.values()].slice(0, MAX_AGENT_MODELS),
-      modelsSource: 'reported',
-    };
-  });
+      const selected =
+        options.find((account) => account.agent === driver.id && account.id === accountId) ??
+        options.find((account) => account.agent === driver.id && account.is_default);
+      const models =
+        selected === undefined
+          ? catalogs.get(driver.id)
+          : accountReports.find((report) => report.account_id === selected.id)?.models;
+      return models === undefined ? driver : { ...driver, models, modelsSource: 'reported' };
+    },
+  );
 }

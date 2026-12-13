@@ -11,6 +11,7 @@ import { Notice } from '../source-control/parts';
 import { useLoginRecovery } from '../source-control/use-login-recovery';
 import { addAgentAccount, agentAccountErrorText } from './api';
 import { KIND_LABELS, PASTE_TEXT } from './format';
+import { organizationAccountsApi } from './organization-api';
 import { agentAccountsKeys } from './queries';
 
 /** Props of {@link PasteSecretForm}. */
@@ -19,6 +20,7 @@ export interface PasteSecretFormProps {
   agent: AgentAccountAgent;
   /** Whether the server can store it (it has an encryption key). */
   encryptionAvailable: boolean;
+  organizationId?: string | undefined;
 }
 
 /**
@@ -35,7 +37,11 @@ export interface PasteSecretFormProps {
  * @param props - Agent and whether the server can store secrets.
  * @returns The form.
  */
-export function PasteSecretForm({ agent, encryptionAvailable }: PasteSecretFormProps) {
+export function PasteSecretForm({
+  agent,
+  encryptionAvailable,
+  organizationId,
+}: PasteSecretFormProps) {
   const text = PASTE_TEXT[agent];
   const queryClient = useQueryClient();
   const recover = useLoginRecovery();
@@ -61,14 +67,17 @@ export function PasteSecretForm({ agent, encryptionAvailable }: PasteSecretFormP
     setError(null);
     setSending(true);
     try {
-      const account = await addAgentAccount({
+      const request = {
         agent,
         secret: value,
         ...(label.trim() === '' ? {} : { label: label.trim() }),
-      });
+      };
+      const account = await (organizationId === undefined
+        ? addAgentAccount(request)
+        : organizationAccountsApi.add(organizationId, request));
       setLabel('');
       setSaved(`${account.label} saved${account.isDefault ? ': sessions use it now' : ''}.`);
-      await queryClient.invalidateQueries({ queryKey: agentAccountsKeys.list });
+      await queryClient.invalidateQueries({ queryKey: agentAccountsKeys.all });
     } catch (caught) {
       if (!recover(caught)) setError(agentAccountErrorText(caught));
     } finally {

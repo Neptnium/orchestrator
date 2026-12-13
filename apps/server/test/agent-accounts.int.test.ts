@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import {
   AGENT_CREDENTIAL_KEY_ENV,
   type AgentAccount,
+  type AgentAccountOptions,
+  type Me,
   AgentAccountErrorSchema,
   type AgentAccountsList,
   type AgentLogin,
@@ -33,7 +35,6 @@ import {
   AGENT_CREDENTIAL_PROVIDER,
   type AgentCredentialProvider,
 } from '../src/agent-credentials/agent-credential-provider.js';
-import { CLAUDE_TOKEN_NOT_CONFIGURED } from '../src/agent-credentials/env-agent-credential-provider.js';
 import { AgentLoginsService } from '../src/agent-accounts/agent-logins.service.js';
 import { CLAUDE_CODE_NO_ACCOUNT } from '../src/sessions/drivers.js';
 import {
@@ -167,8 +168,9 @@ const list = (test: SettingsTestServer): Promise<AgentAccountsList> =>
 async function credentialOf(
   test: SettingsTestServer,
   session: SessionDetail,
+  api = test.api,
 ): Promise<AgentCredentialPayload['variables'] | { refused: string }> {
-  await waitForSandboxStart(test.api, session.id);
+  await waitForSandboxStart(api, session.id);
   const requestId = randomUUID();
   const sandboxId = session.sandboxId ?? '';
   const response = await fetch(
@@ -488,7 +490,7 @@ describe('pasted keys and tokens', () => {
     });
   });
 
-  it("hands the default account to the session's runner, then falls back to the environment", async () => {
+  it('keeps the session account after the user changes defaults', async () => {
     // No account and no server token: Claude Code sessions cannot start.
     let drivers = await test.api.json<DriverInfo[]>('GET', '/api/drivers');
     expect(drivers.find(({ id }) => id === 'claude-code')).toMatchObject({
@@ -525,24 +527,65 @@ describe('pasted keys and tokens', () => {
       makeDefault: true,
     });
     expect(token.isDefault).toBe(true);
-    expect(await credentialOf(test, session)).toEqual([
+    const subscription = await createSession(test.api, { driver: 'claude-code' });
+    expect(subscription.accountId).toBe(token.id);
+    expect(await credentialOf(test, subscription)).toEqual([
       { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
     ]);
-    // A subscription token is not an API key for a gateway.
     await expect(
       provider.apiKeyFor({ sessionId: session.id, driver: 'claude-code' }),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ vendor: 'anthropic', value: ANTHROPIC_KEY, accountId: key.id });
 
     await call(test.api, 'PUT', '/api/agent-accounts/default', {
       agent: 'claude-code',
       accountId: null,
     });
-    expect(await credentialOf(test, session)).toEqual({ refused: CLAUDE_TOKEN_NOT_CONFIGURED });
-    await expect(
-      provider.apiKeyFor({ sessionId: session.id, driver: 'claude-code' }),
-    ).resolves.toBeNull();
+    expect(
+      (
+        await test.api.request('POST', '/api/sessions', {
+          name: 'no-default',
+          driver: 'claude-code',
+        })
+      ).ok,
+    ).toBe(false);
+    expect(await credentialOf(test, subscription)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
+    ]);
     // Nothing secret went into the session's history.
     expect(JSON.stringify(await history(test.api, session.id))).not.toContain(ANTHROPIC_KEY);
+  });
+
+  it('switches an idle gateway session to another key', async () => {
+    const first = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'First',
+    });
+    const second = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'Second',
+    });
+    const session = await createSession(test.api, { driver: 'codex', accountId: first.id });
+    await gatewayCapable(test, session);
+    expect(await credentialOf(test, session)).toEqual([
+      { name: 'OPENAI_API_KEY', value: GATEWAY_TOKEN },
+    ]);
+    const path = `/api/sessions/${session.id}/agent-account`;
+    expect((await test.api.request('PUT', path, { accountId: second.id })).status).toBe(409);
+    await test.db
+      .updateTable('sessions')
+      .set({ status: 'ready' })
+      .where('id', '=', session.id)
+      .execute();
+    expect(await test.api.json('PUT', path, { accountId: second.id })).toMatchObject({
+      accountId: second.id,
+    });
+    await expect(
+      provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),
+    ).resolves.toMatchObject({
+      accountId: second.id,
+    });
   });
 
   it('hands an OpenAI key to a Codex session', async () => {
@@ -562,10 +605,14 @@ describe('pasted keys and tokens', () => {
     });
     await call(test.api, 'DELETE', `/api/agent-accounts/${key.id}`);
     // Without an account, Codex signs in inside the session as before.
-    expect(await credentialOf(test, session)).toEqual([]);
+    expect(await credentialOf(test, session)).toEqual({
+      refused: 'The selected agent account is no longer available',
+    });
+    const next = await createSession(test.api, { driver: 'codex' });
+    expect(await credentialOf(test, next)).toEqual([]);
   });
 
-  it('refuses more than the most accounts allowed', async () => {
+  it('allows more than one page of accounts', async () => {
     const filler = (count: number, removing: boolean) =>
       Array.from({ length: count }, (_, index) => ({
         id: randomUUID(),
@@ -582,13 +629,172 @@ describe('pasted keys and tokens', () => {
       .insertInto('agent_accounts')
       .values([...filler(19, false), ...filler(5, true)])
       .execute();
-    // Accounts being removed do not count.
     await call(test.api, 'POST', '/api/agent-accounts', { agent: 'codex', secret: OPENAI_KEY });
-    await refusal(
-      await test.api.request('POST', '/api/agent-accounts', { agent: 'codex', secret: OPENAI_KEY }),
-      409,
-      'limit_reached',
+    await call(test.api, 'POST', '/api/agent-accounts', { agent: 'codex', secret: OPENAI_KEY });
+    expect((await list(test)).accounts).toHaveLength(21);
+  });
+});
+
+describe('organization account access', () => {
+  let test: SettingsTestServer;
+  let organizationId: string;
+  let memberId: string;
+
+  beforeAll(async () => {
+    test = await startSettingsServer({
+      ORCH_ENVIRONMENT_KEY: KEY,
+      ORCH_MONITOR_INTERVAL_MS: '3600000',
+    });
+    const owner = await test.api.json<Me>('GET', '/api/auth/me');
+    organizationId = owner.currentOrganization?.id ?? '';
+    memberId = (await test.other.json<Me>('GET', '/api/auth/me')).id;
+    await test.db
+      .insertInto('organization_members')
+      .values({ organization_id: organizationId, user_id: memberId, role: 'member' })
+      .execute();
+    await test.db
+      .updateTable('users')
+      .set({ current_organization_id: organizationId })
+      .where('id', '=', memberId)
+      .execute();
+  });
+
+  afterAll(async () => {
+    await stopSettingsServer(test);
+  });
+
+  const base = () => `/api/organizations/${organizationId}/agent-accounts`;
+  const options = () => test.other.json<AgentAccountOptions>('GET', `${base()}/options`);
+
+  it('allows an owner to share a gateway key, keeps its hint private, and immediately revokes new gateway requests', async () => {
+    const account = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'Selected account',
+    });
+    expect((await options()).accounts).toEqual([]);
+    const sharing = `${base()}/${account.id}/sharing`;
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
+    expect((await options()).accounts).toMatchObject([
+      { id: account.id, source: 'shared', label: 'Selected account', hint: null, isDefault: false },
+    ]);
+    expect(
+      (await test.other.request('PUT', sharing, { everyone: false, memberIds: [] })).status,
+    ).toBe(404);
+    await call(test.other, 'PUT', `${base()}/default`, { agent: 'codex', accountId: account.id });
+    const session = await createSession(test.other, { driver: 'codex' });
+    expect(session.accountId).toBe(account.id);
+    const provider = test.server.app.get<AgentCredentialProvider>(AGENT_CREDENTIAL_PROVIDER);
+    await expect(
+      provider.apiKeyFor({ sessionId: session.id, driver: 'codex' }),
+    ).resolves.toMatchObject({ accountId: account.id });
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [] });
+    await expect(provider.apiKeyFor({ sessionId: session.id, driver: 'codex' })).rejects.toThrow(
+      'no longer available',
     );
+    expect((await options()).accounts).toEqual([]);
+    const audit = await test.db
+      .selectFrom('audit_events')
+      .select('action')
+      .where('target_id', '=', account.id)
+      .execute();
+    expect(audit.map(({ action }) => action)).toEqual(
+      expect.arrayContaining([
+        'agent_account.create',
+        'agent_account.grant',
+        'agent_account.session_use',
+        'agent_account.revoke',
+      ]),
+    );
+  });
+
+  it('lets administrators publish organization accounts and prevents a member from managing them', async () => {
+    expect(
+      (await test.other.request('POST', base(), { agent: 'codex', secret: OPENAI_KEY })).status,
+    ).toBe(403);
+    const account = await call<AgentAccount>(test.api, 'POST', base(), {
+      agent: 'codex',
+      secret: OPENAI_KEY,
+      label: 'Organization key',
+    });
+    const sharing = `${base()}/${account.id}/sharing?owner=organization`;
+    await call(test.api, 'PUT', sharing, { everyone: true, memberIds: [] });
+    expect((await options()).accounts).toMatchObject([
+      { id: account.id, source: 'organization', hint: null },
+    ]);
+    expect((await test.other.request('GET', sharing)).status).toBe(403);
+    await call(test.api, 'DELETE', `${base()}/${account.id}?owner=organization`);
+  });
+
+  it('gates subscription grants and detaches sandbox credentials when the policy is disabled', async () => {
+    const policy = `${base()}/policy`;
+    expect(await test.api.json('GET', policy)).toEqual({ allowSandboxSharing: false });
+    const account = await call<AgentAccount>(test.api, 'POST', '/api/agent-accounts', {
+      agent: 'claude-code',
+      secret: CLAUDE_TOKEN,
+    });
+    const sharing = `${base()}/${account.id}/sharing`;
+    const grant = { everyone: false, memberIds: [memberId] };
+    expect((await test.api.request('PUT', sharing, grant)).status).toBe(403);
+    await call(test.api, 'PUT', policy, { allowSandboxSharing: true });
+    await call(test.api, 'PUT', sharing, grant);
+    const session = await createSession(test.other, {
+      driver: 'claude-code',
+      accountId: account.id,
+    });
+    expect(session.accountId).toBe(account.id);
+    expect(await credentialOf(test, session, test.other)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: CLAUDE_TOKEN },
+    ]);
+    await call(test.api, 'PUT', policy, { allowSandboxSharing: false });
+    await test.server.app.get(AgentLoginsService).tick();
+    expect(
+      await test.db
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.detach')
+        .executeTakeFirst(),
+    ).toMatchObject({
+      command: { reason: 'agent_account_revoked' },
+    });
+    expect((await options()).accounts).toEqual([]);
+  });
+
+  it('mounts a shared CLI sign-in read-only and detaches it after removing the grant', async () => {
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: true });
+    const login = await call<AgentLogin>(test.api, 'POST', `${base()}/logins`, { agent: 'codex' });
+    expect(
+      (
+        await runnerCall(test, login.id, 'prompt', {
+          url: 'https://auth.openai.com/codex/device',
+          userCode: 'ABCD-12345',
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await runnerCall(test, login.id, 'result', { outcome: 'succeeded' })).ok).toBe(true);
+
+    const accountId = login.accountId ?? '';
+    const sharing = `${base()}/${accountId}/sharing?owner=organization`;
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [memberId] });
+    const session = await createSession(test.other, { driver: 'codex', accountId });
+    expect(await credentialOf(test, session, test.other)).toEqual([]);
+    const spec = test.provider.specs.get(session.sandboxId ?? '');
+    expect(spec?.agentHome).toEqual({ accountId, readOnly: true });
+
+    await call(test.api, 'PUT', sharing, { everyone: false, memberIds: [] });
+    await test.server.app.get(AgentLoginsService).tick();
+    expect(
+      await test.db
+        .selectFrom('runner_commands')
+        .select('command')
+        .where('session_id', '=', session.id)
+        .where('kind', '=', 'session.detach')
+        .executeTakeFirst(),
+    ).toMatchObject({
+      command: { reason: 'agent_account_revoked' },
+    });
+    await call(test.api, 'PUT', `${base()}/policy`, { allowSandboxSharing: false });
   });
 });
 
@@ -702,8 +908,14 @@ describe('CLI sign-in', () => {
     await stopSettingsServer(test);
   });
 
-  const start = (agent: 'claude-code' | 'codex' = 'claude-code'): Promise<AgentLogin> =>
-    call<AgentLogin>(test.api, 'POST', '/api/agent-accounts/logins', { agent });
+  const start = (
+    agent: 'claude-code' | 'codex' = 'claude-code',
+    accountId?: string | null,
+  ): Promise<AgentLogin> =>
+    call<AgentLogin>(test.api, 'POST', '/api/agent-accounts/logins', {
+      agent,
+      accountId: accountId ?? undefined,
+    });
   const read = (id: string): Promise<AgentLogin> =>
     call<AgentLogin>(test.api, 'GET', `/api/agent-accounts/logins/${id}`);
 
@@ -931,10 +1143,9 @@ describe('CLI sign-in', () => {
       .where('id', '=', session.sandboxId ?? '')
       .executeTakeFirstOrThrow();
     expect(sandbox.agent_home_account_id).toBe(login.accountId);
-    // A session started before the sign-in was the default must restart.
-    expect(await credentialOf(test, before)).toEqual({
-      refused: expect.stringContaining('restart the session') as string,
-    });
+    expect(await credentialOf(test, before)).toEqual([
+      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: ENV_TOKEN },
+    ]);
   });
 
   it('ends the sign-in when the runner asks again after the code went out: its delivery was lost', async () => {
@@ -951,7 +1162,7 @@ describe('CLI sign-in', () => {
     expect(failed).toMatchObject({ status: 'failed', failure: { code: 'code_lost' } });
     expect(failed.failure?.message).toContain('did not reach Claude Code');
     // The user starts again at once.
-    expect((await start()).status).toBe('starting');
+    expect((await start('claude-code', login.accountId)).status).toBe('starting');
   });
 
   it('fails on a code the CLI refuses; the account stays signed out', async () => {
@@ -1032,7 +1243,7 @@ describe('CLI sign-in', () => {
     };
     let second: AgentLogin;
     try {
-      second = await start();
+      second = await start('claude-code', first.accountId);
     } finally {
       test.provider.create = original;
     }
@@ -1043,6 +1254,15 @@ describe('CLI sign-in', () => {
     expect(second.accountId).toBe(first.accountId);
     expect(await read(first.id)).toMatchObject({ status: 'cancelled' });
     expect((await list(test)).logins.map(({ id }) => id)).toEqual([second.id]);
+  });
+
+  it('starts independent sign-in sandboxes for two accounts of the same agent', async () => {
+    const first = await start('codex');
+    const second = await start('codex');
+    expect(first.accountId).not.toBe(second.accountId);
+    expect((await list(test)).logins.map(({ id }) => id)).toEqual([first.id, second.id]);
+    expect(test.provider.specs.get(first.id)?.agentHome).toEqual({ accountId: first.accountId });
+    expect(test.provider.specs.get(second.id)?.agentHome).toEqual({ accountId: second.accountId });
   });
 
   it('signs Codex in with the address and one-time code its CLI prints', async () => {
@@ -1214,7 +1434,7 @@ describe('CLI sign-in', () => {
       'limit_reached',
     );
     // A sign-in that replaces one does not.
-    expect((await start()).status).toBe('starting');
+    expect((await start('claude-code', claude.accountId)).status).toBe('starting');
     // Two users at once: one admission at a time, so only one gets the last place.
     // Without a cancellation: it would run the background pass, which fails
     // the fillers (they have no container).

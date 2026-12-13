@@ -132,6 +132,7 @@ export const CreateSessionRequestSchema = z.object({
   effort: AgentEffortSchema.nullish().transform(orNull),
   approvalMode: ApprovalModeSchema.default(DEFAULT_APPROVAL_MODE),
   issue: SessionIssueSelectionSchema.optional(),
+  accountId: IdSchema.nullable().optional(),
 });
 
 /** Body of `POST /api/sessions`. */
@@ -257,6 +258,8 @@ export const SessionSummarySchema = z.object({
   id: IdSchema,
   /** Owner of the session, absent from older servers. */
   ownerId: IdSchema.optional(),
+  accountId: IdSchema.nullable().optional(),
+  accountOrganizationId: IdSchema.nullable().optional(),
   name: z.string(),
   status: SessionStatusSchema,
   driver: AgentDriverIdSchema,
@@ -299,6 +302,7 @@ export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 
 /** Schema of `GET /api/sessions/:id`: a session with its sandbox. */
 export const SessionDetailSchema = SessionSummarySchema.extend({
+  accountSwitchable: z.boolean().optional(),
   sandbox: SandboxSummarySchema.nullable(),
 });
 

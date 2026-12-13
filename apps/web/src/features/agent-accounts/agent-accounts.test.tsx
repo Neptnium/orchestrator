@@ -28,6 +28,7 @@ import { json } from '../../../test/fixtures/v2/responses.ts';
 import { MISSING_ROUTES_TEXT } from './api';
 import {
   agentAccountsSample,
+  claudeKeyAccount,
   agentLogin,
   CLAUDE_KEY_ACCOUNT_ID,
   NEW_AGENT_LOGIN_ID,
@@ -203,6 +204,53 @@ describe('the accounts', () => {
       expect(hasText('this app never reads', block)).toBe(true);
     }
     expect(hasText('sk-ant-oat', claude)).toBe(true);
+  });
+
+  it('warns before saving a subscription grant to selected members', async () => {
+    const organizationId = 'c0ffee00-0000-4000-8000-000000000033';
+    const memberId = 'c0ffee00-0000-4000-8000-000000000044';
+    const base = `/api/organizations/${organizationId}`;
+    const settings = `${base}/agent-accounts`;
+    const sharing = `${settings}/${CLAUDE_KEY_ACCOUNT_ID}/sharing`;
+    const subscription = {
+      ...claudeKeyAccount,
+      kind: 'oauth_token' as const,
+      label: 'My subscription',
+      hint: null,
+    };
+    const me = {
+      ...account,
+      currentOrganization: { id: organizationId, name: 'Team', slug: 'team', role: 'owner' },
+    };
+    const app = await openPage({
+      mock: { agentAccounts: { ...agentAccountsSample, accounts: [subscription] } },
+      respond: ({ method, pathname, body }) => {
+        if (pathname === '/api/auth/me') return json(200, me);
+        if (pathname === `${settings}/options`) return json(200, { accounts: [] });
+        if (pathname === `${settings}/policy`) return json(200, { allowSandboxSharing: true });
+        if (pathname === `${settings}/${subscription.id}/usage`) return json(200, []);
+        if (pathname === sharing)
+          return json(200, method === 'PUT' ? body : { everyone: false, memberIds: [] });
+        if (pathname === `${base}/members`)
+          return json(200, [
+            {
+              userId: memberId,
+              email: 'member@example.com',
+              role: 'member',
+              joinedAt: subscription.createdAt,
+            },
+          ]);
+      },
+    });
+    click(buttonIn(section('Claude Code'), 'Share'));
+    await waitFor(() => hasText('Consumer subscription terms prohibit sharing'));
+    const control = await waitFor(() =>
+      document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]'),
+    );
+    click(control);
+    click(button('Save sharing'));
+    await waitFor(() => sent(app, 'PUT', sharing).length === 1);
+    expect(sent(app, 'PUT', sharing)).toEqual([{ everyone: false, memberIds: [memberId] }]);
   });
 
   it('warns when an agent has no account at all', async () => {

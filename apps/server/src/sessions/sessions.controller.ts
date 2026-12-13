@@ -9,6 +9,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -16,6 +17,7 @@ import {
 } from '@nestjs/common';
 import {
   chosenAgentFields,
+  SelectSessionAccountSchema,
   type CommandAccepted,
   CreateSessionRequestSchema,
   type EventsPage,
@@ -138,6 +140,26 @@ export class SessionsController {
       user,
       parseInput(IdSchema, id),
       parseInput(UpdateSessionRequestSchema, body),
+    );
+  }
+
+  /**
+   * Changes the account for future turns in an idle gateway session.
+   * @param user - Authenticated caller.
+   * @param id - Session ID from the route.
+   * @param body - Selection body with the account ID or null for the default.
+   * @returns The session with its updated selection.
+   */
+  @Put(':id/agent-account')
+  selectAccount(
+    @CurrentUser() user: Me,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<SessionDetail> {
+    return this.sessions.selectAccount(
+      user,
+      parseInput(IdSchema, id),
+      parseInput(SelectSessionAccountSchema, body).accountId,
     );
   }
 

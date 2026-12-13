@@ -615,7 +615,12 @@ export class DockerSandboxProvider implements SandboxProvider {
     ];
     if (spec.agentHome !== undefined) {
       const name = await this.ensureAgentHome(sandboxId, spec.agentHome.accountId, signal, secrets);
-      mounts.push({ Type: 'volume', Source: name, Target: AGENT_HOME_DIR });
+      mounts.push({
+        Type: 'volume',
+        Source: name,
+        Target: AGENT_HOME_DIR,
+        ...(spec.agentHome.readOnly === true ? { ReadOnly: true } : {}),
+      });
     }
 
     const body: Docker.ContainerCreateOptions = {
