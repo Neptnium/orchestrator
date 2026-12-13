@@ -77,11 +77,6 @@ const azure = z.strictObject({
   modelMap,
 });
 
-/** A configured target for either of the gateway's client APIs. */
-export type ModelUpstream = z.infer<
-  typeof anthropic | typeof openai | typeof bedrock | typeof vertex | typeof azure
->;
-
 /**
  * An atomic settings document. Null routes use defaults or inherit the instance route.
  * A null allowlist imposes no additional restriction, and an empty allowlist denies all routes.
@@ -94,3 +89,6 @@ export const ModelRoutingSettingsSchema = z.strictObject({
 
 /** Settings stored per instance or organization and round-tripped by the admin API. */
 export type ModelRoutingSettings = z.infer<typeof ModelRoutingSettingsSchema>;
+
+/** A configured target for either of the gateway's client APIs. */
+export type ModelUpstream = NonNullable<ModelRoutingSettings['anthropic' | 'openai']>;
