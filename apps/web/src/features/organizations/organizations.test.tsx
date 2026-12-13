@@ -12,6 +12,7 @@ import {
   organizationLeavePath,
   organizationMembersPath,
   organizationPath,
+  scimSettingsPath,
 } from '@app/protocol';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +31,7 @@ import {
   team,
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
+import { json } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
 
 const general = '/settings/organization';
@@ -190,6 +192,32 @@ describe('organization switcher and settings', () => {
     await waitFor(() => hasText('Delete all projects in this organization before deleting it.'));
   });
 
+  it('shows a provisioning credential once and lets the owner hide it', async () => {
+    const settings = scimSettingsPath(team.id);
+    const issued = 'one-time-directory-fixture';
+    let enabled = false;
+    await renderApp({
+      route: `${general}/provisioning`,
+      mock: { organizationAccount: organizationAccount('owner') },
+      respond: ({ pathname, method }) => {
+        if (pathname === settings) {
+          return json(200, { enabled, url: 'https://app.example.com/scim', roleMappings: [] });
+        }
+        if (pathname === `${settings}/credential` && method === 'POST') {
+          enabled = true;
+          return json(201, { token: issued });
+        }
+        return undefined;
+      },
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Generate credential')));
+    click(confirmation('Generate'));
+    await waitFor(() => hasText(issued));
+    click(button('Hide credential'));
+    expect(hasText(issued)).toBe(false);
+    await waitFor(() => named('button', 'Rotate credential'));
+  });
+
   it('gives viewers read-only organization settings on mobile', async () => {
     await renderApp({
       route: general,
@@ -199,6 +227,7 @@ describe('organization switcher and settings', () => {
     expect(input('Organization name').readOnly).toBe(true);
     expect(named('button', 'Delete organization')).toBeNull();
     expect(named('a', 'Invitations')).toBeNull();
+    expect(named('a', 'Provisioning')).toBeNull();
     expect(named('a', 'Members')).not.toBeNull();
   });
 });

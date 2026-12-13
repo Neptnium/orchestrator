@@ -948,6 +948,8 @@ export const AUTHORIZATION_ACTIONS = [
   'organization.read',
   'organization.update',
   'organization.policies.manage',
+  'provisioning.read',
+  'provisioning.manage',
   'organization.delete',
   'members.manage',
   'invitations.read',
@@ -1168,6 +1170,20 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: true,
     writes: true,
     summary: 'Rename the organization or change its slug',
+  },
+  'provisioning.read': {
+    scope: 'organization',
+    minimumRole: 'owner',
+    instanceAdmin: true,
+    writes: false,
+    summary: 'Read the organization provisioning configuration',
+  },
+  'provisioning.manage': {
+    scope: 'organization',
+    minimumRole: 'owner',
+    instanceAdmin: true,
+    writes: true,
+    summary: 'Manage the organization provisioning credential and role mappings',
   },
   'organization.delete': {
     scope: 'organization',
@@ -1484,6 +1500,7 @@ export function wouldLeaveNoOwner(
  *   push subscriptions, the driver catalog); no organization.
  * - `invitation_token`: the organization of the invitation whose token the
  *   body carries.
+ * - `external_identity`: SAML browser flow or organization SCIM bearer credential.
  */
 export const ORGANIZATION_RESOLVERS = [
   'project',
@@ -1505,6 +1522,7 @@ export const ORGANIZATION_RESOLVERS = [
   'instance',
   'personal',
   'invitation_token',
+  'external_identity',
 ] as const;
 
 /** How a route finds its organization, see {@link ORGANIZATION_RESOLVERS}. */
@@ -1512,12 +1530,13 @@ export type OrganizationResolver = (typeof ORGANIZATION_RESOLVERS)[number];
 
 /**
  * Resolvers that check no action of the matrix: the caller acts on their
- * own data or membership, or holds an invitation token.
+ * own data or membership, or is admitted by an invitation or directory credential.
  */
 export const SELF_RESOLVERS: readonly OrganizationResolver[] = [
   'own_membership',
   'personal',
   'invitation_token',
+  'external_identity',
 ];
 
 /** HTTP methods of {@link ROUTE_ACCESS}. */
@@ -1686,6 +1705,41 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/projects/:id/orchestrator/archive', 'project', 'project.read'),
   route('GET', '/api/audit/events', 'audit_filter', 'audit_log.read'),
   route('GET', '/api/audit/events/export', 'audit_filter', 'audit_log.read'),
+  route('GET', '/api/sso/saml', 'instance', 'instance.sso.read', 'new'),
+  route('POST', '/api/sso/saml', 'instance', 'instance.sso.manage', 'new'),
+  route('PUT', '/api/sso/saml/:id/metadata', 'instance', 'instance.sso.manage', 'new'),
+  route('DELETE', '/api/sso/saml/:id', 'instance', 'instance.sso.manage', 'new'),
+  route('POST', '/api/auth/saml/:slug/start', 'external_identity', null, 'new'),
+  route('POST', '/api/auth/saml/:slug/callback', 'external_identity', null, 'new'),
+  route('GET', '/api/organizations/:id/provisioning', 'organization', 'provisioning.read', 'new'),
+  route(
+    'POST',
+    '/api/organizations/:id/provisioning/credential',
+    'organization',
+    'provisioning.manage',
+    'new',
+  ),
+  route(
+    'DELETE',
+    '/api/organizations/:id/provisioning/credential',
+    'organization',
+    'provisioning.manage',
+    'new',
+  ),
+  route(
+    'PUT',
+    '/api/organizations/:id/provisioning/role-mappings',
+    'organization',
+    'provisioning.manage',
+    'new',
+  ),
+  route('GET', '/api/scim/v2/:id/ServiceProviderConfig', 'external_identity', null, 'new'),
+  route('GET', '/api/scim/v2/:id/:kind', 'external_identity', null, 'new'),
+  route('POST', '/api/scim/v2/:id/:kind', 'external_identity', null, 'new'),
+  route('GET', '/api/scim/v2/:id/:kind/:resourceId', 'external_identity', null, 'new'),
+  route('PUT', '/api/scim/v2/:id/:kind/:resourceId', 'external_identity', null, 'new'),
+  route('PATCH', '/api/scim/v2/:id/:kind/:resourceId', 'external_identity', null, 'new'),
+  route('DELETE', '/api/scim/v2/:id/:kind/:resourceId', 'external_identity', null, 'new'),
   route('GET', '/api/sso/options', 'instance', 'instance.sso.read'),
   route('GET', '/api/sso/providers', 'instance', 'instance.sso.read'),
   route('POST', '/api/sso/providers', 'instance', 'instance.sso.manage'),

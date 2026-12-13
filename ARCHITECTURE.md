@@ -737,14 +737,27 @@ Details, the metric list and a dashboard: docs/observability.md.
   on a consumer Google account was verified once and its mailbox may have
   changed hands (`email_not_authoritative`). One transaction, under an advisory lock on the
   email, does that and opens the login session; a new account goes through
-  `SsoUserProvisioning` in it (the organizations' hook, a no-op until E1).
+  `SsoUserProvisioning` in it to join the default organization.
   `users.password_hash` is nullable: such accounts are unknown to password
   login. A provider with password login off refuses a verified password for
   its linked accounts and its domains (403 `sso_required`), never for the
   first account (the admin), so a broken provider cannot lock the instance
   out. Starting a sign-in is limited to 10 per minute per address or IPv6
-  `/64` (Postgres). Not covered: logout at the provider, revocation at the
-  provider ending sessions here, groups and roles, unlinking from the app.
+  `/64` (Postgres). Logout is local.
+- **SAML** ([docs/sso.md](docs/sso.md)): instance administrators pin signing
+  certificates from IdP metadata and scope providers to the instance or an
+  organization. Node-SAML validates the assertion signature and returns
+  only the verified assertion for identity and bearer-condition checks.
+  Postgres consumes the browser-bound AuthnRequest and records accepted
+  assertion IDs. Account linking shares the OIDC transaction and checks the
+  organization's membership for an existing account on a scoped provider.
+- **SCIM** ([docs/sso.md](docs/sso.md)): each directory uses an independent,
+  hashed bearer credential. Postgres scopes the directory's accounts and
+  groups to that organization. Provisioning can grant up to organization
+  admin through explicit mappings. Deactivation is serialized with login,
+  token issuance and sandbox creation. It disables the account, revokes
+  browser sessions and personal tokens, and enqueues owner session stops
+  through the normal detach and cleanup path in the same transaction.
 - **Runners**: one random token per sandbox, only its hash stored, presented
   as a bearer token on the WebSocket upgrade and on the routes under
   `/api/runner`. Docker authentication also checks the direct TCP peer

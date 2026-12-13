@@ -125,6 +125,20 @@ export const AUDIT_ACTIONS = [
   'cue.delete',
   'organization.policy_update',
   'instance.policy_defaults_update',
+  'saml.provider_create',
+  'saml.provider_update',
+  'saml.provider_delete',
+  'scim.credential_issue',
+  'scim.credential_revoke',
+  'scim.mappings_update',
+  'scim.authentication_refused',
+  'scim.user_create',
+  'scim.user_update',
+  'scim.user_deactivate',
+  'scim.user_delete',
+  'scim.group_create',
+  'scim.group_update',
+  'scim.group_delete',
 ] as const;
 
 /** Schema of an audit action, see {@link AUDIT_ACTIONS}. */
@@ -196,6 +210,8 @@ export const AUDIT_TARGET_KINDS = [
   'agent_account',
   'review',
   'artifact',
+  'identity_provider',
+  'scim_group',
 ] as const;
 
 /** Schema of a target kind, see {@link AUDIT_TARGET_KINDS}. */

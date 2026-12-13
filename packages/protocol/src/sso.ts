@@ -178,6 +178,7 @@ export const SsoProviderSchema = z.strictObject({
   id: IdSchema,
   slug: SsoProviderSlugSchema,
   displayName: z.string(),
+  saml: z.literal(true).optional(),
   /** The issuer, as the provider's discovery document announces it. */
   issuer: z.string(),
   clientId: z.string(),
@@ -370,6 +371,7 @@ export function ssoCallbackPath(slug: string): string {
 export const SsoLoginProviderSchema = z.object({
   slug: SsoProviderSlugSchema,
   displayName: z.string(),
+  saml: z.literal(true).optional(),
 });
 
 /** A provider as the login page shows it. */
@@ -377,7 +379,7 @@ export type SsoLoginProvider = z.infer<typeof SsoLoginProviderSchema>;
 
 /** Schema of `GET /api/auth/sso`: the providers, oldest first. */
 export const SsoLoginOptionsSchema = z.object({
-  providers: z.array(SsoLoginProviderSchema).max(MAX_SSO_PROVIDERS),
+  providers: z.array(SsoLoginProviderSchema).max(MAX_SSO_PROVIDERS + 20),
 });
 
 /** What `GET /api/auth/sso` answers. */

@@ -1,6 +1,6 @@
 import type { FeatureRegistration } from '../../app/registration';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
-import { general, invitations, invite, members, policies, policyDefaults } from './routes';
+import { general, invitations, invite, members, policies, policyDefaults, provisioning } from './routes';
 
 declare module '../../app/registration' {
   interface PublicFeatureRoutes {
@@ -12,7 +12,8 @@ declare module '../../app/registration' {
       | typeof members
       | typeof invitations
       | typeof policies
-      | typeof policyDefaults;
+      | typeof policyDefaults
+      | typeof provisioning;
   }
 }
 
@@ -24,6 +25,7 @@ export default {
     { route: invitations, order: 72 },
     { route: policies, order: 73 },
     { route: policyDefaults, order: 74 },
+    { route: provisioning, order: 75 },
   ],
   sidebarSections: [{ id: 'organization', order: 5, Component: OrganizationSwitcher }],
 } satisfies FeatureRegistration;

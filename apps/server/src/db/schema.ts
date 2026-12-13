@@ -75,6 +75,7 @@ export interface UsersTable {
   created_at: GeneratedTimestamp;
   instance_admin: Generated<boolean>;
   current_organization_id: Generated<string | null>;
+  disabled_at: Generated<Date | null>;
 }
 
 /** Table `organizations`. */
@@ -551,6 +552,84 @@ export interface SsoFlowsTable {
   used_at: NullableTimestamp;
 }
 
+/** Configured SAML identity provider and its pinned metadata. */
+export interface SamlProvidersTable {
+  id: string;
+  slug: string;
+  display_name: string;
+  organization_id: string | null;
+  issuer: string;
+  entry_point: string;
+  certificates: string[];
+  allowed_domains: string[];
+  email_attribute: string;
+  revision: string;
+}
+
+/** Verified SAML identities, keyed by provider and NameID. */
+export type SamlIdentitiesTable = Omit<SsoIdentitiesTable, 'created_at'>;
+
+/** Expiring, single-use browser and request bindings. */
+export interface SamlFlowsTable {
+  state_hash: string;
+  provider_id: string;
+  provider_revision: string;
+  browser_hash: string;
+  request_id: string;
+  issued_at: GeneratedTimestamp;
+  expires_at: Timestamp;
+  callback_url: string;
+  redirect_path: string;
+}
+
+/** Accepted assertion IDs until their acceptance windows close. */
+export interface SamlAssertionsTable {
+  provider_id: string;
+  assertion_hash: string;
+  expires_at: Timestamp;
+}
+
+/** Provisioning credential digest and role mappings. */
+export interface ScimSettingsTable {
+  organization_id: string;
+  credential_hash: string | null;
+  role_mappings: ColumnType<
+    { displayName: string; role: Exclude<OrganizationRole, 'owner'> }[],
+    string | undefined,
+    string
+  >;
+}
+
+/** Directory ownership and attributes for a provisioned account. */
+export interface ScimUsersTable {
+  organization_id: string;
+  user_id: string;
+  external_id: string | null;
+  user_name: string;
+  display_name: string | null;
+  name: ColumnType<
+    { givenName?: string; familyName?: string; formatted?: string } | null,
+    string | null,
+    string | null
+  >;
+  deleted: Generated<boolean>;
+}
+
+/** Provisioning group belonging to one organization. */
+export interface ScimGroupsTable {
+  organization_id: string;
+  id: string;
+  external_id: string | null;
+  display_name: string;
+}
+
+/** A provisioned group's membership, confined to its organization. */
+export interface ScimGroupMembersTable {
+  organization_id: string;
+  group_id: string;
+  user_id: string;
+}
+
 /** Table `source_control_secrets`: one sealed secret per connection and name. */
 export interface SourceControlSecretsTable {
   connection_id: string;
@@ -935,6 +1014,14 @@ export interface Database extends NotificationTables {
   sso_providers: SsoProvidersTable;
   sso_identities: SsoIdentitiesTable;
   sso_flows: SsoFlowsTable;
+  saml_providers: SamlProvidersTable;
+  saml_identities: SamlIdentitiesTable;
+  saml_flows: SamlFlowsTable;
+  saml_assertions: SamlAssertionsTable;
+  scim_settings: ScimSettingsTable;
+  scim_users: ScimUsersTable;
+  scim_groups: ScimGroupsTable;
+  scim_group_members: ScimGroupMembersTable;
   github_manifest_forms: GitHubManifestFormsTable;
   github_environment_checks: GitHubEnvironmentChecksTable;
   session_branches: SessionBranchesTable;

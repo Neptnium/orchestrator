@@ -27,6 +27,7 @@ import {
   ssoErrorText,
 } from './api';
 import { ssoKeys, ssoOptionsQuery, ssoProvidersQuery } from './queries';
+import { SamlSettings } from './SamlSettings';
 import { SsoProviderForm } from './SsoProviderForm';
 
 /**
@@ -37,12 +38,35 @@ import { SsoProviderForm } from './SsoProviderForm';
  * @returns The page.
  */
 export function SsoSettingsPage() {
+  const [protocol, setProtocol] = useState<'oidc' | 'saml'>('oidc');
+  const { data: me } = useQuery(meQuery());
+  const canManage = isAllowed(organizationActor(me, null), 'instance.sso.manage');
   return (
     <InstanceSettingsLayout
       title="Single sign-on"
-      description="Let people sign in with your identity provider over OpenID Connect: Google, Microsoft Entra ID, Okta, Keycloak and others. The login page shows a button for each provider; docs/sso.md has the steps for each of them."
+      description="Let people sign in through an OpenID Connect or SAML 2.0 identity provider."
     >
-      <SsoContent />
+      {canManage && (
+        <div role="group" aria-label="Sign-on protocol" className="flex flex-wrap gap-2">
+          <Button
+            aria-pressed={protocol === 'oidc'}
+            onClick={() => {
+              setProtocol('oidc');
+            }}
+          >
+            OpenID Connect
+          </Button>
+          <Button
+            aria-pressed={protocol === 'saml'}
+            onClick={() => {
+              setProtocol('saml');
+            }}
+          >
+            SAML 2.0
+          </Button>
+        </div>
+      )}
+      {protocol === 'saml' && canManage ? <SamlSettings /> : <SsoContent />}
     </InstanceSettingsLayout>
   );
 }

@@ -1,4 +1,6 @@
-# Single sign-on (OpenID Connect)
+# Single sign-on and directory provisioning
+
+## OpenID Connect
 
 People can sign in with an identity provider instead of a password: Google,
 Microsoft Entra ID, Okta, Keycloak, or any provider that speaks OpenID
@@ -84,8 +86,8 @@ the admin, also when it signs in with a provider.
 
 Organizations (task E1) hook in at step 3: a new account goes through
 `SsoUserProvisioning.userCreated` (`apps/server/src/sso/sso-user-provisioning.ts`)
-in the transaction that creates it. Today it does nothing; E1 binds its own
-implementation in `app.module.ts` to add the user to the default organization.
+in the transaction that creates it. The implementation in `app.module.ts`
+adds the new user to the default organization.
 
 ### Password login
 
@@ -256,3 +258,71 @@ that is not `https://`.
 - Client authentication with a private key (`private_key_jwt`) or mTLS,
   encrypted ID tokens, and the multi-tenant Entra ID endpoints.
 - Signed userinfo answers (only JSON is read).
+
+## SAML 2.0
+
+In **Instance settings → Single sign-on → SAML 2.0**, an instance admin
+can add a provider for the entire instance or for a specific organization.
+Set `ORCH_PUBLIC_ORIGIN` to the public HTTPS address. The browser uses a
+short-lived secure cookie on the cross-site assertion POST. Register the
+same URL shown in settings as both the Assertion Consumer Service (ACS)
+and SP entity ID (audience). The IdP must receive AuthnRequests over
+HTTP-Redirect and send its responses over HTTP-POST.
+
+Import an IdP metadata XML file or provide a public HTTPS metadata URL.
+URL import uses a single bounded request, restricted to public IP addresses
+with redirects disabled. For a private IdP, download and upload its
+metadata XML. Both methods pin the signing certificates in the document.
+Use **Rotate metadata** to refresh the certificates or sign-in URL for the
+same issuer. Metadata is fetched when imported.
+
+Configure the IdP to sign its assertions and include an audience,
+a stable NameID, and the user’s directory email in the selected attribute.
+An email-format NameID can supply the email when that attribute is absent.
+The assertion needs a bearer subject confirmation with the ACS recipient,
+the AuthnRequest ID and an expiry. The server verifies the issuer, audience,
+recipient, time conditions and signatures. Both the browser-bound request
+and the assertion ID are single-use across all server instances.
+The flow supports SP-initiated login with unencrypted assertions.
+
+The account linking order is the same as OpenID Connect. SAML trusts the
+configured IdP to be authoritative for addresses in its signed assertions.
+An organization provider can link existing accounts only if they already
+belong to that organization, and cannot sign in the instance administrator.
+New accounts in an allowed domain join the selected organization as members.
+Instance-wide providers enroll new accounts in the default organization.
+When SCIM should control onboarding and roles, leave the SAML allowed
+domains empty and provision users before they sign in.
+
+## SCIM 2.0
+
+In **Organization settings → Provisioning**, an organization owner or
+instance admin can copy the SCIM service URL and generate its bearer token.
+Copy the token into the IdP before closing the page. The server stores its
+digest. Rotating or revoking a token takes effect immediately.
+
+Set the IdP’s matching attribute to `userName` or `externalId`. For each user
+send an email as `userName`, or supply it in `emails`. SCIM creates and
+manages accounts within that directory. An existing account with the same
+email causes a conflict. Directory users start as viewers, and the highest
+role mapped to a group’s display name applies. Group changes recalculate
+roles for affected members. SCIM groups can grant viewer, member or admin.
+Ownership is managed in the app.
+
+Setting `active` to false disables the account instance-wide. It revokes
+its browser sessions and personal access tokens, removes the provisioning
+organization’s membership, and queues stops for all sessions owned by the
+account, including personal and other-organization sessions. The runner
+gets the normal stop request, and the sandbox cleanup still runs if it
+fails to detach. Shared session history and workspace volumes are retained.
+Other users' sessions continue. If the account owns an organization,
+transfer ownership before deprovisioning. Setting `active` to true restores
+the directory membership based on current mappings. The user signs in again
+and creates any personal tokens they need.
+
+Deleting a User also removes it from the directory and its groups.
+The disabled app account remains to preserve ownership and history, and its
+email stays reserved. Revoking the SCIM credential pauses directory writes
+until a new token is issued. It leaves existing accounts and roles in place.
+Credential changes, role mappings, resource mutations and invalid credentials
+are recorded in the audit log.

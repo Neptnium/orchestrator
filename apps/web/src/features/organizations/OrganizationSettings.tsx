@@ -23,6 +23,7 @@ import { organizationErrorText, organizationsApi } from './api';
 import { Invitations } from './Invitations';
 import { Members } from './Members';
 import { Policies } from './Policies';
+import { Provisioning } from './Provisioning';
 
 /** Information shared by the settings views for the currently selected organization. */
 export interface OrganizationSettingsProps {
@@ -39,7 +40,7 @@ export interface OrganizationSettingsProps {
 export function OrganizationSettings({
   section,
 }: {
-  section: 'general' | 'members' | 'invitations' | 'policies';
+  section: 'general' | 'members' | 'invitations' | 'policies' | 'provisioning';
 }) {
   const { data: me } = useQuery(meQuery());
   const current = me?.currentOrganization;
@@ -56,6 +57,7 @@ export function OrganizationSettings({
     members: 'Members',
     invitations: 'Invitations',
     policies: 'Policies',
+    provisioning: 'Provisioning',
   }[section];
   const description = {
     general:
@@ -67,6 +69,7 @@ export function OrganizationSettings({
     invitations: 'Invite people by email and share their invitation link directly.',
     policies:
       'Set requirements for projects in this organization. Projects with settings violations cannot start new sessions.',
+    provisioning: 'Sync users and groups from your identity provider over SCIM 2.0.',
   }[section];
 
   return (
@@ -91,6 +94,8 @@ export function OrganizationSettings({
           organizationId={organization.id}
           canEdit={actionReason(actor, 'organization.policies.manage') === null}
         />
+      ) : section === 'provisioning' ? (
+        <Provisioning key={organization.id} organization={organization} actor={actor} />
       ) : (
         <Invitations key={organization.id} organization={organization} actor={actor} />
       )}

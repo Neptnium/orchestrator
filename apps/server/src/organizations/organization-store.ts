@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_ORGANIZATION_NAME, DEFAULT_ORGANIZATION_SLUG, type Me } from '@app/protocol';
 import { sql } from 'kysely';
+import { ForbiddenException } from '@nestjs/common';
 import type { DbOrTx, Tx } from '../db/database.js';
 import type { ProvisionedSsoUser, SsoUserProvisioning } from '../sso/sso-user-provisioning.js';
 
@@ -48,6 +49,14 @@ export async function lockUsers(tx: Tx): Promise<void> {
  * @param userId - Its first owner.
  */
 export async function addOwner(tx: Tx, organizationId: string, userId: string): Promise<void> {
+  const account = await tx
+    .selectFrom('users')
+    .select('id')
+    .where('id', '=', userId)
+    .where('disabled_at', 'is', null)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!account) throw new ForbiddenException('Account is disabled');
   await tx
     .insertInto('organization_members')
     .values({ organization_id: organizationId, user_id: userId, role: 'owner' })
@@ -110,6 +119,7 @@ export async function readMe(
         .onRef('membership.organization_id', '=', 'users.current_organization_id'),
     )
     .leftJoin('organizations as organization', 'organization.id', 'membership.organization_id')
+    .where('users.disabled_at', 'is', null)
     .select([
       'users.id',
       'users.email',

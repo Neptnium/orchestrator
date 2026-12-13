@@ -21,6 +21,15 @@ import type { AuditService } from './audit.service.js';
 import { projectChanges, repositoryAddress } from './project-changes.js';
 
 const routes: Partial<Record<string, readonly [AuditAction, AuditEntry['target']['kind']]>> = {
+  'POST /api/sso/saml': ['saml.provider_create', 'identity_provider'],
+  'PUT /api/sso/saml/:id/metadata': ['saml.provider_update', 'identity_provider'],
+  'DELETE /api/sso/saml/:id': ['saml.provider_delete', 'identity_provider'],
+  'POST /api/organizations/:id/provisioning/credential': ['scim.credential_issue', 'organization'],
+  'DELETE /api/organizations/:id/provisioning/credential': [
+    'scim.credential_revoke',
+    'organization',
+  ],
+  'PUT /api/organizations/:id/provisioning/role-mappings': ['scim.mappings_update', 'organization'],
   'PUT /api/projects/:id/environment/:name': ['environment.variable_set', 'project'],
   'POST /api/projects/:id/environment/import': ['environment.import', 'project'],
   'DELETE /api/projects/:id/environment/:name': ['environment.variable_delete', 'project'],
@@ -174,7 +183,14 @@ function refusalEvents(key: string, id: string | null, request: Request, user: M
       if (action === 'automation.create' && id !== null) {
         return [{ action, target: { kind, id: null }, projectId: id, metadata: { projectId: id } }];
       }
-      return [{ action, target: { kind, id }, metadata: refusalMetadata(action, request) }];
+      return [
+        {
+          action,
+          target: { kind, id },
+          organizationId: kind === 'organization' ? id : undefined,
+          metadata: refusalMetadata(action, request),
+        },
+      ];
     }
   }
 }

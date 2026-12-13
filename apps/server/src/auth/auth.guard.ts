@@ -10,7 +10,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { type Me, personalTokenRouteScope, ROUTE_ACCESS } from '@app/protocol';
+import { type Me, personalTokenRouteScope, ROUTE_ACCESS, SAML_AUTH_PATH } from '@app/protocol';
 import type { Request, Response } from 'express';
 import { AuditService } from '../audit/audit.service.js';
 import { recordRouteRefusal } from '../audit/route-refusal.js';
@@ -92,7 +92,12 @@ export class AuthGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<AuthedRequest>();
     const handler = context.getHandler();
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
-      assertSameOrigin(request, this.config.publicOrigin);
+      // The SAML assertion consumer authenticates the cross-site IdP form with a
+      // browser-bound, single-use request and a signed bearer assertion.
+      const path = (request.route as { path?: string } | undefined)?.path;
+      if (request.method !== 'POST' || path !== `${SAML_AUTH_PATH}/:slug/callback`) {
+        assertSameOrigin(request, this.config.publicOrigin);
+      }
       const bodyless =
         this.reflector.get<boolean | undefined>(BODYLESS_MUTATION_KEY, handler) ?? false;
       if (!this.reflector.get<boolean>(RAW_MUTATION_KEY, handler)) {

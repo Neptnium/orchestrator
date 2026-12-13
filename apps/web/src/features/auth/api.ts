@@ -1,6 +1,7 @@
 import {
   MeSchema,
   SSO_LOGIN_OPTIONS_PATH,
+  SAML_AUTH_PATH,
   SsoLoginOptionsSchema,
   SsoStartSchema,
   ssoStartPath,
@@ -122,11 +123,17 @@ export function fetchSsoLoginOptions(): Promise<SsoLoginOptions> {
  *
  * @param slug - The provider's slug.
  * @param request - Where to go after the sign-in.
+ * @param saml - Whether to start a SAML flow.
  * @returns Where to send the browser.
  * @throws ApiRequestError: 404 unknown provider, 429 too many sign-ins
  *   started, 502 provider unreachable, 409 the server cannot store the
  *   sign-in.
  */
-export function startSsoLogin(slug: string, request: SsoStartRequest): Promise<SsoStart> {
-  return apiJson('POST', ssoStartPath(slug), SsoStartSchema, request);
+export function startSsoLogin(
+  slug: string,
+  request: SsoStartRequest,
+  saml = false,
+): Promise<SsoStart> {
+  const path = saml ? `${SAML_AUTH_PATH}/${encodeURIComponent(slug)}/start` : ssoStartPath(slug);
+  return apiJson('POST', path, SsoStartSchema, request);
 }

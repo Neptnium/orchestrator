@@ -81,6 +81,22 @@ describe('the login page with identity providers', () => {
     expect(ssoButtons().every((entry) => entry.disabled)).toBe(true);
   });
 
+  it('starts SAML login through its own route and preserves the return path', async () => {
+    const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
+    const path = '/api/auth/saml/directory/start';
+    const { requests } = await renderApp({
+      route: '/login?redirect=%2Fprojects',
+      authenticated: false,
+      mock: { ssoLoginProviders: [{ slug: 'directory', displayName: 'Directory', saml: true }] },
+      respond: ({ pathname }) =>
+        pathname === path ? json(200, { authorizationUrl: SSO_AUTHORIZATION_URL }) : undefined,
+    });
+    click(await waitFor(() => named<HTMLButtonElement>('button', 'Sign in with Directory')));
+    await waitFor(() => assign.mock.calls.length === 1);
+    expect(assign).toHaveBeenCalledWith(SSO_AUTHORIZATION_URL);
+    expect(requests).toContainEqual({ method: 'POST', path, body: { redirect: '/projects' } });
+  });
+
   it('says why a sign-in could not start, and lets the user try again', async () => {
     const assign = vi.spyOn(browserNavigation, 'assign').mockImplementation(() => undefined);
     await renderApp({

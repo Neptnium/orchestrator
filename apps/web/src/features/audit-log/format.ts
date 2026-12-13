@@ -91,6 +91,20 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   'webhook.update': 'Webhook changed',
   'webhook.remove': 'Webhook removed',
   'webhook.test': 'Webhook test queued',
+  'saml.provider_create': 'SAML provider added',
+  'saml.provider_update': 'SAML metadata rotated',
+  'saml.provider_delete': 'SAML provider removed',
+  'scim.credential_issue': 'Provisioning credential issued',
+  'scim.credential_revoke': 'Provisioning credential revoked',
+  'scim.mappings_update': 'Provisioning role mappings updated',
+  'scim.authentication_refused': 'Provisioning credential refused',
+  'scim.user_create': 'Directory user created',
+  'scim.user_update': 'Directory user updated',
+  'scim.user_deactivate': 'Directory user deactivated',
+  'scim.user_delete': 'Directory user deleted',
+  'scim.group_create': 'Directory group created',
+  'scim.group_update': 'Directory group updated',
+  'scim.group_delete': 'Directory group deleted',
 };
 
 /** The actions by group, as the action filter lists them. */
@@ -235,6 +249,8 @@ export const TARGET_KIND_LABELS: Readonly<Record<AuditTargetKind, string>> = {
   agent_account: 'Agent account',
   review: 'Review',
   artifact: 'Artifact',
+  identity_provider: 'Identity provider',
+  scim_group: 'Directory group',
 };
 
 /**
