@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { AgentCredentialResponseSchema, runnerAgentCredentialPath } from '@app/protocol';
+import {
+  AgentCredentialResponseSchema,
+  runnerAgentCredentialPath,
+  SANDBOX_WAKE_ATTEMPT_ENV,
+} from '@app/protocol';
 import type {
   AgentAccount,
   AuditEventPage,
@@ -10,16 +14,19 @@ import type {
   Me,
   NotificationList,
   OrganizationRole,
+  OrganizationSummary,
   Project,
   SessionDetail,
   SessionSummary,
 } from '@app/protocol';
+import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import {
   AGENT_CREDENTIAL_PROVIDER,
   type AgentCredentialProvider,
 } from '../src/agent-credentials/agent-credential-provider.js';
-import { ApiClient, waitFor } from './harness.js';
+import { SandboxesService } from '../src/sandboxes/sandboxes.service.js';
+import { ApiClient, FakeRunner, waitFor, waitForSandboxStart } from './harness.js';
 import {
   attach,
   createProject,
@@ -39,6 +46,7 @@ const CAPABILITIES = [
   'session.configure',
   'agent_credential.fetch',
   'model_gateway',
+  'sandbox.sleep',
 ];
 let test: SettingsTestServer;
 let owner: Me;
@@ -47,6 +55,8 @@ beforeAll(async () => {
   test = await startSettingsServer({
     ORCH_ENVIRONMENT_KEY: randomBytes(32).toString('base64'),
     ORCH_SANDBOX_AGENTS_IMAGE: 'test-agents-image',
+    ORCH_SANDBOX_IDLE_STOP_MINUTES: '1',
+    ORCH_MONITOR_INTERVAL_MS: '60000',
   });
   owner = await test.api.json('GET', '/api/auth/me');
 });
@@ -91,6 +101,55 @@ async function readyWorker(project: Project, driver: SessionDetail['driver'] = '
   await runner.emit(session.id, command.nextSeq, READY);
   const snapshot = await waitForStatus(test.api, session.id, 'ready');
   return { session: snapshot, runner, seq: snapshot.lastSeq + 1 };
+}
+
+function tickSandboxes() {
+  return test.server.app.get(SandboxesService).monitorTick();
+}
+
+async function sleepWorker(session: SessionDetail, runner: FakeRunner, seq: number) {
+  const sandboxId = session.sandboxId!;
+  const past = sql<Date>`clock_timestamp() - interval '2 minutes'`;
+  await test.db
+    .updateTable('sessions')
+    .set({ updated_at: past })
+    .where('id', '=', session.id)
+    .execute();
+  await test.db
+    .updateTable('sandboxes')
+    .set({ idle_activity_at: past })
+    .where('id', '=', sandboxId)
+    .execute();
+  await test.db
+    .updateTable('runner_commands')
+    .set({ created_at: past })
+    .where('sandbox_id', '=', sandboxId)
+    .execute();
+  await tickSandboxes();
+  const { commandId } = await runner.nextCommand('sandbox.sleep');
+  await runner.emit(session.id, seq, [{ type: 'session.sleeping', payload: { commandId } }]);
+  await tickSandboxes();
+  await waitFor(async () => {
+    const snapshot = await test.api.json<SessionDetail>('GET', `/api/sessions/${session.id}`);
+    return snapshot.sandbox?.status === 'sleeping' ? snapshot : undefined;
+  }, 'source sandbox asleep');
+  return seq + 1;
+}
+
+async function resumeWorker(session: SessionDetail, api: ApiClient, seq: number) {
+  const sandboxId = session.sandboxId!;
+  await tickSandboxes();
+  await waitForSandboxStart(api, session.id);
+  const runner = new FakeRunner(test.server.url, sandboxId, test.provider.tokenOf(sandboxId));
+  test.cleanups.push(() => runner.close());
+  await runner.connect([{ sessionId: session.id, lastSeq: seq - 1 }], CAPABILITIES);
+  const attemptId = test.provider.specs.get(sandboxId)?.env[SANDBOX_WAKE_ATTEMPT_ENV];
+  expect(attemptId).toBeTruthy();
+  await runner.emit(session.id, seq, [
+    { type: 'session.resume_result', payload: { attemptId: attemptId!, error: null } },
+  ]);
+  await tickSandboxes();
+  return runner;
 }
 
 async function fetchCredential(session: SessionDetail) {
@@ -196,6 +255,117 @@ it('moves ownership and the notification, preserving access through the project'
         outcome: 'success',
         organizationId: project.organizationId,
         target: { kind: 'session', id: session.id },
+      }),
+    ]),
+  );
+});
+
+it('uses private project access for both the receiver picker and transfer', async () => {
+  const organization = await test.api.json<OrganizationSummary>('POST', '/api/organizations', {
+    name: 'Private handoff test',
+  });
+  const project = await createProject(test.api, {
+    organizationId: organization.id,
+    visibility: 'private',
+  });
+  const invited = await member(project, 'member');
+  const unselected = await member(project, 'member');
+  const admin = await member(project, 'admin');
+  await test.api.json('PATCH', `/api/projects/${project.id}/access`, {
+    memberIds: [invited.me.id],
+  });
+  const { session } = await readyWorker(project);
+  const path = handoff(session.id, 'receivers');
+  const receivers = await test.api.json<HandoffReceiver[]>('GET', path);
+  expect(receivers.map(({ id }) => id).sort()).toEqual([invited.me.id, admin.me.id].sort());
+  expect((await unselected.api.request('GET', path)).status).toBe(404);
+  const transfer = handoff(session.id, 'transfer');
+  expect((await test.api.request('POST', transfer, { receiverId: unselected.me.id })).status).toBe(
+    403,
+  );
+  await test.api.json('POST', transfer, { receiverId: invited.me.id });
+  expect(await invited.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+    ownerId: invited.me.id,
+  });
+});
+
+it('transfers a sleeping sandbox and refreshes ownership when the receiver wakes it', async () => {
+  const project = await createProject(test.api);
+  const receiver = await member(project, 'member');
+  const { session, runner, seq } = await readyWorker(project);
+  const wakeSeq = await sleepWorker(session, runner, seq);
+  await test.api.json('POST', handoff(session.id, 'transfer'), { receiverId: receiver.me.id });
+  await tickSandboxes();
+  expect(await receiver.api.json('GET', `/api/sessions/${session.id}`)).toMatchObject({
+    ownerId: receiver.me.id,
+    sandbox: { status: 'sleeping' },
+  });
+
+  const tree = await receiver.api.request('GET', `/api/sessions/${session.id}/workspace/tree`);
+  expect(tree.status).toBe(503);
+  await tree.body?.cancel();
+  const resumed = await resumeWorker(session, receiver.api, wakeSeq);
+  const {
+    kind: _kind,
+    sessionId: _sessionId,
+    conversationContext: _context,
+    ...payload
+  } = await resumed.nextCommand('session.transfer');
+  await resumed.emit(session.id, wakeSeq + 1, [{ type: 'session.transferred', payload }]);
+  expect(
+    (await history(receiver.api, session.id)).filter(({ type }) => type === 'session.transferred'),
+  ).toMatchObject([{ payload: { fromUserId: owner.id, toUserId: receiver.me.id } }]);
+  await receiver.api.json('POST', `/api/sessions/${session.id}/prompts`, { text: 'Keep going' });
+  expect(await resumed.nextCommand('session.prompt')).toMatchObject({ text: 'Keep going' });
+});
+
+it('wakes a sleeping source to draft a note and can launch once the source sleeps again', async () => {
+  const project = await createProject(test.api);
+  const { session, runner, seq } = await readyWorker(project);
+  const wakeSeq = await sleepWorker(session, runner, seq);
+  const path = handoff(session.id, 'continuation');
+  const draft = await test.api.json<Continuation>('POST', path);
+  expect(draft.status).toBe('writing');
+  const resumed = await resumeWorker(session, test.api, wakeSeq);
+  const prompt = await resumed.nextCommand('session.prompt');
+  const noteEvents = noteTurn(prompt, 'Notes from the sleeping source');
+  await resumed.emit(session.id, wakeSeq + 1, noteEvents);
+  expect(await test.api.json('GET', path)).toMatchObject({
+    status: 'draft',
+    note: 'Notes from the sleeping source',
+  });
+  await sleepWorker(session, resumed, wakeSeq + 1 + noteEvents.length);
+
+  const started = await test.api.json<Continuation>('POST', `${path}/start`, {
+    draftId: draft.id,
+    note: 'Reviewed note',
+    driver: 'fake',
+    model: null,
+  });
+  const successor = await test.api.json<SessionDetail>(
+    'GET',
+    `/api/sessions/${started.successorId}`,
+  );
+  const next = await attach(test, successor, CAPABILITIES);
+  expect(next.command).toMatchObject({ baseBranch: session.branch, requireBranch: true });
+  expect((await test.provider.inspect(session.sandboxId!)).status).toBe('missing');
+  await next.runner.emit(successor.id, next.command.nextSeq, READY);
+  expect(await next.runner.nextCommand('session.prompt')).toMatchObject({ text: 'Reviewed note' });
+  await waitForStatus(test.api, session.id, 'stopped');
+  expect((await test.provider.inspect(session.sandboxId!)).status).toBe('missing');
+  expect(await history(test.api, session.id)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'session.continued_in',
+        payload: { sessionId: successor.id },
+      }),
+    ]),
+  );
+  expect(await history(test.api, successor.id)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'session.continued_from',
+        payload: { sessionId: session.id },
       }),
     ]),
   );

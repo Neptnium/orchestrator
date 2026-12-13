@@ -1445,8 +1445,8 @@ Bodies extended with the projects, board and composer contracts:
 The owner of a project worker or an owner or admin of its organization can
 hand off the session. These endpoints accept a signed-in browser session or
 a personal access token. GET uses `session.handoff.read` and POST uses
-`session.handoff`. A caller outside the
-organization receives 404. Viewers and non-owning members receive 403.
+`session.handoff`. A caller without project access receives 404. Viewers and
+non-owning members with project access receive 403.
 Session summaries include `ownerId`. `GET /api/sessions?mine=true` filters
 the usual scope to sessions the caller owns. Project lists retain shared
 visibility.
@@ -1460,7 +1460,8 @@ visibility.
 | `POST /continuation/start`                          | `{ draftId, driver, model, effort?, note }`. Pass null for the driver's default model. Returns 202 with the successor id after scheduling it. |
 
 An ownership transfer requires an idle session with no queued prompt. The
-receiver list uses the same agent availability rules as creating a session.
+receiver list applies project visibility and the same agent availability rules
+as creating a session.
 A transfer returns 409 when the receiver cannot run the selected agent.
 On success the receiver immediately owns the session and gets a
 `session_transferred` notification. The runner records one `session.transferred` event (actor,
@@ -1473,9 +1474,13 @@ can transfer after the server establishes gateway use and only while they
 have never been allowed to use a sandbox-local login. An existing Codex
 session from before credential mode was recorded also receives 409.
 Older runners without the `session.transfer` capability return 409.
+A sleeping sandbox stays asleep after transfer. Workspace activity or a prompt
+wakes it and the runner processes the transfer before later commands.
 
-A continuation asks for a note in an ordinary turn. The server stores its
-answer as a draft for review. The response has `id`, `status`, `note`,
+A continuation asks for a note in an ordinary turn, waking the source sandbox
+if necessary. The server stores its answer as a draft for review. If the source
+sleeps again, the successor can still start and the old session stops after the
+successor is ready. The response has `id`, `status`, `note`,
 `successorId`, and `error`. The last three may be null. The status starts
 at `writing`, then becomes `draft`, `starting`, and `continued`.
 A cancelled, unsuccessful, or empty note turn, or a failed successor

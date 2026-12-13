@@ -1082,7 +1082,8 @@ export class SandboxesService {
         .select('id')
         .where('sandbox_id', '=', sandbox.id)
         .where('status', '=', 'pending')
-        .where('kind', '!=', 'sandbox.sleep')
+        // A transfer changes ownership immediately and refreshes the agent on the next wake.
+        .where('kind', 'not in', ['sandbox.sleep', 'session.transfer'])
         .$if(failed, (qb) => qb.where('created_at', '>', since))
         .executeTakeFirst();
       if (pending === undefined) return false;

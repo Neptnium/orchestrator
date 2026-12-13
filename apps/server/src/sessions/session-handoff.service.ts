@@ -14,6 +14,7 @@ import {
   MAX_PROMPT_LENGTH,
   MAX_TRANSFER_NOTE_LENGTH,
   MODEL_GATEWAY_API_OF_DRIVER,
+  modelProvider,
   isAgentAccountAgent,
   isTerminalSessionStatus,
   type Me,
@@ -33,6 +34,7 @@ import { JobsService } from '../jobs/jobs.service.js';
 import { readModelRouting, residencyAllows } from '../model-gateway/model-routing-settings.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { readRestartContext } from '../orchestrator/restart-context.js';
+import { projectMembership } from '../organizations/resource-membership.js';
 import { CommandsService } from './commands.service.js';
 import { driverAvailabilityFor, requireAvailableDriver } from './drivers.js';
 import { SessionsService } from './sessions.service.js';
@@ -116,7 +118,7 @@ export class SessionHandoffService {
     const candidates = await this.eligible(this.db, source).orderBy('users.email').execute();
     const checked = await Promise.all(
       candidates.map(async (candidate) => {
-        const drivers = await driverAvailabilityFor(this.db, this.config, candidate.id);
+        const drivers = await this.receiverDrivers(this.db, source, candidate.id);
         const driver = drivers.find(({ id }) => id === source.driver);
         return driver?.available === true ? candidate : null;
       }),
@@ -160,7 +162,7 @@ export class SessionHandoffService {
         : null;
       const routing =
         api !== null && receiverAccount?.kind === 'cli_login'
-          ? (await readModelRouting(tx, null)).select(api)
+          ? (await readModelRouting(tx, source.organization_id)).select(api)
           : null;
       const needsMount = routing !== null && routing.upstream === null && residencyAllows(routing);
       if (sandbox.agent_home_account_id !== null || needsMount) {
@@ -179,7 +181,7 @@ export class SessionHandoffService {
         );
       }
       requireAvailableDriver(
-        await driverAvailabilityFor(tx, this.config, receiver.id),
+        await this.receiverDrivers(tx, source, receiver.id),
         source.driver,
         '. Add a usable agent account for the teammate or choose Continue in a new session.',
       );
@@ -381,10 +383,37 @@ export class SessionHandoffService {
     return db
       .selectFrom('organization_members')
       .innerJoin('users', 'users.id', 'organization_members.user_id')
+      .innerJoin('projects', 'projects.organization_id', 'organization_members.organization_id')
       .select(['users.id', 'users.email'])
-      .where('organization_members.organization_id', '=', source.organization_id)
+      .where('projects.id', '=', source.project_id)
+      .where((eb) => projectMembership(eb.ref('users.id')))
       .where('organization_members.role', 'in', ['owner', 'admin', 'member'])
       .where('users.id', '<>', source.owner_id);
+  }
+
+  private async receiverDrivers(db: DbOrTx, source: Source, receiverId: string) {
+    const drivers = await driverAvailabilityFor(
+      db,
+      this.config,
+      receiverId,
+      source.organization_id,
+    );
+    const api = source.model_gateway_api;
+    if (api === null) return drivers;
+    return drivers.map((driver) => {
+      if (
+        driver.id !== source.driver ||
+        !driver.available ||
+        driver.models.some(({ id }) => modelProvider(id) === api)
+      ) {
+        return driver;
+      }
+      return {
+        ...driver,
+        available: false,
+        reason: 'The selected model provider has no gateway route or API key',
+      };
+    });
   }
 
   private async authorize(
@@ -399,11 +428,14 @@ export class SessionHandoffService {
     if (source === undefined || source.project_id === null || source.role !== 'worker') {
       throw new NotFoundException('Project worker session not found');
     }
-    const project = await db
+    let projectQuery = db
       .selectFrom('projects')
       .select('organization_id')
       .where('id', '=', source.project_id)
-      .executeTakeFirstOrThrow();
+      .where(projectMembership(user.id));
+    if (locked !== undefined) projectQuery = projectQuery.forShare();
+    const project = await projectQuery.executeTakeFirst();
+    if (project === undefined) throw new NotFoundException('Project worker session not found');
     let membership = db
       .selectFrom('organization_members')
       .select('role')

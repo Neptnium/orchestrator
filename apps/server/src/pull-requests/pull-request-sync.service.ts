@@ -1385,8 +1385,7 @@ export class PullRequestSyncService {
       this.logger.info('session archived: its pull request was merged', { sessionId: session.id });
       return;
     }
-    if (session.sandbox_id === null || (await this.commands.isContinuing(tx, session.id)))
-      return;
+    if (session.sandbox_id === null || (await this.commands.isContinuing(tx, session.id))) return;
     const command = await this.commands.tryEnqueuePrompt(tx, session.sandbox_id, {
       kind: 'session.prompt',
       sessionId: session.id,
