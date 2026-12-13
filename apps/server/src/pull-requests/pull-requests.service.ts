@@ -1,3 +1,5 @@
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { workerReviewRefusal } from '../organizations/review-policy.js';
 import { sessionMembership } from '../organizations/resource-membership.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -308,6 +310,7 @@ export class PullRequestsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ReviewsService) private readonly reviews: ReviewsService,
@@ -818,6 +821,15 @@ export class PullRequestsService {
           name: serving.canonical.name,
           id: serving.canonical.id,
         };
+        const layers = await this.policies.layers(this.db, project.organization_id);
+        const refusal = await workerReviewRefusal(
+          layers,
+          serving.provider,
+          repository,
+          base,
+          signal,
+        );
+        if (refusal !== null) throw new PullRequestFailure('forbidden', refusal);
         const existing = await this.findOpen(changeRequests, repository, head, base, signal);
         if (existing !== null) return { created: false, host, repository, details: existing };
         if ((await branches.getBranch(repository, head, { signal })) === null) {

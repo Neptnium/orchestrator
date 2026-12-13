@@ -52,6 +52,7 @@ export function SettingsNav() {
   const sourceControl = isAllowed(instance, 'source_control.read');
   const globalAudit = isAllowed(instance, 'audit_log.read');
   const sso = isAllowed(instance, 'instance.sso.read');
+  const policyDefaults = isAllowed(instance, 'instance.policies.read');
   const modelRouting = isAllowed(instance, 'instance.model_routing.read');
 
   useEffect(() => {
@@ -87,12 +88,13 @@ export function SettingsNav() {
               label="Invitations"
             />
           )}
+          <SectionLink to="/settings/organization/policies" icon="shield" label="Policies" />
           {!globalAudit && access('audit_log.read') === null && (
             <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
           )}
         </>
       )}
-      {(sourceControl || globalAudit || sso || modelRouting) && (
+      {(sourceControl || globalAudit || sso || modelRouting || policyDefaults) && (
         <>
           <div className="px-2.5 pt-4 pb-2 text-meta text-ink-3 mobile:hidden">
             Instance settings
@@ -108,6 +110,9 @@ export function SettingsNav() {
             <SectionLink to={AUDIT_LOG_SETTINGS_PAGE_PATH} icon="shield" label="Audit log" />
           )}
           {sso && <SectionLink to={SSO_SETTINGS_PAGE_PATH} icon="shield" label="Single sign-on" />}
+          {policyDefaults && (
+            <SectionLink to="/settings/policy-defaults" icon="shield" label="Policy defaults" />
+          )}
           {modelRouting && (
             <SectionLink to={MODEL_ROUTING_SETTINGS_PAGE_PATH} icon="globe" label="Model routing" />
           )}

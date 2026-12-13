@@ -82,8 +82,12 @@ export class RunnerGitController {
     response.setHeader('Cache-Control', 'no-store');
     // Echoed in errors when it can be read, even before the request is checked.
     const requestId = IdSchema.safeParse((body as { requestId?: unknown } | null)?.requestId);
-    const fail = (code: GitCredentialErrorCode, retryAt: Date | null = null): HttpException =>
-      gitCredentialError(code, requestId.success ? requestId.data : null, retryAt);
+    const fail = (
+      code: GitCredentialErrorCode,
+      retryAt: Date | null = null,
+      message?: string,
+    ): HttpException =>
+      gitCredentialError(code, requestId.success ? requestId.data : null, retryAt, message);
 
     const auth = await this.sandboxes.authorizeRunner(incoming, 'git').catch(() => null);
     if (auth === null) throw fail('internal');
@@ -102,7 +106,8 @@ export class RunnerGitController {
     try {
       return await this.credentials.issue(sandbox.id, session.data, request.data);
     } catch (error) {
-      if (error instanceof GitCredentialRefusal) throw fail(error.code, error.retryAt);
+      if (error instanceof GitCredentialRefusal)
+        throw fail(error.code, error.retryAt, error.message);
       this.logger.error('git credential request failed', {
         requestId: request.data.requestId,
         sandboxId: sandbox.id,
@@ -119,18 +124,20 @@ export class RunnerGitController {
  * @param code - Error code.
  * @param requestId - The request's correlation id, or null when unreadable.
  * @param retryAt - Earliest time to ask again, for `rate_limited`.
+ * @param message - Safe detail to return for policy refusals.
  * @returns The exception carrying a `GitCredentialError` body.
  */
 function gitCredentialError(
   code: GitCredentialErrorCode,
   requestId: string | null,
   retryAt: Date | null,
+  message?: string,
 ): HttpException {
   const statusCode = GIT_CREDENTIAL_ERROR_HTTP_STATUS[code];
   const body: GitCredentialError = {
     statusCode,
     error: STATUS_CODES[statusCode] ?? 'Git credential error',
-    message: new GitCredentialRefusal(code).message,
+    message: message ?? new GitCredentialRefusal(code).message,
     code,
     requestId,
     retryAt: retryAt === null ? null : retryAt.toISOString(),

@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { workerBySlug } from '../../../test/fixtures/v2';
+import { json } from '../../../test/fixtures/v2/responses';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import {
   organizationAccount,
@@ -72,6 +73,47 @@ function confirmation(label: string) {
 }
 
 describe('organization switcher and settings', () => {
+  it('saves organization policy and shows projects blocked by it', async () => {
+    const path = `/api/organizations/${team.id}/policies`;
+    let saved = false;
+    const blocked = {
+      id: team.id,
+      name: 'Blocked project',
+      violations: [
+        {
+          scope: 'organization',
+          policy: 'requireRestrictedEgress',
+          field: 'egress.mode',
+          message: 'The organization policy requires restricted egress.',
+        },
+      ],
+    };
+    const app = await renderApp({
+      route: `${general}/policies`,
+      mock: { organizationAccount: organizationAccount('admin') },
+      respond: ({ method, pathname }) => {
+        if (pathname !== path) return undefined;
+        if (method === 'PUT') saved = true;
+        return json(200, {
+          policy: saved ? { requireRestrictedEgress: true } : {},
+          instanceDefaults: {},
+          affectedProjects: saved ? [blocked] : [],
+        });
+      },
+    });
+    await waitFor(() => hasText('All project settings comply.'));
+    const checkbox = document.querySelector<HTMLInputElement>('input[name="restrictEgress"]');
+    if (checkbox === null) throw new Error('Missing restricted egress checkbox');
+    click(checkbox);
+    click(button('Save policies'));
+    await waitFor(() => hasText('Blocked project') && hasText('Policies saved.'));
+    expect(app.requests).toContainEqual({
+      method: 'PUT',
+      path,
+      body: { requireRestrictedEgress: true },
+    });
+  });
+
   it('switches memberships and scopes the project list to the tab', async () => {
     const filters: (string | null)[] = [];
     const app = await renderApp({

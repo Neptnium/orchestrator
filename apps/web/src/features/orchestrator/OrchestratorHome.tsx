@@ -207,7 +207,7 @@ export function OrchestratorHome({
   onDraftChange,
 }: OrchestratorHomeProps) {
   const queryClient = useQueryClient();
-  const drivers = useQuery(driversQuery());
+  const drivers = useQuery(driversQuery(projectId));
   const drafts = useAttachmentDrafts();
   const [text, setText] = useState('');
   const [chosen, setChosen] = useState<ModelSelection | null>(null);

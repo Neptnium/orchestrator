@@ -1,3 +1,10 @@
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import {
+  mcpPolicyViolations,
+  projectPolicyViolations,
+  requirePolicy,
+  supportsCap,
+} from '../organizations/policy-checks.js';
 import {
   organizationError,
   selectedOrganization,
@@ -58,6 +65,7 @@ export class ProjectsService {
     @Inject(DefaultBranchResolver) private readonly branches: DefaultBranchResolver,
     @Inject(SessionsService) private readonly sessions: SessionsService,
     @Inject(ProjectSettingsService) private readonly settings: ProjectSettingsService,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(SourceControlRegistry) private readonly sourceControl: SourceControlRegistry,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -190,14 +198,6 @@ export class ProjectsService {
     request: z.output<typeof UpdateProjectRequestSchema>,
   ): Promise<Project> {
     const current = await this.requireOwned(actor, projectId);
-    const image = request.settings?.sandboxImage;
-    if (image !== undefined && image !== null) {
-      const refusal = sandboxImageRefusal(this.config.sandbox, image);
-      if (refusal !== null) throw new BadRequestException(refusal);
-    }
-    if (request.settings?.agents !== undefined) {
-      await this.settings.checkAgents(actor.id, request.settings.agents);
-    }
     const head =
       request.defaultBranchAuto === true ? await this.branches.lookup(current.repo_url) : null;
     const row = await this.db.transaction().execute(async (tx) => {
@@ -227,9 +227,50 @@ export class ProjectsService {
         changes.archived_at = request.archived ? sql<Date>`coalesce(archived_at, now())` : null;
       }
       if (request.settings !== undefined) {
-        changes.settings = JSON.stringify(
-          applyProjectSettingsPatch(projectSettingsOf(locked), request.settings),
+        const patch = request.settings;
+        const previous = projectSettingsOf(locked);
+        const settings = applyProjectSettingsPatch(previous, patch);
+        const layers = await this.policies.layers(tx, locked.organization_id, true);
+        const existing = new Set(
+          projectPolicyViolations(layers, previous, this.config).map((violation) =>
+            JSON.stringify(violation),
+          ),
         );
+        requirePolicy(
+          projectPolicyViolations(layers, settings, this.config).filter(
+            (violation) => !existing.has(JSON.stringify(violation)),
+          ),
+        );
+        if (patch.mcpServers !== undefined) {
+          const previousDeclarations = new Set(
+            previous.mcpServers.map((server) => JSON.stringify(server)),
+          );
+          requirePolicy(
+            mcpPolicyViolations(
+              layers,
+              settings.mcpServers.filter(
+                (server) => !previousDeclarations.has(JSON.stringify(server)),
+              ),
+            ),
+          );
+        }
+        const image = patch.sandboxImage;
+        if (image !== undefined && image !== null) {
+          const refusal = sandboxImageRefusal(this.config.sandbox, image);
+          if (refusal !== null) throw new BadRequestException(refusal);
+        }
+        if (patch.agents !== undefined) await this.settings.checkAgents(actor.id, patch.agents, tx);
+        for (const resource of ['diskBytes', 'pidsLimit'] as const) {
+          if (
+            patch.sandboxResources?.[resource] !== undefined &&
+            !supportsCap(this.config, resource)
+          ) {
+            throw new BadRequestException(
+              `The sandbox provider cannot enforce a per-project ${resource} limit.`,
+            );
+          }
+        }
+        changes.settings = JSON.stringify(settings);
       }
       const updated = await tx
         .updateTable('projects')

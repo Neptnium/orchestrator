@@ -51,11 +51,13 @@ export function fetchSessions(organizationId?: string | null): Promise<SessionSu
 /**
  * `GET /api/drivers`: agent drivers and whether this server can use them.
  *
+ * @param projectId - Optional project whose policies apply to the catalog.
  * @returns One entry per driver.
  * @throws ApiRequestError when the request fails.
  */
-export function fetchDrivers(): Promise<DriverInfo[]> {
-  return apiJson('GET', '/api/drivers', DriverListSchema);
+export function fetchDrivers(projectId?: string | null): Promise<DriverInfo[]> {
+  const path = projectId == null ? '/api/drivers' : `/api/projects/${projectId}/drivers`;
+  return apiJson('GET', path, DriverListSchema);
 }
 
 /**

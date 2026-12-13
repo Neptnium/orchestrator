@@ -1,3 +1,9 @@
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import {
+  agentPolicyViolations,
+  projectPolicyViolations,
+  requirePolicy,
+} from '../organizations/policy-checks.js';
 import type { Me } from '@app/protocol';
 import {
   organizationActor,
@@ -72,6 +78,7 @@ import { rethrowOrchestratorConflict } from '../orchestrator/orchestrator-sessio
 import {
   type PreparedSession,
   ProjectSettingsService,
+  projectSettingsOf,
 } from '../project-settings/project-settings.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox-provider.js';
 import { lockRunnerTokens } from '../sandboxes/runner-tokens.js';
@@ -213,6 +220,7 @@ export class SessionsService {
     @Inject(BlobCleanupService) private readonly blobCleanup: BlobCleanupService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(ProjectSettingsService) private readonly projectSettings: ProjectSettingsService,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
   ) {}
 
   /**
@@ -313,6 +321,7 @@ export class SessionsService {
     const repoUrl = project?.repo_url ?? request.repoUrl;
     const { agent, fields, scripts, automation, sandboxImage } =
       this.projectSettings.prepareSession(project, request.role, choice);
+    await this.checkStartPolicy(tx, project, agent);
     const drivers = await driverAvailabilityFor(tx, this.config, actor.id);
     beforeProvision?.(agent, drivers);
     requireAvailableDriver(drivers, agent.driver);
@@ -465,6 +474,7 @@ export class SessionsService {
             }
           : choice,
       );
+    await this.checkStartPolicy(tx, project, agent);
     requireAvailableDriver(await driverAvailabilityFor(tx, this.config, actor.id), agent.driver);
     const sandboxId = await this.allocateSandbox(tx, actor.id, agent.driver, sandboxImage);
     await this.sandboxes.requestWorkspaceRetirement(tx, current.sandbox_id);
@@ -501,6 +511,18 @@ export class SessionsService {
       conversationContext: restart ? await readRestartContext(tx, current.id) : undefined,
     });
     return sandboxId;
+  }
+
+  private async checkStartPolicy(tx: Tx, project: ProjectRow | null, agent: RoleAgent) {
+    const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
+    requirePolicy(
+      projectPolicyViolations(
+        layers,
+        project === null ? null : projectSettingsOf(project),
+        this.config,
+      ),
+    );
+    requirePolicy(agentPolicyViolations(layers, agent));
   }
 
   private async allocateSandbox(
@@ -894,7 +916,23 @@ export class SessionsService {
     await this.requireCapability(session, 'session.configure');
     if (settings.approvalMode !== undefined)
       await this.requireCapability(session, 'approval_modes');
-    return this.send(session, { kind: 'session.configure', sessionId, ...settings });
+    return this.send(session, { kind: 'session.configure', sessionId, ...settings }, async (tx) => {
+      const project =
+        session.project_id === null
+          ? undefined
+          : await tx
+              .selectFrom('projects')
+              .select('organization_id')
+              .where('id', '=', session.project_id)
+              .executeTakeFirst();
+      const layers = await this.policies.layers(tx, project?.organization_id ?? null, true);
+      requirePolicy(
+        agentPolicyViolations(layers, {
+          driver: AgentDriverIdSchema.parse(session.driver),
+          ...settings,
+        }),
+      );
+    });
   }
 
   /**

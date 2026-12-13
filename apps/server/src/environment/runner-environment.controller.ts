@@ -71,8 +71,8 @@ export class RunnerEnvironmentController {
     response.setHeader('Cache-Control', 'no-store');
     // Echoed in errors when it can be read, even before the request is checked.
     const requestId = IdSchema.safeParse((body as { requestId?: unknown } | null)?.requestId);
-    const fail = (code: RunnerEnvironmentErrorCode): HttpException =>
-      runnerEnvironmentError(code, requestId.success ? requestId.data : null);
+    const fail = (code: RunnerEnvironmentErrorCode, message?: string): HttpException =>
+      runnerEnvironmentError(code, requestId.success ? requestId.data : null, message);
 
     const auth = await this.sandboxes.authorizeRunner(incoming, 'events').catch(() => null);
     if (auth === null) throw fail('internal');
@@ -101,7 +101,7 @@ export class RunnerEnvironmentController {
       });
       return { requestId: request.data.requestId, ...environment };
     } catch (error) {
-      if (error instanceof RunnerEnvironmentRefusal) throw fail(error.code);
+      if (error instanceof RunnerEnvironmentRefusal) throw fail(error.code, error.message);
       this.logger.error('environment request failed', {
         requestId: request.data.requestId,
         sandboxId: sandbox.id,
@@ -117,17 +117,19 @@ export class RunnerEnvironmentController {
  *
  * @param code - Error code.
  * @param requestId - The request's correlation id, or null when unreadable.
+ * @param message - Safe detail about a policy refusal.
  * @returns The exception carrying a `RunnerEnvironmentError` body.
  */
 function runnerEnvironmentError(
   code: RunnerEnvironmentErrorCode,
   requestId: string | null,
+  message?: string,
 ): HttpException {
   const statusCode = RUNNER_ENVIRONMENT_HTTP_STATUS[code];
   const body: RunnerEnvironmentError = {
     statusCode,
     error: STATUS_CODES[statusCode] ?? 'Environment error',
-    message: new RunnerEnvironmentRefusal(code).message,
+    message: message ?? new RunnerEnvironmentRefusal(code).message,
     code,
     requestId,
   };

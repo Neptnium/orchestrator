@@ -59,6 +59,9 @@ export interface SourceControlProvider {
   has(capability: SourceControlCapability): boolean;
   /** The repository issue tracker when the connected provider supports it. */
   readonly issueTracker?: (repository: RepositoryRef) => IssueTrackerProvider;
+  /** Host-side approval verification when supported by this connection. */
+  readonly requiresPullRequestReview?: NonNullable<GitHostProvider['requiresPullRequestReview']>;
+
   /** Every connection: read a repository. */
   readonly repositories: SourceControlRepositoryOperations;
   /** `repository_fetch` or `repository_push`: sandbox credentials. */
@@ -94,6 +97,11 @@ export function gitSourceControlProvider(
     capabilities: connection.capabilities,
     has,
     ...(git.issueTracker === undefined ? {} : { issueTracker: git.issueTracker.bind(git) }),
+    ...(git.requiresPullRequestReview === undefined
+      ? {}
+      : {
+          requiresPullRequestReview: git.requiresPullRequestReview.bind(git),
+        }),
     repositories: { getRepository: (...args) => git.getRepository(...args) },
     credentials:
       has('repository_fetch') || has('repository_push')

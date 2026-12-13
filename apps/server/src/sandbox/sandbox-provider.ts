@@ -50,6 +50,8 @@ export interface SandboxResources {
   cpus: number;
   /** Memory limit, in bytes. Docker disables swap; Kubernetes uses the kubelet swap policy. */
   memoryBytes: number;
+  /** Storage cap in bytes, when requested and supported by the provider. */
+  diskBytes?: number;
   /** Maximum number of processes (Kubernetes: configured at the kubelet). */
   pidsLimit: number;
 }
@@ -107,6 +109,8 @@ export interface SandboxImageBuild {
   dockerfile: string;
   /** Resource limits for build steps. */
   resources: SandboxResources;
+  /** Build RUN steps have no network when restricted egress is active. */
+  restrictedEgress?: boolean;
   /** Receives Docker build output. */
   onOutput: (line: string) => void;
 }

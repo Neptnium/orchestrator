@@ -1,3 +1,5 @@
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import { workerReviewRefusal } from '../organizations/review-policy.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -98,9 +100,10 @@ export class GitCredentialRefusal extends Error {
    *
    * @param code - Error code of the answer.
    * @param retryAt - Earliest time to ask again, for `rate_limited`.
+   * @param message - Optional safe policy refusal detail.
    */
-  constructor(code: GitCredentialErrorCode, retryAt: Date | null = null) {
-    super(MESSAGES[code]);
+  constructor(code: GitCredentialErrorCode, retryAt: Date | null = null, message = MESSAGES[code]) {
+    super(message);
     this.name = 'GitCredentialRefusal';
     this.code = code;
     this.retryAt = retryAt;
@@ -201,6 +204,7 @@ export class GitCredentialsService {
   constructor(
     @Inject(DATABASE) private readonly db: Db,
     @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(SANDBOX_TOKEN_REVOCATIONS) private readonly revocations: SandboxTokenRevocations,
     @Inject(LOGGER) logger: JsonLogger,
     @Inject(Metrics) private readonly metrics: Metrics,
@@ -437,14 +441,26 @@ export class GitCredentialsService {
       // hold a database connection at once, and the session's lock) and for
       // the provider's answer.
       const deadline = Date.now() + GIT_CREDENTIAL_ISSUE_TIMEOUT_MS;
+      const signal = () => AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      const project = await this.db
+        .selectFrom('sessions')
+        .innerJoin('projects', 'projects.id', 'sessions.project_id')
+        .select('projects.default_branch')
+        .where('sessions.id', '=', sessionId)
+        .executeTakeFirstOrThrow();
+      const layers = await this.policies.layers(this.db, organizationId);
+      const refusal = await workerReviewRefusal(
+        layers,
+        provider,
+        canonical,
+        project.default_branch,
+        signal(),
+      );
+      if (refusal !== null) throw new GitCredentialRefusal('forbidden', null, refusal);
       return await this.revocations.issueExclusive(
         { sessionId, connectionId: provider.connectionId, issuanceId, deadline },
         async (rotate) => ({
-          credential: await ask(
-            'write',
-            rotate,
-            AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-          ),
+          credential: await ask('write', rotate, signal()),
           access,
         }),
       );

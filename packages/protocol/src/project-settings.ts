@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ProjectMcpServersSchema } from './project-mcp.js';
+import { SandboxResourceLimitsSchema } from './organization-policies.js';
 import { ProjectSandboxImageSchema } from './sandbox-image.js';
 import {
   AgentEffortSchema,
@@ -124,6 +125,7 @@ export const ProjectSettingsSchema = z.object({
   egress: ProjectEgressSchema.prefault({}),
   sandboxImage: ProjectSandboxImageSchema.nullable().default(null),
   mcpServers: ProjectMcpServersSchema.default([]),
+  sandboxResources: SandboxResourceLimitsSchema.optional(),
 });
 
 /** A project's settings, see {@link ProjectSettingsSchema}. */
@@ -170,6 +172,7 @@ export const ProjectSettingsPatchSchema = z
     workerAutomation: SessionAutomationPatchSchema.optional(),
     sandboxImage: ProjectSandboxImageSchema.nullable().optional(),
     mcpServers: ProjectMcpServersSchema.optional(),
+    sandboxResources: SandboxResourceLimitsSchema.nullable().optional(),
     scripts: z
       .object({
         setup: SetupStepListSchema.optional(),
@@ -185,6 +188,14 @@ export const ProjectSettingsPatchSchema = z
 
 /** What to change in a project's settings, see {@link ProjectSettingsPatchSchema}. */
 export type ProjectSettingsPatch = z.infer<typeof ProjectSettingsPatchSchema>;
+
+function sandboxResourcePatch(
+  current: ProjectSettings['sandboxResources'],
+  patch: ProjectSettingsPatch['sandboxResources'],
+): Pick<ProjectSettings, 'sandboxResources'> {
+  const limits = patch === undefined ? current : patch;
+  return limits == null ? {} : { sandboxResources: limits };
+}
 
 /**
  * Applies a patch to a project's settings.
@@ -214,6 +225,7 @@ export function applyProjectSettingsPatch(
     egress: patch.egress ?? current.egress,
     mcpServers: patch.mcpServers ?? current.mcpServers,
     sandboxImage: patch.sandboxImage === undefined ? current.sandboxImage : patch.sandboxImage,
+    ...sandboxResourcePatch(current.sandboxResources, patch.sandboxResources),
   };
 }
 

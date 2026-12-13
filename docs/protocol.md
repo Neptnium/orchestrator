@@ -1723,6 +1723,7 @@ Both read the same table.
 | `project.delete`                | project      | `owner`             | no             | yes    | Delete a project and everything in it                                                                                                        |
 | `project.create`                | organization | `admin`             | no             | yes    | Create a project in the organization                                                                                                         |
 | `organization.read`             | organization | `viewer`            | yes            | no     | Read the organization and its members                                                                                                        |
+| `organization.policies.manage`  | organization | `admin`             | no             | yes    | Replace organization policies                                                                                                                |
 | `organization.update`           | organization | `owner`             | yes            | yes    | Rename the organization or change its slug                                                                                                   |
 | `organization.delete`           | organization | `owner`             | yes            | yes    | Delete the organization once it owns no project                                                                                              |
 | `members.manage`                | organization | `admin`             | yes            | yes    | Change a member's role or remove a member (see mayChangeRole)                                                                                |
@@ -1739,6 +1740,8 @@ Both read the same table.
 | `project.webhooks.read`         | project      | `admin`             | no             | no     | Read configured webhooks and redacted delivery attempts                                                                                      |
 | `instance.sso.read`             | instance     | instance admin only | yes            | no     | Read identity provider settings                                                                                                              |
 | `instance.sso.manage`           | instance     | instance admin only | yes            | yes    | Manage identity providers                                                                                                                    |
+| `instance.policies.read`        | instance     | instance admin only | yes            | no     | Read instance policy defaults                                                                                                                |
+| `instance.policies.manage`      | instance     | instance admin only | yes            | yes    | Replace instance policy defaults                                                                                                             |
 | `instance.model_routing.read`   | instance     | instance admin only | yes            | no     | Read model routing settings                                                                                                                  |
 | `instance.model_routing.manage` | instance     | instance admin only | yes            | yes    | Manage model routing settings                                                                                                                |
 | `repository_grants.manage`      | instance     | instance admin only | yes            | yes    | Grant or revoke an organization's use of a source control connection for some repositories                                                   |
@@ -1811,6 +1814,8 @@ the project.
 | `GET /api/instance/organizations`               |                                 | `OrganizationList`: every organization (`role` null where not a member); instance admin        |
 | `POST /api/organizations`                       | `CreateOrganizationRequest`     | 201 `OrganizationSummary`, the caller its owner; 409 `slug_taken`; instance admin              |
 | `GET /api/organizations/:id`                    |                                 | `OrganizationSummary`                                                                          |
+| `GET /api/organizations/:id/policies`           | `organization`                  | `organization.read`                                                                            |
+| `PUT /api/organizations/:id/policies`           | `organization`                  | `organization.policies.manage`                                                                 |
 | `PATCH /api/organizations/:id`                  | `UpdateOrganizationRequest`     | `OrganizationSummary`; 409 `slug_taken`                                                        |
 | `DELETE /api/organizations/:id`                 |                                 | 204, its memberships and invitations too; 409 `organization_not_empty` while it owns a project |
 | `GET /api/organizations/:id/members`            |                                 | `OrganizationMemberList`: owners first, then by email                                          |
@@ -1842,6 +1847,87 @@ Errors are `OrganizationApiError` bodies (the API error, `code`, and
 | `invitation_email_mismatch` | 403    |
 | `grant_exists`              | 409    |
 | `limit_reached`             | 409    |
+
+### Organization policies
+
+Organization owners and admins edit **Settings → Policies**. Instance admins
+edit **Settings → Policy defaults**. The API accepts a full policy object via
+`PUT`; `{}` clears the requirements at that scope. `GET` and `PUT` return
+`PolicySettings`, with the stored `policy`, `instanceDefaults` for organization
+views, and `affectedProjects`. Each affected project has its id, name and
+violations. Writes emit `organization.policy_update` or
+`instance.policy_defaults_update` audit events.
+
+The instance policy applies to all projects and project-less sessions. An
+organization can tighten it. Both scopes' allowlists must admit a value, the
+lower ceiling applies, and a requirement at either scope is enforced. An
+omitted field adds no requirement. An empty allowlist denies all entries.
+
+| Policy field               | Enforcement                                                                                                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allowedAgents`            | Driver IDs permitted for project roles and session starts.                                                                                                  |
+| `allowedModels`            | Model IDs keyed by driver. An omitted driver entry allows zero models. A named model is required because the driver can change its default.                 |
+| `maxApprovalMode`          | The highest permitted mode, in the order `approve_for_me`, `auto`, `auto_approve`.                                                                          |
+| `requireRestrictedEgress`  | Requires a server configured for restricted Docker egress. Projects cannot start if the deployment cannot supply it.                                        |
+| `allowedExtraHosts`        | Limits only the project-added egress rules. Each hostname pattern and port must be covered by the policy. Installation and git-host allowances still apply. |
+| `sandboxResources`         | Ceilings for `cpus`, `memoryBytes`, `diskBytes` and `pidsLimit`. Omitted project resource fields inherit the lower policy and deployment limits.            |
+| `allowedImageRegistries`   | Registry hosts for project-supplied image references. Unqualified names use `docker.io`. The deployment-managed base is trusted.                            |
+| `allowDockerfileBuilds`    | Setting this to false blocks project Dockerfile builds, including cache hits. The server's existing image-source restrictions also apply.                   |
+| `requirePullRequestReview` | Requires verified host-side approval protection on the base of worker pull requests.                                                                        |
+| `allowedMcpServers`        | Full project MCP declarations permitted for the organization, including name, transport, executable and arguments or endpoint, and variable references.     |
+
+`PATCH /api/projects/:id` accepts `settings.sandboxResources` as a replacement
+for the project's resource overrides, or `null` to clear them. The General tab
+also edits the project-added egress rules. Settings changes that introduce a
+violation return HTTP 403 with `code: "policy_violation"`, a readable `message`,
+and `violations` with `scope`, `policy`, `field`, and `message`. An admin can
+repair independent settings in separate saves. Installing a stricter policy
+leaves stored project settings intact and lists every project with incompatible
+settings. New project sessions, including scheduled workers, reviewers, and
+orchestrator starts and restarts, are refused until the settings are fixed.
+An incompatible project can still be created and configured before first use.
+
+The server checks the resolved driver, model and approval mode before starting
+a session and on live model and approval changes. `GET /api/projects/:id/drivers`
+returns the caller's driver catalog with that project's policies applied.
+`GET /api/drivers` applies instance defaults for project-less sessions.
+`DriverInfo.explicitModelRequired` tells the composer to offer named choices
+only. Queued sandboxes recheck current project settings and the captured agent
+and image source before image preparation and again before container creation.
+Already-running sandboxes keep their allocated resources, network mode, and
+current agent settings. Restricted sandboxes' next proxy decision uses the
+current policy for project-added rules.
+
+Docker enforces CPU, memory and PID limits. Its ordinary writable layers and
+named workspace volumes have no portable disk quota, so a Docker deployment
+refuses a session requiring one. Kubernetes supports CPU and memory limits.
+For disk limits, set `ORCH_KUBERNETES_VOLUME_QUOTA_ENFORCED=true` only with a
+storage class that enforces the requested PVC quota. The cap bounds the
+workspace claim and is also passed as the pod's ephemeral storage limit.
+Kubernetes refuses sessions that require a per-sandbox PID limit. The current
+Dockerfile builder applies CPU and memory limits to build steps. In restricted
+egress mode its build steps have no network.
+
+Pull requests are merged on the git host. For the review requirement, enable
+GitHub classic branch protection on the configured base with at least one
+approval, stale approval dismissal, administrator enforcement and no allowed
+bypass. The GitHub App needs repository Administration read access to verify
+this protection. The server checks it before opening or adopting worker pull
+requests and before giving workers repository write credentials. Connections
+where the server cannot verify equivalent protection, including GitLab and
+GitHub ruleset-only configurations, refuse those operations with the policy
+reason. The repository owner maintains host protection for merges performed
+there. Built-in agent reviews do not count as host approvals.
+
+An MCP allowlist contains complete declarations using the project MCP schema.
+Matching uses the parsed declaration, including argument order and environment
+or header references. Using an approved display name with a different endpoint
+or command is refused. The environment route checks again before releasing MCP
+configuration to a runner. If policy changed after provisioning, the route
+returns HTTP 403 `policy_violation` with the reason and the agent does not start.
+Declarations already loaded by running agents continue until those agents stop.
+The policy governs delivered MCP declarations. It cannot attest to the
+contents of a project executable or a remote MCP endpoint.
 
 ### Invitations
 
@@ -2046,6 +2132,7 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `POST /api/automations/preview`                            | `personal`            | (own data)                         |
 | `GET /api/projects`                                        | `organization_filter` | `project.read`                     |
 | `POST /api/projects`                                       | `organization_body`   | `project.create`                   |
+| `GET /api/projects/:id/drivers`                            | `project`             | `project.read`                     |
 | `GET /api/projects/:id`                                    | `project`             | `project.read`                     |
 | `PATCH /api/projects/:id`                                  | `project`             | `project.settings.edit`            |
 | `GET /api/projects/:id/board`                              | `project`             | `project.read`                     |
@@ -2101,6 +2188,8 @@ webhooks are not in it: their own credential decides. The existing routes:
 | `POST /api/sso/providers`                                  | `instance`            | `instance.sso.manage`              |
 | `PATCH /api/sso/providers/:id`                             | `instance`            | `instance.sso.manage`              |
 | `DELETE /api/sso/providers/:id`                            | `instance`            | `instance.sso.manage`              |
+| `GET /api/settings/policy-defaults`                        | `instance`            | `instance.policies.read`           |
+| `PUT /api/settings/policy-defaults`                        | `instance`            | `instance.policies.manage`         |
 | `GET /api/settings/model-routing`                          | `instance`            | `instance.model_routing.read`      |
 | `PUT /api/settings/model-routing`                          | `instance`            | `instance.model_routing.manage`    |
 | `GET /api/sessions`                                        | `project_filter`      | `session.read`                     |
@@ -6209,6 +6298,10 @@ with `PATCH /api/projects/:id`:
   skips that server and reports a nonfatal `agent.error` (`mcp_configuration`).
   An older runner without the `project.mcp` capability cannot attach a project
   session with MCP declarations.
+- Organization and instance policies can limit the exact MCP declarations.
+  A disallowed configuration blocks new sessions and is reported in
+  **Settings → Policies**. The runner environment route checks again when
+  delivering declarations.
 - Agents report MCP tool activity using the existing `tool.call` and
   `tool.result` events. See [Real agents](real-agents.md#project-mcp-servers)
   for driver support.

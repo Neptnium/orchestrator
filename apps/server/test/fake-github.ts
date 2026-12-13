@@ -161,6 +161,8 @@ export interface FakeRepository {
   defaultBranch: string;
   /** Branch name to head commit. */
   branches: Map<string, string>;
+  /** Optional classic branch protection REST responses, by branch name. */
+  branchProtection?: Map<string, unknown>;
   pulls: FakePullRequest[];
   issues: FakeIssue[];
   checkRuns: FakeCheckRun[];
@@ -1066,6 +1068,11 @@ export class FakeGitHub {
       if (typeof body !== 'string') return { status: 422, body: {} };
       comment.body = body;
       return { status: 200, body: comment };
+    }
+    if ((match = /^\/branches\/([^/]+)\/protection$/.exec(rest)) !== null && method === 'GET') {
+      if (!allowed('administration', 'read')) return forbidden;
+      const protection = repository.branchProtection?.get(decodeURIComponent(match[1] ?? ''));
+      return protection === undefined ? notFound() : { status: 200, body: protection };
     }
     if (rest === '/pulls' && method === 'GET') {
       if (!allowed('pull_requests', 'read')) return forbidden;

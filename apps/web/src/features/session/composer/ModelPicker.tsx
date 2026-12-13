@@ -359,7 +359,8 @@ export function ModelPicker({
   const choose = (row: ModelMatch): void => {
     if (row.agent.models.state !== 'known') return;
     // Choosing the row a `null` model resolves to keeps "default".
-    const keepsDefault = isSelected(row) && value.model === null;
+    const keepsDefault =
+      isSelected(row) && value.model === null && row.agent.explicitModelRequired !== true;
     commit({
       driver: row.agent.id,
       model: keepsDefault ? null : row.model.id,
@@ -476,8 +477,14 @@ export function ModelPicker({
                 setQuery('');
                 setActive(-1);
                 // Another agent starts on its default model and effort.
-                if (agent.id !== value.driver)
-                  onChange({ driver: agent.id, model: null, effort: null });
+                if (agent.id !== value.driver) {
+                  const first = agent.models.state === 'known' ? agent.models.models[0] : undefined;
+                  onChange({
+                    driver: agent.id,
+                    model: agent.explicitModelRequired === true ? (first?.id ?? null) : null,
+                    effort: null,
+                  });
+                }
               }}
             />
           ))}

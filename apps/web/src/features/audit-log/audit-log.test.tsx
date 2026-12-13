@@ -138,6 +138,7 @@ describe('opening the audit log', () => {
       'Source control',
       'Audit log',
       'Single sign-on',
+      'Policy defaults',
       'Model routing',
     ]);
   });

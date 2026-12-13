@@ -4,6 +4,7 @@ import { shellRoute } from '../../app/shell-route';
 import { rootRoute } from '../../routes/root';
 import { AcceptInvitationPage } from './AcceptInvitationPage';
 import { OrganizationSettings } from './OrganizationSettings';
+import { InstancePolicyDefaults } from './Policies';
 
 /** The general organization settings route. */
 export const general = createRoute({
@@ -23,6 +24,20 @@ export const invitations = createRoute({
   path: '/settings/organization/invitations',
   component: () => <OrganizationSettings section="invitations" />,
 });
+/** The organization policies page. */
+export const policies = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/settings/organization/policies',
+  component: () => <OrganizationSettings section="policies" />,
+});
+
+/** The instance policy defaults page. */
+export const policyDefaults = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/settings/policy-defaults',
+  component: InstancePolicyDefaults,
+});
+
 /** The public invitation acceptance route. */
 export const invite = createRoute({
   getParentRoute: () => rootRoute,

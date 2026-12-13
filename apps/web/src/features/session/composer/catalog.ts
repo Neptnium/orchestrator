@@ -96,6 +96,10 @@ export function modelListFor(
   catalog: CatalogState,
   report: ModelReport | null,
 ): ModelList {
+  const info = catalog.drivers?.find((candidate) => candidate.id === driver);
+  if (info?.explicitModelRequired === true) {
+    return { state: 'known', models: info.models, origin: info.modelsSource, currentModelId: null };
+  }
   if (report !== null && report.driver === driver && report.models.length > 0) {
     return {
       state: 'known',
@@ -105,7 +109,6 @@ export function modelListFor(
     };
   }
   if (catalog.drivers === undefined) return { state: catalog.failed ? 'error' : 'loading' };
-  const info = catalog.drivers.find((candidate) => candidate.id === driver);
   if (info === undefined || info.models.length === 0) return { state: 'unknown' };
   return { state: 'known', models: info.models, origin: info.modelsSource, currentModelId: null };
 }
@@ -120,6 +123,8 @@ export interface AgentChoice {
   disabledReason: string | null;
   /** Its models. */
   models: ModelList;
+  /** Whether the driver needs an explicit model under policy. */
+  explicitModelRequired?: boolean;
 }
 
 /** Reason shown on another agent's tile in a running session. */
@@ -162,14 +167,22 @@ export function agentChoices({
     const info = known.find((driver) => driver.id === id);
     let disabledReason: string | null = null;
     if (lockedDriver !== undefined && id !== lockedDriver) disabledReason = LOCKED_DRIVER_REASON;
-    else if (lockedDriver === undefined && info !== undefined && !info.available) {
-      disabledReason = `Not configured on this server${info.reason === null ? '' : `: ${info.reason}`}`;
+    else if (
+      info !== undefined &&
+      !info.available &&
+      (lockedDriver === undefined || info.explicitModelRequired === true)
+    ) {
+      disabledReason =
+        info.explicitModelRequired === true && info.reason !== null
+          ? info.reason
+          : `Not configured on this server${info.reason === null ? '' : `: ${info.reason}`}`;
     }
     return {
       id,
       label: AGENT_DRIVER_LABELS[id],
       disabledReason,
       models: modelListFor(id, catalog, id === lockedDriver ? report : null),
+      explicitModelRequired: info?.explicitModelRequired,
     };
   });
 }

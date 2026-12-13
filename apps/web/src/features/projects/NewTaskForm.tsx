@@ -1,12 +1,9 @@
 import {
   CreateSessionRequestSchema,
-  DriverInfoSchema,
   MAX_SESSION_TITLE_LENGTH,
   sessionSlug,
   workerBranchName,
-  type AgentDriverId,
   type CreateSessionRequest,
-  type DriverInfo,
   type Project,
   type SessionDetail,
   type SessionIssueSelection,
@@ -22,47 +19,17 @@ import {
 import { useNavigate } from '@tanstack/react-router';
 import { useId, useState, type RefObject, type SubmitEvent } from 'react';
 import { errorMessage } from '../../lib/http';
-import { AgentBadge } from '../../ui/AgentBadge';
-import { AGENT_LABELS } from '../../ui/agents';
 import { Button } from '../../ui/Button';
-import { DropdownTrigger } from '../../ui/DropdownTrigger';
-import { Menu, type MenuItem } from '../../ui/Menu';
 import { TextField } from '../../ui/TextField';
 import { IssuePicker } from '../issue-trackers/IssuePicker';
 import { createProjectSession } from './api';
 import { upsertActiveSession } from './project-stream';
 import { ProjectAvatar } from './ProjectAvatar';
-import { projectDriversQuery, projectKeys } from './queries';
+import { projectKeys } from './queries';
+import { driversQuery } from '../session/queries';
+import { agentChoices } from '../session/composer/catalog';
+import { ModelPicker, type ModelSelection } from '../session/composer/ModelPicker';
 import { useProjectStreamHub } from './use-project-stream';
-
-/** Drivers shown before `GET /api/drivers` answers: the fake one, always available. */
-const FALLBACK_DRIVERS: DriverInfo[] = DriverInfoSchema.array().parse([
-  { id: 'fake', available: true, reason: null },
-]);
-
-/** Driver selected by default, as in the "New task" dialog of project-less sessions. */
-const DEFAULT_DRIVER: AgentDriverId = 'fake';
-
-/**
- * Menu entries of the agent picker (the same choices as the project-less
- * "New task" dialog): badge, name, and why a driver cannot be used here.
- *
- * @param drivers - Drivers from the server.
- * @returns The entries.
- */
-function driverItems(drivers: readonly DriverInfo[]): MenuItem<AgentDriverId>[] {
-  return drivers.map((driver) => ({
-    value: driver.id,
-    label: AGENT_LABELS[driver.id],
-    leading: <AgentBadge agent={driver.id} decorative />,
-    description: driver.available
-      ? driver.id === 'fake'
-        ? 'Scripted demo agent'
-        : undefined
-      : `Not configured${driver.reason === null ? '' : `: ${driver.reason}`}`,
-    disabled: !driver.available,
-  }));
-}
 
 /** The creation of a worker in a project, see {@link useCreateProjectTask}. */
 export type CreateProjectTaskMutation = UseMutationResult<CreatedTask, Error, CreateSessionRequest>;
@@ -139,20 +106,23 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
     selection: SessionIssueSelection;
     summary: TrackerIssueSummary;
   } | null>(null);
-  const [driver, setDriver] = useState<AgentDriverId>(DEFAULT_DRIVER);
+  const worker = project.settings.agents.worker;
+  const [chosen, setChosen] = useState<ModelSelection | null>(null);
+  const selection = chosen ?? { driver: worker.driver, model: worker.model, effort: worker.effort };
   const [titleError, setTitleError] = useState<string | null>(null);
-  const drivers = useQuery(projectDriversQuery());
+  const drivers = useQuery(driversQuery(project.id));
   const agentLabelId = useId();
   const slug = sessionSlug(title);
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const choice = chosen ?? { driver: worker.driver };
     const parsed = CreateSessionRequestSchema.safeParse({
       name: slug,
       title,
       projectId: project.id,
       role: 'worker',
-      driver,
+      ...choice,
       issue: issue?.selection,
     });
     if (!parsed.success || title.trim() === '') {
@@ -160,19 +130,16 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
       return;
     }
     setTitleError(null);
-    const { name, title: validTitle, projectId, role, driver: validDriver } = parsed.data;
+    const { name, title: validTitle, projectId, role } = parsed.data;
     mutation.mutate({
       name,
       title: validTitle,
       projectId,
       role,
-      driver: validDriver,
+      ...choice,
       ...(issue === null ? {} : { issue: issue.selection }),
     });
   };
-
-  const items = driverItems(drivers.data ?? FALLBACK_DRIVERS);
-  const selected = items.find((item) => item.value === driver);
 
   return (
     <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
@@ -218,22 +185,17 @@ export function NewTaskForm({ project, titleRef, mutation, onCancel }: NewTaskFo
         <span id={agentLabelId} className="text-secondary font-medium text-ink-2">
           Agent
         </span>
-        <Menu
-          label="Agent"
-          items={items}
-          value={driver}
-          onSelect={setDriver}
-          className="min-w-[280px]"
-          renderTrigger={(props) => (
-            <DropdownTrigger
-              {...props}
-              aria-labelledby={`${agentLabelId} ${props.id}`}
-              leading={<AgentBadge agent={driver} decorative />}
-              className="h-10 self-start"
-            >
-              {selected?.label ?? AGENT_LABELS[driver]}
-            </DropdownTrigger>
-          )}
+        <ModelPicker
+          labelId={agentLabelId}
+          agents={agentChoices({
+            catalog: { drivers: drivers.data, failed: drivers.isError },
+            include: selection.driver,
+          })}
+          value={selection}
+          onChange={setChosen}
+          placement="bottom-start"
+          variant="field"
+          disabled={mutation.isPending}
         />
       </div>
       {mutation.isError && (

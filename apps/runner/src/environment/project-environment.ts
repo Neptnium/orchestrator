@@ -7,6 +7,7 @@ import {
   type ProjectMcpServer,
   MAX_RUNNER_ENVIRONMENT_ATTEMPTS,
   RUNNER_ENVIRONMENT_TIMEOUT_MS,
+  RunnerEnvironmentErrorSchema,
   RunnerProjectEnvironmentResponseSchema,
   runnerEnvironmentPath,
 } from '@app/protocol';
@@ -26,6 +27,11 @@ export interface ProjectEnvironment {
   mcpServers: ProjectMcpServer[];
 }
 
+/** A project MCP policy denied the environment; retrying cannot start this session. */
+export class ProjectEnvironmentPolicyRefusal extends Error {
+  override readonly name = 'ProjectEnvironmentPolicyRefusal';
+}
+
 /** Largest JSON response, allowing six escaped bytes per character and space for the envelope. */
 const MAX_RESPONSE_BYTES = (MAX_ENV_TOTAL_LENGTH + MAX_PROJECT_MCP_CONFIG_LENGTH) * 6 + 16 * 1024;
 
@@ -41,6 +47,7 @@ const INITIAL_RETRY_DELAY_MS = 1_000;
  * @param signal - Aborted by detach or runner shutdown.
  * @param allowMissingRoute - Whether this session can come from an older server.
  * @returns The project environment snapshot, or null when unavailable.
+ * @throws ProjectEnvironmentPolicyRefusal when project MCP settings violate policy.
  */
 export async function fetchProjectEnvironment(
   endpoint: EnvironmentEndpoint,
@@ -68,13 +75,24 @@ export async function fetchProjectEnvironment(
         redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(RUNNER_ENVIRONMENT_TIMEOUT_MS)]),
       });
-      if (response.status !== 200 && response.status !== 404) {
+      if (response.status !== 200 && response.status !== 404 && response.status !== 403) {
         await response.body?.cancel();
         continue;
       }
 
       const body = await readResponse(response);
       signal.throwIfAborted();
+      if (response.status === 403) {
+        const refusal = RunnerEnvironmentErrorSchema.safeParse(body);
+        if (
+          refusal.success &&
+          refusal.data.code === 'policy_violation' &&
+          refusal.data.requestId === requestId
+        ) {
+          throw new ProjectEnvironmentPolicyRefusal(refusal.data.message);
+        }
+        continue;
+      }
       if (response.status === 404) {
         // Nest's default routing error. The new route has its own error body
         // with a code, including when the runner cannot see the session.
@@ -98,7 +116,8 @@ export async function fetchProjectEnvironment(
         ),
         mcpServers: parsed.data.mcpServers ?? [],
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof ProjectEnvironmentPolicyRefusal) throw error;
       // A transport or JSON error can include the response. Keep it in memory.
     }
   }

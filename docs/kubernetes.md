@@ -18,18 +18,19 @@ Kubernetes claims.
 
 ## Settings
 
-| Environment variable               | Default                | Use                                                         |
-| ---------------------------------- | ---------------------- | ----------------------------------------------------------- |
-| `ORCH_SANDBOX_PROVIDER`            | `docker`               | Set to `kubernetes` to enable this provider.                |
-| `ORCH_KUBERNETES_NAMESPACE`        | `default`              | Existing namespace for Pods, PVCs and NetworkPolicies.      |
-| `ORCH_KUBERNETES_KUBECONFIG`       | In-cluster credentials | Explicit kubeconfig file path. Its current context is used. |
-| `ORCH_KUBERNETES_SERVER_NAMESPACE` | Sandbox namespace      | Namespace of the server Pod.                                |
-| `ORCH_KUBERNETES_SERVER_PORT`      | Runner listener port   | TCP port on the server Pod itself, normally `3443`.         |
-| `ORCH_KUBERNETES_STORAGE_CLASS`    | Cluster default        | StorageClass for the sandbox claims.                        |
-| `ORCH_KUBERNETES_VOLUME_MIB`       | `10240`                | Requested PVC size in MiB per sandbox.                      |
-| `ORCH_KUBERNETES_EGRESS_CIDRS`     | Empty                  | Comma-separated IP CIDRs for additional outbound TCP.       |
-| `ORCH_INSTANCE_ID`                 | `default`              | Unique installation label, limited to 63 characters.        |
-| `ORCH_RUNNER_SERVER_URL`           | `wss://server:3443`    | Internal TLS URL as seen from the sandbox Pod.              |
+| Environment variable                    | Default                | Use                                                                            |
+| --------------------------------------- | ---------------------- | ------------------------------------------------------------------------------ |
+| `ORCH_SANDBOX_PROVIDER`                 | `docker`               | Set to `kubernetes` to enable this provider.                                   |
+| `ORCH_KUBERNETES_NAMESPACE`             | `default`              | Existing namespace for Pods, PVCs and NetworkPolicies.                         |
+| `ORCH_KUBERNETES_KUBECONFIG`            | In-cluster credentials | Explicit kubeconfig file path. Its current context is used.                    |
+| `ORCH_KUBERNETES_SERVER_NAMESPACE`      | Sandbox namespace      | Namespace of the server Pod.                                                   |
+| `ORCH_KUBERNETES_SERVER_PORT`           | Runner listener port   | TCP port on the server Pod itself, normally `3443`.                            |
+| `ORCH_KUBERNETES_STORAGE_CLASS`         | Cluster default        | StorageClass for the sandbox claims.                                           |
+| `ORCH_KUBERNETES_VOLUME_MIB`            | `10240`                | Requested PVC size in MiB per sandbox.                                         |
+| `ORCH_KUBERNETES_VOLUME_QUOTA_ENFORCED` | `false`                | Allows per-sandbox disk ceilings when the storage class enforces claim quotas. |
+| `ORCH_KUBERNETES_EGRESS_CIDRS`          | Empty                  | Comma-separated IP CIDRs for additional outbound TCP.                          |
+| `ORCH_INSTANCE_ID`                      | `default`              | Unique installation label, limited to 63 characters.                           |
+| `ORCH_RUNNER_SERVER_URL`                | `wss://server:3443`    | Internal TLS URL as seen from the sandbox Pod.                                 |
 
 The provider applies `ORCH_SANDBOX_CPUS` (rounded to millicores) and
 `ORCH_SANDBOX_MEMORY_MB` as both CPU and memory requests and limits. Kubernetes

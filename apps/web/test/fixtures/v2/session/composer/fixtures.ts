@@ -25,7 +25,11 @@ export default {
       ]),
     ),
   routes: [
-    { method: 'GET', path: '/api/drivers', respond: () => json(200, drivers) },
+    {
+      method: 'GET',
+      path: /^\/api\/(?:projects\/[^/]+\/)?drivers$/,
+      respond: () => json(200, drivers),
+    },
     { method: 'POST', path: '/api/attachments', respond: () => json(201, uploadedAttachment) },
     // The mock keeps no uploads: any unsent attachment can be deleted.
     { method: 'DELETE', path: /^\/api\/attachments\/([^/]+)$/, respond: () => noContent() },

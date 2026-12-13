@@ -1,3 +1,12 @@
+import { AgentDriverIdSchema } from '@app/protocol';
+import { OrganizationPoliciesService } from '../organizations/organization-policies.service.js';
+import {
+  agentPolicyViolations,
+  imagePolicyViolations,
+  projectPolicyViolations,
+  sandboxResourcesFor,
+  supportsCap,
+} from '../organizations/policy-checks.js';
 import type { IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -106,6 +115,7 @@ export class SandboxesService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ProjectSandboxImages) private readonly images: ProjectSandboxImages,
+    @Inject(OrganizationPoliciesService) private readonly policies: OrganizationPoliciesService,
     @Inject(ServerInstances) private readonly servers: ServerInstances,
     @Inject(RunnerTls) private readonly runnerTls: RunnerTls,
     @Inject(LOGGER) logger: JsonLogger,
@@ -238,14 +248,22 @@ export class SandboxesService {
     // while it runs, and the locked lifecycle transaction below decides whether
     // this attempt still owns container creation and its build log.
     let buildLog: SandboxBuildLog | undefined;
-    const prepared = await this.images
-      .prepare(snapshot, signal, (log) => {
-        buildLog = log;
-      })
-      .then(
-        (image) => ({ image }),
-        (error: unknown) => ({ error }),
+    const prepare = async () => {
+      const resources = await this.provisionResources(this.db, snapshot, false);
+      const image = await this.images.prepare(
+        snapshot,
+        signal,
+        (log) => {
+          buildLog = log;
+        },
+        resources,
       );
+      return { image, resources };
+    };
+    const prepared = await prepare().then(
+      (result) => result,
+      (error: unknown) => ({ error }),
+    );
     signal.throwIfAborted();
     const outcome = await this.db.transaction().execute(async (tx) => {
       // No token holds while the sandbox is provisioning (its status refuses
@@ -286,6 +304,16 @@ export class SandboxesService {
         // token. No stop or other provisioning attempt can interleave them.
         await this.jobs.assertActive(tx, job, signal);
         if ('error' in prepared) throw prepared.error;
+        const resources = await this.provisionResources(tx, sandbox, true);
+        if (
+          sandbox.image_source?.kind === 'dockerfile' &&
+          (resources.cpus < prepared.resources.cpus ||
+            resources.memoryBytes < prepared.resources.memoryBytes)
+        ) {
+          throw new SandboxImageError(
+            'Sandbox resource limits changed during the Dockerfile build. Start a new session.',
+          );
+        }
         await this.provider.remove(sandboxId, { removeVolume: false }, signal);
         await this.jobs.assertActive(tx, job, signal);
         handle = await this.provider.create(
@@ -295,11 +323,7 @@ export class SandboxesService {
             ...(sandbox.image_source === null ? {} : { verifyRunner: true }),
             env: runnerEnv,
             restrictedEgress,
-            resources: {
-              cpus: this.config.sandbox.cpus,
-              memoryBytes: this.config.sandbox.memoryBytes,
-              pidsLimit: this.config.sandbox.pidsLimit,
-            },
+            resources,
             ...(agentHomeAccountId === null
               ? {}
               : { agentHome: { accountId: agentHomeAccountId } }),
@@ -362,6 +386,37 @@ export class SandboxesService {
     }
     await this.notifySessions(sandboxId);
     this.logger.info('sandbox started', { sandboxId, providerRef: outcome.providerRef });
+  }
+
+  private async provisionResources(
+    db: Db | Tx,
+    sandbox: Pick<SandboxRow, 'id' | 'image_source'>,
+    lock: boolean,
+  ) {
+    const { layers, settings, session } = await this.policies.forSandbox(db, sandbox.id, lock);
+    const violations = [
+      ...projectPolicyViolations(layers, settings, this.config),
+      ...imagePolicyViolations(layers, sandbox.image_source),
+      ...(session === undefined
+        ? []
+        : agentPolicyViolations(layers, {
+            driver: AgentDriverIdSchema.parse(session.driver),
+            model: session.model,
+            approvalMode: session.approval_mode,
+          })),
+    ];
+    if (violations.length > 0) {
+      throw new SandboxImageError([...new Set(violations.map(({ message }) => message))].join(' '));
+    }
+    const limits = settings?.sandboxResources;
+    for (const resource of ['diskBytes', 'pidsLimit'] as const) {
+      if (limits?.[resource] !== undefined && !supportsCap(this.config, resource)) {
+        throw new SandboxImageError(
+          `The sandbox provider cannot enforce a per-project ${resource} limit.`,
+        );
+      }
+    }
+    return sandboxResourcesFor(layers, limits, this.config);
   }
 
   /**

@@ -947,6 +947,7 @@ export const AUTHORIZATION_ACTIONS = [
   'project.create',
   'organization.read',
   'organization.update',
+  'organization.policies.manage',
   'organization.delete',
   'members.manage',
   'invitations.read',
@@ -963,6 +964,8 @@ export const AUTHORIZATION_ACTIONS = [
   'instance.sso.manage',
   'instance.model_routing.read',
   'instance.model_routing.manage',
+  'instance.policies.read',
+  'instance.policies.manage',
   'repository_grants.manage',
 ] as const;
 
@@ -1152,6 +1155,13 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     writes: false,
     summary: 'Read the organization and its members',
   },
+  'organization.policies.manage': {
+    scope: 'organization',
+    minimumRole: 'admin',
+    instanceAdmin: false,
+    writes: true,
+    summary: 'Replace the policies of an organization',
+  },
   'organization.update': {
     scope: 'organization',
     minimumRole: 'owner',
@@ -1258,6 +1268,20 @@ export const AUTHORIZATION_MATRIX: Readonly<Record<AuthorizationAction, ActionRu
     instanceAdmin: true,
     writes: true,
     summary: 'Manage instance identity providers',
+  },
+  'instance.policies.read': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: false,
+    summary: 'Read instance-wide policy defaults',
+  },
+  'instance.policies.manage': {
+    scope: 'instance',
+    minimumRole: null,
+    instanceAdmin: true,
+    writes: true,
+    summary: 'Replace instance-wide policy defaults',
   },
   'instance.model_routing.read': {
     scope: 'instance',
@@ -1591,6 +1615,7 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/projects', 'organization_body', 'project.create'),
   route('GET', '/api/projects/:id', 'project', 'project.read'),
   route('PATCH', '/api/projects/:id', 'project', 'project.settings.edit'),
+  route('GET', '/api/projects/:id/drivers', 'project', 'project.read'),
   route('GET', '/api/projects/:id/board', 'project', 'project.read'),
   route('GET', '/api/projects/:scope/stream', 'project_scope', 'project.read'),
   route('GET', '/api/projects/:id/orchestrator', 'project', 'project.read'),
@@ -1666,6 +1691,8 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('POST', '/api/sso/providers', 'instance', 'instance.sso.manage'),
   route('PATCH', '/api/sso/providers/:id', 'instance', 'instance.sso.manage'),
   route('DELETE', '/api/sso/providers/:id', 'instance', 'instance.sso.manage'),
+  route('GET', '/api/settings/policy-defaults', 'instance', 'instance.policies.read'),
+  route('PUT', '/api/settings/policy-defaults', 'instance', 'instance.policies.manage'),
   route('GET', '/api/settings/model-routing', 'instance', 'instance.model_routing.read'),
   route('PUT', '/api/settings/model-routing', 'instance', 'instance.model_routing.manage'),
   // Sessions.
@@ -1729,6 +1756,14 @@ export const ROUTE_ACCESS: readonly RouteAccess[] = [
   route('GET', '/api/organizations/:id', 'organization', 'organization.read', 'new'),
   route('PATCH', '/api/organizations/:id', 'organization', 'organization.update', 'new'),
   route('DELETE', '/api/organizations/:id', 'organization', 'organization.delete', 'new'),
+  route('GET', '/api/organizations/:id/policies', 'organization', 'organization.read', 'new'),
+  route(
+    'PUT',
+    '/api/organizations/:id/policies',
+    'organization',
+    'organization.policies.manage',
+    'new',
+  ),
   route('GET', '/api/organizations/:id/members', 'organization', 'organization.read', 'new'),
   route('PATCH', '/api/organizations/:id/members/:userId', 'organization', 'members.manage', 'new'),
   route(

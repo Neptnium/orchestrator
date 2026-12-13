@@ -115,6 +115,8 @@ import { DefaultBranchResolver } from './projects/default-branch.js';
 import { ProjectStreamService } from './projects/project-stream.service.js';
 import { OrganizationAccess } from './organizations/organization-access.js';
 import { DefaultOrganizationSsoProvisioning } from './organizations/organization-store.js';
+import { OrganizationPoliciesController } from './organizations/organization-policies.controller.js';
+import { OrganizationPoliciesService } from './organizations/organization-policies.service.js';
 import { OrganizationsController } from './organizations/organizations.controller.js';
 import { OrganizationsService } from './organizations/organizations.service.js';
 import { InvitationsController } from './organizations/invitations.controller.js';
@@ -195,6 +197,7 @@ export class AppModule {
         WebhooksController,
         SetupController,
         OrganizationsController,
+        OrganizationPoliciesController,
         InvitationsController,
         RepositoryGrantsController,
         AttachmentsController,
@@ -359,6 +362,7 @@ export class AppModule {
         RunnerGateway,
         BrowserRelay,
         ProjectSettingsService,
+        OrganizationPoliciesService,
         ProjectSandboxImages,
         RepositoryBuildContext,
         SandboxRegistryService,

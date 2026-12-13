@@ -121,13 +121,15 @@ export class ProjectSettingsService {
    *
    * @param ownerId - Owner of the project and reported model catalogs.
    * @param agents - The `agents` of a `ProjectSettingsPatch`.
+   * @param db - The transaction applying the validated settings.
    * @throws HttpException 422 `AgentSettingsApiError` listing every problem.
    */
   async checkAgents(
     ownerId: string,
     agents: NonNullable<ProjectSettingsPatch['agents']>,
+    db: DbOrTx,
   ): Promise<void> {
-    const catalog = await readDriverCatalog(this.db, this.config, ownerId);
+    const catalog = await readDriverCatalog(db, this.config, ownerId);
     const problems: AgentSettingProblem[] = SESSION_ROLES.flatMap((role) => {
       const agent = agents[role];
       return agent === undefined ? [] : checkAgentSettings(agent, catalog, role);

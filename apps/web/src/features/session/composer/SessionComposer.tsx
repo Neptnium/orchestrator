@@ -117,7 +117,7 @@ export function SessionComposer({
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
   const drafts = useAttachmentDrafts(upload);
   const settings = useSessionSettings(sessionId, session, events);
-  const drivers = useQuery(driversQuery());
+  const drivers = useQuery(driversQuery(session?.projectId));
 
   const send = useMutation({
     mutationFn: (prompt: OutgoingPrompt & { afterSeq: number }) =>

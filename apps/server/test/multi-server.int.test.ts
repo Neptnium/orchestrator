@@ -39,6 +39,7 @@ import { EnvironmentService } from '../src/environment/environment.service.js';
 import { GitLabConnections } from '../src/gitlab/gitlab-connections.service.js';
 import { FORWARDED_BY_HEADER } from '../src/instances/forwarding.js';
 import { ServerInstances } from '../src/instances/server-instances.service.js';
+import { OrganizationPoliciesService } from '../src/organizations/organization-policies.service.js';
 import { RunnerGateway } from '../src/runner-gateway/runner-gateway.js';
 import { ProjectSandboxImages } from '../src/sandbox/project-sandbox-images.service.js';
 import { RepositoryBuildContext } from '../src/sandbox/repository-build-context.js';
@@ -708,6 +709,7 @@ describe('two servers', () => {
     const environments = new EnvironmentService(
       b.app.get<Db>(DATABASE),
       config,
+      b.app.get(OrganizationPoliciesService),
       b.app.get<EventBus>(EVENT_BUS),
       new JsonLogger('error'),
     );

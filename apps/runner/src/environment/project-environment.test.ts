@@ -1,13 +1,38 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_RUNNER_ENVIRONMENT_ATTEMPTS, RUNNER_ENVIRONMENT_TIMEOUT_MS } from '@app/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
-import { fetchProjectEnvironment } from './project-environment.js';
+import { fetchProjectEnvironment, ProjectEnvironmentPolicyRefusal } from './project-environment.js';
 
 const endpoint = { serverUrl: 'http://example.test', runnerToken: 'test-token' };
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it('propagates a policy refusal for this request without retrying', async () => {
+  const message = 'MCP server docs is outside the organization policy allowlist.';
+  const get = vi.fn<typeof fetch>((_url, init) => {
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
+    const { requestId } = JSON.parse(init.body) as { requestId: string };
+    return Promise.resolve(
+      Response.json(
+        {
+          requestId,
+          statusCode: 403,
+          error: 'Forbidden',
+          code: 'policy_violation',
+          message,
+        },
+        { status: 403 },
+      ),
+    );
+  });
+  vi.stubGlobal('fetch', get);
+  await expect(
+    fetchProjectEnvironment(endpoint, randomUUID(), new AbortController().signal, true),
+  ).rejects.toThrow(new ProjectEnvironmentPolicyRefusal(message));
+  expect(get).toHaveBeenCalledOnce();
 });
 
 it('uses the protocol deadline on every try, including during body reads', async () => {

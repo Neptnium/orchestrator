@@ -45,8 +45,13 @@ export function sessionQuery(sessionId: string) {
 /**
  * Query of the available agent drivers and their model catalogs.
  *
- * @returns Query options for `GET /api/drivers`.
+ * @param projectId - Project scope, when one is selected.
+ * @returns Query options for the scoped driver catalog.
  */
-export function driversQuery() {
-  return queryOptions({ queryKey: sessionKeys.drivers, queryFn: fetchDrivers, staleTime: 60_000 });
+export function driversQuery(projectId?: string | null) {
+  return queryOptions({
+    queryKey: projectId == null ? sessionKeys.drivers : [...sessionKeys.drivers, projectId],
+    queryFn: () => fetchDrivers(projectId),
+    staleTime: 60_000,
+  });
 }

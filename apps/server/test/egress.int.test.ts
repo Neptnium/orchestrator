@@ -4,7 +4,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EGRESS_DECISION_PATH, type EgressDecision } from '@app/protocol';
+import { EGRESS_DECISION_PATH, type EgressDecision, type Me } from '@app/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DATABASE, type Db } from '../src/db/database.js';
 import { EgressService, type ResolveAddresses } from '../src/egress/egress.service.js';
@@ -169,6 +169,28 @@ describe('the decision route', () => {
     });
     expect((await decide(address, 'tools.example.test', 8443)).allow).toBe(true);
     expect((await decide(address, 'tools.example.test', 443)).allow).toBe(false);
+  });
+
+  it('removes project additions from existing sandboxes when policy narrows', async () => {
+    const project = await createProject(test.api);
+    const account = await test.api.json<Me>('GET', '/api/auth/me');
+    const policyPath = `/api/organizations/${account.currentOrganization?.id ?? ''}/policies`;
+    await test.api.json('PATCH', `/api/projects/${project.id}`, {
+      settings: { egress: { allowedHosts: ['extra.example'] } },
+    });
+    const { session, address } = await restrictedSession({ projectId: project.id });
+    await attach(test, session);
+    expect((await decide(address, 'extra.example')).allow).toBe(true);
+    try {
+      await test.api.json('PUT', policyPath, {
+        requireRestrictedEgress: true,
+        allowedExtraHosts: [],
+      });
+      expect((await decide(address, 'extra.example')).allow).toBe(false);
+      expect((await decide(address, 'allowed.example')).allow).toBe(true);
+    } finally {
+      await test.api.json('PUT', policyPath, {});
+    }
   });
 
   it('refuses an address that is no running restricted sandbox, and an invalid host', async () => {

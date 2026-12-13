@@ -1,0 +1,188 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  OrganizationPolicySchema,
+  ProjectSettingsSchema,
+  type Me,
+  type OrganizationPolicy,
+  type PolicyLayers,
+  type PolicySettings,
+} from '@app/protocol';
+import { sql } from 'kysely';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DATABASE, type Db, type DbOrTx } from '../db/database.js';
+import { organizationActor, organizationError, requireAction } from './organization-access.js';
+import { lockOrganization } from './organizations.service.js';
+import { projectPolicyViolations } from './policy-checks.js';
+
+// Keep long-running provisioning transactions outside the organization row's
+// governance lock. Readers acquire the instance scope before the organization.
+async function lockPolicyScope(db: DbOrTx, organizationId: string | null, shared: boolean) {
+  const scope =
+    organizationId === null ? 'instance' : `organization.${organizationId.toLowerCase()}`;
+  const key = `orch.policies.${scope}`;
+  if (shared) {
+    await sql`select pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`.execute(db);
+  } else {
+    await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(db);
+  }
+}
+
+/** The Postgres policy store shared by every settings and session entry point. */
+@Injectable()
+export class OrganizationPoliciesService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  /**
+   * Reads current policies, with optional locks held until the enforcing transaction commits.
+   * @param db - Connection or transaction.
+   * @param organizationId - Project organization, or null for only the instance defaults.
+   * @param lock - True to serialize validation with policy changes inside a transaction.
+   * @returns Policies in enforcement order.
+   */
+  async layers(db: DbOrTx, organizationId: string | null, lock = false): Promise<PolicyLayers> {
+    if (lock) {
+      await lockPolicyScope(db, null, true);
+      if (organizationId !== null) await lockPolicyScope(db, organizationId, true);
+    }
+    const instance = await db
+      .selectFrom('instance_policy_defaults')
+      .select('policy')
+      .executeTakeFirstOrThrow();
+    const layers: PolicyLayers = [
+      { scope: 'instance', policy: OrganizationPolicySchema.parse(instance.policy) },
+    ];
+    if (organizationId !== null) {
+      const row = await db
+        .selectFrom('organizations')
+        .select('policy')
+        .where('id', '=', organizationId)
+        .executeTakeFirst();
+      if (row === undefined) throw organizationError('not_found');
+      layers.push({ scope: 'organization', policy: OrganizationPolicySchema.parse(row.policy) });
+    }
+    return layers;
+  }
+
+  /**
+   * Replaces the stored policy under the same authorization used at the route.
+   * @param user - Authenticated editor.
+   * @param organizationId - Organization to change, or null for instance defaults.
+   * @param policy - Full replacement.
+   * @returns The current policy and affected projects.
+   */
+  async replace(
+    user: Me,
+    organizationId: string | null,
+    policy: OrganizationPolicy,
+  ): Promise<PolicySettings> {
+    await this.db.transaction().execute(async (tx) => {
+      if (organizationId === null) {
+        requireAction(
+          { instanceAdmin: user.admin === true, role: null },
+          'instance.policies.manage',
+        );
+        await lockPolicyScope(tx, null, false);
+        await tx
+          .updateTable('instance_policy_defaults')
+          .set({ policy: JSON.stringify(policy) })
+          .execute();
+      } else {
+        await lockPolicyScope(tx, organizationId, false);
+        await lockOrganization(tx, organizationId);
+        requireAction(
+          await organizationActor(tx, organizationId, user),
+          'organization.policies.manage',
+        );
+        await tx
+          .updateTable('organizations')
+          .set({ policy: JSON.stringify(policy) })
+          .where('id', '=', organizationId)
+          .execute();
+      }
+    });
+    return this.settings(organizationId);
+  }
+
+  /**
+   * Reports incompatible projects from a consistent database snapshot.
+   * @param organizationId - Organization to inspect, or null for all projects.
+   * @returns Saved policy, inherited defaults and settings violations.
+   */
+  async settings(organizationId: string | null): Promise<PolicySettings> {
+    return this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (tx) => {
+        const layers = await this.layers(tx, organizationId);
+        const defaults = layers[0]?.policy ?? {};
+        const query = tx
+          .selectFrom('projects')
+          .select(['id', 'name', 'settings', 'organization_id'])
+          .orderBy('name')
+          .orderBy('id');
+        const projects = await (
+          organizationId === null ? query : query.where('organization_id', '=', organizationId)
+        ).execute();
+        const organizationPolicies =
+          organizationId === null
+            ? await tx.selectFrom('organizations').select(['id', 'policy']).execute()
+            : [];
+        const byOrganization = new Map(
+          organizationPolicies.map(({ id, policy }) => [
+            id,
+            OrganizationPolicySchema.parse(policy),
+          ]),
+        );
+        const affectedProjects = projects.flatMap(({ id, name, settings, organization_id }) => {
+          const organization = byOrganization.get(organization_id);
+          const applicable: PolicyLayers =
+            organization === undefined
+              ? layers
+              : [...layers, { scope: 'organization', policy: organization }];
+          const violations = projectPolicyViolations(
+            applicable,
+            ProjectSettingsSchema.parse(settings),
+            this.config,
+          );
+          return violations.length === 0 ? [] : [{ id, name, violations }];
+        });
+        return {
+          policy: layers.at(-1)?.policy ?? {},
+          instanceDefaults: organizationId === null ? {} : defaults,
+          affectedProjects,
+        };
+      });
+  }
+
+  /**
+   * Loads the project constraints for the sandbox's session, including its frozen agent choice.
+   * @param db - Connection or transaction.
+   * @param sandboxId - Sandbox awaiting provisioning.
+   * @param lock - Whether policy changes should wait for this transaction.
+   * @returns Inputs for the provision-time checks and resource resolution.
+   */
+  async forSandbox(db: DbOrTx, sandboxId: string, lock = false) {
+    const session = await db
+      .selectFrom('sessions')
+      .leftJoin('projects', 'projects.id', 'sessions.project_id')
+      .select([
+        'projects.organization_id',
+        'projects.settings',
+        'sessions.driver',
+        'sessions.model',
+        'sessions.approval_mode',
+      ])
+      .where('sessions.sandbox_id', '=', sandboxId)
+      .orderBy('sessions.created_at')
+      .limit(1)
+      .executeTakeFirst();
+    return {
+      layers: await this.layers(db, session?.organization_id ?? null, lock),
+      settings: session?.settings == null ? null : ProjectSettingsSchema.parse(session.settings),
+      session,
+    };
+  }
+}

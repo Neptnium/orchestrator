@@ -49,6 +49,7 @@ import { DriverUnavailableError } from '../drivers/agent-process.js';
 import { fetchAgentCredential } from '../environment/agent-credential.js';
 import {
   fetchProjectEnvironment,
+  ProjectEnvironmentPolicyRefusal,
   type ProjectEnvironment,
   type EnvironmentEndpoint,
 } from '../environment/project-environment.js';
@@ -661,7 +662,7 @@ export class SessionRuntime {
     const signal = this.attachAbort.signal;
     if (this.stopped()) return;
     const endpoint = this.deps.environmentEndpoint;
-    this.projectEnvironment =
+    const environment =
       endpoint === undefined
         ? { variables: {}, mcpServers: [] }
         : await fetchProjectEnvironment(
@@ -669,10 +670,18 @@ export class SessionRuntime {
             this.sessionId,
             signal,
             state.session.scripts === undefined,
-          );
+          ).catch((error: unknown) => {
+            if (error instanceof ProjectEnvironmentPolicyRefusal) return error;
+            throw error;
+          });
+    this.projectEnvironment =
+      environment instanceof ProjectEnvironmentPolicyRefusal ? null : environment;
     if (this.stopped()) return;
     if (this.projectEnvironment === null) {
-      this.agentFailure = 'Could not fetch the project environment';
+      this.agentFailure =
+        environment instanceof ProjectEnvironmentPolicyRefusal
+          ? secrets.redact(environment.message)
+          : 'Could not fetch the project environment';
       await this.emit({
         type: 'agent.error',
         payload: {
