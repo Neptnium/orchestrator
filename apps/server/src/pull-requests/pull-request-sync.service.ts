@@ -19,16 +19,19 @@ import { secrets } from '../common/secrets.js';
 import { DATABASE, type Db, type Tx } from '../db/database.js';
 import type { SessionRow } from '../db/schema.js';
 import {
-  GIT_HOST_PROVIDER,
   GitHostError,
   type GitHostErrorKind,
-  type GitHostProvider,
   type RepositoryRef,
 } from '../git-host/git-host-provider.js';
 import { type JobPayloads, JobsService } from '../jobs/jobs.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { ReviewsService } from '../reviews/reviews.service.js';
 import { CommandsService } from '../sessions/commands.service.js';
+import {
+  rankRecords,
+  SourceControlRegistry,
+  type SourceControlServing,
+} from '../source-control/source-control-registry.js';
 import {
   actionId,
   AUTO_FIX_EVENT_TYPES,
@@ -190,6 +193,8 @@ type HostRead =
   | {
       /** A pull request, read in full. */
       kind: 'found';
+      /** Provider of the connection it was read with, for example `github`. */
+      host: string;
       /** The repository used to read the pull request. */
       repository: RepositoryRef;
       /** True when this reading found the pull request on the session's branch. */
@@ -263,7 +268,12 @@ interface SyncOutcome {
  * makes its pull request due, so a toggle that was just switched on acts
  * within seconds, also on a pull request that is no longer read.
  *
- * Without a git host nothing here runs: no job, no timer, no subscription.
+ * A dispatcher pass does nothing while no source control connection
+ * exists (no `ORCH_GITHUB_*` App and none from the settings). Each sync
+ * reads through the connection that serves the session's repository now
+ * (`SourceControlRegistry.useRepository`); a repository no connection
+ * serves is recorded `not_configured`, and is due again as soon as a
+ * connection is created or checked after that.
  */
 @Injectable()
 export class PullRequestSyncService {
@@ -288,7 +298,7 @@ export class PullRequestSyncService {
 
   constructor(
     @Inject(DATABASE) private readonly db: Db,
-    @Inject(GIT_HOST_PROVIDER) private readonly provider: GitHostProvider,
+    @Inject(SourceControlRegistry) private readonly registry: SourceControlRegistry,
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(CommandsService) private readonly commands: CommandsService,
@@ -301,14 +311,18 @@ export class PullRequestSyncService {
   }
 
   /**
-   * Registers the job handler and starts the dispatcher. Does nothing when
-   * no git host is configured.
+   * Registers the job handler and starts the dispatcher. Connections can be
+   * added at any time, so it always starts; its passes do nothing while
+   * there is none.
    */
   async start(): Promise<void> {
-    if (!this.provider.configured) {
-      this.logger.info('pull request sync is off: no git host is configured');
-      return;
-    }
+    // The environment's App may have changed with this start: what no
+    // connection served before is read once more.
+    await sql`
+      update pull_requests
+      set next_sync_at = now()
+      where sync_error_kind = 'unsupported' and repo_owner is not null and next_sync_at is null
+    `.execute(this.db);
     await this.jobs.work('pull_request.sync', (data, job) => this.sync(data, job));
     this.subscriptions.push(
       this.bus.subscribe('session.events', ({ sessionId }) => {
@@ -350,10 +364,11 @@ export class PullRequestSyncService {
    * @returns When the pass is done; a failure is logged, never thrown.
    */
   tick(): Promise<void> {
-    if (!this.provider.configured) return Promise.resolve();
     this.ticksWaiting += 1;
     const run = this.ticks.then(async () => {
       try {
+        if (!(await this.registry.hasConnections())) return;
+        await this.wakeUnconfigured();
         await this.follow();
         await this.noticeToggles();
         await this.projectInFlight();
@@ -386,13 +401,17 @@ export class PullRequestSyncService {
       .orderBy('s.created_at')
       .limit(SEED_BATCH)
       .execute();
+    const connections = sessions.length === 0 ? [] : await this.registry.connections();
     for (const session of sessions) {
-      const repository = session.repo_url === null ? null : repositoryOf(session.repo_url);
+      const serving =
+        session.repo_url === null ? undefined : rankRecords(session.repo_url, connections)[0];
+      const repository =
+        serving?.repository ?? (session.repo_url === null ? null : repositoryOf(session.repo_url));
       await this.db
         .insertInto('pull_requests')
         .values({
           session_id: session.id,
-          host: this.provider.name,
+          host: serving?.record.provider ?? 'github',
           repo_owner: repository?.owner ?? null,
           repo_name: repository?.name ?? null,
           // A URL that names no repository of a git host is never read.
@@ -403,6 +422,26 @@ export class PullRequestSyncService {
         .onConflict((conflict) => conflict.doNothing())
         .execute();
     }
+  }
+
+  /**
+   * Makes due the rows no connection served at their last read
+   * (`unsupported`), when a connection was created or changed since: it may
+   * serve them now. A read that finds the repository elsewhere again costs
+   * one request.
+   */
+  private async wakeUnconfigured(): Promise<void> {
+    await sql`
+      update pull_requests pr
+      set next_sync_at = greatest(now(), coalesce(pr.not_before, now()))
+      where pr.sync_error_kind = 'unsupported'
+        and pr.repo_owner is not null
+        and pr.next_sync_at is null
+        and exists (
+          select 1 from source_control_connections c
+          where c.removed_at is null and c.updated_at > pr.sync_error_at
+        )
+    `.execute(this.db);
   }
 
   /**
@@ -523,102 +562,158 @@ export class PullRequestSyncService {
    * @returns What was found; a failure of the git host is a result, not an exception.
    */
   private async readHost(target: SyncTarget, signal: AbortSignal): Promise<HostRead> {
+    try {
+      return await this.registry.useRepository(target.session.repo_url ?? '', (serving) =>
+        this.readWith(serving, target, signal),
+      );
+    } catch (error) {
+      if (!(error instanceof GitHostError)) throw error;
+      // No connection on the repository's host (or none that follows change
+      // requests): not read, as a repository on another host always was.
+      if (error.kind === 'not_configured') return { kind: 'unsupported' };
+      return { kind: 'error', error: error.kind, message: error.message, retryAt: error.retryAt };
+    }
+  }
+
+  /**
+   * Reads the pull request of a session through one connection.
+   *
+   * @remarks
+   * Only what the connection declares is asked: without `checks` the checks
+   * read as none, without `reviews` there are no host reviews.
+   *
+   * @param serving - The connection that serves the repository.
+   * @param target - The session and its row.
+   * @param signal - Aborts the reads when the job's attempt ends.
+   * @returns What was found.
+   * @throws GitHostError as the connection answered; `not_configured` when it
+   *   does not follow change requests.
+   */
+  private async readWith(
+    serving: SourceControlServing,
+    target: SyncTarget,
+    signal: AbortSignal,
+  ): Promise<HostRead> {
     const { session, row } = target;
+    const { provider } = serving;
+    const changeRequests = provider.changeRequests;
+    if (changeRequests === null) {
+      throw new GitHostError(
+        'not_configured',
+        'The source control connection of this repository does not follow change requests',
+      );
+    }
     const repoUrl = session.repo_url ?? '';
     const branch = session.branch ?? '';
     let repository: RepositoryRef = { owner: row.repo_owner ?? '', name: row.repo_name ?? '' };
     let checked: RepositoryRef | null = null;
-    try {
-      if (row.repository_checked_at === null) {
-        const found = await this.provider.getRepository(repository, { signal });
-        if (!onSameHost(repoUrl, found.url) && !onSameHost(repoUrl, found.cloneUrl)) {
-          return { kind: 'unsupported' };
-        }
-        checked = { owner: found.owner, name: found.name };
-        repository = checked;
+    if (row.repository_checked_at === null) {
+      const found = await provider.repositories.getRepository(repository, { signal });
+      if (!onSameHost(repoUrl, found.url) && !onSameHost(repoUrl, found.cloneUrl)) {
+        return { kind: 'unsupported' };
       }
-      let number = row.number;
-      let discovered = false;
-      // Also when the linked one is closed or merged: the worker may have gone
-      // on, on the same branch, and a new pull request replaces it.
-      if (number === null || row.host_state !== 'open') {
-        const open = await this.provider.findPullRequestsByHead(
-          repository,
-          { branch, state: 'open' },
-          { signal },
-        );
-        // Newest first: the one opened last is the one being worked on.
-        const latest = open[0];
-        if (latest !== undefined && latest.number !== number) {
-          number = latest.number;
-          discovered = true;
-        }
-      }
-      if (number === null) return { kind: 'none', repository: checked };
-
-      const validators: HostSnapshot['validators'] = {};
-      const reading = (part: PullRequestPart) => ({
-        signal,
-        onValidator: (validator: string | null): void => {
-          validators[part] = validator;
-        },
-      });
-      // A permission the server's identity lacks only hides that part: the
-      // host refuses the call (`forbidden`), or the token for it (`validation`
-      // on the token request, which the client's message names).
-      const optional = async <T>(
-        part: PullRequestPart,
-        read: () => Promise<T>,
-      ): Promise<T | null> => {
-        const key = `${repository.owner}/${repository.name} ${part}`.toLowerCase();
-        if ((this.unreadable.get(key) ?? 0) > Date.now()) {
-          validators[part] = UNREADABLE;
-          return null;
-        }
-        try {
-          const value = await read();
-          this.unreadable.delete(key);
-          return value;
-        } catch (error) {
-          if (!(error instanceof GitHostError) || !isPermissionRefusal(error)) throw error;
-          this.unreadable.set(key, Date.now() + UNREADABLE_PART_RETRY_MS);
-          this.logger.warn('a part of the pull request cannot be read; left out', {
-            sessionId: session.id,
-            part,
-            kind: error.kind,
-            message: error.message,
-          });
-          validators[part] = UNREADABLE;
-          return null;
-        }
-      };
-      const pull = await this.provider.getPullRequest(repository, number, reading('pullRequest'));
-      const commits = await this.provider.listPullRequestCommits(
-        repository,
-        number,
-        reading('commits'),
-      );
-      const checkRuns = await optional('checkRuns', () =>
-        this.provider.listCheckRuns(repository, pull.head.sha, reading('checkRuns')),
-      );
-      const status = await optional('statuses', () =>
-        this.provider.getCombinedStatus(repository, pull.head.sha, reading('statuses')),
-      );
-      const reviews = await this.provider.listReviews(repository, number, reading('reviews'));
-      const comments =
-        pull.state === 'open' && automationOf(session).fixReviewComments
-          ? await this.provider.listReviewComments(repository, number, reading('comments'))
-          : null;
-      return {
-        kind: 'found',
-        repository,
-        discovered,
-        snapshot: { pull, commits, checkRuns, status, reviews, comments, validators },
-      };
-    } catch (error) {
-      if (!(error instanceof GitHostError)) throw error;
-      return { kind: 'error', error: error.kind, message: error.message, retryAt: error.retryAt };
+      checked = { owner: found.owner, name: found.name };
+      repository = checked;
     }
+    let number = row.number;
+    let discovered = false;
+    // Also when the linked one is closed or merged: the worker may have gone
+    // on, on the same branch, and a new pull request replaces it.
+    if (number === null || row.host_state !== 'open') {
+      const open = await changeRequests.findPullRequestsByHead(
+        repository,
+        { branch, state: 'open' },
+        { signal },
+      );
+      // Newest first: the one opened last is the one being worked on.
+      const latest = open[0];
+      if (latest !== undefined && latest.number !== number) {
+        number = latest.number;
+        discovered = true;
+      }
+    }
+    if (number === null) return { kind: 'none', repository: checked };
+
+    const validators: HostSnapshot['validators'] = {};
+    const reading = (part: PullRequestPart) => ({
+      signal,
+      onValidator: (validator: string | null): void => {
+        validators[part] = validator;
+      },
+    });
+    // A permission the server's identity lacks only hides that part: the
+    // host refuses the call (`forbidden`), or the token for it (`validation`
+    // on the token request, which the client's message names).
+    const optional = async <T>(
+      part: PullRequestPart,
+      read: () => Promise<T>,
+    ): Promise<T | null> => {
+      const key =
+        `${provider.connectionId} ${repository.owner}/${repository.name} ${part}`.toLowerCase();
+      if ((this.unreadable.get(key) ?? 0) > Date.now()) {
+        validators[part] = UNREADABLE;
+        return null;
+      }
+      try {
+        const value = await read();
+        this.unreadable.delete(key);
+        return value;
+      } catch (error) {
+        if (!(error instanceof GitHostError) || !isPermissionRefusal(error)) throw error;
+        this.unreadable.set(key, Date.now() + UNREADABLE_PART_RETRY_MS);
+        this.logger.warn('a part of the pull request cannot be read; left out', {
+          sessionId: session.id,
+          part,
+          kind: error.kind,
+          message: error.message,
+        });
+        validators[part] = UNREADABLE;
+        return null;
+      }
+    };
+    const pull = await changeRequests.getPullRequest(repository, number, reading('pullRequest'));
+    const commits = await changeRequests.listPullRequestCommits(
+      repository,
+      number,
+      reading('commits'),
+    );
+    // The checks of exactly the pull request just read (its `checksSource`).
+    const checks =
+      provider.checks === null
+        ? { checkRuns: null, status: null }
+        : await provider.checks.listPullRequestChecks(repository, pull, {
+            signal,
+            onCheckRunsValidator: (validator) => {
+              validators.checkRuns = validator;
+            },
+            onStatusValidator: (validator) => {
+              validators.statuses = validator;
+            },
+            readPart: (part, read) => optional(part, read),
+          });
+    const reviews =
+      provider.reviews === null
+        ? []
+        : await provider.reviews.listReviews(repository, number, reading('reviews'));
+    const comments =
+      provider.reviews !== null && pull.state === 'open' && automationOf(session).fixReviewComments
+        ? await provider.reviews.listReviewComments(repository, number, reading('comments'))
+        : null;
+    return {
+      kind: 'found',
+      host: provider.provider,
+      repository,
+      discovered,
+      snapshot: {
+        pull,
+        commits,
+        checkRuns: checks.checkRuns,
+        status: checks.status,
+        reviews,
+        comments,
+        validators,
+      },
+    };
   }
 
   /**
@@ -947,18 +1042,9 @@ export class PullRequestSyncService {
         const notification = await this.notifications.raise(
           {
             sessionId: session.id,
-            dedupeKey: checksFailedNotificationKey(
-              this.provider.name,
-              snapshot.pull.id,
-              copy.head_sha,
-            ),
+            dedupeKey: checksFailedNotificationKey(read.host, snapshot.pull.id, copy.head_sha),
             formerDedupeKeys: [
-              pullRequestNotificationKey(
-                this.provider.name,
-                read.repository,
-                number,
-                copy.head_sha,
-              ),
+              pullRequestNotificationKey(read.host, read.repository, number, copy.head_sha),
             ],
             subject: { type: 'ci_failed', pullRequestNumber: number, fixing },
             ...(copy.url === null ? {} : { pullRequest: { number, url: copy.url } }),

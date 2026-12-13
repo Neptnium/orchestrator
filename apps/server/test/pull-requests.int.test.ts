@@ -388,6 +388,8 @@ beforeAll(async () => {
     ORCH_GITHUB_APP_ID: fake.appId,
     ORCH_GITHUB_APP_PRIVATE_KEY: fake.privateKeyPem.trim().replaceAll('\n', '\\n'),
     ORCH_GITHUB_API_URL: fake.url,
+    // The host of the repositories: only a connection on it serves them.
+    ORCH_GITHUB_HOST: 'github.example',
     ORCH_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
     ORCH_PUSH_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
   });
@@ -622,6 +624,7 @@ describe('discovery and the stored copy', () => {
           .execute();
         return stack.pullRequests.link(tx, {
           sessionId: worker.id,
+          host: 'github',
           repository: { owner: 'acme', name: 'widgets' },
           origin: 'user',
           pull: opened,

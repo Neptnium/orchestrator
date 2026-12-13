@@ -29,6 +29,38 @@ export interface SourceControlServing {
   coverage: SourceControlCoverage;
 }
 
+/** A connection that may serve a repository, before its client is built. */
+export interface SourceControlRecordMatch {
+  /** The connection. */
+  record: SourceControlConnectionRecord;
+  /** The repository, as the connection's provider names it. */
+  repository: SourceControlRepository;
+  /** How well the connection is known to reach it. */
+  coverage: SourceControlCoverage;
+}
+
+/**
+ * Orders connections for a repository URL, best first, without building
+ * their clients (`rankSourceControlConnections`).
+ *
+ * @param repoUrl - Repository URL of a project or session.
+ * @param records - Connections, from {@link SourceControlRegistry.connections}.
+ * @returns The connections of the URL's host, best first.
+ */
+export function rankRecords(
+  repoUrl: string,
+  records: readonly SourceControlConnectionRecord[],
+): SourceControlRecordMatch[] {
+  return rankSourceControlConnections(
+    repoUrl,
+    records.map((record) => ({ ...candidateOf(record), record })),
+  ).map((match) => ({
+    record: match.connection.record,
+    repository: match.repository,
+    coverage: match.coverage,
+  }));
+}
+
 /** Message of the error a repository without a connection gets. */
 const NOT_CONFIGURED_MESSAGE = 'No source control connection serves this repository';
 
@@ -147,15 +179,10 @@ export class SourceControlRegistry {
    *   (`not_configured`).
    */
   async forRepository(repoUrl: string): Promise<SourceControlServing[]> {
-    const records = await this.connections();
-    const ranked = rankSourceControlConnections(
-      repoUrl,
-      records.map((record) => ({ ...candidateOf(record), record })),
-    );
     const servings: SourceControlServing[] = [];
-    for (const match of ranked) {
+    for (const match of rankRecords(repoUrl, await this.connections())) {
       servings.push({
-        provider: await this.provider(match.connection.record),
+        provider: await this.provider(match.record),
         repository: match.repository,
         coverage: match.coverage,
       });

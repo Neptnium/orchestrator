@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import {
+  ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
   type EventBody,
   EventsPageSchema,
   GIT_CREDENTIAL_FRESH_INTERVAL_MS,
@@ -749,10 +750,12 @@ describe('git credentials on a server with a GitHub App', () => {
     expect((rows[0]?.completed_at as Date).getTime()).toBeGreaterThan(before - 5000);
     expect((rows[0]?.token_expires_at as Date).toISOString()).toBe(issued.expiresAt);
     expect(rows[1]).toMatchObject({ operation: 'push', access: 'write', fresh: true });
-    // The record has no place for a token.
+    // The record has no place for a token: the provider_* columns hold the
+    // provider's own id, kind, project and expiry of a token it can revoke.
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
       'access',
       'completed_at',
+      'connection_id',
       'created_at',
       'error_code',
       'fresh',
@@ -762,12 +765,20 @@ describe('git credentials on a server with a GitHub App', () => {
       'outcome',
       'owner_id',
       'project_id',
+      'provider_expires_at',
+      'provider_project_id',
+      'provider_token_id',
+      'provider_token_kind',
       'repository',
       'request_id',
+      'revocation_settled_at',
       'sandbox_id',
       'session_id',
       'token_expires_at',
     ]);
+    // Issued by the environment's App.
+    expect(rows[0]?.connection_id).toBe(ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID);
+    expect(rows[0]?.provider_token_id).toBeNull();
   });
 
   it('redacts an issued token from the events its sandbox sends', async () => {
@@ -1018,6 +1029,72 @@ describe('git credentials on a server with a GitHub App', () => {
 
   // After every test that needs a credential: a rate limit of the host holds
   // back every later request of the App until it ends, as the client intends.
+  it('answers a refused push with read access, remembers the refusal and shows it', async () => {
+    // An installation that may read the content of its repositories, not write it.
+    fake.addInstallation({
+      account: 'readers',
+      permissions: { metadata: 'read', contents: 'read', pull_requests: 'write' },
+    });
+    const tool = fake.addRepository({ owner: 'readers', name: 'tool' });
+    const toolUrl = 'https://github.example/readers/tool';
+    const readers = await api.json<Project>('POST', '/api/projects', {
+      name: 'Tool',
+      repoUrl: toolUrl,
+      defaultBranch: 'main',
+    });
+    expect(readers.sourceControl).toMatchObject({
+      connectionId: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+      provider: 'github',
+      vcs: 'git',
+    });
+    expect(readers.sourceControl?.capabilities).toContain('repository_push');
+    const from = await attached({ name: 'push to a reader', projectId: readers.id });
+
+    const first = await credential(from, { repoUrl: toolUrl });
+    expect(first.status).toBe(200);
+    expect(fake.tokens.find((token) => token.token === first.body.token)).toMatchObject({
+      repositoryIds: [tool.id],
+      permissions: { contents: 'read', metadata: 'read' },
+    });
+    const refusals = await query(
+      database.url,
+      'select connection_id, repository, reason from source_control_push_refusals',
+      [],
+    );
+    expect(refusals).toEqual([
+      {
+        connection_id: ENVIRONMENT_SOURCE_CONTROL_CONNECTION_ID,
+        repository: 'readers/tool',
+        reason: 'forbidden',
+      },
+    ]);
+
+    // While the refusal holds, a push request gets read access without
+    // asking GitHub for write access first.
+    const lookups = fake.requestsTo('GET', /^\/repos\/readers\/tool\/installation$/).length;
+    const second = await credential(from, { repoUrl: toolUrl });
+    expect(second.status).toBe(200);
+    expect(fake.tokens.find((token) => token.token === second.body.token)?.permissions).toEqual({
+      contents: 'read',
+      metadata: 'read',
+    });
+    expect(fake.requestsTo('GET', /^\/repos\/readers\/tool\/installation$/)).toHaveLength(
+      lookups + 1,
+    );
+    const rows = await issuances(from.session.id);
+    expect(rows.map((row) => [row.operation, row.access, row.outcome])).toEqual([
+      ['push', 'read', 'issued'],
+      ['push', 'read', 'issued'],
+    ]);
+
+    // The project says its workers cannot push, and why.
+    const shown = await api.json<Project>('GET', `/api/projects/${readers.id}`);
+    expect(shown.sourceControl?.capabilities).not.toContain('repository_push');
+    expect(shown.sourceControl?.limitations).toContainEqual(
+      expect.objectContaining({ capability: 'repository_push', reason: 'push_refused' }),
+    );
+  });
+
   it('answers the failures of the git host with their codes, and records them', async () => {
     const from = await worker('host failures');
     const cases: [Parameters<FakeGitHub['failNext']>[0], number, string][] = [

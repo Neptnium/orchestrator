@@ -35,6 +35,7 @@ import { RunnerGateway } from './runner-gateway/runner-gateway.js';
 import type { SandboxProvider } from './sandbox/sandbox-provider.js';
 import { SandboxesService } from './sandboxes/sandboxes.service.js';
 import { SourceControlSecrets } from './source-control/source-control-secrets.js';
+import { SourceControlService } from './source-control/source-control.service.js';
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -136,6 +137,7 @@ export async function startServer(
   await app.get(PullRequestsService).start();
   const pullRequests = app.get(PullRequestSyncService);
   await pullRequests.start();
+  await app.get(SourceControlService).start();
 
   const server = app.getHttpServer() as Server;
   server.requestTimeout = ARTIFACT_UPLOAD_TIMEOUT_MS;

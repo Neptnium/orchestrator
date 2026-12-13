@@ -244,8 +244,8 @@ export class SessionStreamService {
     const heartbeat = setInterval(() => void pump(true), HEARTBEAT_MS);
     const safety = setInterval(() => {
       state.reviewsPending = true;
-      // Also recovers a lost pull request signal, on servers that have pull requests.
-      if (this.pullRequests.configured) state.pullRequestPending = true;
+      // Also recovers a lost pull request signal: connections come and go at runtime.
+      state.pullRequestPending = true;
       requestReplay();
     }, SAFETY_POLL_MS);
     let authPending = false;

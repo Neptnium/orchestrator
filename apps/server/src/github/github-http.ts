@@ -81,6 +81,16 @@ export interface GitHubAuth {
   rateLimitKey: string;
 }
 
+/**
+ * The credential of a call GitHub answers without authentication (the
+ * conversion of an App manifest's code): no `Authorization` header.
+ */
+export const GITHUB_ANONYMOUS_AUTH: GitHubAuth = {
+  token: '',
+  scope: 'anonymous',
+  rateLimitKey: 'anonymous',
+};
+
 /** One REST call. */
 export interface GitHubRequest {
   /** HTTP method. */
@@ -452,7 +462,7 @@ export class GitHubHttp {
       cacheKey === null || request.conditional === false ? undefined : this.cache.get(cacheKey);
     const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
-      authorization: `Bearer ${request.auth.token}`,
+      ...(request.auth.token === '' ? {} : { authorization: `Bearer ${request.auth.token}` }),
       'user-agent': this.userAgent,
       'x-github-api-version': GITHUB_API_VERSION,
     };

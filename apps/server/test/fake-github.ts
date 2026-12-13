@@ -19,6 +19,12 @@
  *
  * The key pair is generated when the first fake starts. No key is ever
  * committed.
+ *
+ * Several Apps: the one of `appId` exists from the start; the manifest flow
+ * creates others (`createManifestCode`, then the server's
+ * `POST /app-manifests/{code}/conversions`), each with a key pair of its
+ * own, and `addApp` scripts one directly. An installation belongs to one
+ * App: an App's JWT only sees and tokens only its own installations.
  */
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes, verify } from 'node:crypto';
 import {
@@ -36,8 +42,16 @@ export type FakePermissions = Record<string, FakeLevel>;
 
 export interface FakeInstallation {
   id: number;
+  /** The App installed. */
+  appId: string;
   /** Login of the account the App is installed on. */
   account: string;
+  /** `Organization` or `User`, as GitHub spells it. */
+  accountType: 'Organization' | 'User';
+  /** `all` repositories of the account, or the `selected` ones (`repositoryIds`). */
+  repositorySelection: 'all' | 'selected';
+  /** True while suspended. */
+  suspended: boolean;
   /** Permissions granted to the App on this installation. */
   permissions: FakePermissions;
   repositoryIds: Set<number>;
@@ -224,6 +238,37 @@ export interface FakeAppKeys {
   publicKey: KeyObject;
 }
 
+/** A GitHub App the fake knows. */
+export interface FakeApp {
+  id: string;
+  slug: string;
+  name: string;
+  /** Login of the account that owns it. */
+  owner: string;
+  privateKeyPem: string;
+  publicKey: KeyObject;
+  clientId: string;
+  clientSecret: string;
+  /** Null when it was created without an active webhook. */
+  webhookSecret: string | null;
+  /** The manifest it was created from; null for one scripted with `addApp`. */
+  manifest: Record<string, unknown> | null;
+  /** False once deleted on GitHub: its JWTs are refused. */
+  active: boolean;
+}
+
+/** A code GitHub handed out after a manifest was submitted (`createManifestCode`). */
+interface FakeManifestCode {
+  manifest: Record<string, unknown>;
+  owner: string;
+  /** Milliseconds since the epoch, on the fake's clock. */
+  createdAt: number;
+  used: boolean;
+}
+
+/** How long a manifest code may be converted, as on GitHub. */
+const MANIFEST_CODE_TTL_MS = 60 * 60 * 1000;
+
 let sharedKeys: FakeAppKeys | null = null;
 
 /** Generates an RSA key pair like the one GitHub gives an App (PKCS#1 PEM). */
@@ -244,7 +289,7 @@ const DEFAULT_INSTALLATION_PERMISSIONS: FakePermissions = {
 };
 
 type Auth =
-  | { kind: 'app' }
+  | { kind: 'app'; app: FakeApp }
   | { kind: 'installation'; token: FakeToken }
   | { kind: 'none' }
   | { kind: 'rejected'; message: string };
@@ -267,6 +312,8 @@ export class FakeGitHub {
   /** Private key of the App, for the server under test. Generated at run time. */
   readonly privateKeyPem: string;
   readonly installations: FakeInstallation[] = [];
+  /** Every App, the one of `appId` first. */
+  readonly apps: FakeApp[] = [];
   readonly repositories: FakeRepository[] = [];
   /** Every token issued, oldest first. */
   readonly tokens: FakeToken[] = [];
@@ -288,8 +335,8 @@ export class FakeGitHub {
   /** Whether a 304 carries the current `Link` header. */
   linkOn304 = true;
 
-  private readonly publicKey: KeyObject;
   private readonly basePath: string;
+  private readonly manifestCodes = new Map<string, FakeManifestCode>();
   private readonly webOrigin: string | null;
   private readonly server: Server;
   private readonly faults: FakeFault[] = [];
@@ -303,7 +350,19 @@ export class FakeGitHub {
     this.tokenTtlMs = options.tokenTtlMs ?? 60 * 60 * 1000;
     this.tokenFormat = options.tokenFormat ?? 'legacy';
     this.privateKeyPem = keys.privateKeyPem;
-    this.publicKey = keys.publicKey;
+    this.apps.push({
+      id: this.appId,
+      slug: `app-${this.appId}`,
+      name: `App ${this.appId}`,
+      owner: 'acme',
+      privateKeyPem: keys.privateKeyPem,
+      publicKey: keys.publicKey,
+      clientId: `Iv1.${this.appId}`,
+      clientSecret: randomBytes(20).toString('hex'),
+      webhookSecret: null,
+      manifest: null,
+      active: true,
+    });
     this.server = createServer((request, response) => {
       this.handle(request, response).catch((error: unknown) => {
         if (!response.headersSent) response.writeHead(500);
@@ -364,15 +423,71 @@ export class FakeGitHub {
 
   // --- Scripted state ---------------------------------------------------------
 
-  addInstallation(input: { account: string; permissions?: FakePermissions }): FakeInstallation {
+  addInstallation(input: {
+    account: string;
+    permissions?: FakePermissions;
+    /** The App installed; default the one of `appId`. */
+    appId?: string;
+    accountType?: 'Organization' | 'User';
+    repositorySelection?: 'all' | 'selected';
+    /** Repositories it selects now (they also join it when added later, unless `installed` is false). */
+    repositories?: FakeRepository[];
+  }): FakeInstallation {
     const installation: FakeInstallation = {
       id: this.id(),
+      appId: input.appId ?? this.appId,
       account: input.account,
+      accountType: input.accountType ?? 'Organization',
+      repositorySelection: input.repositorySelection ?? 'selected',
+      suspended: false,
       permissions: { ...(input.permissions ?? DEFAULT_INSTALLATION_PERMISSIONS) },
-      repositoryIds: new Set(),
+      repositoryIds: new Set((input.repositories ?? []).map((repository) => repository.id)),
     };
     this.installations.push(installation);
     return installation;
+  }
+
+  /** Adds an App directly, with a key pair of its own (as `generateAppKeys`). */
+  addApp(input: { name?: string; owner?: string; webhookSecret?: string | null } = {}): FakeApp {
+    const keys = generateAppKeys();
+    const id = String(this.id());
+    const name = input.name ?? `Fake App ${id}`;
+    const app: FakeApp = {
+      id,
+      slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name,
+      owner: input.owner ?? 'acme',
+      privateKeyPem: keys.privateKeyPem,
+      publicKey: keys.publicKey,
+      clientId: `Iv1.${randomBytes(8).toString('hex')}`,
+      clientSecret: randomBytes(20).toString('hex'),
+      webhookSecret:
+        input.webhookSecret === undefined ? randomBytes(20).toString('hex') : input.webhookSecret,
+      manifest: null,
+      active: true,
+    };
+    this.apps.push(app);
+    return app;
+  }
+
+  /**
+   * What GitHub's "Create GitHub App" page does with a posted manifest: it
+   * checks it and hands out a code, valid once and for an hour, which the
+   * browser brings back to the manifest's `redirect_url`.
+   */
+  createManifestCode(manifest: unknown, owner = 'octocat'): string {
+    const record = asRecord(manifest);
+    if (record === null || typeof record.name !== 'string' || typeof record.url !== 'string') {
+      throw new Error('fake GitHub: not a manifest');
+    }
+    const code = randomBytes(10).toString('hex');
+    this.manifestCodes.set(code, { manifest: record, owner, createdAt: this.now(), used: false });
+    return code;
+  }
+
+  /** The App of an id. */
+  app(id: string): FakeApp | undefined {
+    return this.apps.find((app) => app.id === id);
   }
 
   /**
@@ -401,9 +516,9 @@ export class FakeGitHub {
     repository.branches.set(repository.defaultBranch, newSha());
     this.repositories.push(repository);
     if (input.installed !== false) {
-      this.installations
-        .find((installation) => same(installation.account, input.owner))
-        ?.repositoryIds.add(repository.id);
+      for (const installation of this.installations) {
+        if (same(installation.account, input.owner)) installation.repositoryIds.add(repository.id);
+      }
     }
     return repository;
   }
@@ -784,7 +899,11 @@ export class FakeGitHub {
     const claims = asRecord(parseJson(Buffer.from(payload, 'base64url').toString('utf8')));
     if (decodedHeader?.alg !== 'RS256' || claims === null) return undecodable;
     const signed = Buffer.from(`${header}.${payload}`);
-    if (!verify('RSA-SHA256', signed, this.publicKey, Buffer.from(signature, 'base64url'))) {
+    const issuer =
+      typeof claims.iss === 'string' || typeof claims.iss === 'number' ? String(claims.iss) : '';
+    const app = this.apps.find((candidate) => candidate.id === issuer && candidate.active);
+    if (app === undefined) return { kind: 'rejected', message: 'Integration not found' };
+    if (!verify('RSA-SHA256', signed, app.publicKey, Buffer.from(signature, 'base64url'))) {
       return undecodable;
     }
     const now = Math.floor(this.now() / 1000);
@@ -809,11 +928,8 @@ export class FakeGitHub {
         message: "'Expiration time' claim ('exp') is too far in the future",
       };
     }
-    if ((typeof iss !== 'string' && typeof iss !== 'number') || String(iss) !== this.appId) {
-      return { kind: 'rejected', message: 'Integration not found' };
-    }
     this.appJwts.push({ iat, exp, iss: String(iss) });
-    return { kind: 'app' };
+    return { kind: 'app', app };
   }
 
   /** Answers the primary rate limit when the quota is exhausted. */
@@ -835,12 +951,33 @@ export class FakeGitHub {
     let match: RegExpExecArray | null;
 
     if ((match = /^\/repos\/([^/]+)\/([^/]+)\/installation$/.exec(path)) && method === 'GET') {
-      return this.asApp(call, () =>
-        this.getRepositoryInstallation(segment(match, 1), segment(match, 2)),
+      return this.asApp(call, (app) =>
+        this.getRepositoryInstallation(app, segment(match, 1), segment(match, 2)),
       );
     }
     if ((match = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)) && method === 'POST') {
-      return this.asApp(call, () => this.createAccessToken(Number(segment(match, 1)), call));
+      return this.asApp(call, (app) =>
+        this.createAccessToken(app, Number(segment(match, 1)), call),
+      );
+    }
+    if (path === '/app' && method === 'GET') {
+      return this.asApp(call, (app) => ({ status: 200, body: this.appJson(app) }));
+    }
+    if (path === '/app/installations' && method === 'GET') {
+      return this.asApp(call, (app) =>
+        this.page(
+          call,
+          this.installations
+            .filter((installation) => installation.appId === app.id)
+            .map((installation) => this.installationJson(installation)),
+        ),
+      );
+    }
+    if (path === '/installation/repositories' && method === 'GET') {
+      return this.installationRepositories(call);
+    }
+    if ((match = /^\/app-manifests\/([^/]+)\/conversions$/.exec(path)) && method === 'POST') {
+      return this.convertManifest(segment(match, 1));
     }
     if ((match = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(path)) !== null) {
       const rest = match[3] ?? '';
@@ -935,8 +1072,8 @@ export class FakeGitHub {
   }
 
   /** Runs an App endpoint: only an App JWT opens it. */
-  private asApp(call: Call, run: () => Reply): Reply {
-    if (call.auth.kind === 'app') return run();
+  private asApp(call: Call, run: (app: FakeApp) => Reply): Reply {
+    if (call.auth.kind === 'app') return run(call.auth.app);
     const message =
       call.auth.kind === 'rejected' ? call.auth.message : 'A JSON web token could not be decoded';
     return { status: 401, body: { message } };
@@ -965,29 +1102,36 @@ export class FakeGitHub {
     return run(repository, auth.token);
   }
 
-  private getRepositoryInstallation(owner: string, name: string): Reply {
+  private getRepositoryInstallation(app: FakeApp, owner: string, name: string): Reply {
     const repository = this.findRepository(owner, name);
     const installation =
       repository === undefined
         ? undefined
-        : this.installations.find((candidate) => candidate.repositoryIds.has(repository.id));
+        : this.installations.find(
+            (candidate) => candidate.appId === app.id && candidate.repositoryIds.has(repository.id),
+          );
     if (installation === undefined) return notFound();
     return {
       status: 200,
       body: {
         id: installation.id,
         account: { login: installation.account },
-        app_id: Number(this.appId),
-        repository_selection: 'selected',
+        app_id: Number(installation.appId),
+        repository_selection: installation.repositorySelection,
         permissions: installation.permissions,
-        suspended_at: null,
+        suspended_at: installation.suspended ? this.timestamp() : null,
       },
     };
   }
 
-  private createAccessToken(installationId: number, call: Call): Reply {
-    const installation = this.installations.find((candidate) => candidate.id === installationId);
+  private createAccessToken(app: FakeApp, installationId: number, call: Call): Reply {
+    const installation = this.installations.find(
+      (candidate) => candidate.id === installationId && candidate.appId === app.id,
+    );
     if (installation === undefined) return notFound();
+    if (installation.suspended) {
+      return { status: 403, body: { message: 'This installation has been suspended' } };
+    }
     const body = asRecord(call.request.body) ?? {};
 
     let repositories = this.repositories.filter((repository) =>
@@ -1190,7 +1334,98 @@ export class FakeGitHub {
     };
   }
 
+  /** `GET /installation/repositories`: what the token's installation reaches, paginated. */
+  private installationRepositories(call: Call): Reply {
+    const { auth } = call;
+    if (auth.kind === 'rejected') return { status: 401, body: { message: auth.message } };
+    if (auth.kind !== 'installation') {
+      return { status: 401, body: { message: 'Requires authentication' } };
+    }
+    const repositories = this.repositories
+      .filter((repository) => auth.token.repositoryIds.includes(repository.id))
+      .map((repository) => this.repositoryJson(repository));
+    const paged = this.page(call, repositories);
+    return {
+      ...paged,
+      body: { total_count: repositories.length, repositories: paged.body },
+    };
+  }
+
+  /** `POST /app-manifests/{code}/conversions`: the new App, its key and secrets; no authentication. */
+  private convertManifest(code: string): Reply {
+    const pending = this.manifestCodes.get(code);
+    if (
+      pending === undefined ||
+      pending.used ||
+      pending.createdAt + MANIFEST_CODE_TTL_MS <= this.now()
+    ) {
+      return notFound();
+    }
+    pending.used = true;
+    const keys = generateAppKeys();
+    const { manifest } = pending;
+    const name = String(manifest.name);
+    const hook = asRecord(manifest.hook_attributes);
+    const app: FakeApp = {
+      id: String(this.id()),
+      slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name,
+      owner: pending.owner,
+      privateKeyPem: keys.privateKeyPem,
+      publicKey: keys.publicKey,
+      clientId: `Iv1.${randomBytes(8).toString('hex')}`,
+      clientSecret: randomBytes(20).toString('hex'),
+      webhookSecret: hook?.active === true ? randomBytes(20).toString('hex') : null,
+      manifest,
+      active: true,
+    };
+    this.apps.push(app);
+    return {
+      status: 201,
+      body: {
+        ...this.appJson(app),
+        client_id: app.clientId,
+        client_secret: app.clientSecret,
+        webhook_secret: app.webhookSecret,
+        pem: app.privateKeyPem,
+      },
+    };
+  }
+
   // --- JSON shapes ------------------------------------------------------------
+
+  private appJson(app: FakeApp): Record<string, unknown> {
+    return {
+      id: Number(app.id),
+      slug: app.slug,
+      node_id: `A_${app.id}`,
+      owner: { login: app.owner, type: 'User' },
+      name: app.name,
+      description: '',
+      external_url: '',
+      html_url: `${this.web}/apps/${app.slug}`,
+      permissions: { metadata: 'read' },
+      events: [],
+      created_at: this.timestamp(),
+      updated_at: this.timestamp(),
+    };
+  }
+
+  private installationJson(installation: FakeInstallation): Record<string, unknown> {
+    const owner = installation.accountType === 'Organization' ? 'organizations' : 'settings';
+    return {
+      id: installation.id,
+      app_id: Number(installation.appId),
+      account: { login: installation.account, type: installation.accountType },
+      repository_selection: installation.repositorySelection,
+      permissions: installation.permissions,
+      suspended_at: installation.suspended ? this.timestamp() : null,
+      html_url:
+        installation.accountType === 'Organization'
+          ? `${this.web}/${owner}/${installation.account}/settings/installations/${String(installation.id)}`
+          : `${this.web}/settings/installations/${String(installation.id)}`,
+    };
+  }
 
   private repositoryJson(repository: FakeRepository): Record<string, unknown> {
     const fullName = `${repository.owner}/${repository.name}`;
