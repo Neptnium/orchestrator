@@ -1,7 +1,9 @@
 import type { EventBody, SessionDetail } from '@app/protocol';
+import { connect, createServer, type Socket } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/config.js';
+import { HealthController } from '../src/health/health.controller.js';
 import type { RunningServer } from '../src/server.js';
 import {
   ApiClient,
@@ -245,6 +247,44 @@ describe('health probes', () => {
     } finally {
       await locker.end();
       await observer.end();
+    }
+  });
+
+  it('recovers once a database that stalled the connection handshake answers again', async () => {
+    // A TCP proxy to the test database: it first accepts and says nothing.
+    const target = new URL(database.url);
+    let forward = false;
+    const sockets = new Set<Socket>();
+    const proxy = createServer((socket) => {
+      sockets.add(socket);
+      socket.on('error', () => undefined);
+      if (!forward) return;
+      const upstream = connect(Number(target.port), target.hostname);
+      upstream.on('error', () => socket.destroy());
+      socket.pipe(upstream).pipe(socket);
+      sockets.add(upstream);
+    });
+    await new Promise<void>((resolve) => {
+      proxy.listen(0, '127.0.0.1', resolve);
+    });
+    const proxied = new URL(database.url);
+    proxied.host = `127.0.0.1:${(proxy.address() as { port: number }).port.toString()}`;
+    const health = new HealthController({ databaseUrl: proxied.toString() } as AppConfig);
+    try {
+      await expect(health.ready()).rejects.toThrow('Database unavailable');
+      forward = true;
+      await waitFor(
+        () =>
+          health.ready().then(
+            () => true,
+            () => undefined,
+          ),
+        'readiness after the database answers again',
+        8_000,
+      );
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => proxy.close(resolve));
     }
   });
 });

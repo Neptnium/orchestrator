@@ -392,9 +392,11 @@ Try it locally with Jaeger's all-in-one image (OTLP/HTTP on port 4318) on the
 | `GET /api/health/ready` | Postgres answers within 2 s and every migration of this build is applied; 503 otherwise. | Readiness, the compose healthcheck.         |
 | `GET /api/health`       | Same as `/api/health/ready`, kept for existing clients.                                  | Former probe.                               |
 
-Probes share one database check at a time, run with a 2 s
-`statement_timeout`, so probes against a stuck or locked database never pile
-up on the connection pool. The compose file's healthcheck (and the server
+Probes share one database check at a time. The check opens a short-lived
+connection of its own, never one of the server's pool, with 2 s to connect
+(handshake included) and 2 s per query (a `statement_timeout` too), and 4 s
+in all: probes against a stuck or locked database never pile up, and a
+database that answers again is seen as ready at the next probe. The compose file's healthcheck (and the server
 image's `HEALTHCHECK`) asks `/api/health/ready` every 5 s; `docker compose ps` shows the server
 `healthy` once it is ready. Docker does not restart an unhealthy container by
 itself. On Kubernetes, use `/api/health/live` as the liveness probe: a

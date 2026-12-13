@@ -1,10 +1,18 @@
 import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
-import { sql } from 'kysely';
+import pg from 'pg';
 import { Public } from '../auth/auth.guard.js';
-import { DATABASE, type Db, MIGRATIONS } from '../db/database.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { MIGRATIONS } from '../db/database.js';
 
 /** Longest the readiness check waits for Postgres before answering 503. */
 export const READINESS_TIMEOUT_MS = 2_000;
+
+/**
+ * Longest one database check may last, whatever stalls (connecting, the
+ * handshake, a query): past it the check fails and the next probe starts a
+ * new one.
+ */
+const CHECK_DEADLINE_MS = 2 * READINESS_TIMEOUT_MS;
 
 /** Body of a successful probe. */
 export interface HealthStatus {
@@ -22,9 +30,13 @@ export interface HealthStatus {
  * - `GET /api/health/ready`: the server can serve: Postgres answers within
  *   {@link READINESS_TIMEOUT_MS} and every migration this build knows is
  *   applied. The compose healthcheck uses it. Probes share one database
- *   check at a time, and Postgres itself cancels a check that waits past the
- *   deadline (on a lock, say), so probes never pile up on the pool that the
- *   application's requests use.
+ *   check at a time. The check opens a connection of its own, never one of
+ *   the pool the application's requests use, and every step is bounded:
+ *   connecting (the handshake included) and each query take at most
+ *   {@link READINESS_TIMEOUT_MS} (Postgres cancels a query waiting on a lock
+ *   by then), and the whole check {@link CHECK_DEADLINE_MS}. So probes never
+ *   pile up, and a database that stalled and answers again is seen as
+ *   ready at the next probe.
  * - `GET /api/health`: the readiness check, kept for existing clients.
  */
 @Controller('api/health')
@@ -33,7 +45,11 @@ export class HealthController {
   /** The database check in progress, which every probe arriving meanwhile waits for. */
   private checking: Promise<string[]> | null = null;
 
-  constructor(@Inject(DATABASE) private readonly db: Db) {}
+  private readonly databaseUrl: string;
+
+  constructor(@Inject(APP_CONFIG) config: AppConfig) {
+    this.databaseUrl = config.databaseUrl;
+  }
 
   /**
    * Readiness, under its former path.
@@ -96,17 +112,47 @@ export class HealthController {
    * @returns Their names; empty when the schema is up to date.
    * @throws Error when the database cannot be queried.
    */
-  private pendingMigrations(): Promise<string[]> {
-    return this.db.transaction().execute(async (tx) => {
-      // Lock waits included: a check stuck behind a maintenance lock ends here.
-      await sql`set local statement_timeout = ${sql.lit(READINESS_TIMEOUT_MS)}`.execute(tx);
-      const { rows } = await sql<{ name: string | null }>`
-        select to_regclass('kysely_migration')::text as name
-      `.execute(tx);
-      if (rows[0]?.name === null || rows[0]?.name === undefined) return this.migrations;
-      const applied = await sql<{ name: string }>`select name from kysely_migration`.execute(tx);
-      const names = new Set(applied.rows.map(({ name }) => name));
-      return this.migrations.filter((name) => !names.has(name));
+  private async pendingMigrations(): Promise<string[]> {
+    const client = new pg.Client({
+      connectionString: this.databaseUrl,
+      connectionTimeoutMillis: READINESS_TIMEOUT_MS,
+      query_timeout: READINESS_TIMEOUT_MS,
+      statement_timeout: READINESS_TIMEOUT_MS,
     });
+    // A connection that dies fails the check; it must not be an uncaught error.
+    client.on('error', () => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.readPending(client),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('Readiness check timed out'));
+          }, CHECK_DEADLINE_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      // Not awaited: closing a connection that stopped answering must not
+      // keep the check, which every probe waits for, from settling.
+      client.end().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Connects and compares the applied migrations with this build's.
+   *
+   * @param client - A new client.
+   * @returns The names of the migrations not applied.
+   */
+  private async readPending(client: pg.Client): Promise<string[]> {
+    await client.connect();
+    const table = await client.query<{ name: string | null }>(
+      "select to_regclass('kysely_migration')::text as name",
+    );
+    if (table.rows[0]?.name === null || table.rows[0]?.name === undefined) return this.migrations;
+    const applied = await client.query<{ name: string }>('select name from kysely_migration');
+    const names = new Set(applied.rows.map(({ name }) => name));
+    return this.migrations.filter((name) => !names.has(name));
   }
 }
