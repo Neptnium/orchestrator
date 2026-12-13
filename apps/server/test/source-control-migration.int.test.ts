@@ -11,7 +11,7 @@ import * as connections from '../src/db/migrations/0023-source-control-connectio
 import * as manifests from '../src/db/migrations/0024-source-control-github-manifests.js';
 import * as gitlab from '../src/db/migrations/0025-gitlab.js';
 import * as organizations from '../src/db/migrations/0039-organizations.js';
-import * as samlScim from '../src/db/migrations/0045-saml-scim.js';
+import * as samlScim from '../src/db/migrations/0044-saml-scim.js';
 import { JobsService } from '../src/jobs/jobs.service.js';
 import { PullRequestSyncService } from '../src/pull-requests/pull-request-sync.service.js';
 import type { RunningServer } from '../src/server.js';

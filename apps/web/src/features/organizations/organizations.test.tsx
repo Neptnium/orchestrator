@@ -19,7 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field, hasText, named, renderApp, typeInto, waitFor } from '../../../test/app';
 import { button, cleanup, click, focused, press } from '../../../test/dom';
 import { workerBySlug } from '../../../test/fixtures/v2';
-import { json } from '../../../test/fixtures/v2/responses';
+import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { account } from '../../../test/fixtures/v2/auth/account';
 import {
   organizationAccount,
@@ -31,7 +31,6 @@ import {
   team,
 } from '../../../test/fixtures/v2/organizations/data';
 import { organizationFailure } from '../../../test/fixtures/v2/organizations/fixtures';
-import { json, noContent } from '../../../test/fixtures/v2/responses';
 import { projectRecord } from '../../../test/fixtures/v2/shared/project';
 
 const general = '/settings/organization';

@@ -1,6 +1,14 @@
 import type { FeatureRegistration } from '../../app/registration';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
-import { general, invitations, invite, members, policies, policyDefaults, provisioning } from './routes';
+import {
+  general,
+  invitations,
+  invite,
+  members,
+  policies,
+  policyDefaults,
+  provisioning,
+} from './routes';
 
 declare module '../../app/registration' {
   interface PublicFeatureRoutes {
