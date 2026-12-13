@@ -471,9 +471,14 @@ export type AutomationList = z.infer<typeof AutomationListSchema>;
 
 /**
  * Schema of the query of `GET /api/automations`: `projectId` lists one
- * project's automations; absent, every project's.
+ * project's automations; absent, every project's of the organization
+ * `organizationId` names, or of the current organization
+ * (`OrganizationFilterQuerySchema`).
  */
-export const AutomationListQuerySchema = z.object({ projectId: IdSchema.optional() });
+export const AutomationListQuerySchema = z.object({
+  projectId: IdSchema.optional(),
+  organizationId: IdSchema.optional(),
+});
 
 /** Query of `GET /api/automations`. */
 export type AutomationListQuery = z.input<typeof AutomationListQuerySchema>;

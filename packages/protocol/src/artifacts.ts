@@ -87,11 +87,17 @@ export type Artifact = z.infer<typeof ArtifactSchema>;
  * @remarks
  * `projectId`: a project's artifacts, or `none` for those of sessions
  * without project; `sessionId`: one session's. Both absent: every artifact
- * of the user. Newest first; `before` is the id of the last artifact of the
- * previous page.
+ * of the user (with organizations: of the projects of the organization
+ * `organizationId` names, or of the current one, plus the caller's own
+ * project-less sessions, see `OrganizationFilterQuerySchema`). With
+ * organizations, a `sessionId` decides the organization (the
+ * `artifact_filter` resolver), and a `projectId` or `organizationId` sent
+ * with it must agree, else 400. Newest first; `before` is the id of the
+ * last artifact of the previous page.
  */
 export const ArtifactListQuerySchema = z.object({
   projectId: ProjectScopeSchema.optional(),
+  organizationId: IdSchema.optional(),
   sessionId: IdSchema.optional(),
   limit: z.coerce.number().int().min(1).max(MAX_ARTIFACT_PAGE_SIZE).default(ARTIFACT_PAGE_SIZE),
   before: IdSchema.optional(),
